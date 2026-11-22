@@ -7,7 +7,7 @@ const EDITS_QUEUE_TABS = { 'data-correction': 'Data Correction', 'musicbrainz-lo
 const editsQueue = { tab: 'data-correction', section: 'applied', kinds: null, pages: {}, openKind: null,
   settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false, lookupsFailed: false, busy: false };
 
-// Owner 2026-11-16: albums listed only for a correction show only under the "Data Correction
+// Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
 const MUSICBRAINZ_CORRECTION_ROWS_SHOWN_BY_DEFAULT = false;
 

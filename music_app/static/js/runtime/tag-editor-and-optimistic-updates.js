@@ -245,7 +245,7 @@ function scheduleTagEditorRenderAfterPaint(tagEditor, els) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(render));
 }
 
-// Owner 2026-11-18: files that left the album since it was opened are skipped and left
+// Files that left the album since it was opened are skipped and left
 // untouched; the save says so in amber, with the files it did write.
 function buildMovedFilesAlertMessage(savedCount, movedFiles) {
   const count = Math.max(0, Number(savedCount) || 0);

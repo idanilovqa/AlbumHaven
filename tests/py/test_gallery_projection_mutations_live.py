@@ -752,7 +752,7 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
 
 
 def test_an_out_of_date_gallery_is_republished_once_and_a_current_one_is_left_alone(gallery_inventory):
-    """Owner 2026-11-21, live tree update: after a MusicBrainz pass the worker republishes a gallery
+    """Live tree update: after a MusicBrainz pass the worker republishes a gallery
     whose sources changed (as a split label does, 0258), giving open pages one publication to
     reload; a current gallery is neither rebuilt nor reported."""
     fixture = gallery_inventory

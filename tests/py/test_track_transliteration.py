@@ -254,7 +254,7 @@ def test_japanese_wins_chinese_needs_evidence_and_ideographs_alone_show_nothing(
 # Japanese titles that were read as Chinese, on albums with Japanese evidence: the
 # artist is from Japan, and most of the albums also have titles with kana.
 @pytest.mark.parametrize(("title", "evidence", "latin"), [
-    ("Kadan (華談)", "kana JP", None),  # It already reads in Latin: "Hide if title has Latin".
+    ("Sekai (世界)", "kana JP", None),  # It already reads in Latin, so no romanized form.
     ("Tokyo Shounen (東京傷年)", "kana JP", None),
     ("華談", "kana JP", "Ka Dan"),
     ("東京傷年", "kana JP", "Tokyoshou nen"),

@@ -104,8 +104,8 @@ test('G2: Problematic Files adds the lookups beside Assign MBID, and the pasted 
   await mount(page, '<div id="utility-modal"><div id="utility-problematic-detail" style="width: 760px; padding: 16px;"></div></div>');
   await page.evaluate(() => {
     document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzArtistProblemDetail({
-      key: 'musicbrainz-artist:7', local_artist_id: 7, name: 'Ktzat Acheret', problem_reasons: ['MBID: Not found'],
-      musicbrainz_detail: { local_artist_id: 7, local_artist_name: 'Ktzat Acheret', problem_reason_code: 'musicbrainz_artist_not_found',
+      key: 'musicbrainz-artist:7', local_artist_id: 7, name: 'Kestrel Arden', problem_reasons: ['MBID: Not found'],
+      musicbrainz_detail: { local_artist_id: 7, local_artist_name: 'Kestrel Arden', problem_reason_code: 'musicbrainz_artist_not_found',
         unresolved_reason: 'MBID: Not found', local_album_count: 2, actions_available: true, artist_mbid: null },
       musicbrainz_ui: { manualValue: '' },
     });
@@ -134,7 +134,7 @@ test('G1: an album MusicBrainz has no info on shows its label and the album look
     window.state.coverLookup.optimisticAlbumCovers = {};
     document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzAlbumProblemDetail({
       key: 'musicbrainz-album:wings', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'wings',
-      name: '...And the Wings Embraced Us', album_artist: 'Lacrimas Profundere', year: 1995,
+      name: '...And the Wings Embraced Us', album_artist: 'Larkspur Profundo', year: 1995,
       problem_reasons: ['MusicBrainz has no info'], detail_loaded: false,
     });
   });
@@ -154,9 +154,9 @@ test('H1: a MusicBrainz lookup batch is the same card as a cover lookup, titled 
       total: 15, matched: 12, not_matched: 3, albums: 15, artists: 0,
     }) + buildNotificationTaskCardHtml({
       kind: 'cover', stateClass: 'is-completed', openAttributes: 'data-open-cover-lookup-task="t1"',
-      openLabel: 'Open Cover Look Up: Drones',
-      coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>', subject: 'Drones',
-      byline: 'Muse · 2015', statusLabel: 'Art chosen', elapsedHtml: '', actionsHtml: '', progress: 100,
+      openLabel: 'Open Cover Look Up: Drifts',
+      coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>', subject: 'Drifts',
+      byline: 'Mura · 2015', statusLabel: 'Art chosen', elapsedHtml: '', actionsHtml: '', progress: 100,
     });
   });
   const cards = page.locator('.cover-lookup-task-card');
@@ -165,7 +165,7 @@ test('H1: a MusicBrainz lookup batch is the same card as a cover lookup, titled 
   await expect(cards.nth(0).locator('.cover-lookup-task-status-label')).toHaveText('15 looked up');
   await expect(cards.nth(0).getByRole('button', { name: 'Delete notification' })).toBeVisible();
   await expect(cards.nth(1).locator('.cover-lookup-task-title')).toHaveText('Cover lookups');
-  await expect(cards.nth(1).locator('.cover-lookup-task-byline')).toHaveText('Drones · Muse · 2015');
+  await expect(cards.nth(1).locator('.cover-lookup-task-byline')).toHaveText('Drifts · Mura · 2015');
   const [lookup, cover] = await cards.evaluateAll((nodes) => nodes.map((node) => {
     const box = node.getBoundingClientRect();
     return [box.width, box.height, getComputedStyle(node.querySelector('.cover-lookup-task-progress span')).backgroundColor];
@@ -178,11 +178,11 @@ test('H2: the results popup has the modal header and close button, and navigatio
   await page.evaluate((mbid) => {
     renderMusicBrainzLookupResults({
       matched: 1, not_matched: 2, finished_at: '2026-11-16T10:04:12Z', items: [
-        { request_id: 1, target_kind: 'album', album_key: 'k1', album_title: 'Octavarium', artist_name: 'Dream Theater',
+        { request_id: 1, target_kind: 'album', album_key: 'k1', album_title: 'Orvalium', artist_name: 'Drift Theatre',
           year: 2005, outcome: 'matched', result_mbid: mbid, result_entity: 'release' },
-        { request_id: 2, target_kind: 'album', album_key: 'k2', album_title: '…Карусель Эпох…', artist_name: 'R.D.(Роман Дрозд)',
+        { request_id: 2, target_kind: 'album', album_key: 'k2', album_title: '…Фонарь Ветров…', artist_name: 'K.L.(Кирилл Лунин)',
           outcome: 'not_matched', problem_label: 'Release not found on MusicBrainz' },
-        { request_id: 3, target_kind: 'artist', local_artist_id: 7, artist_name: 'Ktzat Acheret', outcome: 'not_matched',
+        { request_id: 3, target_kind: 'artist', local_artist_id: 7, artist_name: 'Kestrel Arden', outcome: 'not_matched',
           problem_label: 'MBID: Not found', problem_occurrence_id: 19 },
       ],
     });

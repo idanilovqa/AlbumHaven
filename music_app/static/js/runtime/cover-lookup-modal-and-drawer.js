@@ -2091,7 +2091,7 @@ function renderCoverLookupDrawerScrollWindow() {
   );
 }
 
-// One notification card for every kind: its kind is its title (owner, 2026-11-16), and the
+// One notification card for every kind: its kind is its title, and the
 // second line names what it is about (the album) before the rest of its byline.
 const NOTIFICATION_CARD_TITLES = { cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup' };
 

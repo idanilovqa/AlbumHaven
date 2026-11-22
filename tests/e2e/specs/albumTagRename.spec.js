@@ -562,7 +562,7 @@ test('FTC-COVERS-038 persisted lookup survives an album identity rename and app 
     const saved = await restarted.coverLookupActions.saveSelectedRemoteCandidate();
     expect(saved.requestPayload.candidate_id).toBe(candidateId);
     await restarted.coverLookupActions.waitForTaskStatusById(taskId, 'Art chosen');
-    // Every cover card is titled "Cover lookups"; its second line names the album (owner 2026-11-16).
+    // Every cover card is titled "Cover lookups"; its second line names the album.
     await restarted.coverLookupActions.clearTaskAndExpectImmediateRemoval(card.byline);
     await restarted.coverLookupActions.closeDrawer();
 
@@ -1200,7 +1200,7 @@ test('FTC-TAGS-009 restores tracks from distinct temporary albums without duplic
   });
 });
 
-// Owner 2026-11-18/19: a save from an editor opened before a track moved writes the files still
+// A save from an editor opened before a track moved writes the files still
 // in the album and leaves the moved file untouched; when every edited file moved, nothing is written.
 test('FTC-TAGS-028 Edit Tags writes only the files still in the album', { tag: '@area:tag-edit' }, async ({
   freshBrowserSession,

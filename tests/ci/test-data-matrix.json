@@ -9565,7 +9565,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "owner 2026-11-17: the Series button switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series",
+    "case": "the Series button switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

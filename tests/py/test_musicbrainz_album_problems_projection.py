@@ -14,10 +14,10 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
 
 LABEL = "MusicBrainz has no info"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "musicbrainz" / "problematic-album-summary-item.json"
-CAROUSEL = {"album_key": "carousel", "album_title": "…Карусель Эпох…", "year": 2004, "cover_path": None,
-            "local_artist_id": 9, "artist_name": "R.D.(Роман Дрозд)"}
+CAROUSEL = {"album_key": "lantern", "album_title": "…Фонарь Ветров…", "year": 2004, "cover_path": None,
+            "local_artist_id": 9, "artist_name": "K.L.(Кирилл Лунин)"}
 WINGS = {"album_key": "wings", "album_title": "...And the Wings Embraced Us", "year": 1995, "cover_path": None,
-         "local_artist_id": 4, "artist_name": "Lacrimas Profundere"}
+         "local_artist_id": 4, "artist_name": "Larkspur Profundo"}
 
 
 def _request(rows, *, owner=True, fail=False, calls=None):
@@ -49,7 +49,7 @@ def test_a_listed_album_gains_the_label_and_an_unlisted_one_becomes_its_own_row_
 
     project_album_problems_into_problematic_files(_request([CAROUSEL, WINGS]), payload)
 
-    assert [item["key"] for item in payload["items"]] == ["wings::year::1995", "zed", "musicbrainz-album:carousel"]
+    assert [item["key"] for item in payload["items"]] == ["wings::year::1995", "zed", "musicbrainz-album:lantern"]
     wings = payload["items"][0]
     assert (wings["problem_reasons"], wings["musicbrainz_album_key"]) == (["Missing cover art", LABEL], "wings")
     # The same row the client's summary validation accepts (musicbrainz-lookups.test.js).
@@ -77,7 +77,7 @@ def test_preloaded_album_rows_are_merged_without_another_query():
     items = load_problematic_album_items(_request([CAROUSEL]))
     payload = _payload()
     project_album_problems_into_problematic_files(_request([], fail=True), payload, items)
-    assert payload["items"][-1]["key"] == "musicbrainz-album:carousel"
+    assert payload["items"][-1]["key"] == "musicbrainz-album:lantern"
 
 
 def test_a_loaded_album_detail_keeps_its_label_and_only_that_album_is_read():

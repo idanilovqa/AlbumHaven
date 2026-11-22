@@ -149,12 +149,12 @@ test('hover year omits unknown values and safely renders supplied release years'
 
 test('GalleryCardInfo shows the MusicBrainz genre pill beside artist and year (approved A2)', () => {
   const context = loadGalleryCard();
-  const withGenre = context.buildGalleryCardInfoHtml({ title: 'Angels Cry', artist: 'Angra', year: '1993', trackCount: 10, genre: 'power metal' });
+  const withGenre = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genre: 'power metal' });
   assert.match(withGenre,
-    /<div class="album-meta-row"><div class="album-subtitle"><span data-gallery-metadata-text>Angra · 1993<\/span><\/div><span class="ui-metadata-pill ui-metadata-pill--genre">power metal<\/span><\/div>/);
+    /<div class="album-meta-row"><div class="album-subtitle"><span data-gallery-metadata-text>Avlen · 1993<\/span><\/div><span class="ui-metadata-pill ui-metadata-pill--genre">power metal<\/span><\/div>/);
   const escaped = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genre: '<b>' });
   assert.match(escaped, /ui-metadata-pill--genre">&lt;b&gt;</);
-  const without = context.buildGalleryCardInfoHtml({ title: 'Angels Cry', artist: 'Angra', year: '1993', trackCount: 10 });
+  const without = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10 });
   assert.doesNotMatch(without, /ui-metadata-pill/);
 });
 
@@ -164,17 +164,17 @@ test('album cards pass the payload genre and re-render when it changes', () => {
   assert.match(source, /String\(album\?\.musicbrainz_genre \|\| ''\)/);
 });
 
-test('1D-3: a card of an original-script artist reads "天門 (Tenmon) · 2002" on phones, hover text only on desktop', () => {
+test('1D-3: a card of an original-script artist reads "星門 (Seimon) · 2002" on phones, hover text only on desktop', () => {
   const context = loadGalleryCard();
-  const html = context.buildGalleryCardInfoHtml({ title: 'Hoshi no Koe', artist: '天門', year: '2002', trackCount: 12, artistRomanized: 'Tenmon <b>' });
-  assert.match(html, /<div class="album-subtitle" title="Tenmon &lt;b&gt;"><span data-gallery-metadata-text>天門<span class="gallery-artist-romanized gallery-card__romanized"> \(Tenmon &lt;b&gt;\)<\/span> · 2002<\/span><\/div>/);
+  const html = context.buildGalleryCardInfoHtml({ title: 'Hoshi no Uta', artist: '星門', year: '2002', trackCount: 12, artistRomanized: 'Seimon <b>' });
+  assert.match(html, /<div class="album-subtitle" title="Seimon &lt;b&gt;"><span data-gallery-metadata-text>星門<span class="gallery-artist-romanized gallery-card__romanized"> \(Seimon &lt;b&gt;\)<\/span> · 2002<\/span><\/div>/);
   // Rows keep their height: no second line under artist and year any more.
   assert.equal((html.match(/class="album-subtitle/g) || []).length, 1);
-  const noYear = context.buildGalleryCardInfoHtml({ title: 'X', artist: '天門', trackCount: 1, artistRomanized: 'Tenmon' });
-  assert.match(noYear, /<span data-gallery-metadata-text>天門<span class="gallery-artist-romanized gallery-card__romanized"> \(Tenmon\)<\/span><\/span>/);
-  const plain = context.buildGalleryCardInfoHtml({ title: 'Angels Cry', artist: 'Angra', year: '1993', trackCount: 10 });
+  const noYear = context.buildGalleryCardInfoHtml({ title: 'X', artist: '星門', trackCount: 1, artistRomanized: 'Seimon' });
+  assert.match(noYear, /<span data-gallery-metadata-text>星門<span class="gallery-artist-romanized gallery-card__romanized"> \(Seimon\)<\/span><\/span>/);
+  const plain = context.buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10 });
   assert.doesNotMatch(plain, /title=|gallery-card__romanized/);
-  assert.match(plain, /<span data-gallery-metadata-text>Angra · 1993<\/span>/);
+  assert.match(plain, /<span data-gallery-metadata-text>Avlen · 1993<\/span>/);
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'A <b>', year: '1' }), /<span data-gallery-metadata-text>A &lt;b&gt; · 1<\/span>/);
   const css = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8');
   assert.match(css('gallery-main.css'), /\.gallery-card-info \.gallery-card__romanized \{ display: none; \}/, 'desktop shows only the hover text');
@@ -186,11 +186,11 @@ test('1D-3: a card of an original-script artist reads "天門 (Tenmon) · 2002" 
 
 test('1D-3: a phone album row shows the album title\'s Latin form under the title, rows no taller', () => {
   const context = loadGalleryCard();
-  const html = context.buildGalleryCardInfoHtml({ title: '秒速5センチメートル', titleLatin: 'Byousoku <5>', artist: '天門', year: '2007', trackCount: 11, artistRomanized: 'Tenmon' });
-  assert.match(html, /<div class="album-meta-row"><div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">\(Byousoku &lt;5&gt;\)<\/span><\/div><div class="album-subtitle" title="Tenmon">/,
+  const html = context.buildGalleryCardInfoHtml({ title: '時速5キロメートル', titleLatin: 'Jisoku <5>', artist: '星門', year: '2007', trackCount: 11, artistRomanized: 'Seimon' });
+  assert.match(html, /<div class="album-meta-row"><div class="album-subtitle gallery-card__title-latin"><span class="gallery-artist-romanized">\(Jisoku &lt;5&gt;\)<\/span><\/div><div class="album-subtitle" title="Seimon">/,
     'first in the meta row, right under the title, dimmed in parentheses');
   for (const titleLatin of [undefined, null, '', '  ']) {
-    assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'Hoshi no Koe', titleLatin, artist: '天門', year: '2002' }), /gallery-card__title-latin/);
+    assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'Hoshi no Uta', titleLatin, artist: '星門', year: '2002' }), /gallery-card__title-latin/);
   }
   const css = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8');
   assert.match(css('gallery-main.css'), /\.gallery-card-info \.gallery-card__title-latin \{ display: none; \}/, 'desktop shows nothing yet');
@@ -217,7 +217,7 @@ test('album cards pass the romanized artist name and re-render when it arrives (
   assert.match(source, /galleryRomanizedArtistName\(album\?\.album_artist\),/);
 });
 
-test('a card without a genre shows no genre pill and no placeholder text (owner 2026-11-16)', () => {
+test('a card without a genre shows no genre pill and no placeholder text', () => {
   const context = loadGalleryCard();
   for (const genre of [undefined, null, '', '  ']) {
     const html = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', year: '2000', trackCount: 1, genre });

@@ -169,7 +169,7 @@ function showsSeriesTree() {
 }
 
 // The folded rail's Series and Artist Tree buttons switch the tree and unfold it; the gallery
-// keeps what it shows and nothing in the tree is newly selected (owner 2026-11-17).
+// keeps what it shows and nothing in the tree is newly selected.
 function openNavigationTree(kind) {
   state.ui.navigationTree = kind === 'series' ? 'series' : 'artists';
   if (kind === 'series') void loadSeriesTree();

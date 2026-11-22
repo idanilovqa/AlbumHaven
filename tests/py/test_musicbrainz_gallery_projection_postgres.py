@@ -241,7 +241,7 @@ def test_a_matched_artist_projects_no_other_musicbrainz_artist():
     "_artist_preview_rows_sql", "_search_preview_sql", "_selected_artist_preview_sql",
 ])
 def test_gallery_queries_select_the_card_genre_once_per_album_row(query_factory):
-    """A2 (owner 2026-11-15): the release group's genre, else the album artist's, by key lookups."""
+    """A2: the release group's genre, else the album artist's, by key lookups."""
     import inspect
 
     from music_app.services import library_browse_postgres as browse

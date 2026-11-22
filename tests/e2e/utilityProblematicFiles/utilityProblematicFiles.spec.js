@@ -22,7 +22,7 @@ const SUMMARY_PATHNAME = '/utilities/problematic-files';
 const DETAIL_PATHNAME = '/utilities/problematic-files/detail';
 const CORRECTION_PAGES_PATHNAME = '/api/musicbrainz/corrections/albums';
 const DATA_CORRECTION_LABEL = 'Data Correction Needed';
-// sandbox6's measured scale (2026-11-16): about 10,800 albums need a MusicBrainz data correction.
+// A full library's measured scale: about 10,800 albums need a MusicBrainz data correction.
 const CORRECTION_ALBUMS = 10800;
 
 test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
@@ -217,7 +217,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       seedMusicBrainzCorrections({ listedAlbums: 300, syntheticAlbums: CORRECTION_ALBUMS - 300 })
     ));
     expect(seeded.albums).toBe(CORRECTION_ALBUMS);
-    expect(seeded.rows, 'about 64,000 stored rows, as on sandbox6').toBeGreaterThan(60000);
+    expect(seeded.rows, 'about 64,000 stored rows, as in a full library').toBeGreaterThan(60000);
 
     const open = async (label) => {
       await galleryActions.goto('/');

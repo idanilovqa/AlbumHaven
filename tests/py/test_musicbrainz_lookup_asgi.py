@@ -23,8 +23,8 @@ LOOKUP_ROUTES = [
 BATCH = {"batch_id": 5, "started_at": "2026-11-16T10:00:00+00:00", "finished_at": None, "total": 2, "matched": 1,
          "not_matched": 0, "artists": 1, "albums": 1, "single_title": None, "single_artist_name": None,
          "single_target_kind": None, "single_outcome": None, "single_problem_label": None}
-ITEM = {"request_id": 9, "target_kind": "album", "local_artist_id": 41, "artist_name": "Dream Theater",
-        "album_key": "k1", "album_title": "Octavarium", "year": 2005, "state": "finished", "outcome": "matched",
+ITEM = {"request_id": 9, "target_kind": "album", "local_artist_id": 41, "artist_name": "Drift Theatre",
+        "album_key": "k1", "album_title": "Orvalium", "year": 2005, "state": "finished", "outcome": "matched",
         "result_mbid": MBID, "result_entity": "release", "problem_label": None, "problem_occurrence_id": None}
 
 
@@ -38,7 +38,7 @@ class Service(ArtistService):
     def list_lookups(self):
         self.calls.append(("list_lookups", {}))
         return {"queued": [{"request_id": 9, "target_kind": "artist", "local_artist_id": 41,
-                            "artist_name": "Ktzat Acheret", "album_key": None, "album_title": None, "year": None,
+                            "artist_name": "Kestrel Arden", "album_key": None, "album_title": None, "year": None,
                             "requested_at": "2026-11-16T09:00:00+00:00", "requested_by_account_id": 7}],
                 "queue_starts_at": "2026-11-16T10:00:00+00:00",
                 "batches": [{**BATCH, "library_id": 23}]}
@@ -47,7 +47,7 @@ class Service(ArtistService):
         self.calls.append(("lookup_target", {"album_key": album_key}))
         if album_key != "k1":
             return None
-        return {"album_key": "k1", "local_artist_id": 41, "artist_name": "Dream Theater",
+        return {"album_key": "k1", "local_artist_id": 41, "artist_name": "Drift Theatre",
                 "artist_has_mbid": True, "album_has_mbid": False, "library_id": 23}
 
     def get_lookup_batch(self, *, batch_id):
@@ -127,11 +127,11 @@ def test_the_queue_batches_and_one_batch_return_only_their_safe_fields():
     target_status, target = request(app, "GET", "/api/musicbrainz/lookups/target?album_key=k1")
 
     assert list_status == batch_status == target_status == 200
-    assert listed["queued"][0]["artist_name"] == "Ktzat Acheret"
+    assert listed["queued"][0]["artist_name"] == "Kestrel Arden"
     assert listed["queue_starts_at"] == "2026-11-16T10:00:00+00:00"
     assert listed["batches"] == [BATCH]
     assert batch == {"batch": {**BATCH, "items": [ITEM]}}
-    assert target == {"target": {"album_key": "k1", "local_artist_id": 41, "artist_name": "Dream Theater",
+    assert target == {"target": {"album_key": "k1", "local_artist_id": 41, "artist_name": "Drift Theatre",
                                  "artist_has_mbid": True, "album_has_mbid": False}}
     serialized = json.dumps([listed, batch, target])
     for forbidden in ("library_id", "job_id", "requested_by_account_id"):

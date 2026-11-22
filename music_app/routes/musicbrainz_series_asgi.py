@@ -1,8 +1,8 @@
-"""The owner's choice of a MusicBrainz series' kind (Delivery 2, S6; owner 2026-11-17, 5B).
+"""A manual choice of a MusicBrainz series' kind (Delivery 2, S6, 5B).
 
 Right-clicking a series in the Series tree marks it as Series or Featured In, or returns it
 to the MusicBrainz default. Owner-only, like every MusicBrainz action; writes the database
-only, never tags. "Hidden" is not offered (owner 2026-11-17).
+only, never tags. "Hidden" is not offered.
 """
 from __future__ import annotations
 

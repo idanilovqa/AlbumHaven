@@ -585,7 +585,7 @@ function stabilizeRootGalleryArtistAlignment(artist) {
     );
     const aligned = Boolean(scroll && rows)
       && Math.abs(rows.getBoundingClientRect().top - scroll.getBoundingClientRect().top) <= 1
-      // A split group's chrome shows "Amarok" with the "(Poland)" beside it.
+      // A split group's chrome shows "Twin Name" with the "(Poland)" beside it.
       && String(chromeName?.textContent || '').trim() === (typeof galleryArtistDisplayParts === 'function'
         ? galleryArtistDisplayParts(targetArtist).name.trim() : targetArtist);
     if (aligned) stableFrames += 1;

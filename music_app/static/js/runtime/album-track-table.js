@@ -22,7 +22,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  // A title in another script than Latin or Cyrillic: its Latin form after a dot (owner 2026-11-17, 1A).
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A).
   const latin = String(track.titleTransliteration || '').trim();
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
@@ -68,7 +68,7 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
-// A provider sub-section ("Where Dead Angels Lie", S8) splits a disc's rows wherever
+// A provider sub-section ("Bonus EP", S8) splits a disc's rows wherever
 // track.section changes; the disc itself stays one disc.
 function splitAlbumTrackSections(tracks) {
   const segments = [];

@@ -120,7 +120,7 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
   };
 }
 
-// Romanized artist names (owner-approved J3): the Latin form MusicBrainz gives an
+// Romanized artist names (J3): the Latin form MusicBrainz gives an
 // original-script name, shown in parentheses beside it. Display only.
 let romanizedArtistNames = new Map();
 // Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
@@ -131,19 +131,19 @@ function setRomanizedArtistNames(names = {}) {
   artistDisplayLabelsVersion += 1;
 }
 
-// "Tenmon" for "天門" (hover text); empty for every other name.
+// "Yoake" for "夜明け" (hover text); empty for every other name.
 function romanizedArtistName(name) {
   return romanizedArtistNames.get(String(name || '').trim()) || '';
 }
 
-// "(Tenmon)" for "天門" (visible text); empty for every other name.
+// "(Yoake)" for "夜明け" (visible text); empty for every other name.
 function romanizedArtistLabel(name) {
   const latin = romanizedArtistName(name);
   return latin ? `(${latin})` : '';
 }
 
 // Same-name artists MusicBrainz splits per album (approved D2 batch 3, 3): the server names
-// each group "Amarok (Poland)" and lists its qualifier here, dimmed like a romanized name.
+// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
 let splitArtistQualifiers = new Map();
 
 function setSplitArtistQualifiers(qualifiers = {}) {
@@ -151,7 +151,7 @@ function setSplitArtistQualifiers(qualifiers = {}) {
   artistDisplayLabelsVersion += 1;
 }
 
-// The one way an artist name is drawn: { name: 'Amarok', qualifier: '(Poland)', secondary:
+// The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:
 // the dimmed text after the name } for a split group label, which ends in " (qualifier)";
 // any other name is drawn whole, with its romanized form (if any) as the dimmed text.
 function artistDisplayParts(artist) {

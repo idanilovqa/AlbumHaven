@@ -14,7 +14,7 @@ function mobilePageDescriptor(kind, album = null) {
   const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
   return { kind, albumKey, title: kind === 'utilities' ? 'Settings' : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Non-album tracks' : String(album?.name || 'Album'),
     subtitle,
-    // J3 (owner 2026-11-15): the artist's romanized name on its own line under the album page header.
+    // J3: the artist's romanized name on its own line under the album page header.
     romanized: kind === 'album' && album && typeof albumDetailsRomanizedArtist === 'function' ? albumDetailsRomanizedArtist(album) : '',
     coverSrc: album && typeof albumHasDisplayCover === 'function' && albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '', tab: kind === 'utilities' ? state.utility.activeTab : '' };
 }
@@ -767,7 +767,7 @@ function initMobileNavigation() {
 
 const MOBILE_UTILITY_SECTIONS = Object.freeze({
   'problematic-files': { label: 'Problematic Files', action: 'library.problems.read' },
-  // Owner 2026-11-16: phones too.
+  // Phones too.
   'edits-queue': { label: 'Edits Queue', action: 'library.metadata_matches.review' },
   rules: { label: 'Rules', action: 'library.rules.read' },
   loops: { label: 'Loops', action: 'library.loops.read' },

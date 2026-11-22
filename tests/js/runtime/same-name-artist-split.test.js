@@ -1,6 +1,6 @@
 // Same-name artists split per album by MusicBrainz (D2 item 3, approved b3-3): the server
-// names each proven group "Amarok (Poland)"; the tree, the gallery headers and the album
-// details header draw "Amarok" with "(Poland)" dimmed. Every other name is drawn as before.
+// names each proven group "Avelok (Poland)"; the tree, the gallery headers and the album
+// details header draw "Avelok" with "(Poland)" dimmed. Every other name is drawn as before.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -42,27 +42,27 @@ function load() {
   return context;
 }
 
-const SPLIT = { 'Amarok (Poland)': 'Poland', 'Amarok (Spain)': 'Spain' };
+const SPLIT = { 'Avelok (Poland)': 'Poland', 'Avelok (Spain)': 'Spain' };
 const TREE = [
-  { artist: 'Amarok', artist_display: 'Amarok', count: 1 },
-  { artist: 'Amarok (Poland)', artist_display: 'Amarok (Poland)', count: 4 },
-  { artist: 'Amarok (Spain)', artist_display: 'Amarok (Spain)', count: 3 },
-  { artist: 'Angra', artist_display: 'Angra', count: 16 },
+  { artist: 'Avelok', artist_display: 'Avelok', count: 1 },
+  { artist: 'Avelok (Poland)', artist_display: 'Avelok (Poland)', count: 4 },
+  { artist: 'Avelok (Spain)', artist_display: 'Avelok (Spain)', count: 3 },
+  { artist: 'Avlen', artist_display: 'Avlen', count: 16 },
 ];
 
 test('one helper splits a split label into its name and dimmed qualifier, and leaves every other name whole', () => {
   const context = load();
   context.setSplitArtistQualifiers(SPLIT);
-  context.setRomanizedArtistNames({ '天門': 'Tenmon' });
-  assert.deepEqual({ ...context.artistDisplayParts('Amarok (Poland)') },
-    { name: 'Amarok', qualifier: '(Poland)', secondary: '(Poland)' });
-  assert.deepEqual({ ...context.artistDisplayParts('Amarok') }, { name: 'Amarok', qualifier: '', secondary: '' });
-  assert.deepEqual({ ...context.artistDisplayParts('天門') }, { name: '天門', qualifier: '', secondary: '(Tenmon)' });
+  context.setRomanizedArtistNames({ '星門': 'Seimon' });
+  assert.deepEqual({ ...context.artistDisplayParts('Avelok (Poland)') },
+    { name: 'Avelok', qualifier: '(Poland)', secondary: '(Poland)' });
+  assert.deepEqual({ ...context.artistDisplayParts('Avelok') }, { name: 'Avelok', qualifier: '', secondary: '' });
+  assert.deepEqual({ ...context.artistDisplayParts('星門') }, { name: '星門', qualifier: '', secondary: '(Seimon)' });
   // A real artist named with parentheses is no split group unless the server says so.
   assert.deepEqual({ ...context.artistDisplayParts('Foo (Live)') }, { name: 'Foo (Live)', qualifier: '', secondary: '' });
   // An original-script split name keeps its romanized form before the qualifier.
-  context.setSplitArtistQualifiers({ '天門 (Japan)': 'Japan' });
-  assert.equal(context.artistDisplayParts('天門 (Japan)').secondary, '(Tenmon) (Japan)');
+  context.setSplitArtistQualifiers({ '星門 (Japan)': 'Japan' });
+  assert.equal(context.artistDisplayParts('星門 (Japan)').secondary, '(Seimon) (Japan)');
 });
 
 test('the tree shows one row per proven identity with the country dimmed, and the plain name undimmed', () => {
@@ -71,11 +71,11 @@ test('the tree shows one row per proven identity with the country dimmed, and th
   const signatureBefore = context.buildSidebarStructureSignature(TREE);
   context.setSplitArtistQualifiers(SPLIT);
   const html = context.buildSidebarHtml({ surface: { active: 'albums' } }, TREE, {});
-  assert.match(html, /Amarok <span class="navigation-tree-label-secondary">\(Poland\)<\/span>/);
-  assert.match(html, /Amarok <span class="navigation-tree-label-secondary">\(Spain\)<\/span>/);
-  assert.equal((html.match(/navigation-tree-label-secondary/g) || []).length, 2, 'plain Amarok and Angra stay undimmed');
+  assert.match(html, /Avelok <span class="navigation-tree-label-secondary">\(Poland\)<\/span>/);
+  assert.match(html, /Avelok <span class="navigation-tree-label-secondary">\(Spain\)<\/span>/);
+  assert.equal((html.match(/navigation-tree-label-secondary/g) || []).length, 2, 'plain Avelok and Avlen stay undimmed');
   // Rows stay addressed by their labels.
-  assert.match(html, /data-sidebar-artist="Amarok \(Poland\)"/);
+  assert.match(html, /data-sidebar-artist="Avelok \(Poland\)"/);
   assert.notEqual(context.buildSidebarStructureSignature(TREE), signatureBefore, 'the tree redraws when qualifiers arrive');
   // Unsplit names render byte-identically with or without the qualifier map.
   const unsplit = [TREE[0], TREE[3]];
@@ -89,13 +89,13 @@ test('the tree shows one row per proven identity with the country dimmed, and th
 test('the gallery header and family headers show the split name with the qualifier dimmed', () => {
   const context = load();
   context.setSplitArtistQualifiers(SPLIT);
-  const bar = context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Amarok (Poland)', albumCount: 4 });
-  assert.match(bar, /<span data-gallery-context-name>Amarok<\/span><span class="gallery-artist-romanized" data-gallery-context-romanized>\(Poland\)<\/span><button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="Amarok \(Poland\)"/);
-  const family = context.buildFamilyArtistHeaderHtml({ artist: 'Amarok (Spain)', albumCount: 3 });
-  assert.match(family, /data-scroll-artist="Amarok \(Spain\)"/);
-  assert.match(family, /<h2 class="artist-name">Amarok <span class="gallery-artist-romanized">\(Spain\)<\/span><\/h2>/);
+  const bar = context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Avelok (Poland)', albumCount: 4 });
+  assert.match(bar, /<span data-gallery-context-name>Avelok<\/span><span class="gallery-artist-romanized" data-gallery-context-romanized>\(Poland\)<\/span><button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="Avelok \(Poland\)"/);
+  const family = context.buildFamilyArtistHeaderHtml({ artist: 'Avelok (Spain)', albumCount: 3 });
+  assert.match(family, /data-scroll-artist="Avelok \(Spain\)"/);
+  assert.match(family, /<h2 class="artist-name">Avelok <span class="gallery-artist-romanized">\(Spain\)<\/span><\/h2>/);
   // The plain name and every unsplit artist keep their header exactly.
-  for (const artist of ['Amarok', 'Angra']) {
+  for (const artist of ['Avelok', 'Avlen']) {
     const plainBar = context.buildGalleryBarHtml({ contextKind: 'artist', artist, albumCount: 1 });
     assert.match(plainBar, new RegExp(`<span data-gallery-context-name>${artist}</span><span class="gallery-artist-romanized" data-gallery-context-romanized hidden></span>`));
     assert.match(context.buildFamilyArtistHeaderHtml({ artist, albumCount: 1 }), new RegExp(`<h2 class="artist-name">${artist}</h2>`));
@@ -105,16 +105,16 @@ test('the gallery header and family headers show the split name with the qualifi
 test('the album details header shows the album group with the qualifier dimmed', () => {
   const context = load();
   context.setSplitArtistQualifiers(SPLIT);
-  const album = { album_artist: 'Amarok', musicbrainz_artist: { split: true, canonical_name: 'Amarok', group_label: 'Amarok (Poland)' } };
-  assert.equal(context.albumDisplayArtist(album), 'Amarok (Poland)');
+  const album = { album_artist: 'Avelok', musicbrainz_artist: { split: true, canonical_name: 'Avelok', group_label: 'Avelok (Poland)' } };
+  assert.equal(context.albumDisplayArtist(album), 'Avelok (Poland)');
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
     const html = context.buildAlbumDetailsHeaderHtml({ layout, artist: context.albumDisplayArtist(album), album: 'Hunt', year: '2017' });
-    assert.match(html, /Amarok <span class="album-details-header__aka">\(Poland\)<\/span>/, layout);
+    assert.match(html, /Avelok <span class="album-details-header__aka">\(Poland\)<\/span>/, layout);
   }
   // An undecided album of the split name, and any unsplit album, keep the tag undimmed.
-  assert.equal(context.albumDisplayArtist({ album_artist: 'Amarok', musicbrainz_artist: null }), 'Amarok');
-  assert.equal(context.albumDisplayArtist({ album_artist: 'Angra', musicbrainz_artist: { split: false, canonical_name: 'Angra' } }), 'Angra');
-  const plain = context.buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Angra', album: 'Angels Cry' });
+  assert.equal(context.albumDisplayArtist({ album_artist: 'Avelok', musicbrainz_artist: null }), 'Avelok');
+  assert.equal(context.albumDisplayArtist({ album_artist: 'Avlen', musicbrainz_artist: { split: false, canonical_name: 'Avlen' } }), 'Avlen');
+  const plain = context.buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Avlen', album: 'Amber Cry' });
   assert.doesNotMatch(plain, /album-details-header__aka/);
 });
 
@@ -125,9 +125,9 @@ test('the qualifiers arrive with the romanized names, and their absence clears t
   context.renderSidebar = () => {};
   context.updateGalleryMainChrome = () => {};
   assert.equal(await context.refreshRomanizedArtistNames(), true);
-  assert.equal(context.artistDisplayParts('Amarok (Poland)').name, 'Amarok');
+  assert.equal(context.artistDisplayParts('Avelok (Poland)').name, 'Avelok');
   payload = { names: {} };
   context.Date = { now: () => Date.now() + 600001 };
   assert.equal(await context.refreshRomanizedArtistNames(), true, 'the split went away: redraw');
-  assert.equal(context.artistDisplayParts('Amarok (Poland)').name, 'Amarok (Poland)');
+  assert.equal(context.artistDisplayParts('Avelok (Poland)').name, 'Avelok (Poland)');
 });

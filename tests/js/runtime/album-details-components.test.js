@@ -473,30 +473,30 @@ test('album details show the MusicBrainz release type, else the local tag', () =
 
 test('gallery artist headers show the romanized name in parentheses beside the name, outside it (J3)', () => {
   const context = loadComponents();
-  context.romanizedArtistLabel = (name) => (name === '天門' ? '(Tenmon)' : '');
-  const bar = context.buildGalleryBarHtml({ contextKind: 'artist', artist: '天門', albumCount: 5 });
-  assert.match(bar, /<span data-gallery-context-name>天門<\/span><span class="gallery-artist-romanized" data-gallery-context-romanized>\(Tenmon\)<\/span><button class="gallery-info-button"/);
-  assert.match(context.buildFamilyArtistHeaderHtml({ artist: '天門', albumCount: 5 }),
-    /<h2 class="artist-name">天門 <span class="gallery-artist-romanized">\(Tenmon\)<\/span><\/h2>/);
-  assert.match(context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Angra', albumCount: 16 }),
+  context.romanizedArtistLabel = (name) => (name === '星門' ? '(Seimon)' : '');
+  const bar = context.buildGalleryBarHtml({ contextKind: 'artist', artist: '星門', albumCount: 5 });
+  assert.match(bar, /<span data-gallery-context-name>星門<\/span><span class="gallery-artist-romanized" data-gallery-context-romanized>\(Seimon\)<\/span><button class="gallery-info-button"/);
+  assert.match(context.buildFamilyArtistHeaderHtml({ artist: '星門', albumCount: 5 }),
+    /<h2 class="artist-name">星門 <span class="gallery-artist-romanized">\(Seimon\)<\/span><\/h2>/);
+  assert.match(context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Avlen', albumCount: 16 }),
     /<span class="gallery-artist-romanized" data-gallery-context-romanized hidden><\/span>/);
-  assert.doesNotMatch(context.buildFamilyArtistHeaderHtml({ artist: 'Angra', albumCount: 16 }), /romanized/);
+  assert.doesNotMatch(context.buildFamilyArtistHeaderHtml({ artist: 'Avlen', albumCount: 16 }), /romanized/);
 });
 
 test('romanized names load once per ten minutes and redraw the tree and gallery only on change (J3)', async () => {
   const context = loadComponents();
   const calls = [];
-  let names = { '天門': 'Tenmon' };
+  let names = { '星門': 'Seimon' };
   context.fetch = async (url) => { calls.push(url); return { ok: true, json: async () => ({ names }) }; };
   context.setRomanizedArtistNames = (value) => calls.push(['set', value]);
   context.renderSidebar = () => calls.push('sidebar');
   context.updateGalleryMainChrome = () => calls.push('chrome');
   assert.equal(await context.refreshRomanizedArtistNames(), true);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), ['/api/musicbrainz/artists/romanized-names', ['set', { '天門': 'Tenmon' }], 'sidebar', 'chrome']);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), ['/api/musicbrainz/artists/romanized-names', ['set', { '星門': 'Seimon' }], 'sidebar', 'chrome']);
   assert.equal(await context.refreshRomanizedArtistNames(), false, 'not asked again within ten minutes');
   assert.equal(calls.length, 4);
   context.Date = { now: () => Date.now() + 600001 };
-  names = { '天門': 'Tenmon' };
+  names = { '星門': 'Seimon' };
   assert.equal(await context.refreshRomanizedArtistNames(), false, 'unchanged names redraw nothing');
   assert.equal(calls.length, 5);
 });
@@ -524,16 +524,16 @@ test('a changed artist status after the first read refreshes romanized names; th
 test('album details carry the romanized artist name as hover text on desktop and a line on phones (J3)', () => {
   const context = loadComponents();
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
-    const html = context.buildAlbumDetailsHeaderHtml({ layout, artist: '天門', album: 'Hoshi no Koe', year: '2002', artistRomanized: 'Tenmon' });
-    assert.match(html, /<span title="Tenmon">天門<\/span>/, layout);
-    assert.equal((html.match(/class="album-details-header__romanized">\(Tenmon\)</g) || []).length, 1, layout);
+    const html = context.buildAlbumDetailsHeaderHtml({ layout, artist: '星門', album: 'Hoshi no Uta', year: '2002', artistRomanized: 'Seimon' });
+    assert.match(html, /<span title="Seimon">星門<\/span>/, layout);
+    assert.equal((html.match(/class="album-details-header__romanized">\(Seimon\)</g) || []).length, 1, layout);
   }
-  const copy = context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Hoshi no Koe', eyebrow: '天門', eyebrowRomanized: 'Tenmon' });
-  assert.match(copy, /album-details-header__eyebrow">天門<\/div><div class="album-details-header__romanized">\(Tenmon\)<\/div>/);
-  const plain = context.buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Angra', album: 'Angels Cry' });
+  const copy = context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Hoshi no Uta', eyebrow: '星門', eyebrowRomanized: 'Seimon' });
+  assert.match(copy, /album-details-header__eyebrow">星門<\/div><div class="album-details-header__romanized">\(Seimon\)<\/div>/);
+  const plain = context.buildAlbumDetailsHeaderHtml({ layout: 'classic_bar', artist: 'Avlen', album: 'Amber Cry' });
   assert.doesNotMatch(plain, /title=|album-details-header__romanized/);
-  context.romanizedArtistName = (name) => (name === '天門' ? 'Tenmon' : '');
-  assert.equal(context.albumDetailsRomanizedArtist({ album_artist: '天門' }), 'Tenmon');
+  context.romanizedArtistName = (name) => (name === '星門' ? 'Seimon' : '');
+  assert.equal(context.albumDetailsRomanizedArtist({ album_artist: '星門' }), 'Seimon');
   assert.equal(context.albumDetailsRomanizedArtist({ album_artist: 'Кипелов' }), '');
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-details-components.css'), 'utf8');
   assert.match(css, /\.album-details-header__romanized \{ display: none;/);
@@ -546,7 +546,7 @@ test('album details carry the romanized artist name as hover text on desktop and
 });
 
 // Acceptance 2026-11-16: the page's Gallery Bar comes from the server template, which has no
-// romanized slot, so "(Tenmon)" never showed beside 天門 at the top of the artist's gallery.
+// romanized slot, so "(Seimon)" never showed beside 星門 at the top of the artist's gallery.
 test('the server-rendered Gallery Bar gains the romanized slot right after the name (J3)', () => {
   const context = loadComponents();
   const html = [];

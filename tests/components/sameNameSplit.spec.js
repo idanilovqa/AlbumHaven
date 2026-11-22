@@ -52,81 +52,81 @@ function labelRows(page) {
 test('same-name split: an identity shows its full country name where known, else its MusicBrainz area, dimmed; one with neither shows its type; a code with no English name shows as the code', async ({ page }) => {
   await renderTree(page, {
     tree: [
-      { artist: 'Amarok (Poland)', artist_display: 'Amarok (Poland)', count: 4 },
-      { artist: 'Amarok (Spain)', artist_display: 'Amarok (Spain)', count: 3 },
-      { artist: 'Amarok (Band)', artist_display: 'Amarok (Band)', count: 2 },
-      { artist: 'Arion (QZ)', artist_display: 'Arion (QZ)', count: 2 },
-      { artist: 'Arion (Finland)', artist_display: 'Arion (Finland)', count: 1 },
-      { artist: 'Arion (Chico)', artist_display: 'Arion (Chico)', count: 1 },
-      { artist: 'Angra', artist_display: 'Angra', count: 16 },
+      { artist: 'Avelok (Poland)', artist_display: 'Avelok (Poland)', count: 4 },
+      { artist: 'Avelok (Spain)', artist_display: 'Avelok (Spain)', count: 3 },
+      { artist: 'Avelok (Band)', artist_display: 'Avelok (Band)', count: 2 },
+      { artist: 'Avion (QZ)', artist_display: 'Avion (QZ)', count: 2 },
+      { artist: 'Avion (Finland)', artist_display: 'Avion (Finland)', count: 1 },
+      { artist: 'Avion (Crale)', artist_display: 'Avion (Crale)', count: 1 },
+      { artist: 'Avlen', artist_display: 'Avlen', count: 16 },
     ],
-    split: { 'Amarok (Poland)': 'Poland', 'Amarok (Spain)': 'Spain', 'Amarok (Band)': 'Band', 'Arion (QZ)': 'QZ', 'Arion (Finland)': 'Finland', 'Arion (Chico)': 'Chico' },
+    split: { 'Avelok (Poland)': 'Poland', 'Avelok (Spain)': 'Spain', 'Avelok (Band)': 'Band', 'Avion (QZ)': 'QZ', 'Avion (Finland)': 'Finland', 'Avion (Crale)': 'Crale' },
   });
-  expect(await labelRows(page)).toEqual(['Amarok (Poland)', 'Amarok (Spain)', 'Amarok (Band)', 'Arion (QZ)', 'Arion (Finland)', 'Arion (Chico)', 'Angra']);
-  const { parts: spain } = await rowParts(page, 'Amarok (Spain)');
+  expect(await labelRows(page)).toEqual(['Avelok (Poland)', 'Avelok (Spain)', 'Avelok (Band)', 'Avion (QZ)', 'Avion (Finland)', 'Avion (Crale)', 'Avlen']);
+  const { parts: spain } = await rowParts(page, 'Avelok (Spain)');
   expect(spain.secondary).toBe('(Spain)');
   expect(spain.secondaryColor).toBe('rgb(120, 120, 120)');
   expect(spain.nameColor).not.toBe(spain.secondaryColor);
   // No country but an area MusicBrainz gives: the area, dimmed the same way.
-  const { parts: area } = await rowParts(page, 'Arion (Chico)');
-  expect(area.secondary).toBe('(Chico)');
+  const { parts: area } = await rowParts(page, 'Avion (Crale)');
+  expect(area.secondary).toBe('(Crale)');
   expect(area.secondaryColor).toBe('rgb(120, 120, 120)');
   // Neither a country nor an area: the type, dimmed the same way.
-  const { parts: noCountry } = await rowParts(page, 'Amarok (Band)');
+  const { parts: noCountry } = await rowParts(page, 'Avelok (Band)');
   expect(noCountry.secondary).toBe('(Band)');
   expect(noCountry.secondaryColor).toBe('rgb(120, 120, 120)');
   // Negative: a code with no English name is shown as the code, still dimmed, never dropped.
-  const { parts: unknown } = await rowParts(page, 'Arion (QZ)');
+  const { parts: unknown } = await rowParts(page, 'Avion (QZ)');
   expect(unknown.secondary).toBe('(QZ)');
   // Negative: a name MusicBrainz does not split has no dimmed part.
-  const { parts: angra } = await rowParts(page, 'Angra');
-  expect(angra.secondary).toBe('');
+  const { parts: avlen } = await rowParts(page, 'Avlen');
+  expect(avlen.secondary).toBe('');
   // Every row keeps the tree's one-line height.
-  expect(spain.height).toBe(angra.height);
+  expect(spain.height).toBe(avlen.height);
 });
 
 test('same-name split: two identities from one country show Person and Band; the disambiguation only when the type is the same too', async ({ page }) => {
   await renderTree(page, {
     tree: [
-      { artist: 'Alice Cooper (Band)', artist_display: 'Alice Cooper (Band)', count: 7 },
-      { artist: 'Alice Cooper (Person)', artist_display: 'Alice Cooper (Person)', count: 21 },
-      { artist: 'Ark (norwegian metal band)', artist_display: 'Ark (norwegian metal band)', count: 1 },
-      { artist: 'Ark (UK prog rock band)', artist_display: 'Ark (UK prog rock band)', count: 2 },
+      { artist: 'Alder Keeper (Band)', artist_display: 'Alder Keeper (Band)', count: 7 },
+      { artist: 'Alder Keeper (Person)', artist_display: 'Alder Keeper (Person)', count: 21 },
+      { artist: 'Arv (norwegian metal band)', artist_display: 'Arv (norwegian metal band)', count: 1 },
+      { artist: 'Arv (UK prog rock band)', artist_display: 'Arv (UK prog rock band)', count: 2 },
     ],
-    split: { 'Alice Cooper (Band)': 'Band', 'Alice Cooper (Person)': 'Person',
-      'Ark (norwegian metal band)': 'norwegian metal band', 'Ark (UK prog rock band)': 'UK prog rock band' },
+    split: { 'Alder Keeper (Band)': 'Band', 'Alder Keeper (Person)': 'Person',
+      'Arv (norwegian metal band)': 'norwegian metal band', 'Arv (UK prog rock band)': 'UK prog rock band' },
   });
-  expect(await labelRows(page)).toEqual(['Alice Cooper (Band)', 'Alice Cooper (Person)', 'Ark (norwegian metal band)', 'Ark (UK prog rock band)']);
-  for (const [label, secondary] of [['Alice Cooper (Band)', '(Band)'], ['Alice Cooper (Person)', '(Person)']]) {
+  expect(await labelRows(page)).toEqual(['Alder Keeper (Band)', 'Alder Keeper (Person)', 'Arv (norwegian metal band)', 'Arv (UK prog rock band)']);
+  for (const [label, secondary] of [['Alder Keeper (Band)', '(Band)'], ['Alder Keeper (Person)', '(Person)']]) {
     const { parts } = await rowParts(page, label);
     expect(parts.secondary).toBe(secondary);
     expect(parts.secondaryColor).toBe('rgb(120, 120, 120)');
   }
   // Negative: two bands (the same type) are told apart by MusicBrainz's disambiguation.
-  const { parts: ark } = await rowParts(page, 'Ark (UK prog rock band)');
-  expect(ark.secondary).toBe('(UK prog rock band)');
+  const { parts: arv } = await rowParts(page, 'Arv (UK prog rock band)');
+  expect(arv.secondary).toBe('(UK prog rock band)');
 });
 
 test('same-name split: the plain name row lists only the undecided albums and is gone once every album is matched', async ({ page }) => {
   await renderTree(page, {
     tree: [
-      { artist: 'Amarok', artist_display: 'Amarok', count: 1 },
-      { artist: 'Amarok (Poland)', artist_display: 'Amarok (Poland)', count: 4 },
-      { artist: 'Amarok (Spain)', artist_display: 'Amarok (Spain)', count: 3 },
+      { artist: 'Avelok', artist_display: 'Avelok', count: 1 },
+      { artist: 'Avelok (Poland)', artist_display: 'Avelok (Poland)', count: 4 },
+      { artist: 'Avelok (Spain)', artist_display: 'Avelok (Spain)', count: 3 },
     ],
-    split: { 'Amarok (Poland)': 'Poland', 'Amarok (Spain)': 'Spain' },
+    split: { 'Avelok (Poland)': 'Poland', 'Avelok (Spain)': 'Spain' },
   });
-  expect(await labelRows(page)).toEqual(['Amarok', 'Amarok (Poland)', 'Amarok (Spain)']);
-  const { parts: plain } = await rowParts(page, 'Amarok');
+  expect(await labelRows(page)).toEqual(['Avelok', 'Avelok (Poland)', 'Avelok (Spain)']);
+  const { parts: plain } = await rowParts(page, 'Avelok');
   expect(plain.secondary).toBe('');
   await expect(page.locator('#sidebar').getByText('1', { exact: true })).toHaveCount(1);
   // Every album matched: the server sends no plain row, and none is drawn.
   await renderTree(page, {
     tree: [
-      { artist: 'Amarok (Poland)', artist_display: 'Amarok (Poland)', count: 5 },
-      { artist: 'Amarok (Spain)', artist_display: 'Amarok (Spain)', count: 3 },
+      { artist: 'Avelok (Poland)', artist_display: 'Avelok (Poland)', count: 5 },
+      { artist: 'Avelok (Spain)', artist_display: 'Avelok (Spain)', count: 3 },
     ],
-    split: { 'Amarok (Poland)': 'Poland', 'Amarok (Spain)': 'Spain' },
+    split: { 'Avelok (Poland)': 'Poland', 'Avelok (Spain)': 'Spain' },
   });
-  expect(await labelRows(page)).toEqual(['Amarok (Poland)', 'Amarok (Spain)']);
+  expect(await labelRows(page)).toEqual(['Avelok (Poland)', 'Avelok (Spain)']);
 });

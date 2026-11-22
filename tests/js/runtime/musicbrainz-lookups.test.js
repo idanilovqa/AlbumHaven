@@ -154,11 +154,11 @@ test('one batch is one card, titled by its kind, with matched and not matched co
 
   const single = context.buildMusicBrainzLookupCardHtml({
     batch_id: 6, started_at: '2026-11-16T10:00:00Z', finished_at: '2026-11-16T10:00:03Z', total: 1, matched: 0,
-    not_matched: 1, artists: 1, albums: 0, single_title: 'Ktzat Acheret', single_target_kind: 'artist',
+    not_matched: 1, artists: 1, albums: 0, single_title: 'Kestrel Arden', single_target_kind: 'artist',
     single_outcome: 'not_matched', single_problem_label: 'MBID: Not found',
   });
   assert.match(single, /is-failed/);
-  assert.match(single, /Ktzat Acheret · Artist/);
+  assert.match(single, /Kestrel Arden · Artist/);
   assert.match(single, />MBID: Not found</);
 });
 
@@ -166,15 +166,15 @@ test('a cover lookup card is titled Cover lookups and names its album first on t
   const { context } = loadContext();
   const html = context.buildNotificationTaskCardHtml({
     kind: 'cover', stateClass: 'is-completed', openAttributes: 'data-open-cover-lookup-task="t1"',
-    openLabel: 'Open Cover Look Up: Drones', coverHtml: '<img>', subject: 'Drones', byline: 'Muse · 2015',
+    openLabel: 'Open Cover Look Up: Drifts', coverHtml: '<img>', subject: 'Drifts', byline: 'Mura · 2015',
     statusLabel: 'Art chosen', elapsedHtml: '', actionsHtml: '<button data-clear-cover-lookup-task="t1"></button>',
     progress: 100,
   });
   assert.match(html, /cover-lookup-task-title">Cover lookups</);
-  assert.match(html, /cover-lookup-task-byline">Drones · Muse · 2015</);
+  assert.match(html, /cover-lookup-task-byline">Drifts · Mura · 2015</);
   // An album with no artist or year line still names the album alone.
-  assert.match(context.buildNotificationTaskCardHtml({ kind: 'cover', subject: 'Drones', progress: 0 }),
-    /cover-lookup-task-byline">Drones</);
+  assert.match(context.buildNotificationTaskCardHtml({ kind: 'cover', subject: 'Drifts', progress: 0 }),
+    /cover-lookup-task-byline">Drifts</);
   assert.match(html, /data-open-cover-lookup-task="t1"/);
   assert.match(html, /cover-lookup-task-actions"><button data-clear-cover-lookup-task="t1">/);
 });
@@ -182,17 +182,17 @@ test('a cover lookup card is titled Cover lookups and names its album first on t
 test('result rows are navigation-tree rows with the MBID or the Problematic Files label', () => {
   const { context } = loadContext();
   const matched = context.buildMusicBrainzLookupResultRowHtml({
-    request_id: 1, target_kind: 'album', album_key: 'k1', album_title: 'Octavarium', artist_name: 'Dream Theater',
+    request_id: 1, target_kind: 'album', album_key: 'k1', album_title: 'Orvalium', artist_name: 'Drift Theatre',
     year: 2005, outcome: 'matched', result_mbid: MBID, result_entity: 'release',
   });
   assert.match(matched, /navigation-tree-item navigation-tree-item--wide utility-list-item musicbrainz-lookup-result/);
-  assert.match(matched, /utility-list-item-title">Octavarium</);
-  assert.match(matched, /utility-list-item-subtitle">Dream Theater</);
+  assert.match(matched, /utility-list-item-title">Orvalium</);
+  assert.match(matched, /utility-list-item-subtitle">Drift Theatre</);
   assert.match(matched, /MBID 6f3c2a1e…6b51/);
   assert.match(matched, new RegExp(`data-open-musicbrainz-url="https://musicbrainz.org/release/${MBID}"`));
 
   const missing = context.buildMusicBrainzLookupResultRowHtml({
-    request_id: 2, target_kind: 'artist', local_artist_id: 7, artist_name: 'Ktzat Acheret', outcome: 'not_matched',
+    request_id: 2, target_kind: 'artist', local_artist_id: 7, artist_name: 'Kestrel Arden', outcome: 'not_matched',
     problem_label: 'MBID: Not found', problem_occurrence_id: 19,
   });
   assert.match(missing, /utility-list-item-subtitle">Artist</);
@@ -224,7 +224,7 @@ test('Problematic Files offers the same lookups for an artist, Search only while
   const { context } = loadContext();
   const html = (detail) => context.buildMusicBrainzArtistProblemDetail({
     key: 'musicbrainz-artist:7', local_artist_id: 7, problem_reasons: ['MBID: Not found'],
-    musicbrainz_detail: { local_artist_name: 'Ktzat Acheret', problem_reason_code: 'musicbrainz_artist_not_found',
+    musicbrainz_detail: { local_artist_name: 'Kestrel Arden', problem_reason_code: 'musicbrainz_artist_not_found',
       actions_available: true, ...detail },
     musicbrainz_ui: { manualValue: '' },
   });
@@ -254,17 +254,17 @@ test('the album entry shows its label and the album lookups for its own album ke
     'POST /api/musicbrainz/lookups': { status: 202, body: { request_id: 3, state: 'running' } } } });
   context.buildUtilityAlbumArtbox = (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`;
   const html = context.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW);
-  assert.match(html, /utility-detail-title">…Карусель Эпох…</);
+  assert.match(html, /utility-detail-title">…Фонарь Ветров…</);
   assert.match(html, /MusicBrainz has no info/);
-  assert.match(html, /data-musicbrainz-lookup-album="carousel"[^>]*data-musicbrainz-lookup="search"[^>]*>.*Search MusicBrainz for the album/s);
+  assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="search"[^>]*>.*Search MusicBrainz for the album/s);
   assert.match(html, /Queue MusicBrainz lookup for the album/);
 
-  const button = { dataset: { musicbrainzLookup: 'search', musicbrainzLookupAlbum: 'carousel' } };
+  const button = { dataset: { musicbrainzLookup: 'search', musicbrainzLookupAlbum: 'lantern' } };
   const event = { type: 'click', target: { closest: (selector) => (selector === '[data-musicbrainz-lookup-album]' ? button : null) },
     preventDefault() {} };
   assert.equal(context.handleMusicBrainzLookupEvent(event), true);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests.find(([method]) => method === 'POST')[2], { target_kind: 'album', mode: 'search', album_key: 'carousel' });
+  assert.deepEqual(requests.find(([method]) => method === 'POST')[2], { target_kind: 'album', mode: 'search', album_key: 'lantern' });
 
   assert.doesNotMatch(loadContext({ allowed: false }).context.buildMusicBrainzAlbumLookupHtml(ALBUM_ROW), /<button/);
 });
@@ -272,7 +272,7 @@ test('the album entry shows its label and the album lookups for its own album ke
 test('the pasted artist field is the app search-field component with its open-link action inside', () => {
   const { context } = loadContext();
   const html = context.buildMusicBrainzManualResolutionHtml(
-    { local_artist_name: 'Ktzat Acheret', actions_available: true }, { manualValue: '' });
+    { local_artist_name: 'Kestrel Arden', actions_available: true }, { manualValue: '' });
   assert.match(html, /<div class="search-field musicbrainz-manual-field">\s*<div class="search-field-control ui-input-action">\s*<input id="musicbrainz-manual-artist" type="search"/);
   assert.match(html, /<span class="search-field-action"><button[^>]*search-field-button[^>]*aria-label="Open entered artist on MusicBrainz"/);
   assert.match(html, /<label class="musicbrainz-manual-field-label" for="musicbrainz-manual-artist">/);

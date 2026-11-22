@@ -3664,8 +3664,8 @@ function galleryPublicationFixture(knownRevision) {
   fixture.context.buildApiUrl = () => '/view-data?surface=albums';
   fixture.context.state.view = {
     ...fixture.context.state.view,
-    artists_sidebar: [{ artist: 'Amarok', artist_display: 'Amarok', count: 7 }],
-    artist_groups: [{ artist: 'Amarok', albums: [{ key: 'amarok::neo' }] }],
+    artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok', count: 7 }],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
   };
   fixture.context.state.status = {
     scan_in_progress: false, relations_in_progress: false, covers_in_progress: false,
@@ -3695,17 +3695,17 @@ test('a republished gallery reloads an open tree once, with no inventory change'
   const { context, calls, poll } = galleryPublicationFixture(4);
   await poll(5, {
     artists_sidebar: [
-      { artist: 'Amarok', artist_display: 'Amarok (Poland)', count: 4 },
-      { artist: 'Amarok', artist_display: 'Amarok (Spain)', count: 3 },
+      { artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 },
+      { artist: 'Avelok', artist_display: 'Avelok (Spain)', count: 3 },
     ],
-    artist_groups: [{ artist: 'Amarok', albums: [{ key: 'amarok::neo' }] }],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
     album_count: 7,
     payload_tier: 'full',
     inventory_mutation_revision: 12,
   });
   assert.deepEqual(
     Array.from(context.state.view.artists_sidebar, entry => [entry.artist_display, entry.count]),
-    [['Amarok (Poland)', 4], ['Amarok (Spain)', 3]],
+    [['Avelok (Poland)', 4], ['Avelok (Spain)', 3]],
   );
   await poll(5);
   assert.deepEqual(calls.fetchRequests.map(request => request.url), [
@@ -3724,8 +3724,8 @@ test('a republication waits for the gallery page in flight, then reloads once', 
 
   vm.runInContext('rootGalleryPageRequest = null;', context); // The page settled.
   await poll(5, {
-    artists_sidebar: [{ artist: 'Amarok', artist_display: 'Amarok (Poland)', count: 4 }],
-    artist_groups: [{ artist: 'Amarok', albums: [{ key: 'amarok::neo' }] }],
+    artists_sidebar: [{ artist: 'Avelok', artist_display: 'Avelok (Poland)', count: 4 }],
+    artist_groups: [{ artist: 'Avelok', albums: [{ key: 'avelok::neo' }] }],
     album_count: 4,
     payload_tier: 'full',
     inventory_mutation_revision: 12,

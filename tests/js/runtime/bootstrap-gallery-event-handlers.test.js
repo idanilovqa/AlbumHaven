@@ -1521,7 +1521,7 @@ test('artist tree context action closes the menu before scrolling the root galle
   assert.deepEqual(JSON.parse(JSON.stringify(calls.closeArtistsDrawer)), [{ restoreFocus: false }]);
 });
 
-// MusicBrainz Delivery 2 (owner 2026-11-17): 4B collapsible group headings, 5B the series menu.
+// MusicBrainz Delivery 2: 4B collapsible group headings, 5B the series menu.
 function seriesTreeClick(context, matches) {
   let prevented = false;
   context.handleGalleryBootstrapClick({

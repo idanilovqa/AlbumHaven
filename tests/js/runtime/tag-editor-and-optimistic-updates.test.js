@@ -356,20 +356,20 @@ test('track modal hands a track row Latin form to the track table only beside th
     buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
     document: { documentElement: null },
   });
-  const tracks = [['桜花抄', null], ['焦燥', 'A corrected title'], ['Kiss', null]].map(([title, display], index) => ({
+  const tracks = [['夜明け', null], ['焦燥', 'A corrected title'], ['Kiss', null]].map(([title, display], index) => ({
     path: `C:/Music/${index}.flac`, title, display_title: display, track_number: index + 1, disc_number: 1,
     duration_seconds: 180,
   }));
   context.buildTrackListHtml(tracks, {
     track_rows: [
-      { path: tracks[0].path, track_number: 1, title: '桜花抄', title_transliteration: 'Oukashou' },
+      { path: tracks[0].path, track_number: 1, title: '夜明け', title_transliteration: 'Yoake' },
       { path: tracks[1].path, track_number: 2, title: '焦燥', title_transliteration: 'Shousou' },
       { path: tracks[2].path, track_number: 3, title: 'Kiss' },
     ],
   });
 
   assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => [track.title, track.titleTransliteration]),
-    [['桜花抄', 'Oukashou'], ['A corrected title', ''], ['Kiss', '']]);
+    [['夜明け', 'Yoake'], ['A corrected title', ''], ['Kiss', '']]);
 });
 
 test('track modal playback refresh preserves generic Play track and Pause track accessible names', () => {
@@ -2891,7 +2891,7 @@ test('manual tag edit does not restore its previous snapshot after navigation du
   assert.deepEqual(restoredDrafts, [], 'navigation must not reopen a stale editor draft');
 });
 
-// Owner 2026-11-18: files that left the album are skipped; the rest is saved, in amber.
+// Files that left the album are skipped; the rest is saved, in amber.
 test('a save that skipped files that left the album says so in amber with the saved count', () => {
   const context = loadHelper([], {});
   assert.equal(context.buildMovedFilesAlertMessage(3, ['02 - Moved.mp3']),
@@ -5083,7 +5083,7 @@ test('Album Details matches a numbered second disc rating by its disc tag (All t
   );
 });
 
-// MusicBrainz Delivery 2 (owner 2026-11-08): the matched release decides where the main
+// MusicBrainz Delivery 2: the matched release decides where the main
 // album ends; without that decision the local guess stays.
 const MAIN_THEN_UNNAMED_BONUS = [
   { path: 'C:\Music\A\CD1\01.mp3', disc_number: 1, disc_number_raw: '1', track_number: 1, duration_seconds: 100 },

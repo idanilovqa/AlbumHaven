@@ -4404,7 +4404,7 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
   };
 }
 
-// Romanized artist names (owner-approved J3): the Latin form MusicBrainz gives an
+// Romanized artist names (J3): the Latin form MusicBrainz gives an
 // original-script name, shown in parentheses beside it. Display only.
 let romanizedArtistNames = new Map();
 // Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
@@ -4415,19 +4415,19 @@ function setRomanizedArtistNames(names = {}) {
   artistDisplayLabelsVersion += 1;
 }
 
-// "Tenmon" for "天門" (hover text); empty for every other name.
+// "Yoake" for "夜明け" (hover text); empty for every other name.
 function romanizedArtistName(name) {
   return romanizedArtistNames.get(String(name || '').trim()) || '';
 }
 
-// "(Tenmon)" for "天門" (visible text); empty for every other name.
+// "(Yoake)" for "夜明け" (visible text); empty for every other name.
 function romanizedArtistLabel(name) {
   const latin = romanizedArtistName(name);
   return latin ? `(${latin})` : '';
 }
 
 // Same-name artists MusicBrainz splits per album (approved D2 batch 3, 3): the server names
-// each group "Amarok (Poland)" and lists its qualifier here, dimmed like a romanized name.
+// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
 let splitArtistQualifiers = new Map();
 
 function setSplitArtistQualifiers(qualifiers = {}) {
@@ -4435,7 +4435,7 @@ function setSplitArtistQualifiers(qualifiers = {}) {
   artistDisplayLabelsVersion += 1;
 }
 
-// The one way an artist name is drawn: { name: 'Amarok', qualifier: '(Poland)', secondary:
+// The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:
 // the dimmed text after the name } for a split group label, which ends in " (qualifier)";
 // any other name is drawn whole, with its romanized form (if any) as the dimmed text.
 function artistDisplayParts(artist) {
@@ -5594,7 +5594,7 @@ function albumIdentityArtist(album) {
 
 // An applied MusicBrainz data correction (S4), else the name the album's release credits
 // shows in place of the album artist tag; a split
-// same-name artist's album shows its group, "Amarok (Poland)" (D2 S2).
+// same-name artist's album shows its group, "Twin Name (Poland)" (D2 S2).
 function albumDisplayArtist(album) {
   return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
 }
@@ -5604,13 +5604,13 @@ function albumDetailsRomanizedArtist(album) {
   return typeof romanizedArtistName === 'function' ? romanizedArtistName(albumDisplayArtist(album)) : '';
 }
 
-// J3 (owner 2026-11-15): hover text on desktop; on phones its own line, shown by mobile-layout.css.
+// J3: hover text on desktop; on phones its own line, shown by mobile-layout.css.
 function buildAlbumDetailsRomanizedArtistHtml(romanized) {
   const latin = String(romanized || '').trim();
   return latin ? `<div class="album-details-header__romanized">(${escapeHtml(latin)})</div>` : '';
 }
 
-// MusicBrainz's release type ("Live", "EP • Live"; owner 2026-11-15) wins over the local tag.
+// MusicBrainz's release type ("Live", "EP • Live") wins over the local tag.
 function albumDetailsReleaseType(album) {
   return album?.musicbrainz_release?.type_label || album?.release_type || 'ALBUM';
 }
@@ -5636,7 +5636,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>${buildAlbumDetailsRomanizedArtistHtml(config.eyebrowRomanized)}` : ''}<div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${title}</h3>${qualityAlertHtml}</div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
   const artistRomanized = String(config.artistRomanized || '').trim();
-  // A split group's qualifier is dimmed after the name: "Amarok (Poland)".
+  // A split group's qualifier is dimmed after the name: "Twin Name (Poland)".
   const artistParts = typeof artistDisplayParts === 'function' ? artistDisplayParts(config.artist || '') : { name: config.artist || '', qualifier: '' };
   const artistName = artistRomanized && config.artist
     ? `<span title="${escapeHtml(artistRomanized)}">${escapeHtml(artistParts.name)}</span>`
@@ -5742,10 +5742,10 @@ function buildMissingAlbumDetailsHtml(config = {}) {
 }
 
 // The MusicBrainz series the album is part of: a Series line for real series and a Featured
-// In line for the lists, awards and collections that name the album (owner 2026-11-15).
+// In line for the lists, awards and collections that name the album.
 // Each shows only when it has an entry; every name is a link to that series' gallery.
-// Web: one line, "Series: <name>" (owner 2026-11-15). Several names are comma-separated and,
-// when they do not fit, wrap left-aligned under the first name (owner 2026-11-16). Phone
+// Web: one line, "Series: <name>". Several names are comma-separated and,
+// when they do not fit, wrap left-aligned under the first name. Phone
 // (approved 4A): the label above its names.
 function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   const series = Array.isArray(album?.musicbrainz_series) ? album.musicbrainz_series.filter((item) => item?.mbid) : [];
@@ -6418,8 +6418,8 @@ function restoreSidebarFocus(sidebarList, focusIdentity) {
 }
 
 
-// The Series tree replaces the artists once the rail chose it (approved mockup 2; owner
-// 2026-11-17: the tree switches, the gallery stays).
+// The Series tree replaces the artists once the rail chose it (approved mockup 2:
+// the tree switches, the gallery stays).
 function renderSeriesSidebar(el, view) {
   const series = typeof showsSeriesTree === 'function' && showsSeriesTree();
   const kind = series ? 'series' : 'artists';
@@ -8285,7 +8285,7 @@ function openSeriesGallery(mbid) {
   state.ui.navigationTree = 'series';
   const navigate = () => {
     const view = state.view || {};
-    // The series gallery already shown stays: only its tree is brought up (owner, 11-18).
+    // The series gallery already shown stays: only its tree is brought up.
     if (resolveViewSurface(view) === 'albums' && resolveViewSeries(view) === mbid && isMountedViewSettled()) {
       renderSidebar();
       return;
@@ -8307,7 +8307,7 @@ function openSeriesGallery(mbid) {
   navigate();
 }
 
-// The Series tree menu's choice (owner 2026-11-17, 5B): Series, Featured In, or null for the
+// The Series tree menu's choice (5B): Series, Featured In, or null for the
 // MusicBrainz default. Once saved the tree regroups in place: a Series view reloads (its
 // header names the kind), any other gallery stays and only the tree is read again.
 async function saveSeriesKind(mbid, kind) {
@@ -12298,7 +12298,7 @@ function showsSeriesTree() {
 }
 
 // The folded rail's Series and Artist Tree buttons switch the tree and unfold it; the gallery
-// keeps what it shows and nothing in the tree is newly selected (owner 2026-11-17).
+// keeps what it shows and nothing in the tree is newly selected.
 function openNavigationTree(kind) {
   state.ui.navigationTree = kind === 'series' ? 'series' : 'artists';
   if (kind === 'series') void loadSeriesTree();
@@ -12844,7 +12844,7 @@ function loadShellLayoutPreferences() {
   );
 }
 
-// The Series tree's collapsed groups (owner 2026-11-17, 4B), kept per account and client
+// The Series tree's collapsed groups (4B), kept per account and client
 // like the artist tree's fold.
 function loadSeriesTreeCollapsedGroups() {
   const saved = loadPersistedJsonObject(SERIES_TREE_COLLAPSED_GROUPS_STORAGE_KEY);
@@ -15151,7 +15151,7 @@ function showArtistTreeContextMenu(x, y, artist) {
   openTreeContextMenu(x, y, '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>', { artist });
 }
 
-// Right-clicking a series in the Series tree (owner 2026-11-17, 5B): Series or Featured In,
+// Right-clicking a series in the Series tree (5B): Series or Featured In,
 // its current kind disabled; the MusicBrainz default comes back only after an owner's choice.
 function showSeriesTreeContextMenu(x, y, mbid) {
   const series = resolveSeriesTreeItems().find((item) => item.mbid === mbid);
@@ -22791,7 +22791,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  // A title in another script than Latin or Cyrillic: its Latin form after a dot (owner 2026-11-17, 1A).
+  // A title in another script than Latin or Cyrillic: its Latin form after a dot (1A).
   const latin = String(track.titleTransliteration || '').trim();
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
@@ -22837,7 +22837,7 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
-// A provider sub-section ("Where Dead Angels Lie", S8) splits a disc's rows wherever
+// A provider sub-section ("Bonus EP", S8) splits a disc's rows wherever
 // track.section changes; the disc itself stays one disc.
 function splitAlbumTrackSections(tracks) {
   const segments = [];
@@ -26496,7 +26496,7 @@ function buildMusicBrainzProviderStatusHtml(detail, view) {
     <p class="utility-detail-meta">${escapeHtml(guidance)}</p>`;
 }
 
-// An artist MusicBrainz lacks (owner decision 2026-11-15, C2); the server adds it to problem_reasons.
+// An artist MusicBrainz lacks (C2); the server adds it to problem_reasons.
 const MUSICBRAINZ_HAS_NO_INFO_LABEL = 'MusicBrainz has no info';
 
 function buildMusicBrainzArtistProblemDetail(item) {
@@ -36039,7 +36039,7 @@ function renderCoverLookupDrawerScrollWindow() {
   );
 }
 
-// One notification card for every kind: its kind is its title (owner, 2026-11-16), and the
+// One notification card for every kind: its kind is its title, and the
 // second line names what it is about (the album) before the rest of its byline.
 const NOTIFICATION_CARD_TITLES = { cover: 'Cover lookups', musicbrainz: 'MusicBrainz lookup' };
 
@@ -38419,7 +38419,7 @@ const EDITS_QUEUE_TABS = { 'data-correction': 'Data Correction', 'musicbrainz-lo
 const editsQueue = { tab: 'data-correction', section: 'applied', kinds: null, pages: {}, openKind: null,
   settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false, lookupsFailed: false, busy: false };
 
-// Owner 2026-11-16: albums listed only for a correction show only under the "Data Correction
+// Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
 const MUSICBRAINZ_CORRECTION_ROWS_SHOWN_BY_DEFAULT = false;
 
@@ -39144,7 +39144,7 @@ function scheduleTagEditorRenderAfterPaint(tagEditor, els) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(render));
 }
 
-// Owner 2026-11-18: files that left the album since it was opened are skipped and left
+// Files that left the album since it was opened are skipped and left
 // untouched; the save says so in amber, with the files it did write.
 function buildMovedFilesAlertMessage(savedCount, movedFiles) {
   const count = Math.max(0, Number(savedCount) || 0);
@@ -51486,7 +51486,7 @@ function stabilizeRootGalleryArtistAlignment(artist) {
     );
     const aligned = Boolean(scroll && rows)
       && Math.abs(rows.getBoundingClientRect().top - scroll.getBoundingClientRect().top) <= 1
-      // A split group's chrome shows "Amarok" with the "(Poland)" beside it.
+      // A split group's chrome shows "Twin Name" with the "(Poland)" beside it.
       && String(chromeName?.textContent || '').trim() === (typeof galleryArtistDisplayParts === 'function'
         ? galleryArtistDisplayParts(targetArtist).name.trim() : targetArtist);
     if (aligned) stableFrames += 1;
@@ -53672,7 +53672,7 @@ function mobilePageDescriptor(kind, album = null) {
   const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
   return { kind, albumKey, title: kind === 'utilities' ? 'Settings' : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Non-album tracks' : String(album?.name || 'Album'),
     subtitle,
-    // J3 (owner 2026-11-15): the artist's romanized name on its own line under the album page header.
+    // J3: the artist's romanized name on its own line under the album page header.
     romanized: kind === 'album' && album && typeof albumDetailsRomanizedArtist === 'function' ? albumDetailsRomanizedArtist(album) : '',
     coverSrc: album && typeof albumHasDisplayCover === 'function' && albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '', tab: kind === 'utilities' ? state.utility.activeTab : '' };
 }
@@ -54425,7 +54425,7 @@ function initMobileNavigation() {
 
 const MOBILE_UTILITY_SECTIONS = Object.freeze({
   'problematic-files': { label: 'Problematic Files', action: 'library.problems.read' },
-  // Owner 2026-11-16: phones too.
+  // Phones too.
   'edits-queue': { label: 'Edits Queue', action: 'library.metadata_matches.review' },
   rules: { label: 'Rules', action: 'library.rules.read' },
   loops: { label: 'Loops', action: 'library.loops.read' },

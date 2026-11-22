@@ -68,9 +68,9 @@ test('a title in another script shows its Latin form after a dot, dimmed; a titl
   const context = loadTrackTable();
   const title = (track) => context.buildAlbumTrackTableRow(track).cells.title.content;
 
-  assert.equal(title({ path: 'a.flac', title: '桜花抄', titleTransliteration: 'Oukashou', secondaryArtist: '天門' }),
-    '<span class="album-track-table__title">桜花抄<span class="album-track-table__transliteration">'
-    + '<span aria-hidden="true">•</span>Oukashou</span><span class="album-track-table__secondary">天門</span></span>');
+  assert.equal(title({ path: 'a.flac', title: '夜明け', titleTransliteration: 'Yoake', secondaryArtist: '星門' }),
+    '<span class="album-track-table__title">夜明け<span class="album-track-table__transliteration">'
+    + '<span aria-hidden="true">•</span>Yoake</span><span class="album-track-table__secondary">星門</span></span>');
   assert.equal(title({ path: 'b.flac', title: 'Kiss', titleTransliteration: '  ' }),
     '<span class="album-track-table__title">Kiss</span>');
   assert.match(title({ path: 'c.flac', title: 'x', titleTransliteration: '<b>' }), /•<\/span>&lt;b&gt;<\/span>/);

@@ -28,7 +28,7 @@ FIRST_FAILURE_REST = timedelta(days=1)
 LONGEST_FAILURE_REST = timedelta(days=30)
 EXTRACT_LIMIT = 2000
 NOT_FOUND = "__not_found__"
-# Owner-approved (2026-11-17): the app and its public project page; no contact, user or host details.
+# The app and its public project page; no contact, user or host details.
 USER_AGENT = f"AlbumHaven/{RELEASE_VERSION} (+https://github.com/idanilovqa/AlbumHaven)"
 
 _MIN_INTERVAL_SECONDS = 1.0

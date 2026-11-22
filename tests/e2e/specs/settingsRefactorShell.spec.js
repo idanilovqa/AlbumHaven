@@ -158,7 +158,7 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions,
 }) => {
   const shell = await openProblems({ page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions });
-  // MusicBrainz Delivery 2 adds Settings → Edits Queue after Problematic Files (owner decision E, 2026-11-15).
+  // MusicBrainz Delivery 2 adds Settings → Edits Queue after Problematic Files.
   const keys = ['problematic-files', 'edits-queue', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
   await expect(shell.tabs).toHaveCount(7);
   await expect(shell.androidTab).toBeHidden();

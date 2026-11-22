@@ -35,7 +35,7 @@ def _seed(monkeypatch):
             " on library.libraries.owner_account_id = app.bootstrap_owners.account_id"
             " where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'").fetchone()["id"]
         ids, albums = {}, {}
-        for key, name, state in (("crows", "3 Crows", "not_found"), ("found", "Angra", "manual_review")):
+        for key, name, state in (("crows", "3 Crows", "not_found"), ("found", "Avlen", "manual_review")):
             ids[key] = connection.execute(
                 "insert into library.local_artists (library_id, artist_key, name, metadata)"
                 " values (%s, %s, %s, '{}'::jsonb) returning id", (library_id, f"dg-{key}", name)).fetchone()["id"]
@@ -91,7 +91,7 @@ def test_only_artists_musicbrainz_did_not_find_are_asked_and_discogs_only_ones_a
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     processor = _run(monkeypatch, repository, lambda context: _found(context, hints=[]))
     assert processor.process_next(worker_id="w")["state"] == "succeeded"
-    assert processor.process_next(worker_id="w") == {"processed": False, "state": "idle"}  # Angra is not "not found"
+    assert processor.process_next(worker_id="w") == {"processed": False, "state": "idle"}  # Avlen is not "not found"
     identity, albums, flags, requeued = _state(setup_url, ids["crows"])
     assert (identity["state"], identity["discogs_artist_id"]) == ("found", 101)
     assert [(row["discogs_release_id"], row["discogs_master_id"]) for row in albums] == [(601, 501)]
@@ -168,7 +168,7 @@ def test_problematic_files_attention_says_musicbrainz_has_no_info_for_a_flagged_
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url),
     ).list_artist_attention()
     assert {row["local_artist_name"]: row["musicbrainz_has_no_info"] for row in attention} == {
-        "3 Crows": True, "Angra": False}
+        "3 Crows": True, "Avlen": False}
 
 
 def test_a_fallback_albums_sub_sections_are_stored_and_shown_after_the_musicbrainz_ones(monkeypatch):

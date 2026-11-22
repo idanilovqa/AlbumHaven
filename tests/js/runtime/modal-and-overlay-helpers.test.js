@@ -1855,18 +1855,18 @@ test('artist tree context menu retains its artist and exposes the scroll action'
   assert.equal(menu.hidden, false);
 });
 
-// MusicBrainz Delivery 2, 5B (owner 2026-11-17): the Series tree's menu marks a series.
+// MusicBrainz Delivery 2, 5B: the Series tree's menu marks a series.
 const SERIES_TREE = [
-  { mbid: 'colossus', name: 'Colossus Projects', count: 4, kind: 'series', owner_kind: null },
+  { mbid: 'cendrel', name: 'Cendrel Projects', count: 4, kind: 'series', owner_kind: null },
   { mbid: 'pitchfork', name: 'Pitchfork: 10/10', count: 6, kind: 'series', owner_kind: 'series' },
 ];
 
 test('5B: a series menu offers Series and Featured In, its current kind disabled, and no Hidden', () => {
   const { context } = loadHelper();
   context.resolveSeriesTreeItems = () => SERIES_TREE;
-  assert.equal(context.showSeriesTreeContextMenu(18, 36, 'colossus'), true);
+  assert.equal(context.showSeriesTreeContextMenu(18, 36, 'cendrel'), true);
   const menu = context.document.getElementById('artist-tree-context-menu');
-  assert.equal(menu.dataset.series, 'colossus');
+  assert.equal(menu.dataset.series, 'cendrel');
   assert.equal(menu.dataset.artist, '');
   assert.equal(menu.hidden, false);
   assert.match(menu.innerHTML, /data-series-tree-kind="series" disabled aria-disabled="true">Mark as Series</);

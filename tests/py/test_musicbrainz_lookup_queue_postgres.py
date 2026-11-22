@@ -19,7 +19,7 @@ from music_app.services.musicbrainz_lookup_queue_postgres import (
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_release_identity_postgres import (
-    ANGRA,
+    AVLEN,
     NOW,
     RELEASE,
     FakeResolverClient,
@@ -62,7 +62,7 @@ def test_queued_lookups_wait_an_hour_then_start_together_at_manual_priority(monk
     assert album["state"] == artist["state"] == "queued" and again["request_id"] == album["request_id"]
     listed = lookups.list_lookups()
     assert [(row["target_kind"], row["artist_name"], row["album_title"]) for row in listed["queued"]] == [
-        ("album", "Angra", "Holy Land"), ("artist", "Nobody", None)]
+        ("album", "Avlen", "Hazel Lane"), ("artist", "Nobody", None)]
     assert listed["queue_starts_at"] == NOW + timedelta(hours=1)
 
     lookups.advance(observed_at=NOW + timedelta(minutes=59))
@@ -70,7 +70,7 @@ def test_queued_lookups_wait_an_hour_then_start_together_at_manual_priority(monk
 
     lookups.advance(observed_at=NOW + timedelta(hours=1))
     jobs = {(row["local_artist_id"], row["job_kind"]): row for row in _jobs(setup_url)}
-    assert set(jobs) == {(ids["angra"], "musicbrainz_album_releases"),
+    assert set(jobs) == {(ids["avlen"], "musicbrainz_album_releases"),
                          (ids["unmatched"], "musicbrainz_artist_enrichment")}
     assert {row["priority"] for row in jobs.values()} == {MANUAL_LOOKUP_PRIORITY}
     (batch,) = lookups.list_lookups()["batches"]
@@ -145,12 +145,12 @@ def test_an_album_lookup_runs_before_the_artist_backlog_and_settles_with_its_rel
     batches = {row["batch_id"]: row for row in lookups.list_lookups()["batches"]}
     assert batches[cry["batch_id"]]["finished_at"] == NOW
     assert (batches[cry["batch_id"]]["single_title"], batches[cry["batch_id"]]["single_outcome"]) == (
-        "Angels Cry", "matched")
+        "Amber Cry", "matched")
 
 
 def test_artist_lookups_settle_with_the_accepted_mbid_or_the_problematic_files_label(monkeypatch):
     setup_url, lookups, _releases, ids = _lookups(monkeypatch)
-    matched = lookups.request(target_kind="artist", mode="search", local_artist_id=ids["angra"],
+    matched = lookups.request(target_kind="artist", mode="search", local_artist_id=ids["avlen"],
                               actor_account_id=None, observed_at=NOW)
     missing = lookups.request(target_kind="artist", mode="search", local_artist_id=ids["unmatched"],
                               actor_account_id=None, observed_at=NOW)
@@ -162,24 +162,24 @@ def test_artist_lookups_settle_with_the_accepted_mbid_or_the_problematic_files_l
     _finish_jobs(setup_url)
     lookups.advance(observed_at=NOW + timedelta(minutes=1))
 
-    (angra,) = lookups.get_batch(batch_id=matched["batch_id"])["items"]
-    assert (angra["outcome"], angra["result_mbid"], angra["result_entity"]) == ("matched", ANGRA, "artist")
+    (avlen,) = lookups.get_batch(batch_id=matched["batch_id"])["items"]
+    assert (avlen["outcome"], avlen["result_mbid"], avlen["result_entity"]) == ("matched", AVLEN, "artist")
     (nobody,) = lookups.get_batch(batch_id=missing["batch_id"])["items"]
     assert (nobody["outcome"], nobody["problem_label"]) == ("not_matched", ARTIST_NOT_FOUND_LABEL)
     assert lookups.dismiss_batch(batch_id=matched["batch_id"], observed_at=NOW) is True
     assert [row["batch_id"] for row in lookups.list_lookups()["batches"]] == [missing["batch_id"]]
     # A finished lookup can be asked for again.
-    assert lookups.request(target_kind="artist", mode="queue", local_artist_id=ids["angra"],
+    assert lookups.request(target_kind="artist", mode="queue", local_artist_id=ids["avlen"],
                            actor_account_id=None, observed_at=NOW)["state"] == "queued"
 
 
 def test_the_album_menu_learns_whether_the_album_and_its_artist_have_an_mbid(monkeypatch):
     _setup_url, lookups, _releases, _ids = _lookups(monkeypatch)
 
-    angra = lookups.target_status(album_key="rel-cry")
+    avlen = lookups.target_status(album_key="rel-cry")
     nobody = lookups.target_status(album_key="rel-none")
 
-    assert (angra["artist_name"], angra["artist_has_mbid"], angra["album_has_mbid"]) == ("Angra", True, False)
+    assert (avlen["artist_name"], avlen["artist_has_mbid"], avlen["album_has_mbid"]) == ("Avlen", True, False)
     assert (nobody["artist_has_mbid"], nobody["album_has_mbid"]) == (False, False)
     assert lookups.target_status(album_key="nope") is None
 

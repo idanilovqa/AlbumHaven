@@ -216,7 +216,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
             "rate_limited",
             cooldown_seconds=seconds,
         ),
-        # A match can label a split name ("Amarok (Poland)"); republish the tree for open pages.
+        # A match can label a split name ("Twin Name (Poland)"); republish the tree for open pages.
         after_busy_pass=lambda: refresh_gallery_projection_if_out_of_date(config),
     )
 

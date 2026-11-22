@@ -30,9 +30,9 @@ test('a real genre still shows its pill in the gallery header and on a card', as
   await loadGalleryComponents(page);
   await page.evaluate(() => {
     document.getElementById('host').innerHTML = buildGalleryBarHtml({
-      contextKind: 'single-artist', artist: 'Angra', albumCount: 16,
+      contextKind: 'single-artist', artist: 'Avlen', albumCount: 16,
       artist_musicbrainz: { country: 'Brazil', genres: ['power metal'] },
-    }) + buildGalleryCardInfoHtml({ title: 'Angels Cry', artist: 'Angra', year: '1993', trackCount: 10, genre: 'power metal' });
+    }) + buildGalleryCardInfoHtml({ title: 'Amber Cry', artist: 'Avlen', year: '1993', trackCount: 10, genre: 'power metal' });
   });
   const pills = page.locator('.ui-metadata-pill--genre');
   await expect(pills).toHaveCount(2);

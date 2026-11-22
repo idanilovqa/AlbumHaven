@@ -897,7 +897,7 @@ test('FTC-COVERS-036 notification cards keep independent album identity after co
     ]),
   ));
   const scrollBeforeDelete = await coverLookupActions.readDrawerScrollTop();
-  // A cover card names its album first on its second line (owner 2026-11-16, cover card title).
+  // A cover card names its album first on its second line (cover card title).
   const selectedByline = [selected.identity.album, selected.identity.artist, selected.identity.year]
     .filter(Boolean).join(' · ');
   await coverLookupActions.clearTaskAndExpectImmediateRemoval(

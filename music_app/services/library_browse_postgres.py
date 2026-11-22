@@ -2059,7 +2059,7 @@ class PostgresLibraryBrowseRepository:
                 _series_album_rows_sql(), _root_sidebar_params(_root_sidebar_view_state(params))).fetchall()]
             shown = sorted({str(row["series_mbid"]) for row in rows
                             if series_mbid is None or str(row["series_mbid"]) == series_mbid})
-            # Only a stored Wikipedia introduction; a page load never asks Wikipedia (owner 2026-11-17).
+            # Only a stored Wikipedia introduction; a page load never asks Wikipedia.
             wikipedia = {str(row["series_mbid"]): {"extract": row["extract"], "url": row["url"]}
                          for row in map(_row_mapping, connection.execute(
                              "select series_mbid::text as series_mbid, extract, url"
@@ -2095,7 +2095,7 @@ class PostgresLibraryBrowseRepository:
 
     def build_series_tree(self, *, query_params: Mapping[str, object] | None = None) -> list[dict[str, object]]:
         """The Series tree alone, counted like the Series view, for the rail's Series button:
-        the tree switches without opening a gallery (owner 2026-11-17)."""
+        the tree switches without opening a gallery."""
         with self._connect_to_database() as connection:
             rows = [_row_mapping(row) for row in connection.execute(
                 _series_album_rows_sql(), _root_sidebar_params(_root_sidebar_view_state(query_params or {}))).fetchall()]
@@ -2303,7 +2303,7 @@ class PostgresLibraryBrowseRepository:
                 )
                 exact_artist_key = local_inventory_identity_key(exact_artist_match)
                 # A name MusicBrainz splits per album may keep no albums of its own
-                # (every Amarok album proven): its first split group stands in for it.
+                # (every Twin Name album proven): its first split group stands in for it.
                 if not any(
                     local_inventory_identity_key(str(group.get("artist") or "")) == exact_artist_key
                     for group in sidebar_artist_groups
@@ -6879,8 +6879,8 @@ def _row_artist_identity(row_payload: Mapping[str, object]) -> str:
 
 
 def _split_label_base_keys(artist: object) -> list[str]:
-    """Identity keys of every local name a split group label ("Amarok (Poland)",
-    "Alice Cooper (US band, 1964-1975)") may have been made from; none for other names."""
+    """Identity keys of every local name a split group label ("Twin Name (Poland)",
+    "Twin Name (US band, 1964-1975)") may have been made from; none for other names."""
     text = str(artist or "").strip()
     if not text.endswith(")"):
         return []
@@ -6909,9 +6909,9 @@ def _selected_split_group_rows(
     rows: list[object], requested_keys: set[str], added_keys: set[str],
 ) -> list[object]:
     """A split album answers only to its group label; its name's undecided albums only to
-    the plain name, so "Amarok", "Amarok (Poland)" and "Amarok (Spain)" stay apart.
+    the plain name, so "Twin Name", "Twin Name (Poland)" and "Twin Name (Spain)" stay apart.
     Rows of every artist MusicBrainz does not split pass unchanged. The trade-off of
-    addressing groups by label: an old ``artist=Amarok`` link (or a label that a later
+    addressing groups by label: an old ``artist=Twin Name`` link (or a label that a later
     match renames) falls back like a link to a renamed artist, showing only what that
     name still holds."""
     def wanted(payload: Mapping[str, object]) -> bool:
@@ -8328,7 +8328,7 @@ def _album_musicbrainz_artist(connection: Any, album_id: object) -> dict[str, ob
         join library.local_album_artist_identities identity
           on identity.library_id = album.library_id and identity.album_key = album.album_key
         join integration.musicbrainz_artists artist on artist.mbid = identity.artist_mbid
-        -- The split name's group this album belongs to: "Amarok (Poland)" (D2 S2), labelled
+        -- The split name's group this album belongs to: "Twin Name (Poland)" (D2 S2), labelled
         -- as the tree labels it; only the album's own artist is read.
         left join split_album_groups artist_group on artist_group.album_id = album.id
         where album.id = %(album_id)s
@@ -8462,7 +8462,7 @@ def _group_series_rows(rows: list[Mapping[str, object]]) -> dict[str, list[Mappi
 
 def _series_tree(grouped: Mapping[str, list[Mapping[str, object]]]) -> list[dict[str, object]]:
     """Each series with its album count and kind, by name; the client groups them by kind
-    (owner 2026-11-17, 4B), and the owner's own choice, if any, lets its menu offer the
+    (4B); a manual choice, if any, lets its menu offer the
     MusicBrainz default back (5B)."""
     return [{"mbid": mbid, "name": series_rows[0]["series_name"],
              "count": len({row["album_id"] for row in series_rows}),
@@ -8611,7 +8611,7 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
 
 def _apply_track_sections(album: dict[str, object] | None,
                           sections: list[dict[str, object]]) -> dict[str, object] | None:
-    """Name each track row's sub-section heading ("Where Dead Angels Lie"); the track table
+    """Name each track row's sub-section heading ("Bonus EP"); the track table
     shows it between rows inside the disc. Track rows only: tags never change."""
     by_position = {(int(item.get("disc_number") or 1), int(item.get("track_number") or 0)): str(item["section"])
                    for item in sections}
@@ -9127,14 +9127,14 @@ def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
 def _split_album_groups_cte_sql(
     library_ids_sql: str = "select library_id from bootstrap_context", *, artist_filter_sql: str = "",
 ) -> str:
-    """Same-name artists MusicBrainz splits per album (D2 S2, "Amarok (Poland)"): each proven
+    """Same-name artists MusicBrainz splits per album (D2 S2, "Twin Name (Poland)"): each proven
     album's group label, as the 0192 view ``library.local_album_artist_groups`` labels it.
 
     The view itself is not read: the planner builds it over every album and identity before
     filtering (about 60 ms and 5.5k buffers per query on a 14,851-album library). This starts
     from the few ``per_album`` artists and reads only their albums, so every other artist pays
     one probe of this small set and keeps its name. A Postgres test keeps the labels equal to
-    the view's proven albums; its labels follow the owner's rules below, which the view predates.
+    the view's proven albums; its labels follow the rules below, which the view predates.
     ``library_ids_sql`` selects the libraries read (the browse queries' own); ``artist_filter_sql``
     narrows the artists further (album details read only the album's own)."""
     from music_app.services.country_names import country_names_sql_literal
@@ -9157,7 +9157,7 @@ def _split_album_groups_cte_sql(
           ), described as (
             select distinct proven.artist_id, proven.artist_mbid,
                    nullif(btrim(remote.disambiguation), '') as disambiguation,
-                   -- The place: the country, else the area MusicBrainz gives ("Chico", 0257).
+                   -- The place: the country, else the area MusicBrainz gives ("Springfield", 0257).
                    coalesce(country.name, nullif(btrim(remote.area_name), '')) as country,
                    case remote.artist_kind
                      when 'Person' then 'Person' when 'Group' then 'Band' when 'Orchestra' then 'Orchestra'
@@ -9313,7 +9313,7 @@ def _artist_musicbrainz_projection_joins_sql(
 
 
 def _album_genre_sql(album_id: str) -> str:
-    """The gallery card's genre pill (owner-approved A2): the matched MusicBrainz release
+    """The gallery card's genre pill (A2): the matched MusicBrainz release
     group's most-voted genre, else the album artist's first MusicBrainz genre. Keyed lookups
     per album; the artist lookup runs only when the release group has no genre."""
     return f"""(
@@ -10815,7 +10815,7 @@ def _search_preview_sql(
         album_title_matches as materialized (
           select library_id, album_id from album_tag_title_matches
           union
-          -- Every album of a MusicBrainz series whose name matches ("Colossus").
+          -- Every album of a MusicBrainz series whose name matches ("Example").
           select series_albums.library_id, series_albums.album_id
           from integration.musicbrainz_series
           cross join lateral ({_series_album_memberships_sql("integration.musicbrainz_series.mbid")}) series_albums

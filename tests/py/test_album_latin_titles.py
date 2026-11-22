@@ -1,4 +1,4 @@
-"""Latin album titles (MusicBrainz Delivery 2, S7, 0256; owner-approved b3-1d3), rule by rule
+"""Latin album titles (MusicBrainz Delivery 2, S7, 0256; b3-1d3), rule by rule
 with each negative case. No database: the stored rows' Postgres behaviour is in
 test_track_transliteration_postgres.py.
 """

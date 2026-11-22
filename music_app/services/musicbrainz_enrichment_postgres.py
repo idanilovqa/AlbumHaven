@@ -298,8 +298,8 @@ class MusicBrainzEnrichmentPostgresRepository:
 
     def load_album_folders(self, *, job_id: int, worker_id: str) -> dict[int, list[str]]:
         """Each album of the leased job's artist: the folders holding its files, as "<root id>:
-        <path under that root>" with forward slashes, for a split name's folder fallback (owner
-        2026-11-18). Kept apart from the artist context, which carries no file paths; this
+        <path under that root>" with forward slashes, for a split name's folder
+        fallback. Kept apart from the artist context, which carries no file paths; this
         returns no absolute path either."""
         params = {
             "job_id": _positive_id(job_id),
@@ -822,7 +822,7 @@ class MusicBrainzEnrichmentPostgresRepository:
 
     def list_split_artist_qualifiers(self) -> dict[str, str]:
         """Each group label of a name MusicBrainz splits per album (D2 S2) and its qualifier,
-        {"Amarok (Poland)": "Poland"}, so the tree and gallery dim the qualifier. Display only.
+        {"Twin Name (Poland)": "Poland"}, so the tree and gallery dim the qualifier. Display only.
         It reads the browse queries' narrow split groups, never the whole 0192 view."""
         from music_app.services.library_browse_postgres import _split_album_groups_cte_sql
 
@@ -969,7 +969,7 @@ PROBLEM_LABELS = {
 }
 # Every other app surface, such as the Gallery, says only "Metadata pending".
 APP_PROBLEM_LABELS = {**PROBLEM_LABELS, **{reason: "Metadata pending" for reason in _PENDING_REASONS}}
-# Owner decision 2026-11-15 (C2): an artist MusicBrainz lacks (an automatic contribution flag).
+# C2: An artist MusicBrainz lacks (an automatic contribution flag).
 MUSICBRAINZ_HAS_NO_INFO_LABEL = "MusicBrainz has no info"
 
 
@@ -1306,7 +1306,7 @@ def _artist_projection(
         "disambiguation": _bounded_text(artist.get("disambiguation"), 1024) or None,
         "country_code": _bounded_text(artist.get("country_code"), 8).upper() or None,
         "country_name": _bounded_text(artist.get("country_name"), 128) or None,
-        # 0257: where MusicBrainz names no country, the area it gives ("Chico") labels a split name.
+        # 0257: where MusicBrainz names no country, the area it gives ("Springfield") labels a split name.
         "area_mbid": _optional_mbid(artist.get("area_mbid")),
         "area_name": _bounded_text(artist.get("area_name"), 256) or None,
         "discogs_artist_id": _discogs_artist_id(artist.get("discogs_artist_id")),
@@ -1521,7 +1521,7 @@ def _album_identities(identities: object) -> str:
                 "release_mbid": _optional_mbid(item.get("release_mbid")),
                 "disc_position": _integer(item.get("disc_position")) or None,
                 "signals": sorted({str(signal) for signal in item.get("signals") or () if str(signal) in _ALBUM_SIGNALS}),
-                # A split name's undecided album (owner 2026-11-18): how it was decided.
+                # A split name's undecided album: how it was decided.
                 **_undecided_album_evidence(item),
             },
         })
@@ -1667,7 +1667,7 @@ def _sync_problem_sql() -> str:
 
 def _upsert_identity_artists_sql() -> str:
     """The MusicBrainz artists a split artist's albums belong to, so their identities resolve,
-    with their country codes (the "Amarok (Poland)" label needs it). A re-check that brings no
+    with their country codes (the "Twin Name (Poland)" label needs it). A re-check that brings no
     country never removes a stored one."""
     return """
         with rows as (

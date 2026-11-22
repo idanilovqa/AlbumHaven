@@ -1,5 +1,4 @@
-"""Applied MusicBrainz data corrections, shown in place of tag values (Delivery 2, S4; owner
-2026-11-16, "Data Correction flow", option A).
+"""Applied MusicBrainz data corrections, shown in place of tag values (Delivery 2, S4, option A).
 
 Where an applied correction reaches a payload: album details and its track table, and gallery
 cards, get ``display_title`` and ``display_artist`` beside the unchanged tag fields, only where
@@ -47,7 +46,7 @@ def credited_artist_name(credit: object) -> str | None:
 def _apply_credited_artist(album: MutableMapping[str, object]) -> None:
     shown = (album.get("musicbrainz_release") or {}).get("credited_artist")
     artist = album.get("musicbrainz_artist") or {}
-    # A split name's label ("Amarok (Poland)") gives way only to a really different credit.
+    # A split name's label ("Twin Name (Poland)") gives way only to a really different credit.
     if shown and not (artist.get("group_label") and shown == artist.get("canonical_name")):
         album["display_artist"] = shown
 

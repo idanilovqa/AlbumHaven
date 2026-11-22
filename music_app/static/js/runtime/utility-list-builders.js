@@ -3510,7 +3510,7 @@ function buildMusicBrainzProviderStatusHtml(detail, view) {
     <p class="utility-detail-meta">${escapeHtml(guidance)}</p>`;
 }
 
-// An artist MusicBrainz lacks (owner decision 2026-11-15, C2); the server adds it to problem_reasons.
+// An artist MusicBrainz lacks (C2); the server adds it to problem_reasons.
 const MUSICBRAINZ_HAS_NO_INFO_LABEL = 'MusicBrainz has no info';
 
 function buildMusicBrainzArtistProblemDetail(item) {

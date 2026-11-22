@@ -167,7 +167,7 @@ function loadShellLayoutPreferences() {
   );
 }
 
-// The Series tree's collapsed groups (owner 2026-11-17, 4B), kept per account and client
+// The Series tree's collapsed groups (4B), kept per account and client
 // like the artist tree's fold.
 function loadSeriesTreeCollapsedGroups() {
   const saved = loadPersistedJsonObject(SERIES_TREE_COLLAPSED_GROUPS_STORAGE_KEY);

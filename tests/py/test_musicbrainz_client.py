@@ -204,14 +204,14 @@ def test_an_artist_with_only_an_area_carries_its_name_and_mbid_for_the_split_lab
     """0257: a city or region area stands in where MusicBrainz names no country."""
     api = _client_api()
     area_id = "00000000-0000-4000-8000-0000000000c1"
-    projected = api.project_artist({"id": ARTIST_ID, "name": "Amarok", "area": {"id": area_id, "name": " Chico ", "type": "City"}})
-    assert (projected["country_code"], projected["area_name"], projected["area_mbid"]) == (None, "Chico", area_id)
-    candidate = api._candidate({"id": ARTIST_ID, "name": "Amarok", "area": {"id": area_id, "name": "Chico"}})
-    assert (candidate["area_name"], candidate["area_mbid"]) == ("Chico", area_id)
+    projected = api.project_artist({"id": ARTIST_ID, "name": "Avelok", "area": {"id": area_id, "name": " Crale ", "type": "City"}})
+    assert (projected["country_code"], projected["area_name"], projected["area_mbid"]) == (None, "Crale", area_id)
+    candidate = api._candidate({"id": ARTIST_ID, "name": "Avelok", "area": {"id": area_id, "name": "Crale"}})
+    assert (candidate["area_name"], candidate["area_mbid"]) == ("Crale", area_id)
     # Negative: no area, or an area without a name, carries nothing; a malformed id is dropped.
-    assert api.project_artist({"id": ARTIST_ID, "name": "Amarok"})["area_name"] is None
-    assert "area_name" not in api._candidate({"id": ARTIST_ID, "name": "Amarok", "area": {"id": area_id}})
-    assert api.project_artist({"id": ARTIST_ID, "name": "Amarok", "area": {"id": "nope", "name": "Chico"}})["area_mbid"] is None
+    assert api.project_artist({"id": ARTIST_ID, "name": "Avelok"})["area_name"] is None
+    assert "area_name" not in api._candidate({"id": ARTIST_ID, "name": "Avelok", "area": {"id": area_id}})
+    assert api.project_artist({"id": ARTIST_ID, "name": "Avelok", "area": {"id": "nope", "name": "Crale"}})["area_mbid"] is None
 
 
 def test_artist_projection_rejects_wrong_entity_shape():

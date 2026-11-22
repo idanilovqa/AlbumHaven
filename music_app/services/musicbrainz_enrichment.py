@@ -735,7 +735,7 @@ _UNDECIDED_ALBUM_LIMIT = 20
 
 def _undecided_album_identities(decision: dict[str, object], albums: list[dict[str, object]],
                                 mirror: _Mirror) -> list[dict[str, object]]:
-    """Owner 2026-11-18: an album no candidate certainly holds goes to the candidate a sample
+    """An album no candidate certainly holds goes to the candidate a sample
     of its recordings leads to; only an album with no recordings evidence falls back to the
     folder it shares with one candidate's decided albums. Recordings and folder that disagree,
     or several candidates holding the sample, leave it undecided. An owner's choice is kept."""

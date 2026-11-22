@@ -231,7 +231,7 @@ test('FTC-MBID-002 a split name lists each MusicBrainz artist; a person and thei
     });
 
     await stepLogger.step('Album Details of a split name\'s album shows that band, with no MusicBrainz: label', async () => {
-      // Owner 2026-11-18: the search lands on the plain name (its undecided albums); the
+      // The search lands on the plain name (its undecided albums); the
       // Swedish band's albums are under its own tree row, so the step switches to it.
       const band = `${LEAD} (Swedish band)`;
       await openArtist({ galleryActions, searchToolbarActions }, LEAD);
@@ -323,7 +323,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await openArtist({ galleryActions, searchToolbarActions }, UNCONFIRMED);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['Finland'],
-        genres: [], // No genre shows no pill or text (owner 2026-11-16).
+        genres: [], // No genre shows no pill or text.
       });
     });
 
@@ -345,7 +345,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await openArtist({ galleryActions, searchToolbarActions }, CREDITED);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['United States'],
-        genres: [], // No genre shows no pill or text (owner 2026-11-16).
+        genres: [], // No genre shows no pill or text.
       });
     });
 
@@ -416,7 +416,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await openArtist({ galleryActions, searchToolbarActions }, LEAD);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['United Kingdom'],
-        genres: [], // No genre shows no pill or text (owner 2026-11-16).
+        genres: [], // No genre shows no pill or text.
       });
     });
 
@@ -435,7 +435,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
         expect.objectContaining({
           heading: CONFLICT_ASSIGN,
           countries: ['Finland'],
-          genres: [], // No genre shows no pill or text (owner 2026-11-16).
+          genres: [], // No genre shows no pill or text.
           links: expect.arrayContaining([
             `https://musicbrainz.org/artist/${MBID.conflictAssign}`,
           ]),
@@ -460,7 +460,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await utilityProblematicFilesActions.search(OUTAGE);
       // The artist's row is gone. Once its identity resolves, Delivery 2 compares its albums with
       // MusicBrainz, so albums it has no release for stay listed under the artist with their own
-      // album label ("MusicBrainz has no info", owner decision C2, 2026-11-15).
+      // album label ("MusicBrainz has no info", C2).
       await utilityProblematicFilesActions.waitForSearchResults(OUTAGE);
       const remaining = await utilityProblematicFilesActions.readVisibleListItems();
       expect(remaining.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);

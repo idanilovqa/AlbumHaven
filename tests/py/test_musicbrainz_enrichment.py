@@ -651,7 +651,7 @@ def test_albums_of_several_musicbrainz_artists_store_each_album_s_identity():
 
 
 def test_each_album_reaches_the_matcher_with_its_root_relative_folders():
-    """A split name's folder fallback (owner 2026-11-18): the worker adds the folders, loaded
+    """A split name's folder fallback: the worker adds the folders, loaded
     apart from the path-free artist context, to each album."""
     api = enrichment_api()
     repository = Repository()

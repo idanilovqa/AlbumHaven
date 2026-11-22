@@ -1,4 +1,4 @@
-// MusicBrainz Delivery 2, S6: the owner-approved Series view (round 2 mockups 1B, 2, 3A,
+// MusicBrainz Delivery 2, S6: the approved Series view (round 2 mockups 1B, 2, 3A,
 // 4A and 4B), rule by rule with each negative case.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,8 +9,8 @@ const test = require('node:test');
 const repoRoot = path.join(__dirname, '..', '..', '..');
 const runtime = (name) => path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', name);
 const navigationItemTemplate = fs.readFileSync(path.join(repoRoot, 'music_app', 'templates', 'components', 'navigation-tree-item.html'), 'utf8');
-const COLOSSUS = '520f6fcd-251d-46cd-83a9-0bc725d42333';
-const SERIES = { mbid: COLOSSUS, name: 'Colossus Projects', type: 'Release group series', type_label: 'Album series' };
+const CENDREL = '520f6fcd-251d-46cd-83a9-0bc725d42333';
+const SERIES = { mbid: CENDREL, name: 'Cendrel Projects', type: 'Release group series', type_label: 'Album series' };
 
 function load(files) {
   const context = {
@@ -37,7 +37,7 @@ test('web album details read "Series: <name>" on one line; the name links to its
   const html = components().buildAlbumDetailsSeriesHtml(
     { musicbrainz_series: [{ ...SERIES, kind: 'series' }, { ...SERIES, mbid: 'b', name: 'Second Series', kind: 'series' }] },
     { inline: true });
-  assert.equal(html, `<div class="album-details-series album-details-series--inline" data-album-details-series="series"><span class="album-details-series__label">Series:</span> <span class="album-details-series__names"><button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${COLOSSUS}">Colossus Projects</button>, <button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="b">Second Series</button></span></div>`);
+  assert.equal(html, `<div class="album-details-series album-details-series--inline" data-album-details-series="series"><span class="album-details-series__label">Series:</span> <span class="album-details-series__names"><button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button>, <button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="b">Second Series</button></span></div>`);
   const featured = components().buildAlbumDetailsSeriesHtml(
     { musicbrainz_series: [{ mbid: 'c', name: 'Metal Albums', kind: 'featured_in' }] }, { inline: true });
   assert.match(featured, /<span class="album-details-series__label">Featured In:<\/span> <span class="album-details-series__names"><button[^>]*data-open-series="c">Metal Albums<\/button><\/span><\/div>$/);
@@ -47,7 +47,7 @@ test('4A: phone album details show a SERIES block naming each series as a link t
   const html = components().buildAlbumDetailsSeriesHtml({ musicbrainz_series: [{ ...SERIES, kind: 'series', number: '18' }] });
   assert.match(html, /^<div class="album-details-series" data-album-details-series="series">/);
   assert.match(html, /<div class="section-split-label">Series<\/div>/);
-  assert.match(html, new RegExp(`<button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${COLOSSUS}">Colossus Projects</button>`));
+  assert.match(html, new RegExp(`<button type="button" class="album-open-trigger album-title-button album-details-series__link" title="Show all albums in this series" data-open-series="${CENDREL}">Cendrel Projects</button>`));
   assert.doesNotMatch(html, /Featured In/);
 });
 
@@ -76,7 +76,7 @@ test('Featured In opens the same gallery, labelled Featured In', () => {
 
 test('2: the desktop Series header is the name and its i; "Album series • N albums" is the line under it', () => {
   const content = components().resolveSeriesGalleryBarContent({ series: SERIES, albumCount: 10, mobile: false });
-  assert.equal(content.name, 'Colossus Projects');
+  assert.equal(content.name, 'Cendrel Projects');
   assert.equal(content.inlineTotal, '');
   assert.equal(content.metadataHtml,
     '<span class="gallery-bar__summary">Album series</span><span class="gallery-bar__artist-total">10 albums</span>');
@@ -84,7 +84,7 @@ test('2: the desktop Series header is the name and its i; "Album series • N al
 
 test('4B: the phone Series header is exactly the band header, with no subheader', () => {
   const content = components().resolveSeriesGalleryBarContent({ series: SERIES, albumCount: 1, mobile: true });
-  assert.deepEqual({ ...content }, { name: 'Colossus Projects', inlineTotal: '1 album', metadataHtml: '', summary: '' });
+  assert.deepEqual({ ...content }, { name: 'Cendrel Projects', inlineTotal: '1 album', metadataHtml: '', summary: '' });
 });
 
 test('All series reads like the artist gallery: "Series" with its series and album totals', () => {
@@ -94,27 +94,27 @@ test('All series reads like the artist gallery: "Series" with its series and alb
 
 const FEATURED = 'd5471f85-4b54-45da-9de7-c9ad9843c4bd';
 const TREE = [
-  { mbid: 'eaf64fe2-2c12-44a6-9210-4b717d107c6e', name: 'COLEZO! TWIN', count: 1, kind: 'series', owner_kind: null },
-  { mbid: FEATURED, name: 'Rolling Stone: The 100 Greatest Metal Albums of All Time', count: 2, kind: 'featured_in', owner_kind: null },
-  { mbid: COLOSSUS, name: 'Colossus Projects', count: 10, kind: 'series', owner_kind: null },
+  { mbid: 'eaf64fe2-2c12-44a6-9210-4b717d107c6e', name: 'CORVA! TWIN', count: 1, kind: 'series', owner_kind: null },
+  { mbid: FEATURED, name: 'Example Press: The 100 Greatest Albums of All Time', count: 2, kind: 'featured_in', owner_kind: null },
+  { mbid: CENDREL, name: 'Cendrel Projects', count: 10, kind: 'series', owner_kind: null },
 ];
 const treeTags = (html) => [...html.matchAll(/<(?:a|button|div) [^>]*>/g)].map((match) => match[0]);
 const treeLabels = (html) => [...html.matchAll(/artist-name-label">([^<]*)</g)].map((match) => match[1]);
 
 test('2 and 4B: the Series tree uses the artist tree items, each with its count, the open one selected', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: COLOSSUS, series_sidebar: TREE }, {});
-  const item = treeTags(html).find((tag) => tag.includes(`data-sidebar-series="${COLOSSUS}"`));
+  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: CENDREL, series_sidebar: TREE }, {});
+  const item = treeTags(html).find((tag) => tag.includes(`data-sidebar-series="${CENDREL}"`));
   assert.match(item, /class="artist-link active navigation-tree-item is-selected"/);
-  assert.match(item, new RegExp(`href="/\\?surface=albums&amp;series=${COLOSSUS}"`));
+  assert.match(item, new RegExp(`href="/\\?surface=albums&amp;series=${CENDREL}"`));
   assert.match(item, /data-nav="1"/);
-  assert.match(html, /Colossus Projects<\/span><span class="navigation-tree-count artist-count">10<\/span>/);
+  assert.match(html, /Cendrel Projects<\/span><span class="navigation-tree-count artist-count">10<\/span>/);
   assert.equal(treeTags(html).filter((tag) => tag.includes('is-selected')).length, 1);
 });
 
 test('4B: two groups, Series then Featured In, each under its heading; no "All series" or "All Featured In"', () => {
   const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: 'all', series_sidebar: TREE }, {});
-  assert.deepEqual(treeLabels(html), ['Series', 'COLEZO! TWIN', 'Colossus Projects', 'Featured In',
-    'Rolling Stone: The 100 Greatest Metal Albums of All Time']);
+  assert.deepEqual(treeLabels(html), ['Series', 'CORVA! TWIN', 'Cendrel Projects', 'Featured In',
+    'Example Press: The 100 Greatest Albums of All Time']);
   assert.doesNotMatch(html, /All series|All Featured In|data-sidebar-all-series/);
   assert.equal(treeTags(html).some((tag) => tag.includes('is-selected')), false);
 });
@@ -133,9 +133,9 @@ test('4B: a group heading is a collapsible button, never a link, a selection or 
 });
 
 test('4B: a collapsed group keeps its heading and hides its series; the other group stays open', () => {
-  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: COLOSSUS, series_sidebar: TREE },
+  const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: CENDREL, series_sidebar: TREE },
     { series: true, featured_in: false });
-  assert.deepEqual(treeLabels(html), ['Series', 'Featured In', 'Rolling Stone: The 100 Greatest Metal Albums of All Time']);
+  assert.deepEqual(treeLabels(html), ['Series', 'Featured In', 'Example Press: The 100 Greatest Albums of All Time']);
   assert.match(html, /aria-expanded="false" data-series-tree-group="series"|data-series-tree-group="series"[^>]*aria-expanded="false"/);
   assert.match(html, /aria-expanded="true"[^>]*data-series-tree-group="featured_in"|data-series-tree-group="featured_in"[^>]*aria-expanded="true"/);
 });
@@ -143,23 +143,23 @@ test('4B: a collapsed group keeps its heading and hides its series; the other gr
 test("4B: the collapsed groups come from the viewer's saved preference by default", () => {
   const helpers = viewHelpers();
   helpers.state.ui = { seriesTree: TREE, seriesTreeCollapsedGroups: { series: false, featured_in: true } };
-  assert.deepEqual(treeLabels(helpers.buildSeriesSidebarHtml({ selected_artist: 'Magma' })),
-    ['Series', 'COLEZO! TWIN', 'Colossus Projects', 'Featured In']);
+  assert.deepEqual(treeLabels(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' })),
+    ['Series', 'CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
 });
 
-test('owner 2026-11-17: a Series view brings its own tree; any other gallery shows the loaded one, nothing selected', () => {
+test('a Series view brings its own tree; any other gallery shows the loaded one, nothing selected', () => {
   const helpers = viewHelpers();
   helpers.state.ui = { seriesTree: TREE.slice(0, 1) };
-  assert.deepEqual(helpers.resolveSeriesTreeItems({ selected_series: COLOSSUS, series_sidebar: TREE }).length, 3);
-  assert.deepEqual(helpers.resolveSeriesTreeItems({ selected_artist: 'Magma', series_sidebar: TREE }).map((item) => item.name),
-    ['COLEZO! TWIN']);
-  const html = helpers.buildSeriesSidebarHtml({ selected_artist: 'Magma' }, {});
+  assert.deepEqual(helpers.resolveSeriesTreeItems({ selected_series: CENDREL, series_sidebar: TREE }).length, 3);
+  assert.deepEqual(helpers.resolveSeriesTreeItems({ selected_artist: 'Mavra', series_sidebar: TREE }).map((item) => item.name),
+    ['CORVA! TWIN']);
+  const html = helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {});
   assert.equal(treeTags(html).some((tag) => /is-selected|aria-current/.test(tag)), false);
   helpers.state.ui = {};
-  assert.equal(helpers.buildSeriesSidebarHtml({ selected_artist: 'Magma' }, {}), '');
+  assert.equal(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' }, {}), '');
 });
 
-test('owner 2026-11-17: each group heading carries the fold arrow of the artist tree', () => {
+test('each group heading carries the fold arrow of the artist tree', () => {
   const helpers = viewHelpers();
   const arrow = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"></path></svg>';
   const getElementById = helpers.document.getElementById;
@@ -183,7 +183,7 @@ test('4B: the separator comes before Featured In only where NavigationTree draws
   helpers.window.NavigationTree.renderSeparator = ({ label }) => { labels.push(label); return '<div role="separator"></div>'; };
   const html = helpers.buildSeriesSidebarHtml(view, {});
   assert.deepEqual(labels, ['Featured In']);
-  assert.match(html, /Colossus Projects<\/span>[^]*<div role="separator"><\/div><button[^>]*data-series-tree-group="featured_in"/);
+  assert.match(html, /Cendrel Projects<\/span>[^]*<div role="separator"><\/div><button[^>]*data-series-tree-group="featured_in"/);
   // No Series group above it: no separator at the top.
   labels.length = 0;
   helpers.buildSeriesSidebarHtml({ series_sidebar: TREE.filter((item) => item.kind === 'featured_in') }, {});
@@ -193,7 +193,7 @@ test('4B: the separator comes before Featured In only where NavigationTree draws
 test('4B: a group with no series is left out, heading and all', () => {
   const html = viewHelpers().buildSeriesSidebarHtml({ selected_series: 'all',
     series_sidebar: TREE.filter((item) => item.kind === 'series') }, {});
-  assert.deepEqual(treeLabels(html), ['Series', 'COLEZO! TWIN', 'Colossus Projects']);
+  assert.deepEqual(treeLabels(html), ['Series', 'CORVA! TWIN', 'Cendrel Projects']);
   assert.equal(viewHelpers().buildSeriesSidebarHtml({ selected_series: 'all', series_sidebar: [] }, {}), '');
 });
 
@@ -231,7 +231,7 @@ test('5B: a series kind is saved for that series, then the open view reloads in 
 
 test('5B: saved while an artist gallery is open, only the tree is read again; the gallery stays', async () => {
   const { save, calls, context } = seriesKindSaver({ ok: true, json: async () => ({}) });
-  context.state.view = { selected_artist: 'Magma', selected_series: '' };
+  context.state.view = { selected_artist: 'Mavra', selected_series: '' };
   assert.equal(await save(FEATURED, 'featured_in'), true);
   assert.equal(calls.trees, 1);
   assert.deepEqual(calls.refreshes, []);
@@ -246,16 +246,16 @@ test('5B: a refused save says why and leaves the tree as it is', async () => {
 
 test('the Series view is part of the page and data URLs only without a search or an artist', () => {
   const { buildUrl, buildApiUrl, parseUrlStateFromUrl } = viewHelpers();
-  assert.equal(parseUrlStateFromUrl(`/?surface=albums&series=${COLOSSUS}`, 'http://localhost').selected_series, COLOSSUS);
+  assert.equal(parseUrlStateFromUrl(`/?surface=albums&series=${CENDREL}`, 'http://localhost').selected_series, CENDREL);
   assert.equal(parseUrlStateFromUrl('/?surface=albums', 'http://localhost').selected_series, '');
-  const view = { surface: { active: 'albums' }, selected_series: COLOSSUS };
-  assert.equal(new URL(buildUrl(view), 'http://localhost').searchParams.get('series'), COLOSSUS);
+  const view = { surface: { active: 'albums' }, selected_series: CENDREL };
+  assert.equal(new URL(buildUrl(view), 'http://localhost').searchParams.get('series'), CENDREL);
   const api = new URL(buildApiUrl(view), 'http://localhost');
-  assert.equal(api.searchParams.get('series'), COLOSSUS);
+  assert.equal(api.searchParams.get('series'), CENDREL);
   // A series is never paged like the root gallery, nor asks for a payload tier.
   assert.equal(api.searchParams.has('gallery_page_size'), false);
   assert.equal(api.searchParams.has('payload_tier'), false);
-  for (const other of [{ ...view, query: 'colossus' }, { ...view, selected_artist: 'Colossus Project' }]) {
+  for (const other of [{ ...view, query: 'cendrel' }, { ...view, selected_artist: 'Cendrel Project' }]) {
     assert.equal(new URL(buildUrl(other), 'http://localhost').searchParams.has('series'), false);
     assert.equal(new URL(buildApiUrl(other), 'http://localhost').searchParams.has('series'), false);
   }
@@ -285,16 +285,16 @@ function seriesInfo(series) {
 }
 
 test('batch 3, 4: a series i shows only its Wikipedia introduction and the Wikipedia link', () => {
-  const overlay = seriesInfo({ ...SERIES, kind: 'featured_in', album_count: 15, musicbrainz_url: `https://musicbrainz.org/series/${COLOSSUS}`, wikipedia: WIKI });
-  assert.equal(overlay.attributes['aria-label'], 'Information about Colossus Projects');
-  assert.match(overlay.innerHTML, /<header><div><h2>Colossus Projects<\/h2><\/div><\/header>/);
+  const overlay = seriesInfo({ ...SERIES, kind: 'featured_in', album_count: 15, musicbrainz_url: `https://musicbrainz.org/series/${CENDREL}`, wikipedia: WIKI });
+  assert.equal(overlay.attributes['aria-label'], 'Information about Cendrel Projects');
+  assert.match(overlay.innerHTML, /<header><div><h2>Cendrel Projects<\/h2><\/div><\/header>/);
   assert.match(overlay.innerHTML, /<p data-series-info-summary>A reference book of one thousand and one albums &lt;chosen&gt; by critics\.<\/p>/);
   assert.match(overlay.innerHTML, /<div class="artist-info-overlay__links"><div class="ui-external-link-list"><a class="ui-external-link ui-external-link--wikipedia" href="https:\/\/en\.wikipedia\.org\/wiki\/1001_Albums_You_Must_Hear_Before_You_Die" target="_blank" rel="noopener noreferrer" aria-label="Open on Wikipedia"><span class="ui-external-link__text">Wikipedia<\/span><\/a><\/div><\/div>/);
   // Not the type, count, kind label or MusicBrainz page.
   assert.doesNotMatch(overlay.innerHTML, /Album series|Featured In|15 albums|musicbrainz/i);
 });
 
-test('batch 3, 4 (owner): a series with no picture of its own shows no art box in its info panel', () => {
+test('a series with no picture of its own shows no art box in its info panel', () => {
   const overlay = seriesInfo({ ...SERIES, kind: 'series', wikipedia: WIKI });
   assert.doesNotMatch(overlay.innerHTML, /artist-info-overlay__image|♪/);
 });
@@ -305,9 +305,9 @@ test('batch 3, 4: only a series with a stored Wikipedia page has an i; artists a
   for (const series of [SERIES, { ...SERIES, wikipedia: null }, { ...SERIES, wikipedia: { url: WIKI.url } }, { ...SERIES, wikipedia: { extract: WIKI.extract } }, null]) {
     assert.equal(gallerySeriesHasInfo(series), false);
   }
-  assert.match(buildFamilyArtistHeaderHtml({ artist: 'Colossus Projects', series: { ...SERIES, wikipedia: WIKI }, albumCount: 2 }), /data-artist-info-trigger/);
+  assert.match(buildFamilyArtistHeaderHtml({ artist: 'Cendrel Projects', series: { ...SERIES, wikipedia: WIKI }, albumCount: 2 }), /data-artist-info-trigger/);
   assert.doesNotMatch(buildFamilyArtistHeaderHtml({ artist: 'Genius Rock Opera', series: SERIES, albumCount: 3 }), /data-artist-info-trigger/);
-  assert.match(buildFamilyArtistHeaderHtml({ artist: 'Angra', albumCount: 3 }), /data-artist-info-trigger/);
+  assert.match(buildFamilyArtistHeaderHtml({ artist: 'Avlen', albumCount: 3 }), /data-artist-info-trigger/);
   const chrome = fs.readFileSync(runtime('gallery-main-interactions.js'), 'utf8');
   assert.match(chrome, /if \(!gallerySeriesHasInfo\(series\)\) oldInfo\?\.remove\(\);/, 'the Series header drops its i without a page');
   const grid = fs.readFileSync(runtime('virtual-artist-grid.js'), 'utf8');

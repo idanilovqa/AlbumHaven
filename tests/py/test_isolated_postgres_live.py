@@ -6583,33 +6583,33 @@ def test_live_album_details_and_artist_header_show_each_album_s_musicbrainz_arti
 
 
 # D2 item 3: same-name artists split per album by their MusicBrainz artist (approved b3-3).
-_SPLIT_POLAND, _SPLIT_SPAIN, _SPLIT_ANGRA = (
+_SPLIT_POLAND, _SPLIT_SPAIN, _SPLIT_AVLEN = (
     "6b1f0c2e-1111-4000-8000-0000000000a1", "6b1f0c2e-2222-4000-8000-0000000000a2",
     "0383dadf-2a4e-4d10-a46a-e9e041da8eb3")
 
 
 def _seed_same_name_split(fixture):
     """"Owner" (per_album): Hunt proven Polish, Sol proven Spanish, Open undecided.
-    "Angra" (matched, one identity): Angels Cry carries a certain identity and is never split."""
-    angra = {**fixture.entry("Angra/Angels Cry/01.flac", artist="Angra", album="Angels Cry"), "album_artist": "Angra"}
+    "Avlen" (matched, one identity): Amber Cry carries a certain identity and is never split."""
+    avlen = {**fixture.entry("Avlen/Amber Cry/01.flac", artist="Avlen", album="Amber Cry"), "album_artist": "Avlen"}
     fixture.seed(fixture.entry("Owner/Hunt/01.flac", album="Hunt"), fixture.entry("Owner/Sol/01.flac", album="Sol"),
-                 fixture.entry("Owner/Open/01.flac", album="Open"), angra)
+                 fixture.entry("Owner/Open/01.flac", album="Open"), avlen)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         albums = {row["title"]: row for row in connection.execute(
             "select library_id, album_key, artist_id, title from library.local_albums")}
         for mbid, name, country in ((_SPLIT_POLAND, "Amarok", ("PL", "Poland")),
                                     (_SPLIT_SPAIN, "Amarok", ("ES", "Spain")),
-                                    (_SPLIT_ANGRA, "Angra", ("BR", "Brazil"))):
+                                    (_SPLIT_AVLEN, "Avlen", ("BR", "Brazil"))):
             connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
                                " values (%s, %s, now())", (mbid, name))
             connection.execute("insert into integration.musicbrainz_artist_countries (artist_mbid, country_code,"
                                " country_name, provenance, observed_at) values (%s, %s, %s, 'test', now())",
                                (mbid, *country))
-        for title, mbid in (("Hunt", _SPLIT_POLAND), ("Sol", _SPLIT_SPAIN), ("Angels Cry", _SPLIT_ANGRA)):
+        for title, mbid in (("Hunt", _SPLIT_POLAND), ("Sol", _SPLIT_SPAIN), ("Amber Cry", _SPLIT_AVLEN)):
             connection.execute(
                 "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
                 " values (%s, %s, %s, 5)", (albums[title]["library_id"], albums[title]["album_key"], mbid))
-        for title, state, mbid in (("Hunt", "per_album", None), ("Angels Cry", "matched", _SPLIT_ANGRA)):
+        for title, state, mbid in (("Hunt", "per_album", None), ("Amber Cry", "matched", _SPLIT_AVLEN)):
             connection.execute(
                 "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
                 " decision_source, evidence_summary) values (%s, %s, %s, %s, 'automatic', 'test')",
@@ -6628,7 +6628,7 @@ def test_live_the_tree_and_gallery_show_one_row_per_proven_same_name_artist(watc
     fixture = watcher_repair_inventory
     _seed_same_name_split(fixture)
     repository = PostgresLibraryBrowseRepository(fixture.config)
-    expected = {"Angra": 1, "Owner": 1, "Owner (Poland)": 1, "Owner (Spain)": 1}
+    expected = {"Avlen": 1, "Owner": 1, "Owner (Poland)": 1, "Owner (Spain)": 1}
 
     def counts(sidebar):
         return {item["artist"]: item["count"] for item in sidebar}
@@ -6640,7 +6640,7 @@ def test_live_the_tree_and_gallery_show_one_row_per_proven_same_name_artist(watc
     assert counts(repository.build_projected_root_sidebar_payload()["artists_sidebar"]) == expected
     page = repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "50"})
     assert {group["artist"]: sorted(album["name"] for album in group["albums"]) for group in page["artist_groups"]} == {
-        "Angra": ["Angels Cry"], "Owner": ["Open"], "Owner (Poland)": ["Hunt"], "Owner (Spain)": ["Sol"]}
+        "Avlen": ["Amber Cry"], "Owner": ["Open"], "Owner (Poland)": ["Hunt"], "Owner (Spain)": ["Sol"]}
     split_group = next(group for group in page["artist_groups"] if group["artist"] == "Owner (Poland)")
     assert (split_group["artist_musicbrainz"]["artist_mbid"], split_group["artist_musicbrainz"]["country"]) == (
         _SPLIT_POLAND, "Poland")
@@ -6750,12 +6750,12 @@ def test_live_split_labels_show_the_musicbrainz_area_where_no_country_is_known(w
     library_id = albums["Hunt"]["library_id"]
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("delete from integration.musicbrainz_artist_countries where artist_mbid = %s", (_SPLIT_POLAND,))
-        connection.execute("update integration.musicbrainz_artists set area_name = 'Chico', artist_kind = 'Group'"
+        connection.execute("update integration.musicbrainz_artists set area_name = 'Crale', artist_kind = 'Group'"
                            " where mbid = %s", (_SPLIT_POLAND,))
         connection.execute("update integration.musicbrainz_artists set area_name = 'Madrid', artist_kind = 'Group'"
                            " where mbid = %s", (_SPLIT_SPAIN,))
     assert sorted(row["group_label"] for row in _narrow_split_groups(fixture, library_id)) == [
-        "Owner (Chico)", "Owner (Spain)"], "a known country wins over its own area"
+        "Owner (Crale)", "Owner (Spain)"], "a known country wins over its own area"
     # Negative: no country and no area falls back to the type, as before.
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("update integration.musicbrainz_artists set area_name = null where mbid = %s", (_SPLIT_POLAND,))
@@ -6794,11 +6794,11 @@ def test_live_selecting_a_split_row_shows_only_that_artist_and_the_plain_name_ke
     for tier in ({}, {"payload_tier": "gallery_summary"}):
         poland = repository.build_selected_artist_payload(query_params={"artist": "Owner (Poland)", **tier})
         plain = repository.build_selected_artist_payload(query_params={"artist": "Owner", **tier})
-        angra = repository.build_selected_artist_payload(query_params={"artist": "Angra", **tier})
+        avlen = repository.build_selected_artist_payload(query_params={"artist": "Avlen", **tier})
         assert (poland["selected_artist"], _selected_album_names(poland)) == ("Owner (Poland)", ["Hunt"]), tier
         assert (plain["selected_artist"], _selected_album_names(plain)) == ("Owner", ["Open"]), tier
         # A matched artist is never split, even with a certain identity on its album.
-        assert (angra["selected_artist"], _selected_album_names(angra)) == ("Angra", ["Angels Cry"]), tier
+        assert (avlen["selected_artist"], _selected_album_names(avlen)) == ("Avlen", ["Amber Cry"]), tier
     assert poland["primary_artist_groups"][0]["artist_musicbrainz"]["artist_mbid"] == _SPLIT_POLAND
     assert "identities" in plain["primary_artist_groups"][0]["artist_musicbrainz"]
 
@@ -6812,7 +6812,7 @@ def test_live_album_details_and_search_carry_the_split_group(watcher_repair_inve
     repository = PostgresLibraryBrowseRepository(fixture.config)
 
     hunt = repository.build_album_detail_payload(albums["Hunt"]["album_key"])
-    angels = repository.build_album_detail_payload(albums["Angels Cry"]["album_key"])
+    angels = repository.build_album_detail_payload(albums["Amber Cry"]["album_key"])
     open_album = repository.build_album_detail_payload(albums["Open"]["album_key"])
     assert hunt["musicbrainz_artist"]["group_label"] == "Owner (Poland)"
     assert hunt["album_artist"] == "Owner", "the tag stays the tag"

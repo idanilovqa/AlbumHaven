@@ -89,7 +89,7 @@ function showArtistTreeContextMenu(x, y, artist) {
   openTreeContextMenu(x, y, '<button type="button" class="album-card-context-menu-item" data-artist-tree-action="scroll-to-artist">Scroll to this artist</button>', { artist });
 }
 
-// Right-clicking a series in the Series tree (owner 2026-11-17, 5B): Series or Featured In,
+// Right-clicking a series in the Series tree (5B): Series or Featured In,
 // its current kind disabled; the MusicBrainz default comes back only after an owner's choice.
 function showSeriesTreeContextMenu(x, y, mbid) {
   const series = resolveSeriesTreeItems().find((item) => item.mbid === mbid);

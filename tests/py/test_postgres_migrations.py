@@ -3412,7 +3412,7 @@ SERIES_WIKIPEDIA_MIGRATION = MIGRATIONS_DIR / "0253_create_musicbrainz_series_wi
 
 
 def test_series_wikipedia_migration_stores_only_a_found_link_with_its_capped_introduction():
-    """Owner 2026-11-17: a series shows general information only from Wikipedia."""
+    """A series shows general information only from Wikipedia."""
     text = SERIES_WIKIPEDIA_MIGRATION.read_text(encoding="utf-8")
     assert text.splitlines()[0] == "-- depends on: 0193_create_musicbrainz_series.sql"
     sql = _normalized_sql(text)

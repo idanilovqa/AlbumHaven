@@ -54,7 +54,7 @@ def test_a_two_disc_original_plus_a_third_bonus_disc():
     assert main_disc_count([DISC_1, DISC_2, DISC_3], original=original, matched=None)["main_disc_count"] == 2
 
 
-# Owner 2026-11-16: the main album is as many discs as the release group's smallest version.
+# The main album is as many discs as the release group's smallest version.
 
 def test_a_one_disc_version_makes_every_later_disc_a_bonus_disc():
     assert main_disc_count([DISC_1, DISC_2], original=None, matched=None, fewest_discs=1) == {

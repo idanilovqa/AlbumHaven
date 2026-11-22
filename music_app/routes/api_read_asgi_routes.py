@@ -785,7 +785,7 @@ def _series_view_response(request: Request, inventory_mutation_revision: int) ->
 @router.get("/series-tree")
 def series_tree(request: Request) -> JSONResponse:
     """The Series tree alone, for the rail's Series button: the tree switches while the
-    gallery keeps what it shows (owner 2026-11-17)."""
+    gallery keeps what it shows."""
     if set(request.query_params.keys()) - {"category"}:
         return JSONResponse({"ok": False, "error": "Invalid series tree parameters."}, status_code=400)
     selection = select_runtime_persistence_adapter("library_browse", _app_config(request))

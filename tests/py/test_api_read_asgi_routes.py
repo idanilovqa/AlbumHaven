@@ -5680,12 +5680,12 @@ def test_asgi_series_view_reads_the_postgres_series_payload(app, asgi_app, monke
 
 
 def test_asgi_series_tree_lists_the_series_alone_and_never_a_gallery(app, asgi_app, monkeypatch):
-    """Owner 2026-11-17: the rail's Series button switches the tree; the gallery stays."""
+    """The rail's Series button switches the tree; the gallery stays."""
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
     from music_app.services.private_route_boundary import private_action_for_route
 
     calls = []
-    tree = [{"mbid": "520f6fcd-251d-46cd-83a9-0bc725d42333", "name": "Colossus Projects", "count": 4,
+    tree = [{"mbid": "520f6fcd-251d-46cd-83a9-0bc725d42333", "name": "Cendrel Projects", "count": 4,
              "kind": "series", "owner_kind": None}]
 
     class FakePostgresBrowseRepository:
@@ -5725,7 +5725,7 @@ def test_asgi_series_view_refuses_search_or_artist_parameters_and_file_backed_li
 
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FailingRepository)
     monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", _postgres_selection)
-    for query in ({"series": "all", "q": "colossus"}, {"series": "all", "artist": "X"},
+    for query in ({"series": "all", "q": "cendrel"}, {"series": "all", "artist": "X"},
                   {"series": "all", "surface": "playlists"}):
         status, _headers, _body = _run_asgi_request(asgi_app, "GET", "/view-data", query=query)
         assert status == 400

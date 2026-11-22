@@ -1104,7 +1104,7 @@ function openSeriesGallery(mbid) {
   state.ui.navigationTree = 'series';
   const navigate = () => {
     const view = state.view || {};
-    // The series gallery already shown stays: only its tree is brought up (owner, 11-18).
+    // The series gallery already shown stays: only its tree is brought up.
     if (resolveViewSurface(view) === 'albums' && resolveViewSeries(view) === mbid && isMountedViewSettled()) {
       renderSidebar();
       return;
@@ -1126,7 +1126,7 @@ function openSeriesGallery(mbid) {
   navigate();
 }
 
-// The Series tree menu's choice (owner 2026-11-17, 5B): Series, Featured In, or null for the
+// The Series tree menu's choice (5B): Series, Featured In, or null for the
 // MusicBrainz default. Once saved the tree regroups in place: a Series view reloads (its
 // header names the kind), any other gallery stays and only the tree is read again.
 async function saveSeriesKind(mbid, kind) {

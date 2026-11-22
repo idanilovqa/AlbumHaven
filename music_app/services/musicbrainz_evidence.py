@@ -614,7 +614,7 @@ def _decide_on_evidence(candidates: list[dict[str, object]], local_name: object 
     return {"classification": "not_found", "candidates": []}
 
 
-# A split name's undecided albums (owner, 2026-11-18): first by a sample of their recordings,
+# A split name's undecided albums: first by a sample of their recordings,
 # then, only without recordings evidence, by the folder they share with decided albums.
 _GENERIC_TRACK = re.compile(
     r"^(?:intro|outro|interlude|untitled|bonus(?: track)?|hidden track|skit|reprise|"
@@ -659,7 +659,7 @@ def decide_by_recordings(sample: list[str], results: dict[str, list[dict[str, ob
                     for release in recording.get("release_mbids") or []:
                         releases[mbid].setdefault(release, set()).add(title)
     counts = {mbid: len(titles) for mbid, titles in found.items()}
-    # Owner 2026-11-21 (Millenium, interim until albums are grouped by MBID): when each of two
+    # Interim until albums are grouped by MBID: when each of two
     # candidates holds a sampled title the other lacks, the local album mixes two releases
     # (same tags in two folders), so no artist takes it, and neither does its folder.
     if any(found[first] - found[second] and found[second] - found[first]

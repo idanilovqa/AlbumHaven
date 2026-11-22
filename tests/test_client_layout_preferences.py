@@ -41,7 +41,7 @@ def test_invalid_or_authorization_shaped_changes_are_rejected(changes):
 
 def test_valid_changes_are_partial_preference_families():
     assert normalize_changes({'mobileGridColumns': 3}) == {'mobileGridColumns': 3}
-    # The Series tree's collapsed groups (owner 2026-11-17, 4B), remembered per account and client.
+    # The Series tree's collapsed groups (4B), remembered per account and client.
     collapsed = {'seriesTreeCollapsedGroups': {'series': False, 'featured_in': True}}
     assert normalize_changes(collapsed) == collapsed
     assert default_preferences('web_desktop')['seriesTreeCollapsedGroups'] == {'series': False, 'featured_in': False}

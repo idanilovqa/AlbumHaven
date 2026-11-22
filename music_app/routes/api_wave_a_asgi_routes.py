@@ -1899,7 +1899,7 @@ async def utilities_edit_tags(request: Request) -> JSONResponse:
         except ValueError as exc:
             return _json_response(({"ok": False, "error": str(exc)}, 400))
         get_state = lambda: postgres_edit_state
-    # Owner 2026-11-18: files that left the album since it was opened are skipped and left
+    # Files that left the album since it was opened are skipped and left
     # untouched; the rest of the save goes ahead.
     moved_file_names = _file_names(moved_paths)
     if moved_paths:
@@ -1908,7 +1908,7 @@ async def utilities_edit_tags(request: Request) -> JSONResponse:
         if not updates:
             return _json_response(({
                 "ok": False, "error_code": "tag_edit_files_moved", "moved_files": moved_file_names,
-                # Owner-approved wording (2026-11-18).
+                # The approved wording.
                 "error": ("These files are no longer in this album, so nothing was changed: "
                           + ", ".join(moved_file_names) + ". Reopen the album to edit them."),
             }, 409))

@@ -16,7 +16,7 @@ function albumIdentityArtist(album) {
 
 // An applied MusicBrainz data correction (S4), else the name the album's release credits
 // shows in place of the album artist tag; a split
-// same-name artist's album shows its group, "Amarok (Poland)" (D2 S2).
+// same-name artist's album shows its group, "Twin Name (Poland)" (D2 S2).
 function albumDisplayArtist(album) {
   return album?.display_artist || album?.musicbrainz_artist?.group_label || albumIdentityArtist(album);
 }
@@ -26,13 +26,13 @@ function albumDetailsRomanizedArtist(album) {
   return typeof romanizedArtistName === 'function' ? romanizedArtistName(albumDisplayArtist(album)) : '';
 }
 
-// J3 (owner 2026-11-15): hover text on desktop; on phones its own line, shown by mobile-layout.css.
+// J3: hover text on desktop; on phones its own line, shown by mobile-layout.css.
 function buildAlbumDetailsRomanizedArtistHtml(romanized) {
   const latin = String(romanized || '').trim();
   return latin ? `<div class="album-details-header__romanized">(${escapeHtml(latin)})</div>` : '';
 }
 
-// MusicBrainz's release type ("Live", "EP • Live"; owner 2026-11-15) wins over the local tag.
+// MusicBrainz's release type ("Live", "EP • Live") wins over the local tag.
 function albumDetailsReleaseType(album) {
   return album?.musicbrainz_release?.type_label || album?.release_type || 'ALBUM';
 }
@@ -58,7 +58,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>${buildAlbumDetailsRomanizedArtistHtml(config.eyebrowRomanized)}` : ''}<div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${title}</h3>${qualityAlertHtml}</div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
   const artistRomanized = String(config.artistRomanized || '').trim();
-  // A split group's qualifier is dimmed after the name: "Amarok (Poland)".
+  // A split group's qualifier is dimmed after the name: "Twin Name (Poland)".
   const artistParts = typeof artistDisplayParts === 'function' ? artistDisplayParts(config.artist || '') : { name: config.artist || '', qualifier: '' };
   const artistName = artistRomanized && config.artist
     ? `<span title="${escapeHtml(artistRomanized)}">${escapeHtml(artistParts.name)}</span>`
@@ -164,10 +164,10 @@ function buildMissingAlbumDetailsHtml(config = {}) {
 }
 
 // The MusicBrainz series the album is part of: a Series line for real series and a Featured
-// In line for the lists, awards and collections that name the album (owner 2026-11-15).
+// In line for the lists, awards and collections that name the album.
 // Each shows only when it has an entry; every name is a link to that series' gallery.
-// Web: one line, "Series: <name>" (owner 2026-11-15). Several names are comma-separated and,
-// when they do not fit, wrap left-aligned under the first name (owner 2026-11-16). Phone
+// Web: one line, "Series: <name>". Several names are comma-separated and,
+// when they do not fit, wrap left-aligned under the first name. Phone
 // (approved 4A): the label above its names.
 function buildAlbumDetailsSeriesHtml(album, { inline = false } = {}) {
   const series = Array.isArray(album?.musicbrainz_series) ? album.musicbrainz_series.filter((item) => item?.mbid) : [];

@@ -445,9 +445,9 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   assert.equal(opener.getAttribute('aria-description'), null);
 }
 
-// Owner 2026-11-17: the rail's Series and Artist Tree buttons switch the tree only; the gallery,
+// The rail's Series and Artist Tree buttons switch the tree only; the gallery,
 // the URL and history stay, and no tree row is newly selected.
-function loadTreeSwitch({ view = { selected_artist: 'Magma', selected_series: '' } } = {}) {
+function loadTreeSwitch({ view = { selected_artist: 'Mavra', selected_series: '' } } = {}) {
   const helper = loadHelper({ artistTreeFolded: true });
   const { context } = helper;
   const calls = { fetchAndRender: [], renderSidebar: 0, fetch: [], pushState: 0 };
@@ -458,7 +458,7 @@ function loadTreeSwitch({ view = { selected_artist: 'Magma', selected_series: ''
   context.URLSearchParams = URLSearchParams;
   context.fetch = async (url) => {
     calls.fetch.push(url);
-    return { ok: true, json: async () => ({ series_sidebar: [{ mbid: 's1', name: 'Colossus Projects', kind: 'series' }] }) };
+    return { ok: true, json: async () => ({ series_sidebar: [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }] }) };
   };
   return { ...helper, calls };
 }
@@ -472,11 +472,11 @@ function loadTreeSwitch({ view = { selected_artist: 'Magma', selected_series: ''
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls.fetch, ['/series-tree?category=main_library&category=hoard']);
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.ui.seriesTree)),
-    [{ mbid: 's1', name: 'Colossus Projects', kind: 'series' }]);
+    [{ mbid: 's1', name: 'Cendrel Projects', kind: 'series' }]);
   // The gallery stays: no navigation, no history entry, the view untouched.
   assert.deepEqual(calls.fetchAndRender, []);
   assert.equal(calls.pushState, 0);
-  assert.equal(context.state.view.selected_artist, 'Magma');
+  assert.equal(context.state.view.selected_artist, 'Mavra');
   assert.equal(context.state.view.selected_series, '');
   assert.ok(calls.renderSidebar >= 2);
 
@@ -485,7 +485,7 @@ function loadTreeSwitch({ view = { selected_artist: 'Magma', selected_series: ''
   assert.equal(foldButton.getAttribute('aria-label'), 'Collapse Artist Tree');
   assert.deepEqual(calls.fetchAndRender, []);
   assert.equal(calls.fetch.length, 1);
-  assert.equal(context.state.view.selected_artist, 'Magma');
+  assert.equal(context.state.view.selected_artist, 'Mavra');
 })();
 
 {

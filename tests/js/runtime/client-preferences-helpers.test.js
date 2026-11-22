@@ -296,7 +296,7 @@ function loadHelper(overrides = {}) {
   }), 'continue');
 }
 
-// The Series tree's collapsed groups (D2 4B, owner 2026-11-17): restored per viewer, toggled one
+// The Series tree's collapsed groups (D2 4B): restored per viewer, toggled one
 // group at a time, and always saved whole so the account preference accepts it.
 {
   const { context, storage } = loadHelper();

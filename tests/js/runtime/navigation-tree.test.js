@@ -283,9 +283,9 @@ test('retained navigation metadata keeps subtitle and year structure through upd
 
 test('an artist row shows its secondary label dimmed after the escaped label (approved J3)', () => {
   const tree = harness();
-  const html = tree.renderItem({ label: '天門', secondaryLabel: '(Tenmon <b>)', key: 'artist:天門', count: 5 });
-  assert.match(html, /<span class="navigation-tree-label artist-name-label">天門 <span class="navigation-tree-label-secondary">\(Tenmon &lt;b&gt;\)<\/span><\/span>/);
-  assert.doesNotMatch(tree.renderItem({ label: 'Angra', key: 'artist:Angra' }), /navigation-tree-label-secondary/);
+  const html = tree.renderItem({ label: '星門', secondaryLabel: '(Seimon <b>)', key: 'artist:星門', count: 5 });
+  assert.match(html, /<span class="navigation-tree-label artist-name-label">星門 <span class="navigation-tree-label-secondary">\(Seimon &lt;b&gt;\)<\/span><\/span>/);
+  assert.doesNotMatch(tree.renderItem({ label: 'Avlen', key: 'artist:Avlen' }), /navigation-tree-label-secondary/);
 });
 
 test('1D-1: a row with a romanized name stays one line at its normal height, cut with an ellipsis; other rows still wrap', () => {

@@ -5,7 +5,7 @@ from music_app.services.library_browse_postgres import _alternative_album_titles
 
 
 def test_alternative_titles_are_other_names_not_respellings_or_edition_suffixes():
-    assert _alternative_album_titles("Wurdah Ïtah", ("Tristan et Iseult", "Wurdah Itah")) == ["Tristan et Iseult"]
+    assert _alternative_album_titles("Wendah Ïlor", ("Tamsin et Isolin", "Wendah Ilor")) == ["Tamsin et Isolin"]
     assert _alternative_album_titles("Place To Be", ("Place to Be", "Place to Be")) == []
     assert _alternative_album_titles("Aces & Eights (Live)", ("Aces & Eights", None)) == []
     assert _alternative_album_titles("Asian Cafe", ("Asian Café",)) == []

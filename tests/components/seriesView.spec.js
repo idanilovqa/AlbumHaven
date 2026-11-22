@@ -17,7 +17,7 @@ async function loadAlbumDetailsComponents(page) {
   }
 }
 
-const ALBUM = { musicbrainz_series: [{ mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Colossus Projects' }] };
+const ALBUM = { musicbrainz_series: [{ mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Cendrel Projects' }] };
 
 test('1B: web album details show "Series: <name>" on one line under the cover; the name links to its gallery', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -28,9 +28,9 @@ test('1B: web album details show "Series: <name>" on one line under the cover; t
   }), ALBUM);
   const block = page.locator('#track-modal-cover > [data-album-details-series="series"]');
   await expect(block).toBeVisible();
-  await expect(block).toHaveText('Series: Colossus Projects');
+  await expect(block).toHaveText('Series: Cendrel Projects');
   await expect(block.locator('.section-split-label')).toHaveCount(0);
-  const link = block.getByRole('button', { name: 'Colossus Projects' });
+  const link = block.getByRole('button', { name: 'Cendrel Projects' });
   await expect(link).toHaveAttribute('title', 'Show all albums in this series');
   await expect(link).toHaveAttribute('data-open-series', '520f6fcd-251d-46cd-83a9-0bc725d42333');
   const cover = await page.locator('#track-modal-cover .cover').boundingBox();
@@ -46,7 +46,7 @@ test('web album details wrap several series left-aligned under the first name, n
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.setContent('<div id="track-modal"><div id="track-modal-cover" style="width:280px"><div class="cover" style="height:280px"></div></div><div id="track-modal-list"></div></div>');
   await loadAlbumDetailsComponents(page);
-  const names = ['Colossus Projects', 'Rolling Stone: The 100 Greatest Metal Albums of All Time', 'Spirit of the Seventies', 'Kalevala Collection'];
+  const names = ['Cendrel Projects', 'Example Press: The 100 Greatest Albums of All Time', 'Spirit of the Seasons', 'Kestova Collection'];
   await page.evaluate((list) => syncAlbumDetailsSeries({ musicbrainz_series: list.map((name, index) => ({
     mbid: `00000000-0000-4000-8000-00000000000${index}`, name, kind: index === 1 ? 'featured_in' : 'series' })) }, {
     cover: document.getElementById('track-modal-cover'), list: document.getElementById('track-modal-list'), mobile: false,
@@ -113,8 +113,8 @@ test('3A: the folded sidebar stacks the Series button directly below the Artist 
 // 4B (two groups under collapsible headings, no "All…" rows) and 5B (the
 // tree's right-click menu marks a series).
 const TREE = [
-  { mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Colossus project', count: 10, kind: 'series', owner_kind: null },
-  { mbid: '00000000-0000-4000-8000-0000000001b1', name: 'Dream Theater Official Bootlegs', count: 3, kind: 'series', owner_kind: null },
+  { mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Cendrel project', count: 10, kind: 'series', owner_kind: null },
+  { mbid: '00000000-0000-4000-8000-0000000001b1', name: 'Drift Theatre Archive Tapes', count: 3, kind: 'series', owner_kind: null },
   { mbid: 'd5471f85-4b54-45da-9de7-c9ad9843c4bd', name: '1001 Albums You Must Hear Before You Die', count: 6, kind: 'featured_in', owner_kind: null },
   { mbid: '00000000-0000-4000-8000-0000000001b2', name: 'Pitchfork: 10/10', count: 6, kind: 'featured_in', owner_kind: 'featured_in' },
 ];
@@ -144,7 +144,7 @@ test('4B: the Series tree shows Series then Featured In under dimmed collapsible
   const render = await loadSeriesTree(page);
   await render({});
   const list = page.locator('#sidebar-list');
-  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Colossus project', 'Dream Theater Official Bootlegs',
+  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
   await expect(list).not.toContainText('All series');
   await expect(list).not.toContainText('All Featured In');
@@ -196,7 +196,7 @@ test('5B: a series menu offers Mark as Series and Mark as Featured In, the curre
   await expect(menu.getByRole('button', { name: 'Mark as Featured In', exact: true })).toBeDisabled();
 });
 
-test('owner 2026-11-17: the Series button switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series', async ({ page }) => {
+test('the Series button switches only the tree; the gallery header, URL and history stay and no row is selected unless the gallery shows that series', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const template = fs.readFileSync(path.join(repoRoot, 'music_app/templates/components/navigation-tree-item.html'), 'utf8');
   const index = fs.readFileSync(path.join(repoRoot, 'music_app/templates/index.html'), 'utf8');
@@ -206,10 +206,10 @@ test('owner 2026-11-17: the Series button switches only the tree; the gallery he
       <h2 class="desktop-artists-heading">Artists</h2>
       <div id="sidebar-list" class="artist-list navigation-tree"></div></div>
       <nav id="shell-navigation-compact" hidden><button id="artist-tree-navigation-button"></button></nav></aside>
-    <main><div data-gallery-bar-instance="gallery"><h1 class="gallery-bar__name">Magma</h1></div></main></div>
+    <main><div data-gallery-bar-instance="gallery"><h1 class="gallery-bar__name">Mavra</h1></div></main></div>
     <script id="navigation-tree-item-template" type="text/plain">${template}</script>`);
   await page.addScriptTag({ content: `window.escapeHtml = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]));
-    window.state = { view: { selected_artist: 'Magma', selected_series: '', visible_library_categories: ['main_library'] },
+    window.state = { view: { selected_artist: 'Mavra', selected_series: '', visible_library_categories: ['main_library'] },
       ui: { artistTreeFolded: false, shellLayoutPreferences: {} } };` });
   await page.addScriptTag({ path: path.join(staticRoot, 'js/navigation-tree.js') });
   for (const file of ['view-state-helpers.js', 'browser-navigation-helpers.js', 'view-value-helpers.js', 'markup-format-helpers.js',
@@ -227,17 +227,17 @@ test('owner 2026-11-17: the Series button switches only the tree; the gallery he
   await page.addScriptTag({ content: `window.fetchAndRender = () => { window.__navigated = true; };
     window.renderSidebar = () => { document.getElementById('sidebar-list').innerHTML = showsSeriesTree()
       ? buildSeriesSidebarHtml(state.view)
-      : NavigationTree.renderItem({ label: 'Magma', key: 'artist:Magma', selected: state.view.selected_artist === 'Magma',
-          attributes: { 'data-sidebar-artist': 'Magma', 'data-nav': '1' } }); };
+      : NavigationTree.renderItem({ label: 'Mavra', key: 'artist:Mavra', selected: state.view.selected_artist === 'Mavra',
+          attributes: { 'data-sidebar-artist': 'Mavra', 'data-nav': '1' } }); };
     renderSidebar();` });
   const before = await page.evaluate(() => ({ href: location.href, length: history.length }));
   const header = page.locator('[data-gallery-bar-instance="gallery"] .gallery-bar__name');
 
   await page.evaluate(() => openNavigationTree('series'));
   const list = page.locator('#sidebar-list');
-  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Colossus project', 'Dream Theater Official Bootlegs',
+  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
-  await expect(header).toHaveText('Magma');
+  await expect(header).toHaveText('Mavra');
   await expect(list.locator('[aria-current], .is-selected')).toHaveCount(0);
   // Each heading carries the artist tree's fold arrow, pointing down while its group is open.
   const arrows = list.locator('.navigation-tree-group-heading__chevron svg');
@@ -245,14 +245,14 @@ test('owner 2026-11-17: the Series button switches only the tree; the gallery he
   expect(await arrows.first().evaluate((svg) => getComputedStyle(svg).transform)).not.toBe('none');
 
   await page.evaluate(() => openNavigationTree('artists'));
-  await expect(list.locator('.artist-name-label')).toHaveText(['Magma']);
-  await expect(header).toHaveText('Magma');
+  await expect(list.locator('.artist-name-label')).toHaveText(['Mavra']);
+  await expect(header).toHaveText('Mavra');
   expect(await page.evaluate(() => ({ href: location.href, length: history.length }))).toEqual(before);
   expect(await page.evaluate(() => window.__navigated === true)).toBe(false);
   // Only the tree was read; never a gallery.
   expect(await page.evaluate(() => window.__fetched)).toEqual(['/series-tree?category=main_library']);
 
-  // "Highlight X" (owner 2026-11-17): from a gallery already showing series X, row X is highlighted.
+  // "Harbour X": from a gallery already showing series X, row X is highlighted.
   await page.evaluate((tree) => {
     state.view = { ...state.view, selected_artist: '', selected_series: tree[0].mbid, series_sidebar: tree };
     openNavigationTree('series');

@@ -10648,5 +10648,80 @@
       "musicbrainz-same-name-split-plain-row"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/fieldWarningGlow.spec.js",
+    "case": "a warned field pulses from dim to bright while unfocused",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "field-warning-glow-pulse"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/fieldWarningGlow.spec.js",
+    "case": "a warned field pulses from dim to bright while focused",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "field-warning-glow-pulse-focused"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/fieldWarningGlow.spec.js",
+    "case": "reduced motion keeps a still glow of medium strength",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "field-warning-glow-reduced-motion"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/fieldWarningGlow.spec.js",
+    "case": "a field without a warning keeps its plain focus edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "field-focus-edge-unchanged"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/fieldWarningGlow.spec.js",
+    "case": "tonal sits between hollow and solid and looks disabled when it is",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "tonal-button-half-hollow"
+    ],
+    "ownerApproval": "approved"
   }
 ]

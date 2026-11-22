@@ -4861,7 +4861,7 @@ function galleryRomanizedArtistLabel(name) {
   return typeof romanizedArtistLabel === 'function' ? romanizedArtistLabel(name) : '';
 }
 
-// The name and its dimmed text ("Amarok" "(Poland)"; "天門" "(Tenmon)"); see render-markup-helpers.
+// The name and its dimmed text ("Twin Name" "(Poland)"; "星門" "(Seimon)"); see render-markup-helpers.
 function galleryArtistDisplayParts(name) {
   return typeof artistDisplayParts === 'function'
     ? artistDisplayParts(name)
@@ -5203,8 +5203,8 @@ function buildGalleryRatingHtml(config = {}) {
 
 function buildGalleryCardInfoHtml(config = {}) {
   const count = Math.max(0, Number(config.trackCount || 0));
-  // J3 (owner 2026-11-15): the artist's romanized name is hover text on desktop. On phones
-  // it reads "天門 (Tenmon) · 2007", dimmed in parentheses right after the artist, so the row
+  // J3: the artist's romanized name is hover text on desktop. On phones
+  // it reads "星門 (Seimon) · 2007", dimmed in parentheses right after the artist, so the row
   // keeps its height (approved D2 batch 3, 1D-3; mobile-layout.css shows it).
   const romanized = String(config.artistRomanized || '').trim();
   const artist = String(config.artist ?? '').trim();

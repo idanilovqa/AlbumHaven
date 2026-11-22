@@ -1,10 +1,10 @@
 -- depends on: 0190_create_musicbrainz_release_identity.sql
 -- MusicBrainz Delivery 2, S6: the MusicBrainz series a matched release or release group is
--- part of ("Colossus Projects", a release group series), with its number when MusicBrainz
+-- part of ("Example Series", a release group series), with its number when MusicBrainz
 -- gives one. Additive only and MusicBrainz-derived: nothing here writes media tags.
 --
--- Owner decision 2026-11-15: real album series show as "Series"; lists, awards, ceremonies
--- and collections ("1001 Albums You Must Hear Before You Die") show as "Featured In".
+-- Real album series show as "Series"; lists, awards, ceremonies
+-- and collections ("1001 albums to hear") show as "Featured In".
 create table if not exists integration.musicbrainz_series (
   mbid uuid primary key,
   name text not null check (char_length(name) between 1 and 1024),
@@ -13,22 +13,22 @@ create table if not exists integration.musicbrainz_series (
   disambiguation text check (disambiguation is null or char_length(disambiguation) <= 1024),
   -- How many release groups and releases MusicBrainz lists in the series; null until sized.
   member_count integer check (member_count is null or member_count >= 0),
-  -- The owner's rules, in order: an award, ceremony, event or tour type; about 50 members
-  -- or more (lists cluster at exactly 50: "Top 50 Albums of 2022"; the largest real series
-  -- on the owner's library has 41); a list-like or chart-like name. Everything else is a
+  -- The rules, in order: an award, ceremony, event or tour type; about 50 members
+  -- or more (lists cluster at exactly 50: "Top 50 Albums of 2022"; a large real series
+  -- has about 40); a list-like or chart-like name. Everything else is a
   -- real series.
   computed_kind text not null generated always as (
     case
       when coalesce(series_type, '') ~* '(award|ceremony|event|tour)' then 'featured_in'
       when member_count >= 50 then 'featured_in'
-      -- List-like names (owner 2026-11-15): lists, rankings, charts, certifications and
-      -- colour-vinyl pressings. "Best" alone or "Best of <year>", never "Best of Bowie";
+      -- List-like names: lists, rankings, charts, certifications and
+      -- colour-vinyl pressings. "Best" alone or "Best of <year>", never "Best of <artist>";
       -- "Gold" only as a certification or a vinyl colour.
       when name ~* '(1001|\mgreatest\M|\mbest\M(?!\s+of\s)|\mbest\s+of\s+[0-9]{4}\M|\messential|\maward|hall of fame|\mbillboard\M|\mcharts?\M|\mrewind\M|\myear[-‐ ]end\M|\mof the year\M|\mreaders[''’]?\s+poll\M|\mcritics?\M|\malb(um|ums|en)\s+des\s+jahres\M|\malbums?\s+de\s+l[''’]\s*ann(é|e)e\M|\mtop\s+([0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|hundred)\M|\m([0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|hundred)\s+(best|worst|favou?rites?|loudest)\M|\mhonou?rable\s+mentions?\M|\mdisques\s+(d[''’]\s*|de\s+)(or|platine|diamant)\M|\mcertifications?\M|\mcertified\s+((double|triple|quadruple)\s+)?(gold|platinum|diamond)\M|\m(gold|platinum|diamond)\s+(albums|records|discs|certified|certifications?)\M|\m(gold|silver|clear|pink|red|blue|black|white|green|yellow|orange|purple|splatter|marbled|grey|gray|transparent|translucent|opaque|colou?red)(\s+[a-z]+)?\s+vinyl\M)' then 'featured_in'
       else 'series'
     end
   ) stored,
-  -- The owner's choice always wins over the computed kind; "hidden" shows the series nowhere.
+  -- A manual choice always wins over the computed kind; "hidden" shows the series nowhere.
   owner_kind text check (owner_kind is null or owner_kind in ('series', 'featured_in', 'hidden')),
   refreshed_at timestamptz not null,
   created_at timestamptz not null default now(),

@@ -4,7 +4,7 @@
 -- and nothing here writes media tags or changes the artist tree, gallery or search yet.
 
 -- Each artist a local album's certainly matched release credits, in MusicBrainz's order
--- ("Alan Menken" " & " "Howard Ashman"; a composer before the performer), with the credited
+-- ("Ada North" " & " "Ben South"; a composer before the performer), with the credited
 -- name and the join phrase after it. "Various Artists" appears only when MusicBrainz credits it.
 create or replace view library.local_album_musicbrainz_credits as
 select decisions.library_id, decisions.album_key, decisions.release_mbid,
@@ -22,7 +22,7 @@ comment on view library.local_album_musicbrainz_credits is
   'The artist credit of each local album''s certainly matched MusicBrainz release, in credit order; display data only.';
 
 -- The artist group each local album belongs to. A local name that MusicBrainz splits per
--- album (Amarok; a person and the same-named band) gives each proven MusicBrainz artist its
+-- album (a person and a same-named band) gives each proven MusicBrainz artist its
 -- own group, labelled "Name (Country)", else "Name (disambiguation)", else both, else the
 -- MBID's first characters, whichever tells the groups apart. Undecided albums of a split
 -- name, and every album of any other artist, stay in the plain name's group.

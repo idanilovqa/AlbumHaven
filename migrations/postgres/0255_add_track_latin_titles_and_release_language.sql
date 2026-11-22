@@ -1,11 +1,11 @@
 -- depends on: 0252_create_musicbrainz_release_transliterations.sql
--- MusicBrainz Delivery 2, S7 (owner 2026-11-17). Additive only.
+-- MusicBrainz Delivery 2, S7. Additive only.
 --
--- 1. "Use MB language": a title written only in ideographs is read as Japanese (romaji) when
+-- 1. The release's language decides: a title written only in ideographs is read as Japanese (romaji) when
 --    the matched release's MusicBrainz language is Japanese, otherwise as Chinese (pinyin).
 --    The language is stored with the release's transliteration answer; '' when MusicBrainz
 --    gives none. Rows answered before this migration have none yet and are asked once more.
--- 2. "Exact pronunciation, but search would still find them with plain queries": each track's
+-- 2. Exact pronunciation, still found by plain queries: each track's
 --    shown Latin form ("Tiān mén") is stored with a search key folded the way a query is
 --    (no tone marks or accents, lower case, letters and digits only), so "tian men",
 --    "tianmen" and "Tian Men" all find it. A background step fills and refreshes the rows.

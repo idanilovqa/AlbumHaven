@@ -1,5 +1,5 @@
 -- depends on: 0258_invalidate_gallery_on_split_labels.sql
--- MusicBrainz Delivery 2, "MusicBrainz: artist undecided" (owner 2026-11-19, approved 2026-11-21).
+-- MusicBrainz Delivery 2, "MusicBrainz: artist undecided".
 -- A split name's album that stays undecided keeps what its evidence says about each MusicBrainz
 -- artist of the name, for Problematic Files to propose one. A suggestion never decides an album:
 -- only a choice the owner makes writes an identity, so nothing here invalidates the gallery.

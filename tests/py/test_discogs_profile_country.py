@@ -1,4 +1,4 @@
-"""The country a Discogs profile states as the artist's origin (owner answer Q3, 2026-11-22)."""
+"""The country a Discogs profile states as the artist's origin."""
 from __future__ import annotations
 
 import pytest

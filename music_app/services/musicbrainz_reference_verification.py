@@ -2,8 +2,7 @@
 
 Asks MusicBrainz and writes nothing: at most two entity lookups, one edition browse and
 three tracklists. A release pins the edition. A release group pins one only by the
-matcher's certain evidence. A different tracklist is reported and never refused (owner
-2026-11-22).
+matcher's certain evidence. A different tracklist is reported and never refused.
 """
 from __future__ import annotations
 
@@ -92,7 +91,7 @@ def _release_group(client, group: dict[str, object], tracks: list[dict[str, obje
     if editions:
         tracklist = {"matches": bool(best and best["matches"]), "local": len(tracks),
                      "release": best["count"] if best else editions[0]["track_count"]}
-    # The album keeps the name its own edition credits (owner 2026-11-22).
+    # The album keeps the name its own edition credits.
     credit = (best["release"]["artist_credit"] if best else None) or group["artist_credit"]
     return {"status": "ok", "entity": "release-group", "title": group["title"],
             "year": _year(group.get("first_release_date")), "artist_credit": credit,

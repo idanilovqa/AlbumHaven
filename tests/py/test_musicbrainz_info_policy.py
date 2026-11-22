@@ -1,4 +1,4 @@
-"""Who may edit an album's MusicBrainz identity (owner answers 2026-11-21 and 2026-11-22; row R12)."""
+"""Who may edit an album's MusicBrainz identity (row R12)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

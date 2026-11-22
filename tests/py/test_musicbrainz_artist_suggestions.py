@@ -1,4 +1,4 @@
-"""What "MusicBrainz: artist undecided" proposes (owner, 2026-11-19; row approved 2026-11-21):
+"""What "MusicBrainz: artist undecided" proposes:
 the evidence of a split name's undecided album is kept as a suggestion, which never decides."""
 from __future__ import annotations
 

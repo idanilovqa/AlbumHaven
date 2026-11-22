@@ -720,7 +720,7 @@ _NAMESAKE_FIELDS = ("mbid", "canonical_name", "sort_name", "disambiguation", "ar
 
 
 def _namesakes_outside(split: list[dict[str, object]], pool) -> list[dict[str, object]]:
-    """Owner 2026-11-22: bands the name search found that no local album has, the best few.
+    """Bands the name search found that no local album has, the best few.
     They cost no search of their own."""
     owners = {str(owner["mbid"]) for owner in split}
     others = [band for band in pool if band.get("named") and band["mbid"] not in owners]
@@ -736,7 +736,7 @@ def _resolve_undecided_albums(
     folder it shares with one candidate's decided albums. Recordings and folder that disagree,
     or several candidates holding the sample, leave it undecided. An owner's choice is kept.
     An album the recordings leave undecided is also searched among ``namesakes``: such a band
-    can only be suggested, and its recordings keep the folder from deciding (owner 2026-11-22).
+    can only be suggested, and its recordings keep the folder from deciding.
 
     Returns the decided albums' identities; what Problematic Files proposes for those left
     undecided with some evidence ("MusicBrainz: artist undecided"), which never decides; and

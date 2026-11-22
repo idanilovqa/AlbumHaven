@@ -1,4 +1,4 @@
-// The shared identity table (owner-approved X4, batch 5c): artist problems and "MusicBrainz:
+// The shared identity table (approved X4): artist problems and "MusicBrainz:
 // artist undecided" use one builder, and MusicBrainz Info will take it as it is.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

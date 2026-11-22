@@ -108,8 +108,8 @@ ROLE_PRESETS = MappingProxyType({
 
 # Compatibility for fine-grained grants assigned before the artwork/custom-cover
 # split. These aliases never expand audio authority from a browse-only grant.
-# Album identity is no key of its own: the match-review grant carries it (owner
-# 2026-11-22), and its policy also admits administrators, unlike that key's routes.
+# Album identity is no key of its own: the match-review grant carries it, and its
+# policy also admits administrators, unlike that key's routes.
 ACTION_GRANT_ALIASES = MappingProxyType({
     "library.album_identity.edit": frozenset({"library.metadata_matches.review"}),
     "library.artwork.read": frozenset({"library.media.read", "library.browse.read"}),

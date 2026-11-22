@@ -1,4 +1,4 @@
-"""The country a Discogs profile states as an artist's origin (owner 2026-11-22).
+"""The country a Discogs profile states as an artist's origin.
 
 Only the first sentence counts, and only when it opens by describing the artist:
 "<band, project, singer...> from <country>" or "<nationality> <band, project, singer...>".

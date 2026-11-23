@@ -28,7 +28,7 @@ CENDREL = "520f6fcd-251d-46cd-83a9-0bc725d42333"
 CORVA = "eaf64fe2-2c12-44a6-9210-4b717d107c6e"
 METAL_LIST = "d5471f85-4b54-45da-9de7-c9ad9843c4bd"
 ARTIST_MBID = "00000000-0000-4000-8000-000000000193"
-# Release groups: the owner's Cendrel Projects albums (numbers as MusicBrainz gives them).
+# Release groups: the Cendrel Projects albums (numbers as MusicBrainz gives them).
 ISLET, KESTOVA, INFERNO, GIALLO = (
     "bbdbb3d2-bd99-4331-ba59-5c8f818c9222", "e0bfbd52-6a69-389a-8366-c2a857d418aa",
     "bd3a8207-3769-304a-bd9c-35f7b7551fa6", "0860c0d5-7fef-4a0b-aeb9-5a5d65da7189")

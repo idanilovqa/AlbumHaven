@@ -133,17 +133,17 @@ test('G1: an album MusicBrainz has no info on shows its label and the album look
   await page.evaluate(() => {
     window.state.coverLookup.optimisticAlbumCovers = {};
     document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzAlbumProblemDetail({
-      key: 'musicbrainz-album:wings', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'wings',
-      name: '...And the Wings Embraced Us', album_artist: 'Larkspur Profundo', year: 1995,
+      key: 'musicbrainz-album:lanterns', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lanterns',
+      name: '...And the Lanterns Followed Us', album_artist: 'Larkspur Profundo', year: 1995,
       problem_reasons: ['MusicBrainz has no info'], detail_loaded: false,
     });
   });
   const detail = page.locator('#utility-problematic-detail');
-  await expect(detail.locator('.utility-detail-title')).toHaveText('...And the Wings Embraced Us');
+  await expect(detail.locator('.utility-detail-title')).toHaveText('...And the Lanterns Followed Us');
   await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MusicBrainz has no info');
   await expect(detail.locator('.utility-detected-actions button'))
     .toHaveText(['Search MusicBrainz for the album', 'Queue MusicBrainz lookup for the album']);
-  await expect(detail.locator('[data-musicbrainz-lookup-album="wings"]')).toHaveCount(2);
+  await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(2);
 });
 
 test('H1: a MusicBrainz lookup batch is the same card as a cover lookup, titled by its kind', async ({ page }) => {

@@ -27,13 +27,26 @@ from music_app.services.musicbrainz_correction_kinds import (
     ("artist", "Sam Fixture", "Sam Fixture & Alex Example", "track_artist_joined"),
     ("album_artist", "The Paper Lamps", "The Lamps", "album_artist_renamed"),
     ("album_artist", "Sample Ensemble", "Robin Example & Sample Ensemble", "album_artist_joined"),
+    ("artist", "The Paper Lamps", "Paper Lamps", "leading_the"),
+    ("album_artist", "Paper Lamps", "The Paper Lamps", "leading_the"),
+    ("artist", "the paper lamps", "Paper Lamps", "leading_the"),
+    ("artist", "The Paper Lamps", "Paper Lamp", "track_artist_renamed"),
+    ("artist", "Paper The Lamps", "Paper Lamps", "track_artist_renamed"),
+    ("album_artist", "Unknown Artist", "Fixture Band", "placeholder"),
+    ("artist", "", "Fixture Band", "placeholder"),
+    ("album", "", "Amber Cedar", "placeholder"),
+    ("title", "Track 01", "Sail Out", "placeholder"),
+    ("title", "track 4", "Sail Out", "placeholder"),
+    ("title", "Untitled", "Sail Out", "placeholder"),
+    ("title", "Track Of The Night", "Sail Out", "track_title"),
 ])
 def test_each_kind(field, current, proposed, kind):
     assert classify(field, current, proposed) == kind
 
 
 def test_trivial_kinds_apply_automatically_and_the_rest_wait_for_the_owner():
-    assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"}
+    assert AUTO_KINDS == {"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit", "leading_the",
+                          "placeholder", "sequence_title", "disc_split", "bonus_disc"}
     assert ARTIST_KINDS == {"track_artist_renamed", "track_artist_joined", "album_artist_renamed",
                             "album_artist_joined"}
 
@@ -152,3 +165,20 @@ def test_copies_of_a_song_do_not_weigh_twice_in_the_guard():
     album["tracks"].append(dict(album["tracks"][0]))
 
     assert compare_album(album)["review_whole"] is False, "one of four titles changes, not two of five"
+
+
+def test_a_leading_the_never_replaces_a_credited_album_artist_name():
+    # The credited name stays unless only punctuation or typography differs.
+    from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+
+    credit = [{"name": "The Paper Lamps", "artist_name": "Paper Lamps", "join_phrase": ""}]
+    assert credited_album_artist(credit) == "The Paper Lamps"
+
+
+def test_matcher_kinds_apply_automatically_and_count_for_no_guard():
+    # Every title changes, yet no placeholder fill counts as a substantial change.
+    result = compare_album(_album(["Track 01", "Untitled"], ["Sail Out", "Raise Your Lamp"], pairing=ORDER_EXACT))
+    assert [row["kind"] for row in result["rows"]] == ["placeholder", "placeholder"]
+    assert result["review_whole"] is False
+    assert {row["mode"] for row in result["rows"]} == {"auto"}
+

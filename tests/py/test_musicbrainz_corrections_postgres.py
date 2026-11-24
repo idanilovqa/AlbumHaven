@@ -335,6 +335,55 @@ def test_copies_of_a_song_at_one_position_never_fail_the_refresh_or_a_decision(m
     assert service.undo_album(album_key="rel-cedar", actor_account_id=None) == 2, "one row per distinct tag value"
 
 
+def test_new_comparison_rules_recompare_only_marked_albums(monkeypatch):
+    # A rules bump changes every signature, yet only marked albums are compared again: nothing at
+    # startup, on a request or from the watcher walks the library.
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        before = connection.execute("select album_key, signature, computed_at"
+                                    " from library.local_album_musicbrainz_corrections order by album_key").fetchall()
+    monkeypatch.setattr(store, "_SIGNATURES_SQL", store._SIGNATURES_SQL.replace(
+        f"'rules-{store.COMPARE_RULES_VERSION}'", f"'rules-{store.COMPARE_RULES_VERSION + 1}'"))
+
+    assert repository.refresh(observed_at=NOW) == 0, "no album is marked"
+    with isolatedPostgres._connect(setup_url) as connection:
+        after = connection.execute("select album_key, signature, computed_at"
+                                   " from library.local_album_musicbrainz_corrections order by album_key").fetchall()
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id) values (%s)", (album_id,))
+    assert after == before, "unmarked albums are untouched"
+    assert repository.refresh(observed_at=NOW) == 1, "a marked album is compared under the new rules"
+
+
+def test_the_matcher_kinds_and_disc_fields_can_be_stored(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for field, kind in (("artist", "leading_the"), ("album_artist", "placeholder"), ("title", "sequence_title"),
+                            ("disc_number", "disc_split"), ("disc_total", "disc_split"),
+                            ("track_number", "sequence_title"), ("disc_number", "bonus_disc")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+                " disc_number, track_number, current_value, proposed_value, kind, mode)"
+                " select library_id, album_key, %s, 1, 2, '1', '2', %s, 'auto' from library.local_albums"
+                " where album_key = 'rel-harbor'", (field, kind))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " current_value, proposed_value, decision, decided_at)"
+            " select library_id, album_key, 'album', 'a', 'b', 'removed', %s from library.local_albums"
+            " where album_key = 'rel-harbor'", (NOW,))
+    album = {"name": "Harbor Field", "album_artist": "Amberline",
+             "tracks": [{"disc_number": 1, "track_number": 2, "title": "Song 2", "artist": "Amberline"}]}
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute("select id from library.local_albums where album_key = 'rel-harbor'").fetchone()["id"]
+        # Disc fields have no display field yet: they never break album details.
+        apply_correction_display(connection, album, album_id=album_id)
+    assert album["tracks"][0]["display_artist"] == "2"
+
+
 def test_a_main_name_row_stored_before_the_credited_name_rule_is_dropped_on_the_next_refresh(monkeypatch):
     # An album keeps its credited name, although its artist's main name is another. Invented names.
     from music_app.services import musicbrainz_corrections_postgres as store

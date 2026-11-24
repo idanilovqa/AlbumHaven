@@ -149,7 +149,7 @@ def test_without_substantial_title_changes_the_guard_stays_off_and_trivial_rows_
     assert _rows(repository, "rel-cedar")[0][4:] == ("auto", "applied")
 
 
-def test_album_details_show_applied_values_beside_the_unchanged_tags(monkeypatch):
+def test_album_details_show_corrected_values_beside_the_unchanged_tags(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)
     album = {"name": "Amber Cedar", "album_artist": "Amberline",
@@ -161,8 +161,28 @@ def test_album_details_show_applied_values_beside_the_unchanged_tags(monkeypatch
 
     first, second = album["tracks"]
     assert (first["title"], first["display_title"]) == ("don't wander", "Don’t Wander")
-    assert "display_title" not in second and "display_artist" not in second, "waiting changes are not shown"
+    # A change waiting for approval is shown at once too; only its write waits.
+    assert (second["artist"], second["display_artist"]) == ("Amberline", "Amberline & Guest Singer")
+    assert "display_title" not in second, "no field when nothing differs"
     assert "display_title" not in album and "display_artist" not in album, "no field when nothing differs"
+
+
+def test_a_waiting_change_is_shown_at_once_and_skip_clears_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+
+    def shown():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute("select artist, corrected_artist from library.local_tracks"
+                                      " where track_key = 'rel-cedar-2'").fetchone()
+
+    assert (shown()["artist"], shown()["corrected_artist"]) == ("Amberline", "Amberline & Guest Singer")
+    assert _rows(repository, "rel-cedar")[1][-1] == "pending", "shown, still waiting for approval"
+    assert service.skip_album(album_key="rel-cedar", actor_account_id=None) == 1
+    assert shown()["corrected_artist"] is None
+    repository.refresh(observed_at=NOW)
+    assert shown()["corrected_artist"] is None, "a skip is remembered after a refresh"
 
 
 def test_stored_counts_follow_tag_changes_and_an_album_that_loses_its_match(monkeypatch):

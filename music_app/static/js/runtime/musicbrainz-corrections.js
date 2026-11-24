@@ -90,6 +90,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   track_title: 'Track title: substantial change', album_title: 'Album title: substantial change',
   track_artist_renamed: 'Track artist: a different name', track_artist_joined: 'Track artist: featured or joined credit',
   album_artist_renamed: 'Album artist: a different name', album_artist_joined: 'Album artist: featured or joined credit',
+  leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
+  disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition',
   whole_album: 'Whole albums to review',
 });
 const MUSICBRAINZ_PER_ALBUM_ONLY = new Set(['track_artist_renamed', 'track_artist_joined', 'album_artist_renamed',

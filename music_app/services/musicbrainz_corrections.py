@@ -17,7 +17,8 @@ from music_app.services.musicbrainz_correction_kinds import ARTIST_KINDS, REVIEW
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
-_FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist"}
+_FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
+                 "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:

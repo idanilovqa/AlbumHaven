@@ -43,9 +43,10 @@ NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 REFRESH_BATCH_MARKS = 200
 DECISIONS = frozenset({"undone", "skipped", "approved"})
 # Part of every signature, so rows stored under older comparison rules are compared again when their
-# album is refreshed. A change here needs a migration that marks every matched album once, as 0260
-# does for 2 (credited album artists).
-COMPARE_RULES_VERSION = 2
+# album is refreshed. A change here compares nothing by itself: only marked albums are refreshed, so
+# its migration marks the albums the new rules change (0260 for 2, credited album artists; 0278 for
+# 3, the automatic kinds and waiting changes shown at once).
+COMPARE_RULES_VERSION = 3
 
 _DECISION_MATCH = """
     decision.library_id = correction.library_id and decision.album_key = correction.album_key

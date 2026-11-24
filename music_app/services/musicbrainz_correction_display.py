@@ -74,6 +74,8 @@ def apply_correction_display(connection: Any, album: MutableMapping[str, object]
             if album.get(tag_field) != proposed:
                 album[display_field] = proposed
             continue
+        if field not in _TRACK_FIELDS:
+            continue  # disc and track numbers have no display field
         track = tracks.get((_number(correction["disc_number"], 1), _number(correction["track_number"])))
         if track is not None and track.get(field) != proposed:
             track[_TRACK_FIELDS[field]] = proposed

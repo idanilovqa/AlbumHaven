@@ -8,8 +8,8 @@ recompares only those that differ; refreshes run when a release decision is reco
 background after Problematic Files is invalidated (tag edits, rescans, watcher). Each album's
 Edits Queue groups and their totals are stored (0260): nothing here reads the whole library. The
 owner's undo, skip and approval decisions are kept by the exact change, so a refresh never
-reapplies an undone change. "Applied" is display only until Bulk Correction (needs PR 65) writes tags; nothing here
-writes media tags.
+reapplies an undone change. Every change is shown at once, a waiting one too; approval decides only
+the write, and nothing here writes media tags.
 """
 from __future__ import annotations
 
@@ -53,7 +53,9 @@ _DECISION_MATCH = """
     and decision.track_number = correction.track_number
     and decision.current_value = correction.current_value and decision.proposed_value = correction.proposed_value
 """
-# A row is applied (shown in place of its tag) when automatic and not undone, or approved.
+# A row is applied when automatic and not undone, or approved; pending while it waits for approval.
+# Both are shown in place of the tag at once; only a skipped or undone row is not.
+_SHOWN_STATES = "('applied', 'pending')"
 _STATE_SQL = f"""
     case
       when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
@@ -369,9 +371,10 @@ _DECIDE_KIND_SQL = _active_library_cte() + f"""
         and ({_STATE_SQL}) = %(from_state)s
 """ + _RECORD_DECISION_SQL
 
-# Write the applied values beside the tag-derived ones (local_albums.corrected_title and
-# corrected_album_artist, local_tracks.corrected_title and corrected_artist) for the given
-# albums; null where nothing is applied. Returns the albums whose values changed.
+# Write the shown values (applied or waiting for approval) beside the tag-derived ones
+# (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title and
+# corrected_artist) for the given albums; null where nothing is shown. Returns the albums whose
+# values changed.
 _SYNC_SQL = _active_library_cte() + f"""
     , scope as (
       select albums.id, albums.library_id, albums.album_key
@@ -383,7 +386,7 @@ _SYNC_SQL = _active_library_cte() + f"""
              correction.proposed_value
       from library.local_album_musicbrainz_correction_rows correction
       join scope on scope.library_id = correction.library_id and scope.album_key = correction.album_key
-      where ({_STATE_SQL}) = 'applied'
+      where ({_STATE_SQL}) in {_SHOWN_STATES}
     ), album_values as (
       select scope.id,
              max(applied.proposed_value) filter (where applied.field = 'album') as title,
@@ -458,18 +461,18 @@ def compare_stored_album(row: Mapping[str, object]) -> dict[str, object]:
     })
 
 
-# The applied rows of one album by its row id, for album details.
+# The shown rows of one album by its row id, for album details.
 _DISPLAY_ROWS_SQL = f"""
     select correction.field, correction.disc_number, correction.track_number, correction.proposed_value
     from library.local_albums album
     join library.local_album_musicbrainz_correction_rows correction
       on correction.library_id = album.library_id and correction.album_key = album.album_key
-    where album.id = %(album_id)s and ({_STATE_SQL}) = 'applied';
+    where album.id = %(album_id)s and ({_STATE_SQL}) in {_SHOWN_STATES};
 """
 
 
 def album_display_rows(connection: Any, *, album_id: object) -> list[dict[str, object]]:
-    """The album's applied rows (automatic and not undone, or approved), for display."""
+    """The album's shown rows (applied, or waiting for approval), for display."""
     return [_row_mapping(row) for row in connection.execute(_DISPLAY_ROWS_SQL, {"album_id": album_id}).fetchall()]
 
 

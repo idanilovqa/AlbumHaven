@@ -95,3 +95,33 @@ def test_live_a_build_stopped_by_a_restart_continues_after_its_last_committed_ba
     assert len(first) + len(store.loaded) == TRACKS, "the rest is read once"
     assert _state(store)["status"] == "ready"
     assert len(_loose_paths(store)) == TRACKS, "the resumed build keeps the first batch's rows"
+
+
+def test_live_the_deploy_step_leaves_the_store_ready_so_the_first_start_reads_no_track(store, monkeypatch):
+    """The pre-start step (scripts/prepare_duplicate_results.py, run by deploys and the test harness) builds the
+    store with the Problematic Files index, so neither the first start nor a measurement overlaps that build."""
+    import io
+
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from scripts import prepare_duplicate_results
+
+    monkeypatch.setenv("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1")
+    output = io.StringIO()
+
+    def step(*arguments):
+        return prepare_duplicate_results.main(
+            list(arguments), stdout=output, stderr=io.StringIO(),
+            repository_factory=lambda: PostgresLibraryBrowseRepository(store.config),
+        )
+
+    assert step("--check") == 1, "a missing store is not ready to serve"
+    assert step() == 0, output.getvalue()
+    assert _state(store)["status"] == "ready", "the step leaves the store ready"
+    assert "loose_tracks_store=ready" in output.getvalue()
+    assert step("--check") == 0
+    store.loaded.clear()
+
+    store.prepare()  # the first start's owner pass
+
+    assert store.loaded == [], "the first start reads no track"
+    assert len(_loose_paths(store)) == TRACKS

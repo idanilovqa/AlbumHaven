@@ -406,7 +406,7 @@ class LooseTrackStoreOwner:
         self._thread.join(timeout)
 
 
-def prepare(inventory: Any, connect: Any) -> float | None:
+def prepare(inventory: Any, connect: Any, *, progress=None) -> float | None:
     """The background owner: build when start-up preparation needs it, then drain every waiting mark. Returns
     how long a failed build still waits for its retry, or None once the store is ready and drained."""
     with connect() as connection:
@@ -414,7 +414,7 @@ def prepare(inventory: Any, connect: Any) -> float | None:
     wait = _seconds_until_retry(state)
     if wait:
         return wait  # a failed build whose retry time has not come
-    if needs_build(state) and not build(inventory, connect):
+    if needs_build(state) and not build(inventory, connect, progress=progress):
         with connect() as connection:
             if not is_ready(load_state(connection)):
                 return None  # another builder runs; the store's marks drain once it is ready
@@ -424,3 +424,14 @@ def prepare(inventory: Any, connect: Any) -> float | None:
             connection.commit()
         if not cleared:
             return None
+
+
+def serving_readiness(connect: Any) -> str:
+    """For the pre-start step: "ready", or the store's state ("missing", "building", "failed", "outdated")."""
+    with connect() as connection:
+        state = load_state(connection)
+    if is_ready(state):
+        return "ready"
+    if not state:
+        return "missing"
+    return "outdated" if state.get("builder_version") != BUILDER_VERSION else str(state.get("status"))

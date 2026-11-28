@@ -17109,17 +17109,7 @@ function openNonAlbumModal(options = {}) {
     scheduleBrowserAnimationFrame(() => {
       if (els.overlay.hidden || els.table.dataset.enhancementRevision !== enhancementRevision) return;
       if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
-      els.table.querySelectorAll?.('.album-track-table__disc--collapsible').forEach((details) => {
-        const summary = details.querySelector?.('summary');
-        const trackTable = details.closest?.('.album-track-table');
-        const syncExpanded = () => {
-          summary?.setAttribute('aria-expanded', details.open ? 'true' : 'false');
-          trackTable?.classList?.toggle('album-track-table--collapsed-disc',
-            Boolean(trackTable.querySelector?.('.album-track-table__disc--collapsible:not([open])')));
-        };
-        syncExpanded();
-        details.addEventListener?.('toggle', syncExpanded);
-      });
+      syncAlbumTrackTableSections(els.table);
       attachSharedPlayer();
     });
   });
@@ -24569,11 +24559,17 @@ function syncAlbumTrackCreditMotion(root) {
     frame = 0;
     // Read every width before writing any class: interleaving forced one
     // synchronous layout per row.
-    const overflowing = rows.map((row) => !reduced.matches && visible.has(row)
-      && resolveRunningLineMotion({
-        clientWidth: row.clientWidth, scrollWidth: row.firstElementChild.scrollWidth,
-      }).overflowing);
-    rows.forEach((row, index) => row.classList.toggle('is-credit-overflowing', overflowing[index]));
+    const motions = rows.map((row) => (!reduced.matches && visible.has(row)
+      ? resolveRunningLineMotion({ clientWidth: row.clientWidth, scrollWidth: row.firstElementChild.scrollWidth })
+      : null));
+    // The pan's distance and duration are custom properties: without them its animation
+    // shorthand is invalid and the credit never moves.
+    rows.forEach((row, index) => {
+      const motion = motions[index];
+      row.classList.toggle('is-credit-overflowing', Boolean(motion?.overflowing));
+      if (motion?.overflowing) applyRunningLineMotion(row, motion);
+      else clearRunningLineMotion(row);
+    });
   };
   const schedule = () => {
     if (!disposed && !frame) frame = requestAnimationFrame(refresh);
@@ -24824,6 +24820,23 @@ function buildAlbumTrackTableHtml(config = {}) {
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
   return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+}
+
+// Collapsible sections keep their summary's aria-expanded current, and the table hides its
+// aggregate totals while any section is collapsed. A class set here replaces a relational
+// selector on [open] that restyled every row of a long Loose Tracks list per toggle (INT-034).
+function syncAlbumTrackTableSections(root) {
+  root?.querySelectorAll?.('.album-track-table__disc--collapsible').forEach((details) => {
+    const summary = details.querySelector?.('summary');
+    const trackTable = details.closest?.('.album-track-table');
+    const syncExpanded = () => {
+      summary?.setAttribute('aria-expanded', details.open ? 'true' : 'false');
+      trackTable?.classList?.toggle('album-track-table--collapsed-disc',
+        Boolean(trackTable.querySelector?.('.album-track-table__disc--collapsible:not([open])')));
+    };
+    syncExpanded();
+    details.addEventListener?.('toggle', syncExpanded);
+  });
 }
 
 // A playback tick reaches only the rows whose state can change: those marked current or
@@ -25396,6 +25409,9 @@ function buildDetectedProblemsHtml(album) {
   proposals.forEach(proposal => {
     if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getFilenameFromPath(proposal.path), reasons: [], ignorable_reasons: [] });
   });
+  // A mixed folder lists its other albums' tracks after this entry's, each with its own problems and values.
+  (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
+    .forEach(row => rows.push({ ...row, folderNeighbor: true }));
   // Problem filters narrow the list only; an open entry always shows every problem it has (owner, 2026-11-24).
   const coverReasons = new Set(['Missing cover art', 'Poor art quality']);
   const albumRows = Array.isArray(album?.album_problem_rows) ? album.album_problem_rows
@@ -25412,12 +25428,18 @@ function buildDetectedProblemsHtml(album) {
     });
   }).join('');
   const tableRows = rows.map((row, rowIndex) => {
-    const track = (album.tracks || []).find(item => item.path === row.path) || {};
+    const track = row.folderNeighbor
+      ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
+      : (album.tracks || []).find(item => item.path === row.path) || {};
     const reasons = (row.reasons || []).filter(reason => !coverReasons.has(reason));
-    const suggestions = proposals.filter(proposal => proposal.path === row.path);
+    const suggestions = row.folderNeighbor ? [] : proposals.filter(proposal => proposal.path === row.path);
+    const neighborSuggestions = row.folderNeighbor && Array.isArray(row.suggested_edits) ? row.suggested_edits : [];
     if (!reasons.length && !suggestions.length) return null;
     return {
-      key: String(row.path || ''), dataAttributes: { 'problematic-track-path': String(row.path || '') },
+      key: String(row.path || ''), dataAttributes: {
+        'problematic-track-path': String(row.path || ''),
+        ...(row.folderNeighbor ? { 'problematic-folder-neighbor': String(row.album_key || '') } : {}),
+      },
       cells: {
         filename: `<span class="utility-track-problem-file" data-problematic-track-path="${escapeHtml(row.path || '')}">${highlightProblematicTrackLabel(formatProblematicTrackLabel(track, row), state.utility.searchQuery)}</span><span class="utility-detail-meta">${escapeHtml([track.artist, row.file_type].filter(Boolean).join(' · '))}</span>`,
         reason: `<span class="utility-track-problem-labels">${reasons.map(reason => {
@@ -25435,7 +25457,11 @@ function buildDetectedProblemsHtml(album) {
           pressed: Boolean(state.utility.proposalSelections?.[proposal.id]),
           disabled: !album.allowed_actions?.['library.files.edit_tags'] || Boolean(state.utility.proposalApplyBusy),
           className: 'utility-problem-suggestion', attributes: { 'data-problem-suggestion-id': proposal.id, 'data-label-intent': 'proposal' },
-        })).join('')}</span>` : buildProblemCurrentValuesHtml(row.current_values),
+        })).join('')}</span>` : neighborSuggestions.length
+          ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
+            severity: 'info', message: formatProblemSuggestionLabel(proposal),
+          })).join('')}</span>`
+          : buildProblemCurrentValuesHtml(row.current_values),
       },
     };
   }).filter(Boolean);
@@ -37107,6 +37133,108 @@ function bindCoverLookupMobileSheetSwipe(overlay) {
   bindTarget(body, () => Number(body.scrollTop || 0) <= 0);
 }
 
+// Owner (11-28): a user's PASTED IMAGES stay with the album between opens. The server keeps the pasting user's
+// images per album (at most 10, each removed after 7 days unused); a kept image is shown from its own URL.
+const COVER_LOOKUP_PASTED_IMAGES_URL = '/utilities/cover-lookup/pasted-images';
+
+// The picture a PASTED IMAGES card shows and saves: the pasted data, or the kept image's URL after a reopen.
+function coverLookupPastedImageUrl(item) {
+  return String(item?.data_url || item?.preview_url || '').trim();
+}
+
+function coverLookupAlbumId(album) {
+  const albumId = Number(album?.album_id ?? album?.id);
+  return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
+}
+
+function coverLookupPastedImagesRequest(body) {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+async function readCoverLookupPastedImagesResponse(response) {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Pasted images are unavailable.');
+  return data;
+}
+
+function keptCoverLookupPastedImage(albumId, item) {
+  return {
+    id: `kept-${item.id}`,
+    stored_id: String(item.id),
+    filename: String(item.filename || 'Pasted image'),
+    album: 'Pasted image',
+    resolution: '',
+    width: Number(item.width || 0) || 0,
+    height: Number(item.height || 0) || 0,
+    mime_type: String(item.mime_type || ''),
+    size_bytes: Number(item.size_bytes || 0) || 0,
+    preview_url: `${COVER_LOOKUP_PASTED_IMAGES_URL}/${albumId}/${encodeURIComponent(String(item.id))}`,
+  };
+}
+
+async function loadCoverLookupPastedImages(album, session) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || typeof fetch !== 'function') return;
+  try {
+    const data = await readCoverLookupPastedImagesResponse(await fetch(
+      '/utilities/cover-lookup/pasted-images/list', coverLookupPastedImagesRequest({ album_id: albumId }),
+    ));
+    if (session !== coverLookupModalSession) return;
+    const current = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
+    const shown = new Set(current.map((item) => item.stored_id).filter(Boolean));
+    // Newest first, like images pasted in this opening.
+    const kept = (Array.isArray(data.items) ? data.items : []).slice().reverse()
+      .filter((item) => !shown.has(String(item?.id || '')))
+      .map((item) => keptCoverLookupPastedImage(albumId, item));
+    if (!kept.length) return;
+    state.coverLookup.modal.pastedImages = [...current, ...kept];
+    renderCoverLookupModal();
+  } catch (error) {
+    console.warn('[AlbumHaven][CoverLookup] Failed to load kept pasted images.', error);
+  }
+}
+
+// Keeps newly extracted images for this user and album. A copy the server already keeps is not shown twice,
+// and an eleventh image drops the oldest with a short note.
+async function keepCoverLookupPastedImages(album, items) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || !items.length || typeof fetch !== 'function') return;
+  const session = coverLookupModalSession;
+  for (const item of items) {
+    let data;
+    try {
+      data = await readCoverLookupPastedImagesResponse(await fetch(
+        '/utilities/cover-lookup/pasted-images',
+        coverLookupPastedImagesRequest({
+          album_id: albumId, data_url: item.data_url, filename: item.filename, width: item.width, height: item.height,
+        }),
+      ));
+    } catch (error) {
+      console.warn('[AlbumHaven][CoverLookup] Failed to keep a pasted image.', error);
+      continue;
+    }
+    if (session !== coverLookupModalSession) return;
+    const storedId = String(data.item?.id || '');
+    const evicted = new Set((data.evicted_ids || []).map(String));
+    let images = state.coverLookup.modal.pastedImages || [];
+    const copy = images.find((image) => image !== item && image.stored_id === storedId);
+    if (copy) {
+      images = images.filter((image) => image !== item);
+      if (String(item.object_url || '').startsWith('blob:')) URL.revokeObjectURL(item.object_url);
+      state.coverLookup.modal.suggestedCardKey = `pasted:${copy.id}`;
+    } else {
+      item.stored_id = storedId;
+    }
+    if (evicted.size) {
+      images = images.filter((image) => !evicted.has(String(image.stored_id || '')));
+      state.coverLookup.modal.manualStatusText = 'Only the 10 newest pasted images are kept; the oldest was removed.';
+      state.coverLookup.modal.manualStatusTone = 'neutral';
+    }
+    state.coverLookup.modal.pastedImages = images;
+    if (copy || evicted.size) renderCoverLookupModal();
+  }
+}
+
 function revokeCoverLookupPastedImageUrls() {
   const items = [
     ...(Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : []),
@@ -37175,10 +37303,31 @@ function isSameCoverLookupPicture(left, right) {
   return distance <= COVER_LOOKUP_SAME_PICTURE_DISTANCE;
 }
 
-// The local card already showing this picture, read from its loaded preview; a card still loading never matches.
-function findCoverLookupLocalCardShowing(fingerprint) {
+// A LOCAL, OTHER ART or PASTED IMAGES card is named by its item key: `local:<cover ref>` or `pasted:<image id>`.
+function parseCoverLookupCardKey(key) {
+  const match = /^(local|pasted):(.+)$/.exec(String(key || ''));
+  return match ? { kind: match[1], ref: match[2] } : null;
+}
+
+function coverLookupCardKeyMatches(left, right) {
+  const a = parseCoverLookupCardKey(left);
+  const b = parseCoverLookupCardKey(right);
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind === 'local' ? coverLookupLocalPathMatches(a.ref, b.ref) : a.ref === b.ref;
+}
+
+function isSuggestedCoverLookupCard(kind, ref) {
+  const suggested = String(state.coverLookup.modal.suggestedCardKey || '');
+  return Boolean(suggested && ref) && coverLookupCardKeyMatches(suggested, `${kind}:${ref}`);
+}
+
+// The LOCAL, OTHER ART or PASTED IMAGES card already showing this picture, read from its loaded preview; a card
+// still loading never matches.
+function findCoverLookupCardShowing(fingerprint) {
   if (!fingerprint || typeof document === 'undefined') return '';
-  const cards = document.querySelectorAll?.('#cover-lookup-modal [data-select-local-cover]') || [];
+  const cards = document.querySelectorAll?.(
+    '#cover-lookup-modal [data-cover-lookup-item-key^="local:"], #cover-lookup-modal [data-cover-lookup-item-key^="pasted:"]',
+  ) || [];
   for (const card of cards) {
     const image = card.querySelector('img.cover-lookup-art-preview-image');
     if (!image?.complete || !image.naturalWidth) continue;
@@ -37187,7 +37336,7 @@ function findCoverLookupLocalCardShowing(fingerprint) {
       image.__coverLookupFingerprint = coverLookupPictureFingerprint(image, image.naturalWidth, image.naturalHeight);
     }
     if (isSameCoverLookupPicture(fingerprint, image.__coverLookupFingerprint)) {
-      return String(card.getAttribute('data-select-local-cover') || '');
+      return String(card.getAttribute('data-cover-lookup-item-key') || '');
     }
   }
   return '';
@@ -37201,10 +37350,9 @@ async function addPastedImageToCoverLookup(file) {
   if (Number(file.size || 0) > MAX_COVER_LOOKUP_IMAGE_BYTES) {
     throw new Error('Images must be 32 MB or smaller.');
   }
-  const stagedCount = (Array.isArray(state.coverLookup.modal.pastedImages)
-    ? state.coverLookup.modal.pastedImages.length : 0)
-    + (Array.isArray(state.coverLookup.modal.manualImageAttachments)
-      ? state.coverLookup.modal.manualImageAttachments.length : 0);
+  // PASTED IMAGES are kept by the server (the oldest leaves past 10); this bounds one Extract.
+  const stagedCount = Array.isArray(state.coverLookup.modal.manualImageAttachments)
+    ? state.coverLookup.modal.manualImageAttachments.length : 0;
   if (stagedCount >= MAX_COVER_LOOKUP_STAGED_IMAGES) {
     throw new Error(`You can stage up to ${MAX_COVER_LOOKUP_STAGED_IMAGES} images.`);
   }
@@ -37285,6 +37433,14 @@ function removePastedImageFromCoverLookup(imageId) {
   const objectUrl = String(removed.object_url || '').trim();
   if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
   state.coverLookup.modal.pastedImages = items.filter(item => String(item?.id || '') !== id);
+  const albumId = coverLookupAlbumId(state.coverLookup.modal.album);
+  if (removed.stored_id && albumId && typeof fetch === 'function') {
+    fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+      album_id: albumId, image_id: removed.stored_id,
+    })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+      console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image.', error);
+    });
+  }
   if (String(state.coverLookup.modal.pendingPastedImageId || '') === id) {
     state.coverLookup.modal.pendingPastedImageId = '';
   }
@@ -37310,31 +37466,36 @@ function removeCoverLookupPendingAttachment(imageId) {
 function extractCoverLookupPendingAttachments() {
   const attachments = Array.isArray(state.coverLookup.modal.manualImageAttachments)
     ? state.coverLookup.modal.manualImageAttachments : [];
-  let matchedLocalRef = '';
-  const staged = attachments.filter((item) => {
-    const localRef = findCoverLookupLocalCardShowing(item.fingerprint);
-    if (!localRef) return true;
-    // Already one of the album's images: point at it instead of staging a copy.
-    state.coverLookup.modal.suggestedLocalRef = localRef;
-    matchedLocalRef = localRef;
+  let matchedCardKey = '';
+  const staged = [];
+  for (const item of attachments) {
+    const stagedCopy = staged.find((earlier) => isSameCoverLookupPicture(item.fingerprint, earlier.fingerprint));
+    const cardKey = stagedCopy ? `pasted:${stagedCopy.id}` : findCoverLookupCardShowing(item.fingerprint);
+    if (!cardKey) {
+      staged.push(item);
+      continue;
+    }
+    // The lookup already shows this picture: point at that card instead of staging a copy.
+    matchedCardKey = cardKey;
     const objectUrl = String(item.object_url || '').trim();
     if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
-    return false;
-  });
+  }
+  if (matchedCardKey) state.coverLookup.modal.suggestedCardKey = matchedCardKey;
   state.coverLookup.modal.pastedImages = [
     ...staged,
     ...(Array.isArray(state.coverLookup.modal.pastedImages)
       ? state.coverLookup.modal.pastedImages : []),
   ];
   state.coverLookup.modal.manualImageAttachments = [];
-  return matchedLocalRef;
+  keepCoverLookupPastedImages(state.coverLookup.modal.album, staged);
+  return matchedCardKey;
 }
 
-// Owner (sandbox2): after Extract, the gallery scrolls to the local card a pasted copy matched.
-function revealCoverLookupLocalCard(localRef) {
-  if (!localRef || typeof document === 'undefined') return;
-  const card = Array.from(document.querySelectorAll('#cover-lookup-modal [data-select-local-cover]'))
-    .find((node) => coverLookupLocalPathMatches(node.getAttribute('data-select-local-cover'), localRef));
+// Owner (sandbox2): after Extract, the gallery scrolls to the card a pasted copy matched.
+function revealCoverLookupCard(cardKey) {
+  if (!cardKey || typeof document === 'undefined') return;
+  const card = Array.from(document.querySelectorAll('#cover-lookup-modal [data-cover-lookup-item-key]'))
+    .find((node) => coverLookupCardKeyMatches(node.getAttribute('data-cover-lookup-item-key'), cardKey));
   card?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'smooth' });
 }
 
@@ -37561,6 +37722,26 @@ function getCoverLookupShownCandidate(candidates, bestCandidateId) {
   return covers.find((candidate) => bestId && String(candidate?.id || '').trim() === bestId) || covers[0] || null;
 }
 
+function coverLookupShortEdge(width, height) {
+  return Math.min(Number(width) || 0, Number(height) || 0);
+}
+
+// INT-028: a cover is suggested only after a recent cover search for this album that the user has not acted
+// on yet (or for an album with no cover at all), and only when it is sharper than the current cover (never
+// the same or a lower resolution).
+function isCoverLookupSuggestable(candidate, { awaitsDecision, currentCoverEdge }) {
+  return Boolean(awaitsDecision && candidate)
+    && String(candidate?.art_kind || 'cover') === 'cover'
+    && !candidate?.display_only
+    && (!currentCoverEdge || coverLookupShortEdge(candidate?.width, candidate?.height) > currentCoverEdge);
+}
+
+// The suggestion both the notification card and Cover Look Up show (the green frame), or null.
+function getCoverLookupSuggestion(candidates, bestCandidateId, rule) {
+  const shown = getCoverLookupShownCandidate(candidates, bestCandidateId);
+  return isCoverLookupSuggestable(shown, rule) ? shown : null;
+}
+
 function coverLookupCandidateTimestamp(value) {
   const timestamp = Date.parse(String(value || '').trim());
   return Number.isFinite(timestamp) ? timestamp : 0;
@@ -37638,25 +37819,21 @@ function applyCoverLookupCandidateSource(candidateSource) {
   const shownCandidateId = String(
     getCoverLookupShownCandidate(candidateSource.candidates, bestCandidateId)?.id || '',
   ).trim();
-  // INT-028: a cover is suggested only after a recent cover search for this album that the user has not acted
-  // on yet (or for an album with no cover at all), and only when it is sharper than the current cover (never
-  // the same or a lower resolution).
   const suggestionTask = (state.coverLookup.tasks || []).find((item) => String(item?.id || '') === String(modal.taskId || ''));
   const activeLocalCover = (modal.localCovers || []).find((cover) => cover?.is_active);
   const hasCurrentCover = Boolean(activeLocalCover || String(modal.album?.cover_ref || '').trim()
     || String(modal.album?.remote_cover_url || '').trim());
   const searchAwaitsDecision = !hasCurrentCover
     || (Boolean(suggestionTask) && !isActionedCoverLookupNotification(suggestionTask));
-  const shortEdge = (width, height) => Math.min(Number(width) || 0, Number(height) || 0);
-  const currentCoverEdge = shortEdge(
-    activeLocalCover?.width ?? modal.album?.local_cover_width,
-    activeLocalCover?.height ?? modal.album?.local_cover_height,
-  );
-  const isSelectableSuggestion = (matches, candidateId) => searchAwaitsDecision && Boolean(candidateId) && matches.some((candidate) => (
-    String(candidate?.id || '') === candidateId
-    && String(candidate?.art_kind || 'cover') === 'cover'
-    && !Boolean(candidate?.display_only)
-    && (!currentCoverEdge || shortEdge(candidate?.width, candidate?.height) > currentCoverEdge)
+  const suggestionRule = {
+    awaitsDecision: searchAwaitsDecision,
+    currentCoverEdge: coverLookupShortEdge(
+      activeLocalCover?.width ?? modal.album?.local_cover_width,
+      activeLocalCover?.height ?? modal.album?.local_cover_height,
+    ),
+  };
+  const isSelectableSuggestion = (matches, candidateId) => Boolean(candidateId) && matches.some((candidate) => (
+    String(candidate?.id || '') === candidateId && isCoverLookupSuggestable(candidate, suggestionRule)
   ));
   const hasExplicitRemoteSelection = Boolean(overrideGeneration && overrideCandidateId);
   if (hasExplicitRemoteSelection) {
@@ -38185,8 +38362,7 @@ function syncCoverLookupSelectionUi() {
         : card.hasAttribute('data-cover-lookup-local-active') && !state.coverLookup.modal.artboxCleared
     );
     card.classList.toggle('is-active', shouldBeActive);
-    card.classList.toggle('is-suggested', Boolean(state.coverLookup.modal.suggestedLocalRef)
-      && coverLookupLocalPathMatches(localPath, state.coverLookup.modal.suggestedLocalRef));
+    card.classList.toggle('is-suggested', isSuggestedCoverLookupCard('local', localPath));
     if (shouldBeActive) {
       card.setAttribute('data-cover-lookup-local-active', '1');
     } else {
@@ -38250,8 +38426,10 @@ function syncCoverLookupSelectionUi() {
     }
   });
   modal.querySelectorAll('[data-select-pasted-cover]').forEach((card) => {
-    const isActive = String(card.getAttribute('data-select-pasted-cover') || '') === pendingPastedImageId;
+    const imageId = String(card.getAttribute('data-select-pasted-cover') || '');
+    const isActive = imageId === pendingPastedImageId;
     card.classList.toggle('is-active', isActive);
+    card.classList.toggle('is-suggested', isSuggestedCoverLookupCard('pasted', imageId));
     let check = card.querySelector('.cover-lookup-art-check');
     if (isActive && !check) {
       check = document.createElement('span');
@@ -38560,7 +38738,7 @@ function applyOptimisticRemoteCoverSelection(album, selectedMatch, coverRef) {
 
 function applyOptimisticPastedCoverSelection(album, pastedItem) {
   if (!album || !pastedItem) return;
-  const imageUrl = String(pastedItem?.data_url || pastedItem?.preview_url || '').trim();
+  const imageUrl = coverLookupPastedImageUrl(pastedItem);
   if (!imageUrl) return;
   const updatedAlbum = {
     ...album,
@@ -39202,24 +39380,21 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
       : '';
     const currentUserCoverUrl = String(task?.current_user_cover_preview_url || '').trim()
       || payloadUserCoverUrl;
-    const possibleMatches = Array.isArray(task?.possible_matches) ? task.possible_matches : [];
-    const bestCandidate = getCoverLookupShownCandidate(possibleMatches, task?.best_candidate_id);
-    const bestCandidateId = String(bestCandidate?.id || task?.best_candidate_id || '').trim();
-    const bestCandidatePreviewUrl = String(
-      task?.best_candidate_preview_url
-      || bestCandidate?.thumbnail_url
-      || bestCandidate?.preview_url
-      || bestCandidate?.url
-      || '',
-    ).trim();
-    const bestCandidateCoverUrl = buildRemoteCoverLookupImageUrl(
-      bestCandidatePreviewUrl,
-      bestCandidateId,
+    const currentCoverUrl = currentUserCoverUrl || String(task?.current_cover_preview_url || '').trim();
+    // A summary names only the candidate it shows; a full task lists them all.
+    const candidates = Array.isArray(task?.possible_matches) && task.possible_matches.length
+      ? task.possible_matches
+      : [task?.best_candidate].filter(Boolean);
+    const suggestion = !savePending && getCoverLookupSuggestion(candidates, task?.best_candidate_id, {
+      awaitsDecision: !currentCoverUrl || !isActionedCoverLookupNotification(task),
+      currentCoverEdge: coverLookupShortEdge(task?.current_cover_width, task?.current_cover_height),
+    });
+    const suggestionUrl = suggestion ? buildRemoteCoverLookupImageUrl(
+      suggestion.thumbnail_url || suggestion.preview_url || suggestion.url,
+      suggestion.id,
       { preview: true },
-    );
-    const coverUrl = currentUserCoverUrl
-      || bestCandidateCoverUrl
-      || String(task?.current_cover_preview_url || '').trim();
+    ) : '';
+    const coverUrl = suggestionUrl || currentCoverUrl;
     const coverMarkup = coverUrl
       ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}" alt="" decoding="async">`
       : '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
@@ -39453,7 +39628,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     : kind === 'saved-remote'
       ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', `saved:${item?.id || item?.url || ''}`, { preview: true })
       : kind === 'pasted'
-        ? String(item?.object_url || item?.data_url || '').trim()
+        ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
       : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', {
         size: 480,
         revision: localCardImageRevision(item),
@@ -39464,7 +39639,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     : kind === 'saved-remote'
       ? buildRemoteCoverLookupDisplayUrl(item, item?.url || item?.thumbnail_url || '', `full:saved:${item?.id || item?.url || ''}`)
       : kind === 'pasted'
-        ? String(item?.object_url || item?.data_url || '').trim()
+        ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
       : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', { revision: localCardImageRevision(item), preferRevision: true });
   const isActive = !inOtherArtbox && (kind === 'local'
     ? (!state.coverLookup.modal.selectedRemoteId && (
@@ -39488,9 +39663,8 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
       : ((!isOtherRemoteArt || isSelectableOtherRemoteArt)
         && (state.coverLookup.modal.selectedRemoteId === String(item?.id || '')
           || (typeof isSecondArtboxSavedRemoteActive === 'function' && isSecondArtboxSavedRemoteActive(item)))));
-  const isSuggested = kind === 'local'
-    ? Boolean(String(state.coverLookup.modal.suggestedLocalRef || ''))
-      && coverLookupLocalPathMatches(item?.candidate_cover_ref, state.coverLookup.modal.suggestedLocalRef)
+  const isSuggested = kind === 'local' || kind === 'pasted'
+    ? isSuggestedCoverLookupCard(kind, kind === 'local' ? item?.candidate_cover_ref : item?.id)
     : kind === 'remote'
     && Boolean(String(state.coverLookup.modal.suggestedRemoteId || ''))
     && String(item?.id || '') === String(state.coverLookup.modal.suggestedRemoteId || '');
@@ -41100,7 +41274,7 @@ function getCoverLookupSelectedSaveChoice() {
   }
   if (modal.pendingPastedImageId) {
     const image = (modal.pastedImages || []).find((item) => String(item?.id || '') === String(modal.pendingPastedImageId));
-    return `pasted:${image?.data_url || ''}`;
+    return `pasted:${image?.data_url || image?.stored_id || ''}`;
   }
   return `local:${modal.pendingLocalRef || ''}`;
 }
@@ -41855,7 +42029,7 @@ async function openCoverLookupModal(album, options = {}) {
   state.coverLookup.modal.activeLocalSelectionRef = '';
   // UI-14: the second artbox's lookup starts with its own saved art selected; deselecting it lets Save empty it.
   state.coverLookup.modal.artboxCleared = false;
-  state.coverLookup.modal.suggestedLocalRef = '';
+  state.coverLookup.modal.suggestedCardKey = '';
   if (state.coverLookup.modal.artboxSlot && typeof getAlbumAdditionalArtwork === 'function') {
     state.coverLookup.modal.activeLocalSelectionRef = String(getAlbumAdditionalArtwork(album)?.cover_ref || '');
   }
@@ -41897,6 +42071,7 @@ async function openCoverLookupModal(album, options = {}) {
   // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
   // so its round trip overlaps that work instead of following it.
   const galleryLoaded = refreshCoverLookupGallery(false);
+  if (!state.coverLookup.modal.artboxSlot) loadCoverLookupPastedImages(album, coverLookupModalSession);
   renderCoverLookupModal();
   restoreCoverLookupDrawerScroll();
   await galleryLoaded;
@@ -41930,7 +42105,7 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   revokeCoverLookupPastedImageUrls();
   state.coverLookup.modal.pastedImages = [];
   state.coverLookup.modal.manualImageAttachments = [];
-  state.coverLookup.modal.suggestedLocalRef = '';
+  state.coverLookup.modal.suggestedCardKey = '';
   state.coverLookup.modal.manualBusy = false;
   state.coverLookup.modal.manualPendingCount = 0;
   state.coverLookup.modal.manualStatusText = '';
@@ -42639,12 +42814,12 @@ async function addRemoteCoverLinksFromLookup() {
   const attachmentCount = Array.isArray(state.coverLookup.modal.manualImageAttachments)
     ? state.coverLookup.modal.manualImageAttachments.length : 0;
   if (!album || (!urls.length && !attachmentCount)) return;
-  const matchedLocalRef = extractCoverLookupPendingAttachments();
+  const matchedCardKey = extractCoverLookupPendingAttachments();
   if (!urls.length) {
     state.coverLookup.modal.manualStatusText = '';
     state.coverLookup.modal.manualStatusTone = 'neutral';
     renderCoverLookupModal();
-    revealCoverLookupLocalCard(matchedLocalRef);
+    revealCoverLookupCard(matchedCardKey);
     return;
   }
   try {
@@ -42654,7 +42829,7 @@ async function addRemoteCoverLinksFromLookup() {
     state.coverLookup.modal.manualStatusText = '';
     state.coverLookup.modal.manualStatusTone = 'neutral';
     renderCoverLookupModal();
-    revealCoverLookupLocalCard(matchedLocalRef);
+    revealCoverLookupCard(matchedCardKey);
     const response = await fetch('/utilities/cover-lookup/add-remote', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -42702,9 +42877,9 @@ async function savePastedCoverFromLookup(imageId) {
   const album = state.coverLookup.modal.album;
   const taskId = String(state.coverLookup.modal.taskId || '');
   const pastedItem = (state.coverLookup.modal.pastedImages || []).find((item) => String(item?.id || '') === String(imageId || ''));
-  if (!album || !pastedItem?.data_url || state.coverLookup.modal.saving
+  if (!album || !coverLookupPastedImageUrl(pastedItem) || state.coverLookup.modal.saving
       || isCoverLookupMutationBlockingControls(album)) return;
-  const choice = `pasted:${pastedItem.data_url}`;
+  const choice = `pasted:${pastedItem.data_url || pastedItem.stored_id}`;
   if (repeatsPendingCoverLookupSave(album, choice)) return;
   const inventoryKey = buildCoverLookupGalleryCacheKey(album);
   let previousAlbum = null;
@@ -42731,7 +42906,7 @@ async function savePastedCoverFromLookup(imageId) {
     }
     cacheOptimisticLocalCoverGallery(album, {
       candidate_cover_ref: optimisticPath,
-      preview_url: pastedItem.data_url,
+      preview_url: coverLookupPastedImageUrl(pastedItem),
       filename: optimisticFilename,
       width: pastedItem.width,
       height: pastedItem.height,
@@ -42769,6 +42944,7 @@ async function savePastedCoverFromLookup(imageId) {
         task_id: taskId,
         image_id: String(pastedItem.id || ''),
         data_url: String(pastedItem.data_url || ''),
+        pasted_image_id: String(pastedItem.stored_id || ''),
         mime_type: String(pastedItem.mime_type || ''),
         filename: String(pastedItem.filename || 'pasted-image'),
       }),
@@ -42795,7 +42971,7 @@ async function savePastedCoverFromLookup(imageId) {
       cacheReplacedLocalCoverBackup(album, selectedCoverPath, data.replaced_cover_backup);
       cacheOptimisticLocalCoverGallery(album, {
         candidate_cover_ref: selectedCoverPath,
-        preview_url: pastedItem.data_url,
+        preview_url: coverLookupPastedImageUrl(pastedItem),
         // A pasted image is always saved as the album folder's cover.jpg.
         filename: 'cover.jpg',
         width: pastedItem.width,

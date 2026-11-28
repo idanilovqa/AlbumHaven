@@ -1121,6 +1121,21 @@
       "rollback": "Test-only contract; each re-render already disposes the previous observers and listener. Reverting returns this entry to static proof."
     },
     {
+      "id": "js:runtime/album-track-table.js#syncAlbumTrackTableSections",
+      "action": "toggle listeners installed by syncAlbumTrackTableSections",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#syncAlbumTrackTableSections:event:toggle"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table.js#triggerAlbumTrackPlayActivation",
       "action": "animationend listeners installed by triggerAlbumTrackPlayActivation",
       "entrypoints": [
@@ -4828,9 +4843,8 @@
     },
     {
       "id": "js:runtime/modal-and-overlay-helpers.js#openNonAlbumModal",
-      "action": "toggle listeners installed by openNonAlbumModal",
+      "action": "scheduleBrowserAnimationFrame timers installed by openNonAlbumModal",
       "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#openNonAlbumModal:event:toggle",
         "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#openNonAlbumModal:timer:scheduleBrowserAnimationFrame"
       ],
       "owners": [
@@ -8027,28 +8041,6 @@
       }
     },
     {
-      "id": "js:runtime/utility-log-history-ui.js#retryRelationCatchUp",
-      "action": "The owner's Retry on a failing relation catch-up entry: one request while one is pending",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/utility-log-history-ui.js#retryRelationCatchUp:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/utility-log-history-ui.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/library/relations/retry"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/utility-log-history-ui.js#mount",
       "action": "click listeners installed by mount",
       "entrypoints": [
@@ -8911,8 +8903,24 @@
       "proof": "static"
     },
     {
+      "id": "py:__init__.py#_start_library_warmup.<locals>.prewarm_pools",
+      "action": "Open the warm request pools and run each one's first-request reads once per kept connection on a startup thread",
+      "entrypoints": [
+        "py:music_app/__init__.py#_start_library_warmup.<locals>.prewarm_pools:background:thread"
+      ],
+      "owners": [
+        "music_app/__init__.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:__init__.py#_start_library_warmup.<locals>.warm_library_state",
-      "action": "Warm the connection pool and hydrate library state on a startup thread",
+      "action": "Recover persistence and hydrate library state on a startup thread",
       "entrypoints": [
         "py:music_app/__init__.py#_start_library_warmup.<locals>.warm_library_state:background:thread"
       ],
@@ -12656,23 +12664,6 @@
         "gallery-artwork-diversity"
       ],
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
-      "id": "py:routes/web_asgi.py#retry_relation_catch_up",
-      "action": "Serve POST /library/relations/retry: start the background relation catch-up again",
-      "entrypoints": [
-        "py:music_app/routes/web_asgi.py#retry_relation_catch_up:route:POST /library/relations/retry"
-      ],
-      "owners": [
-        "music_app/routes/web_asgi.py",
-        "music_app/services/relation_reconciliation.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14"
-      ],
-      "workClass": "constant",
-      "proof": "static"
     },
     {
       "id": "py:routes/web_asgi.py#cancel_refresh_api",
@@ -16540,6 +16531,183 @@
       "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_drain_applies_only_the_kept_intents",
       "testIdentity": "test_live_drain_applies_only_the_kept_intents",
       "rollback": "The drain reads and writes only the kept intents, plus one stuck check (6.5, 11-24: due since the lock was free, a partial index on due_since); reading or rewriting every ignored repair makes sql_statements grow."
+    },
+    {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_images_list",
+      "action": "List the signed-in user's kept pasted images for one album, by key",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_images_list:route:POST /utilities/cover-lookup/pasted-images/list"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/cover_lookup_pasted_images_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-08",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_images_add",
+      "action": "Keep one pasted image for the signed-in user and album, dropping the oldest past ten",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_images_add:route:POST /utilities/cover-lookup/pasted-images"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/cover_lookup_pasted_images_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-08",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_images_delete",
+      "action": "Forget one kept pasted image by key",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_images_delete:route:POST /utilities/cover-lookup/pasted-images/delete"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/cover_lookup_pasted_images_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-08",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_image",
+      "action": "Serve one kept pasted image by key",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_pasted_image:route:GET /utilities/cover-lookup/pasted-images/{album_id}/{image_id}"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/cover_lookup_pasted_images_postgres.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-08",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#loadCoverLookupPastedImages",
+      "action": "List the user's kept pasted images when Cover Look Up opens",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#loadCoverLookupPastedImages:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/pasted-images/list"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#keepCoverLookupPastedImages",
+      "action": "Keep each image of one Extract (at most eight) for the user and album",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#keepCoverLookupPastedImages:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/pasted-images"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#removePastedImageFromCoverLookup",
+      "action": "Forget a deleted pasted image card",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#removePastedImageFromCoverLookup:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/pasted-images/delete"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/utility-log-history-ui.js#retryRelationCatchUp",
+      "action": "The owner's Retry on a failing relation catch-up entry: one request while one is pending",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#retryRelationCatchUp:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/library/relations/retry"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "py:routes/web_asgi.py#retry_relation_catch_up",
+      "action": "Serve POST /library/relations/retry: start the background relation catch-up again",
+      "entrypoints": [
+        "py:music_app/routes/web_asgi.py#retry_relation_catch_up:route:POST /library/relations/retry"
+      ],
+      "owners": [
+        "music_app/routes/web_asgi.py",
+        "music_app/services/relation_reconciliation.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "py:services/relation_reconciliation.py#RelationReconciliationOwner._run",

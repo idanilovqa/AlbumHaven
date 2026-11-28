@@ -460,6 +460,9 @@ function buildDetectedProblemsHtml(album) {
   proposals.forEach(proposal => {
     if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getFilenameFromPath(proposal.path), reasons: [], ignorable_reasons: [] });
   });
+  // A mixed folder lists its other albums' tracks after this entry's, each with its own problems and values.
+  (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
+    .forEach(row => rows.push({ ...row, folderNeighbor: true }));
   // Problem filters narrow the list only; an open entry always shows every problem it has (owner, 2026-11-24).
   const coverReasons = new Set(['Missing cover art', 'Poor art quality']);
   const albumRows = Array.isArray(album?.album_problem_rows) ? album.album_problem_rows
@@ -476,12 +479,18 @@ function buildDetectedProblemsHtml(album) {
     });
   }).join('');
   const tableRows = rows.map((row, rowIndex) => {
-    const track = (album.tracks || []).find(item => item.path === row.path) || {};
+    const track = row.folderNeighbor
+      ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
+      : (album.tracks || []).find(item => item.path === row.path) || {};
     const reasons = (row.reasons || []).filter(reason => !coverReasons.has(reason));
-    const suggestions = proposals.filter(proposal => proposal.path === row.path);
+    const suggestions = row.folderNeighbor ? [] : proposals.filter(proposal => proposal.path === row.path);
+    const neighborSuggestions = row.folderNeighbor && Array.isArray(row.suggested_edits) ? row.suggested_edits : [];
     if (!reasons.length && !suggestions.length) return null;
     return {
-      key: String(row.path || ''), dataAttributes: { 'problematic-track-path': String(row.path || '') },
+      key: String(row.path || ''), dataAttributes: {
+        'problematic-track-path': String(row.path || ''),
+        ...(row.folderNeighbor ? { 'problematic-folder-neighbor': String(row.album_key || '') } : {}),
+      },
       cells: {
         filename: `<span class="utility-track-problem-file" data-problematic-track-path="${escapeHtml(row.path || '')}">${highlightProblematicTrackLabel(formatProblematicTrackLabel(track, row), state.utility.searchQuery)}</span><span class="utility-detail-meta">${escapeHtml([track.artist, row.file_type].filter(Boolean).join(' · '))}</span>`,
         reason: `<span class="utility-track-problem-labels">${reasons.map(reason => {
@@ -494,19 +503,23 @@ function buildDetectedProblemsHtml(album) {
               'data-problem-exclusion-reason': normalizeProblemFilterReason(reason), 'data-problem-exclusion-row-index': rowIndex },
           });
         }).join('')}</span>`,
-        suggested: `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
+        suggested: suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
           severity: 'info', message: formatProblemSuggestionLabel(proposal), interactive: true,
           pressed: Boolean(state.utility.proposalSelections?.[proposal.id]),
           disabled: !album.allowed_actions?.['library.files.edit_tags'] || Boolean(state.utility.proposalApplyBusy),
           className: 'utility-problem-suggestion', attributes: { 'data-problem-suggestion-id': proposal.id, 'data-label-intent': 'proposal' },
-        })).join('')}</span>`,
+        })).join('')}</span>` : neighborSuggestions.length
+          ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
+            severity: 'info', message: formatProblemSuggestionLabel(proposal),
+          })).join('')}</span>`
+          : buildProblemCurrentValuesHtml(row.current_values),
       },
     };
   }).filter(Boolean);
   const table = tableRows.length ? buildUtilityCompactTable({
     id: 'problematic-track-problems', ariaLabel: 'Detected problems',
     columns: 'minmax(180px,1fr) minmax(160px,1fr) minmax(180px,1.2fr)',
-    columnsConfig: [{ key: 'filename', label: 'Track / file' }, { key: 'reason', label: 'Problems' }, { key: 'suggested', label: 'Suggested edits' }],
+    columnsConfig: [{ key: 'filename', label: 'Track / file' }, { key: 'reason', label: 'Problems' }, { key: 'suggested', label: 'Current Value -> Suggested Value' }],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', rows: tableRows,
   }) : '';
   const separateCandidate = album?.separate_release_candidate;
@@ -526,6 +539,19 @@ function buildDetectedProblemsHtml(album) {
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
       ${tableRows.length ? ButtonComponent.renderButton({ label: 'Apply', variant: 'primary', className: 'utility-detail-apply', disabled: !selected || !album.allowed_actions?.['library.files.edit_tags'] || !getApplicableProblemSuggestions().length || Boolean(state.utility.proposalApplyBusy), attributes: { 'data-apply-problem-suggestions': '1' } }) : ''}
     </div>` : ''}`;
+}
+// Folders reach only path readers: the server sends them to no one else (owner, 2026-11-25).
+function buildProblematicFolderMeta(kind, folders, singular, plural) {
+  const values = Array.isArray(folders) ? folders.map(folder => String(folder || '')).filter(Boolean) : [];
+  if (!values.length) return '';
+  return `<div class="utility-detail-meta" data-problematic-detail-folders="${kind}">${escapeHtml(values.length === 1 ? singular : plural)}:${
+    values.map(folder => `<br><span data-problematic-detail-folder>${escapeHtml(folder)}</span>`).join('')}</div>`;
+}
+// A row without a suggested edit shows the current tag values its problems concern (owner, 2026-11-25).
+function buildProblemCurrentValuesHtml(values) {
+  const parts = (Array.isArray(values) ? values : [])
+    .map(item => `${item?.label}: ${item?.value === null || item?.value === undefined || item?.value === '' ? 'missing' : item.value}`);
+  return parts.length ? `<span class="utility-detail-meta" data-problem-current-values>${escapeHtml(parts.join(', '))}</span>` : '';
 }
 function buildProblematicAlbumDetail(album) {
   if (!album) {
@@ -575,6 +601,8 @@ function buildProblematicAlbumDetail(album) {
         <div class="utility-detail-meta">Tracks: ${Array.isArray(album.tracks) ? album.tracks.length : 0}</div>
         ${album.edition ? `<div class="utility-detail-meta">Edition: ${escapeHtml(album.edition)}</div>` : ''}
         <div class="utility-detail-meta">File types: ${escapeHtml(fileTypeText)}</div>
+        ${buildProblematicFolderMeta('album', album.album_folders, 'Path', 'Paths')}
+        ${buildProblematicFolderMeta('duplicates', album.duplicate_folders, 'Duplicate files path', 'Duplicate files paths')}
         ${album.has_encoding_repairs ? `
           <button class="utility-repair-toggle ${showRepairedDisplay ? 'is-active' : ''}" type="button" data-toggle-problematic-display-repair="1" aria-pressed="${showRepairedDisplay ? 'true' : 'false'}">
             ${showRepairedDisplay ? 'Displaying: converted tags' : 'Displaying: original tags'}
@@ -1995,6 +2023,7 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     if (problematicAlbum && !listed.placed && !searched.placed) listed.items.push(problematicAlbum);
     state.utility.problematicFiles = listed.items;
     state.utility.problematicServerSearchItems = searched.items;
+    rememberProblematicServerSearchAnswer();
   }
   if (reconcileSelection && mutationOwnsView) {
     const items = getFilteredProblematicAlbums();
@@ -3329,31 +3358,67 @@ function renderProblemFilterControls(els) {
       syncTriggerAnchor(els.problemFilterMenu, els.problemFilterButton);
     }
     else if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(els.problemFilterMenu);
-    const optionsHtml = completeReasonTypesAvailable && reasonTypes.length
-      ? reasonTypes.map((reason) => `
-          <button class="utility-problem-filter-option ${selectedSet.has(reason) ? 'is-selected' : ''}" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="${selectedSet.has(reason) ? 'true' : 'false'}">
-            <span class="utility-problem-filter-check" aria-hidden="true">${selectedSet.has(reason) ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}</span>
+    const options = completeReasonTypesAvailable ? reasonTypes : [];
+    const optionsKey = JSON.stringify([completeReasonTypesAvailable, options]);
+    // List refreshes and picks re-render the controls while the menu is open: the options are rebuilt
+    // only when the reasons change, keeping the menu's scroll position either way, and a pick
+    // only re-marks them, so the picked option stays where it was.
+    if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsKey) {
+      const scrollTop = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll')?.scrollTop || 0;
+      const optionsHtml = options.length
+        ? options.map((reason) => `
+          <button class="utility-problem-filter-option" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="false">
+            <span class="utility-problem-filter-check" aria-hidden="true"></span>
             <span class="utility-problem-filter-label">${escapeHtml(reason)}</span>
           </button>
         `).join('')
-      : completeReasonTypesAvailable ? '<div class="utility-problem-filter-empty">No problem types found.</div>' : '';
-    // List refreshes re-render the controls while the menu is open; rewriting
-    // unchanged options would reset its scroll position and keyboard focus.
-    if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsHtml) {
+        : completeReasonTypesAvailable ? '<div class="utility-problem-filter-empty">No problem types found.</div>' : '';
       els.problemFilterMenu.innerHTML = `<div class="trigger-anchor-scroll">${optionsHtml}</div>`;
-      renderedProblemFilterOptions.set(els.problemFilterMenu, optionsHtml);
+      const scroller = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll');
+      if (scroller && scrollTop) scroller.scrollTop = scrollTop;
+      renderedProblemFilterOptions.set(els.problemFilterMenu, optionsKey);
     }
+    (els.problemFilterMenu.querySelectorAll?.('[data-problem-filter-value]') || []).forEach((option) => {
+      const picked = selectedSet.has(option.getAttribute('data-problem-filter-value'));
+      if ((option.getAttribute('aria-selected') === 'true') === picked) return;
+      option.classList.toggle('is-selected', picked);
+      option.setAttribute('aria-selected', String(picked));
+      option.querySelector('.utility-problem-filter-check').innerHTML = picked
+        ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>'
+        : '';
+    });
   }
+}
+
+// A search or a problem filter asks the server, page by page, so matches beyond the rows loaded so far
+// are found without loading the whole list. Its key names the query and the filters together.
+function problematicServerQuery() {
+  const q = String(state.utility.searchQuery || '').trim();
+  const reasons = Array.from(new Set(state.utility.selectedProblemFilters || [])).sort();
+  const key = q || reasons.length ? JSON.stringify([q.toLocaleLowerCase(), reasons]) : '';
+  return { q, reasons, key };
+}
+
+// Reopening a search reuses its answer as the list now shows it, not as the server first sent it.
+function rememberProblematicServerSearchAnswer() {
+  const key = state.utility.problematicServerSearchSettledQuery;
+  state.utility.problematicServerSearchCache = key ? {
+    [key]: {
+      items: state.utility.problematicServerSearchItems,
+      hasMore: state.utility.problematicServerSearchHasMore,
+      nextCursor: state.utility.problematicServerSearchNextCursor,
+    },
+  } : {};
 }
 
 function getFilteredProblematicAlbums() {
   const query = (state.utility.searchQuery || '').trim().toLowerCase();
-  const serverQuery = String(state.utility.problematicServerSearchSettledQuery || '').trim().toLowerCase();
-  const pendingServerQuery = String(state.utility.problematicServerSearchPendingQuery || '').trim().toLowerCase();
-  if (query.length >= 2 && pendingServerQuery === query && serverQuery !== query) return [];
-  const list = query.length >= 2 && serverQuery === query
-    ? getAllProblematicList()
-    : getProblematicBaseList();
+  // A search or filter shows the server's matches with the loaded rows that match; while its request is
+  // out, nothing (the list says it is searching).
+  const serverKey = problematicServerQuery().key;
+  const settled = Boolean(serverKey) && state.utility.problematicServerSearchSettledQuery === serverKey;
+  if (serverKey && !settled && state.utility.problematicServerSearchPendingQuery === serverKey) return [];
+  const list = settled ? getAllProblematicList() : getProblematicBaseList();
   const selectedFilters = state.utility.selectedProblemFilters || [];
   if (!query && !selectedFilters.length) return list.items;
   // A view is filtered once per committed list, query and selected problem types.

@@ -5328,8 +5328,10 @@ function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
   return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${genreHtml}</span>`;
 }
 
+// The phone header's second line: the count and only the top genre (the country sits on the name's line).
 function buildGalleryArtistMobileSummaryHtml(albumCount, artistMusicBrainz = null) {
-  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span>${buildGalleryArtistMetadataHtml(artistMusicBrainz)}<span class="gallery-bar__artist-genres">${buildGalleryArtistGenresHtml(artistMusicBrainz)}</span>`;
+  const [topGenre = ''] = galleryArtistGenrePillsHtml(artistMusicBrainz);
+  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
 
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
@@ -6532,7 +6534,6 @@ const state = {
       problematicServerSearchPendingQuery: '',
       problematicServerSearchSettledQuery: '',
       problematicServerSearchHasMore: false,
-      problematicServerSearchNextOffset: 0,
       problematicServerSearchNextCursor: '',
       problematicServerSearchLoadPromise: null,
       problematicServerSearchCache: {},
@@ -7377,29 +7378,38 @@ function applyLocalRelatedArtistFilter(nextRelatedArtists, options = {}) {
 
 // BEGIN js/runtime/trigger-anchor.js
 
-// `borders` holds the trigger's and panel's left/right border widths.
-function getTriggerAnchorGeometry(anchor, surface, borders = {}) {
-  const edge = surface.bottom <= anchor.top ? 'bottom' : 'top';
+function getTriggerAnchorEdge(anchor, surface) {
+  return surface.bottom <= anchor.top ? 'bottom' : 'top';
+}
+
+// The open trigger's outline is a 2px ring on its border box. The panel continues
+// it with a 2px side line on a shared side (`side-*`, in the panel's padding-box
+// coordinates) and with its joining line (the panel's ::after box) elsewhere, which
+// stays open across the trigger's interior (`left`, `width`, `right`, in that line box).
+// `reach` runs the trigger's ring from its padding box to that line, so both lines
+// end on the same pixel row. `frame` holds the trigger's (`anchor`) and panel's
+// (`surface`) border widths and the panel's line-box insets (`line`).
+function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
+  const border = (owner, side) => frame[owner]?.[side] || 0;
+  const line = { left: -1, right: -1, top: 0, bottom: 0, ...frame.line };
+  const edge = getTriggerAnchorEdge(anchor, surface);
   const alignedLeft = Math.abs(anchor.left - surface.left) <= 2;
   const alignedRight = Math.abs(surface.right - anchor.right) <= 2;
-  // The panel's side line continues the trigger's outline, drawn 2px outside the
-  // trigger's padding box. It starts at that outer edge (in the panel's padding-box
-  // coordinates) and covers the panel's own border, so neither border widths nor a
-  // rounded panel position can step the join.
-  const sideLeft = anchor.left + (borders.anchorLeft || 0) - 2 - (surface.left + (borders.surfaceLeft || 0));
-  const sideRight = surface.right - (borders.surfaceRight || 0) - (anchor.right - (borders.anchorRight || 0) + 2);
+  const lineLeft = surface.left + border('surface', 'left') + line.left;
+  const lineRight = surface.right - border('surface', 'right') - line.right;
   return {
     edge,
     side: alignedLeft && alignedRight ? 'none'
       : alignedLeft ? 'left' : alignedRight ? 'right' : 'none',
-    left: Math.max(0, anchor.left - surface.left),
-    right: Math.max(0, surface.right - anchor.right),
-    width: anchor.width,
+    left: Math.max(0, anchor.left + 2 - lineLeft),
+    right: Math.max(0, lineRight - (anchor.right - 2)),
+    width: anchor.width - 4,
     gap: Math.max(0, edge === 'top' ? surface.top - anchor.bottom : anchor.top - surface.bottom),
-    'side-left': sideLeft,
-    'side-left-width': Math.max(2, -sideLeft),
-    'side-right': sideRight,
-    'side-right-width': Math.max(2, -sideRight),
+    reach: edge === 'top'
+      ? surface.top + border('surface', 'top') + line.top - (anchor.bottom - border('anchor', 'bottom'))
+      : anchor.top + border('anchor', 'top') - (surface.bottom - border('surface', 'bottom') - line.bottom),
+    'side-left': anchor.left - (surface.left + border('surface', 'left')),
+    'side-right': surface.right - border('surface', 'right') - anchor.right,
   };
 }
 
@@ -7487,11 +7497,26 @@ function syncTriggerAnchor(surface, anchor) {
     bounds = { left: bounds.left - transform.m41, right: bounds.right - transform.m41,
       top: bounds.top - transform.m42, bottom: bounds.bottom - transform.m42 };
   }
+  const anchorBounds = visualAnchor.getBoundingClientRect();
+  // The joining line's box depends on the edge, so the edge is applied before it is read.
+  const edge = getTriggerAnchorEdge(anchorBounds, bounds);
+  if (surface.dataset.triggerAnchorEdge !== edge) surface.dataset.triggerAnchorEdge = edge;
   const anchorStyle = globalThis.getComputedStyle?.(visualAnchor);
-  const borderWidth = (style, side) => Number.parseFloat(style?.[`border${side}Width`]) || 0;
-  const geometry = getTriggerAnchorGeometry(visualAnchor.getBoundingClientRect(), bounds, {
-    anchorLeft: borderWidth(anchorStyle, 'Left'), anchorRight: borderWidth(anchorStyle, 'Right'),
-    surfaceLeft: borderWidth(surfaceStyle, 'Left'), surfaceRight: borderWidth(surfaceStyle, 'Right'),
+  const lineStyle = globalThis.getComputedStyle?.(surface, '::after');
+  // Lengths keyed by side, from the style properties `properties` names per side.
+  const lengths = (style, properties) => {
+    const values = {};
+    for (const [side, property] of Object.entries(properties)) {
+      const value = Number.parseFloat(style?.[property]);
+      if (Number.isFinite(value)) values[side] = value;
+    }
+    return values;
+  };
+  const borderWidths = { top: 'borderTopWidth', right: 'borderRightWidth', bottom: 'borderBottomWidth', left: 'borderLeftWidth' };
+  const anchorBorders = lengths(anchorStyle, borderWidths);
+  const geometry = getTriggerAnchorGeometry(anchorBounds, bounds, {
+    anchor: anchorBorders, surface: lengths(surfaceStyle, borderWidths),
+    line: lengths(lineStyle, { top: 'top', right: 'right', bottom: 'bottom', left: 'left' }),
   });
   const renderedBackground = surfaceStyle?.backgroundColor?.trim();
   const surfaceBackground = renderedBackground
@@ -7510,17 +7535,19 @@ function syncTriggerAnchor(surface, anchor) {
   }
   else delete surface.dataset.triggerAnchorSearch;
   if (!visualAnchor.classList.contains('trigger-anchor-open')) visualAnchor.classList.add('trigger-anchor-open');
- if (surface.dataset.triggerAnchorEdge !== geometry.edge) surface.dataset.triggerAnchorEdge = geometry.edge;
   if (surface.dataset.triggerAnchorSide !== geometry.side) surface.dataset.triggerAnchorSide = geometry.side;
   if (visualAnchor.dataset.triggerAnchorEdge !== geometry.edge) visualAnchor.dataset.triggerAnchorEdge = geometry.edge;
   // Scroll and resize resynchronize often; only changed geometry is written.
-  for (const name of ['left', 'right', 'width', 'gap', 'side-left', 'side-left-width', 'side-right', 'side-right-width']) {
-    const value = `${geometry[name]}px`;
-    if (surface.style.getPropertyValue?.(`--trigger-anchor-${name}`) !== value) {
-      surface.style.setProperty(`--trigger-anchor-${name}`, value);
+  const write = (element, name, length) => {
+    const value = `${length}px`;
+    if (element.style.getPropertyValue?.(`--trigger-anchor-${name}`) !== value) {
+      element.style.setProperty(`--trigger-anchor-${name}`, value);
     }
-  }
-  visualAnchor.style.setProperty('--trigger-anchor-gap', `${geometry.gap}px`);
+  };
+  for (const name of ['left', 'right', 'width', 'gap', 'side-left', 'side-right']) write(surface, name, geometry[name]);
+  // The trigger's ring sits on its border box and reaches the panel's joining line.
+  write(visualAnchor, 'gap', geometry.reach);
+  for (const side of Object.keys(borderWidths)) write(visualAnchor, `inset-${side}`, -(anchorBorders[side] || 0));
   if (previous?.anchor === anchor) return;
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => {
     if (surface.hidden || surface.getAttribute('aria-hidden') === 'true') clearTriggerAnchor(surface);
@@ -9162,16 +9189,11 @@ function handleGalleryMainClick(event) {
     hydrateDeferredNonAlbumTracksForAlbumTypes();
     return true;
   }
+  // A mode button only shows its tree (owner rule); a page opens when an item of that tree is chosen.
   const navigationMode = event.target.closest?.('[data-navigation-mode]');
   if (navigationMode) {
     event.preventDefault();
-    const pageOpen = document.getElementById('non-album-modal')?.hidden === false;
-    if (navigationMode.dataset.navigationMode === 'collections') {
-      if (!pageOpen || !state.ui.nonAlbumLibraryWide) openNonAlbumModal({ libraryWide: true });
-      if (typeof closeArtistsDrawer === 'function' && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) closeArtistsDrawer();
-    } else if (pageOpen) {
-      closeNonAlbumModal();
-    }
+    showLibraryNavigationTree(navigationMode.dataset.navigationMode === 'collections' ? 'collections' : 'artists');
     return true;
   }
   const nonAlbum = event.target.closest?.('[data-open-non-album-tracks]');
@@ -9190,6 +9212,9 @@ function handleGalleryMainClick(event) {
       openNonAlbumModal({
         libraryWide,
       });
+      // Choosing the tree item is the navigation: the phone drawer gives way to the page.
+      if (libraryWide && typeof closeArtistsDrawer === 'function' && typeof usesMobilePageLayout === 'function'
+        && usesMobilePageLayout()) closeArtistsDrawer();
     }
     return true;
   }
@@ -14498,6 +14523,10 @@ function androidBase64(bytes) {
   return window.btoa(binary);
 }
 
+// The browser reads a download's blob URL after the click returns, so a URL revoked in the same task
+// can lose the download. Each page-built download keeps its URL until the next one replaces it.
+let pageFileDownloadUrl = '';
+
 async function downloadPageFile(filename, mimeType, text) {
   if (await connectAndroidBridge() && hasAndroidCapability(ANDROID_FILES_CAPABILITY)) {
     const bytes = new TextEncoder().encode(text);
@@ -14509,9 +14538,10 @@ async function downloadPageFile(filename, mimeType, text) {
     }
     return;
   }
-  const objectUrl = URL.createObjectURL(new Blob([text], { type: mimeType }));
+  if (pageFileDownloadUrl) URL.revokeObjectURL(pageFileDownloadUrl);
+  pageFileDownloadUrl = URL.createObjectURL(new Blob([text], { type: mimeType }));
   const anchor = document.createElement('a');
-  anchor.href = objectUrl;
+  anchor.href = pageFileDownloadUrl;
   anchor.download = filename;
   anchor.hidden = true;
   document.body.appendChild(anchor);
@@ -14519,7 +14549,6 @@ async function downloadPageFile(filename, mimeType, text) {
     anchor.click();
   } finally {
     anchor.remove();
-    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -16595,14 +16624,17 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     ? payload.library_non_album_tracks
     : Array.isArray(payload?.non_album_tracks) ? payload.non_album_tracks : []);
   const request = { key: requestKey, promise: null };
+  // The scope moved while this answer was on its way (on a reload the inventory revision arrives after the
+  // first ask): ask again for the current scope rather than drop the answer with nothing asking again.
+  const askCurrentScope = () => (libraryNonAlbumHydrationRequest === request
+    ? hydrateLibraryNonAlbumTracks({ resolveLibrary })
+    : state.view?.library_non_album_tracks || []);
   request.promise = (async () => {
     const probed = view.library_non_album_search_probe_scope === scopeKey;
     const payload = probed ? null : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
     let tracks = libraryTracks(payload);
     const searchMatched = searching && tracks.length > 0;
-    if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) {
-      return state.view?.library_non_album_tracks || [];
-    }
+    if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
     if (payload?.non_album_tracks_deferred) {
       request.deferred = true;
       return tracks;
@@ -16626,9 +16658,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
       tracks = libraryTracks(await fetchNonAlbumPayload(
         buildLibraryNonAlbumRequestUrl(view, { withQuery: false }),
       ));
-      if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) {
-        return state.view?.library_non_album_tracks || [];
-      }
+      if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
     }
     state.view.library_non_album_tracks = tracks;
     state.view.library_non_album_tracks_search_matched = searchMatched;
@@ -16769,10 +16799,11 @@ function buildNonAlbumTrackLoadingMarkup() {
   });
 }
 
-// Choosing an artist or All artists in the tree leaves the Loose Tracks page.
+// Choosing an artist or All artists in the tree leaves the Loose Tracks page, on the desktop page and on a phone
+// (where the drawer's Artists mode button only shows the tree).
 function closeNonAlbumPageOnTreeNavigation(event) {
   if (event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists]')
-      && document.querySelector('#non-album-modal.non-album-modal--page:not([hidden])')) closeNonAlbumModal();
+      && document.querySelector('#non-album-modal:not([hidden])')) closeNonAlbumModal();
 }
 
 // Desktop shows Loose Tracks as a page over the gallery in the main surface; mobile uses the mobile page outlet.
@@ -16784,7 +16815,7 @@ function setNonAlbumPagePresentation(overlay, open, navigationActive = open, syn
   if (page && overlay.parentElement !== main) main.appendChild(overlay);
   // Opening from the Album types menu must not leave that menu over the page.
   if (page && typeof closeGalleryMainSurface === 'function' && galleryMainSurfaceController?.current?.()) closeGalleryMainSurface(false);
-  if (page) document.addEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
+  if (open) document.addEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
   else document.removeEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
   const dialog = overlay.querySelector('.non-album-modal-dialog');
   if (dialog) {
@@ -16821,7 +16852,8 @@ function syncCompactLibraryNavigation(looseTracks) {
 }
 
 // Mobile navigation has two explicit modes: Artists and Loose Tracks (the Custom Collections tree).
-function syncLibraryNavigationMode(mode) {
+// Showing a tree changes neither the page nor the selection (the drawer's mode buttons).
+function showLibraryNavigationTree(mode) {
   const collections = mode === 'collections';
   document.querySelectorAll('[data-navigation-mode]').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.navigationMode === mode));
@@ -16834,7 +16866,13 @@ function syncLibraryNavigationMode(mode) {
   const artistsTree = document.getElementById('sidebar-list');
   if (collectionsTree) collectionsTree.hidden = !collections;
   if (artistsTree) artistsTree.hidden = collections;
-  collectionsTree?.querySelectorAll('[data-navigation-tree-item]').forEach((item) => window.NavigationTree?.setItemSelected(item, collections));
+}
+
+// The page's navigation: its tree shows and its item is the selection.
+function syncLibraryNavigationMode(mode) {
+  const collections = mode === 'collections';
+  showLibraryNavigationTree(mode);
+  document.getElementById('sidebar-collections')?.querySelectorAll('[data-navigation-tree-item]').forEach((item) => window.NavigationTree?.setItemSelected(item, collections));
   syncCompactLibraryNavigation(collections);
 }
 
@@ -17039,17 +17077,7 @@ function openNonAlbumModal(options = {}) {
     scheduleBrowserAnimationFrame(() => {
       if (els.overlay.hidden || els.table.dataset.enhancementRevision !== enhancementRevision) return;
       if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
-      els.table.querySelectorAll?.('.album-track-table__disc--collapsible').forEach((details) => {
-        const summary = details.querySelector?.('summary');
-        const trackTable = details.closest?.('.album-track-table');
-        const syncExpanded = () => {
-          summary?.setAttribute('aria-expanded', details.open ? 'true' : 'false');
-          trackTable?.classList?.toggle('album-track-table--collapsed-disc',
-            Boolean(trackTable.querySelector?.('.album-track-table__disc--collapsible:not([open])')));
-        };
-        syncExpanded();
-        details.addEventListener?.('toggle', syncExpanded);
-      });
+      syncAlbumTrackTableSections(els.table);
       attachSharedPlayer();
     });
   });
@@ -19469,8 +19497,9 @@ function attachModalEvents() {
 const PLAYER_WAVEFORM_PEAK_COUNT = 280;
 const PLAYER_WAVEFORM_DETAIL_PEAK_COUNT = 720;
 const PLAYER_WAVEFORM_BUSY_RETRY_DELAYS_MS = Object.freeze([50, 100, 200, 400, 800]);
-// The server builds one waveform at a time, so player peaks keep waiting out another build
-// at this pace for as long as their playback generation lasts.
+// The server builds one waveform at a time, so peaks keep waiting out another build at this
+// pace: the player's for as long as their playback generation lasts, a saved loop's for as
+// long as a caller still shows that loop.
 const PLAYER_WAVEFORM_BUSY_RETRY_MAX_DELAY_MS = 2000;
 const playerWaveformPeakCache = new Map();
 const playerWaveformPeakProbes = new Map();
@@ -19560,16 +19589,17 @@ function getCachedSavedLoopWaveformPeaks(loopId) {
   return savedLoopWaveformPeakCache.get(String(loopId || '').trim())?.peaks || null;
 }
 
-async function loadSavedLoopWaveformPeaks(loopId) {
+async function loadSavedLoopWaveformPeaks(loopId, isWanted = null) {
   const identity = String(loopId || '').trim();
   if (!identity || identity.length > 256) return null;
   if (savedLoopWaveformPeakCache.has(identity)) {
     const cached = savedLoopWaveformPeakCache.get(identity);
+    if (isWanted && !cached.peaks) cached.waiters.push(isWanted);
     return cached.promise;
   }
 
   const controller = new AbortController();
-  const entry = { controller, promise: null, peaks: null };
+  const entry = { controller, promise: null, peaks: null, waiters: isWanted ? [isWanted] : [] };
   entry.promise = (async () => {
     let retained = false;
     try {
@@ -19581,9 +19611,12 @@ async function loadSavedLoopWaveformPeaks(loopId) {
         const response = await fetch(`/playback/waveform?${query}`, {
           signal: controller.signal,
         });
-        if (response.status === 429 && attempt < PLAYER_WAVEFORM_BUSY_RETRY_DELAYS_MS.length) {
+        if (response.status === 429
+            && (attempt < PLAYER_WAVEFORM_BUSY_RETRY_DELAYS_MS.length
+              || entry.waiters.some((wanted) => wanted()))) {
           await new Promise((resolve) => {
-            setTimeout(resolve, PLAYER_WAVEFORM_BUSY_RETRY_DELAYS_MS[attempt]);
+            setTimeout(resolve, PLAYER_WAVEFORM_BUSY_RETRY_DELAYS_MS[attempt]
+              ?? PLAYER_WAVEFORM_BUSY_RETRY_MAX_DELAY_MS);
           });
           if (controller.signal.aborted) return null;
           continue;
@@ -24465,11 +24498,17 @@ function syncAlbumTrackCreditMotion(root) {
     frame = 0;
     // Read every width before writing any class: interleaving forced one
     // synchronous layout per row.
-    const overflowing = rows.map((row) => !reduced.matches && visible.has(row)
-      && resolveRunningLineMotion({
-        clientWidth: row.clientWidth, scrollWidth: row.firstElementChild.scrollWidth,
-      }).overflowing);
-    rows.forEach((row, index) => row.classList.toggle('is-credit-overflowing', overflowing[index]));
+    const motions = rows.map((row) => (!reduced.matches && visible.has(row)
+      ? resolveRunningLineMotion({ clientWidth: row.clientWidth, scrollWidth: row.firstElementChild.scrollWidth })
+      : null));
+    // The pan's distance and duration are custom properties: without them its animation
+    // shorthand is invalid and the credit never moves.
+    rows.forEach((row, index) => {
+      const motion = motions[index];
+      row.classList.toggle('is-credit-overflowing', Boolean(motion?.overflowing));
+      if (motion?.overflowing) applyRunningLineMotion(row, motion);
+      else clearRunningLineMotion(row);
+    });
   };
   const schedule = () => {
     if (!disposed && !frame) frame = requestAnimationFrame(refresh);
@@ -24720,6 +24759,23 @@ function buildAlbumTrackTableHtml(config = {}) {
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
   return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+}
+
+// Collapsible sections keep their summary's aria-expanded current, and the table hides its
+// aggregate totals while any section is collapsed. A class set here replaces a relational
+// selector on [open] that restyled every row of a long Loose Tracks list per toggle (INT-034).
+function syncAlbumTrackTableSections(root) {
+  root?.querySelectorAll?.('.album-track-table__disc--collapsible').forEach((details) => {
+    const summary = details.querySelector?.('summary');
+    const trackTable = details.closest?.('.album-track-table');
+    const syncExpanded = () => {
+      summary?.setAttribute('aria-expanded', details.open ? 'true' : 'false');
+      trackTable?.classList?.toggle('album-track-table--collapsed-disc',
+        Boolean(trackTable.querySelector?.('.album-track-table__disc--collapsible:not([open])')));
+    };
+    syncExpanded();
+    details.addEventListener?.('toggle', syncExpanded);
+  });
 }
 
 // A playback tick reaches only the rows whose state can change: those marked current or
@@ -25292,6 +25348,9 @@ function buildDetectedProblemsHtml(album) {
   proposals.forEach(proposal => {
     if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getFilenameFromPath(proposal.path), reasons: [], ignorable_reasons: [] });
   });
+  // A mixed folder lists its other albums' tracks after this entry's, each with its own problems and values.
+  (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
+    .forEach(row => rows.push({ ...row, folderNeighbor: true }));
   // Problem filters narrow the list only; an open entry always shows every problem it has (owner, 2026-11-24).
   const coverReasons = new Set(['Missing cover art', 'Poor art quality']);
   const albumRows = Array.isArray(album?.album_problem_rows) ? album.album_problem_rows
@@ -25308,12 +25367,18 @@ function buildDetectedProblemsHtml(album) {
     });
   }).join('');
   const tableRows = rows.map((row, rowIndex) => {
-    const track = (album.tracks || []).find(item => item.path === row.path) || {};
+    const track = row.folderNeighbor
+      ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
+      : (album.tracks || []).find(item => item.path === row.path) || {};
     const reasons = (row.reasons || []).filter(reason => !coverReasons.has(reason));
-    const suggestions = proposals.filter(proposal => proposal.path === row.path);
+    const suggestions = row.folderNeighbor ? [] : proposals.filter(proposal => proposal.path === row.path);
+    const neighborSuggestions = row.folderNeighbor && Array.isArray(row.suggested_edits) ? row.suggested_edits : [];
     if (!reasons.length && !suggestions.length) return null;
     return {
-      key: String(row.path || ''), dataAttributes: { 'problematic-track-path': String(row.path || '') },
+      key: String(row.path || ''), dataAttributes: {
+        'problematic-track-path': String(row.path || ''),
+        ...(row.folderNeighbor ? { 'problematic-folder-neighbor': String(row.album_key || '') } : {}),
+      },
       cells: {
         filename: `<span class="utility-track-problem-file" data-problematic-track-path="${escapeHtml(row.path || '')}">${highlightProblematicTrackLabel(formatProblematicTrackLabel(track, row), state.utility.searchQuery)}</span><span class="utility-detail-meta">${escapeHtml([track.artist, row.file_type].filter(Boolean).join(' · '))}</span>`,
         reason: `<span class="utility-track-problem-labels">${reasons.map(reason => {
@@ -25326,19 +25391,23 @@ function buildDetectedProblemsHtml(album) {
               'data-problem-exclusion-reason': normalizeProblemFilterReason(reason), 'data-problem-exclusion-row-index': rowIndex },
           });
         }).join('')}</span>`,
-        suggested: `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
+        suggested: suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
           severity: 'info', message: formatProblemSuggestionLabel(proposal), interactive: true,
           pressed: Boolean(state.utility.proposalSelections?.[proposal.id]),
           disabled: !album.allowed_actions?.['library.files.edit_tags'] || Boolean(state.utility.proposalApplyBusy),
           className: 'utility-problem-suggestion', attributes: { 'data-problem-suggestion-id': proposal.id, 'data-label-intent': 'proposal' },
-        })).join('')}</span>`,
+        })).join('')}</span>` : neighborSuggestions.length
+          ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
+            severity: 'info', message: formatProblemSuggestionLabel(proposal),
+          })).join('')}</span>`
+          : buildProblemCurrentValuesHtml(row.current_values),
       },
     };
   }).filter(Boolean);
   const table = tableRows.length ? buildUtilityCompactTable({
     id: 'problematic-track-problems', ariaLabel: 'Detected problems',
     columns: 'minmax(180px,1fr) minmax(160px,1fr) minmax(180px,1.2fr)',
-    columnsConfig: [{ key: 'filename', label: 'Track / file' }, { key: 'reason', label: 'Problems' }, { key: 'suggested', label: 'Suggested edits' }],
+    columnsConfig: [{ key: 'filename', label: 'Track / file' }, { key: 'reason', label: 'Problems' }, { key: 'suggested', label: 'Current Value -> Suggested Value' }],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', rows: tableRows,
   }) : '';
   const separateCandidate = album?.separate_release_candidate;
@@ -25358,6 +25427,19 @@ function buildDetectedProblemsHtml(album) {
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
       ${tableRows.length ? ButtonComponent.renderButton({ label: 'Apply', variant: 'primary', className: 'utility-detail-apply', disabled: !selected || !album.allowed_actions?.['library.files.edit_tags'] || !getApplicableProblemSuggestions().length || Boolean(state.utility.proposalApplyBusy), attributes: { 'data-apply-problem-suggestions': '1' } }) : ''}
     </div>` : ''}`;
+}
+// Folders reach only path readers: the server sends them to no one else (owner, 2026-11-25).
+function buildProblematicFolderMeta(kind, folders, singular, plural) {
+  const values = Array.isArray(folders) ? folders.map(folder => String(folder || '')).filter(Boolean) : [];
+  if (!values.length) return '';
+  return `<div class="utility-detail-meta" data-problematic-detail-folders="${kind}">${escapeHtml(values.length === 1 ? singular : plural)}:${
+    values.map(folder => `<br><span data-problematic-detail-folder>${escapeHtml(folder)}</span>`).join('')}</div>`;
+}
+// A row without a suggested edit shows the current tag values its problems concern (owner, 2026-11-25).
+function buildProblemCurrentValuesHtml(values) {
+  const parts = (Array.isArray(values) ? values : [])
+    .map(item => `${item?.label}: ${item?.value === null || item?.value === undefined || item?.value === '' ? 'missing' : item.value}`);
+  return parts.length ? `<span class="utility-detail-meta" data-problem-current-values>${escapeHtml(parts.join(', '))}</span>` : '';
 }
 function buildProblematicAlbumDetail(album) {
   if (!album) {
@@ -25407,6 +25489,8 @@ function buildProblematicAlbumDetail(album) {
         <div class="utility-detail-meta">Tracks: ${Array.isArray(album.tracks) ? album.tracks.length : 0}</div>
         ${album.edition ? `<div class="utility-detail-meta">Edition: ${escapeHtml(album.edition)}</div>` : ''}
         <div class="utility-detail-meta">File types: ${escapeHtml(fileTypeText)}</div>
+        ${buildProblematicFolderMeta('album', album.album_folders, 'Path', 'Paths')}
+        ${buildProblematicFolderMeta('duplicates', album.duplicate_folders, 'Duplicate files path', 'Duplicate files paths')}
         ${album.has_encoding_repairs ? `
           <button class="utility-repair-toggle ${showRepairedDisplay ? 'is-active' : ''}" type="button" data-toggle-problematic-display-repair="1" aria-pressed="${showRepairedDisplay ? 'true' : 'false'}">
             ${showRepairedDisplay ? 'Displaying: converted tags' : 'Displaying: original tags'}
@@ -26827,6 +26911,7 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     if (problematicAlbum && !listed.placed && !searched.placed) listed.items.push(problematicAlbum);
     state.utility.problematicFiles = listed.items;
     state.utility.problematicServerSearchItems = searched.items;
+    rememberProblematicServerSearchAnswer();
   }
   if (reconcileSelection && mutationOwnsView) {
     const items = getFilteredProblematicAlbums();
@@ -28161,31 +28246,67 @@ function renderProblemFilterControls(els) {
       syncTriggerAnchor(els.problemFilterMenu, els.problemFilterButton);
     }
     else if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(els.problemFilterMenu);
-    const optionsHtml = completeReasonTypesAvailable && reasonTypes.length
-      ? reasonTypes.map((reason) => `
-          <button class="utility-problem-filter-option ${selectedSet.has(reason) ? 'is-selected' : ''}" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="${selectedSet.has(reason) ? 'true' : 'false'}">
-            <span class="utility-problem-filter-check" aria-hidden="true">${selectedSet.has(reason) ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ''}</span>
+    const options = completeReasonTypesAvailable ? reasonTypes : [];
+    const optionsKey = JSON.stringify([completeReasonTypesAvailable, options]);
+    // List refreshes and picks re-render the controls while the menu is open: the options are rebuilt
+    // only when the reasons change, keeping the menu's scroll position either way, and a pick
+    // only re-marks them, so the picked option stays where it was.
+    if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsKey) {
+      const scrollTop = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll')?.scrollTop || 0;
+      const optionsHtml = options.length
+        ? options.map((reason) => `
+          <button class="utility-problem-filter-option" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="false">
+            <span class="utility-problem-filter-check" aria-hidden="true"></span>
             <span class="utility-problem-filter-label">${escapeHtml(reason)}</span>
           </button>
         `).join('')
-      : completeReasonTypesAvailable ? '<div class="utility-problem-filter-empty">No problem types found.</div>' : '';
-    // List refreshes re-render the controls while the menu is open; rewriting
-    // unchanged options would reset its scroll position and keyboard focus.
-    if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsHtml) {
+        : completeReasonTypesAvailable ? '<div class="utility-problem-filter-empty">No problem types found.</div>' : '';
       els.problemFilterMenu.innerHTML = `<div class="trigger-anchor-scroll">${optionsHtml}</div>`;
-      renderedProblemFilterOptions.set(els.problemFilterMenu, optionsHtml);
+      const scroller = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll');
+      if (scroller && scrollTop) scroller.scrollTop = scrollTop;
+      renderedProblemFilterOptions.set(els.problemFilterMenu, optionsKey);
     }
+    (els.problemFilterMenu.querySelectorAll?.('[data-problem-filter-value]') || []).forEach((option) => {
+      const picked = selectedSet.has(option.getAttribute('data-problem-filter-value'));
+      if ((option.getAttribute('aria-selected') === 'true') === picked) return;
+      option.classList.toggle('is-selected', picked);
+      option.setAttribute('aria-selected', String(picked));
+      option.querySelector('.utility-problem-filter-check').innerHTML = picked
+        ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>'
+        : '';
+    });
   }
+}
+
+// A search or a problem filter asks the server, page by page, so matches beyond the rows loaded so far
+// are found without loading the whole list. Its key names the query and the filters together.
+function problematicServerQuery() {
+  const q = String(state.utility.searchQuery || '').trim();
+  const reasons = Array.from(new Set(state.utility.selectedProblemFilters || [])).sort();
+  const key = q || reasons.length ? JSON.stringify([q.toLocaleLowerCase(), reasons]) : '';
+  return { q, reasons, key };
+}
+
+// Reopening a search reuses its answer as the list now shows it, not as the server first sent it.
+function rememberProblematicServerSearchAnswer() {
+  const key = state.utility.problematicServerSearchSettledQuery;
+  state.utility.problematicServerSearchCache = key ? {
+    [key]: {
+      items: state.utility.problematicServerSearchItems,
+      hasMore: state.utility.problematicServerSearchHasMore,
+      nextCursor: state.utility.problematicServerSearchNextCursor,
+    },
+  } : {};
 }
 
 function getFilteredProblematicAlbums() {
   const query = (state.utility.searchQuery || '').trim().toLowerCase();
-  const serverQuery = String(state.utility.problematicServerSearchSettledQuery || '').trim().toLowerCase();
-  const pendingServerQuery = String(state.utility.problematicServerSearchPendingQuery || '').trim().toLowerCase();
-  if (query.length >= 2 && pendingServerQuery === query && serverQuery !== query) return [];
-  const list = query.length >= 2 && serverQuery === query
-    ? getAllProblematicList()
-    : getProblematicBaseList();
+  // A search or filter shows the server's matches with the loaded rows that match; while its request is
+  // out, nothing (the list says it is searching).
+  const serverKey = problematicServerQuery().key;
+  const settled = Boolean(serverKey) && state.utility.problematicServerSearchSettledQuery === serverKey;
+  if (serverKey && !settled && state.utility.problematicServerSearchPendingQuery === serverKey) return [];
+  const list = settled ? getAllProblematicList() : getProblematicBaseList();
   const selectedFilters = state.utility.selectedProblemFilters || [];
   if (!query && !selectedFilters.length) return list.items;
   // A view is filtered once per committed list, query and selected problem types.
@@ -29391,18 +29512,7 @@ function restoreProblematicAlbumSnapshot(operation) {
   const album = operation?.snapshot?.album;
   if (!album) return;
   const albumKey = String(album.key || '');
-  const items = Array.isArray(state.utility.problematicFiles)
-    ? state.utility.problematicFiles.slice()
-    : [];
-  const currentIndex = items.findIndex((item) => String(item?.key || '') === albumKey);
-  if (currentIndex >= 0) items.splice(currentIndex, 1);
-  const insertionIndex = Math.min(
-    Math.max(Number(operation.snapshot.albumIndex || 0), 0),
-    items.length,
-  );
-  items.splice(insertionIndex, 0, cloneProblemExclusionValue(album));
-
-  let projectedAlbum = items[insertionIndex];
+  let projectedAlbum = cloneProblemExclusionValue(album);
   const journal = getProblemExclusionMutationJournal();
   const acknowledgedSuccessors = (journal.acknowledgedCreates || [])
     .filter((candidate) => (
@@ -29424,9 +29534,20 @@ function restoreProblematicAlbumSnapshot(operation) {
         candidate.items,
       ).updatedAlbum;
     });
-  if (projectedAlbum) items[insertionIndex] = projectedAlbum;
-  else items.splice(insertionIndex, 1);
-  state.utility.problematicFiles = items;
+  // Back everywhere it was listed: the loaded pages, the search or filter results, or both.
+  const { albumIndex = -1, searchIndex = -1 } = operation.snapshot;
+  const placements = [
+    ['problematicFiles', searchIndex < 0 ? Math.max(albumIndex, 0) : albumIndex],
+    ['problematicServerSearchItems', searchIndex],
+  ];
+  for (const [owner, index] of placements) {
+    if (index < 0) continue;
+    const items = (Array.isArray(state.utility[owner]) ? state.utility[owner] : [])
+      .filter((item) => String(item?.key || '') !== albumKey);
+    if (projectedAlbum) items.splice(Math.min(index, items.length), 0, projectedAlbum);
+    state.utility[owner] = items;
+  }
+  rememberProblematicServerSearchAnswer();
   state.utility.selectedProblematicKey = projectedAlbum
     ? String(operation.snapshot.selectedProblematicKey || '')
     : '';
@@ -29500,14 +29621,18 @@ function buildProblemExclusionItemFromAlbum(album, rowKey) {
 
 function applyOptimisticProblemExclusionCard(album, updatedAlbum) {
   const albumKey = String(album?.key || '');
-  const current = Array.isArray(state.utility.problematicFiles)
-    ? state.utility.problematicFiles
-    : [];
-  const index = current.findIndex((item) => String(item?.key || '') === albumKey);
-  if (index < 0) return;
-  state.utility.problematicFiles = updatedAlbum
-    ? current.map((item, itemIndex) => (itemIndex === index ? updatedAlbum : item))
-    : current.filter((_item, itemIndex) => itemIndex !== index);
+  // The card is listed by the loaded pages, the search or filter results (BUGFIX-14), or both.
+  let listed = false;
+  for (const owner of ['problematicFiles', 'problematicServerSearchItems']) {
+    const current = Array.isArray(state.utility[owner]) ? state.utility[owner] : [];
+    if (!current.some((item) => String(item?.key || '') === albumKey)) continue;
+    listed = true;
+    state.utility[owner] = updatedAlbum
+      ? current.map((item) => (String(item?.key || '') === albumKey ? updatedAlbum : item))
+      : current.filter((item) => String(item?.key || '') !== albumKey);
+  }
+  if (!listed) return;
+  rememberProblematicServerSearchAnswer();
   if (!updatedAlbum && String(state.utility.selectedProblematicKey || '') === albumKey) {
     state.utility.selectedProblematicKey = '';
   }
@@ -29572,6 +29697,9 @@ async function queueProblemExclusionCreate({ album, items }) {
   const albumIndex = (state.utility.problematicFiles || []).findIndex((item) => (
     String(item?.key || '') === String(album?.key || '')
   ));
+  const searchIndex = (state.utility.problematicServerSearchItems || []).findIndex((item) => (
+    String(item?.key || '') === String(album?.key || '')
+  ));
   const projection = projectProblemExclusionFromAlbum(album, selectedItems);
   const operation = beginProblemExclusionMutation({
     kind: 'create',
@@ -29579,6 +29707,7 @@ async function queueProblemExclusionCreate({ album, items }) {
     snapshot: {
       album,
       albumIndex,
+      searchIndex,
       selectedProblematicKey: state.utility.selectedProblematicKey,
       ruleItems: collectProblemIgnoreItems(currentRule)
         .filter((item) => selectedKeys.has(String(item?.row_key || ''))),
@@ -30670,7 +30799,6 @@ function mountAlertsAppearanceEditor(detail) {
 (function registerProblematicFilesVirtualList(global) {
   const DEFAULT_ROW_STRIDE = 68;
   const DEFAULT_OVERSCAN = 6;
-  const MOBILE_BREAKPOINT = '(max-width: 720px)';
   const savedOffsets = new WeakMap();
 
   function clamp(value, minimum, maximum) {
@@ -30703,7 +30831,13 @@ function mountAlertsAppearanceEditor(detail) {
     let frame = 0;
     let disposed = false;
     let spacerGeometry = '';
+    let footerText = '';
     const mountedRows = new Map();
+    // A status line after the last row (more results loading), kept after the trailing spacer.
+    const footer = list.ownerDocument.createElement('div');
+    footer.className = 'utility-empty-state compact';
+    footer.setAttribute('data-problematic-list-footer', '');
+    footer.setAttribute('role', 'status');
     const [before, after] = ['before', 'after'].map((position) => {
       const spacer = list.ownerDocument.createElement('div');
       spacer.className = 'problematic-virtual-spacer';
@@ -30715,19 +30849,35 @@ function mountAlertsAppearanceEditor(detail) {
     list.scrollLeft = savedOffset.horizontal;
     list.scrollTop = savedOffset.vertical;
 
-    const isHorizontal = () => Boolean(global.matchMedia?.(MOBILE_BREAKPOINT)?.matches);
-    const getStride = (horizontal) => (
+    // The list's own layout names its axis and what scrolls it: a row strip scrolls itself sideways; a
+    // column scrolls itself, or, when it does not clip (the phone Settings page), moves with the page:
+    // then the screen is its viewport and any scroll may move it.
+    const listStyle = global.getComputedStyle?.(list) || null;
+    const horizontal = Boolean(listStyle && /flex/.test(listStyle.display) && listStyle.flexDirection.startsWith('row'));
+    const scrollsItself = !listStyle || /auto|scroll/.test(horizontal ? listStyle.overflowX : listStyle.overflowY);
+    const scrollTarget = scrollsItself ? list : list.ownerDocument;
+    const scrollListenerOptions = { passive: true, capture: !scrollsItself };
+    let forcedOffset = null;
+    const getStride = () => (
       horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
     );
+    // The list's scroll offset and visible extent along its axis.
+    const readViewport = () => {
+      if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
+      if (scrollsItself) {
+        return horizontal
+          ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
+          : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+      }
+      return { offset: Math.max(0, -list.getBoundingClientRect().top), viewport: Number(global.innerHeight) };
+    };
 
     const renderNow = () => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
       if (disposed) return;
-      const horizontal = isHorizontal();
-      const stride = getStride(horizontal);
-      const offset = horizontal ? Number(list.scrollLeft) : Number(list.scrollTop);
-      const viewport = horizontal ? Number(list.clientWidth) : Number(list.clientHeight);
+      const stride = getStride();
+      const { offset, viewport } = readViewport();
       const visibleStart = Math.floor(Math.max(0, offset) / stride);
       const visibleCount = Math.max(1, Math.ceil(Math.max(1, viewport) / stride));
       const range = calculateRange({
@@ -30750,6 +30900,10 @@ function mountAlertsAppearanceEditor(detail) {
         spacerGeometry = nextSpacerGeometry;
       }
       if (before.parentNode !== list) list.replaceChildren(before, after);
+      if (footerText) {
+        if (footer.textContent !== footerText) footer.textContent = footerText;
+        if (after.nextElementSibling !== footer) list.insertBefore(footer, after.nextElementSibling);
+      } else if (footer.parentNode === list) footer.remove();
       for (const [key, row] of mountedRows) {
         if (keys.has(key)) continue;
         row.remove();
@@ -30768,8 +30922,10 @@ function mountAlertsAppearanceEditor(detail) {
         if (previous.nextElementSibling !== row) list.insertBefore(row, previous.nextElementSibling);
         previous = row;
       }
-      if (horizontal) list.scrollLeft = offset;
-      else list.scrollTop = offset;
+      if (scrollsItself) {
+        if (horizontal) list.scrollLeft = offset;
+        else list.scrollTop = offset;
+      }
       if (focused && list.contains(focused) && list.ownerDocument.activeElement !== focused) {
         focused.focus({ preventScroll: true });
       }
@@ -30800,10 +30956,19 @@ function mountAlertsAppearanceEditor(detail) {
     const reveal = (key) => {
       const index = items.findIndex((item) => String(item?.key || '') === String(key || ''));
       if (index < 0) return;
-      const horizontal = isHorizontal();
-      const stride = getStride(horizontal);
-      const viewport = horizontal ? Number(list.clientWidth) : Number(list.clientHeight);
-      const current = horizontal ? Number(list.scrollLeft) : Number(list.scrollTop);
+      const stride = getStride();
+      if (!scrollsItself) {
+        // Mount the row's window, then let the page bring the row into view.
+        if (!mountedRows.has(String(key))) {
+          forcedOffset = index * stride;
+          renderNow();
+          forcedOffset = null;
+        }
+        mountedRows.get(String(key))?.scrollIntoView?.({ block: 'nearest' });
+        schedule();
+        return;
+      }
+      const { offset: current, viewport } = readViewport();
       const start = index * stride;
       const end = start + stride;
       let next = current;
@@ -30815,10 +30980,11 @@ function mountAlertsAppearanceEditor(detail) {
       schedule();
     };
 
-    const render = (nextItems, nextSelectedKey) => {
+    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '' } = {}) => {
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
       selectedKey = String(nextSelectedKey || '');
+      footerText = String(nextFooter || '');
       renderNow();
       if (selectedKey !== previousSelectedKey) {
         reveal(selectedKey);
@@ -30848,7 +31014,7 @@ function mountAlertsAppearanceEditor(detail) {
         horizontal: Number(list.scrollLeft) || 0,
         vertical: Number(list.scrollTop) || 0,
       });
-      list.removeEventListener('scroll', schedule);
+      scrollTarget.removeEventListener('scroll', schedule, scrollListenerOptions);
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
@@ -30859,7 +31025,7 @@ function mountAlertsAppearanceEditor(detail) {
       delete list.dataset.problematicVirtualAxis;
     };
 
-    list.addEventListener('scroll', schedule, { passive: true });
+    scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
     global.addEventListener?.('resize', schedule, { passive: true });
     return { render, reveal, dispose };
@@ -31144,6 +31310,9 @@ function initAndroidSettings() {
 // BEGIN js/runtime/utility-renderers-and-actions.js
 
 const problematicNavigationRowContent = new WeakMap();
+const renderedProblematicDetails = new WeakMap();
+// Under the last result while the list or its search has more pages (owner, PF-FIRST-PAGE-LATEST).
+const PROBLEMATIC_LOADING_MORE_TEXT = 'Loading more results…';
 
 let problematicFilesVirtualList = null;
 
@@ -31186,19 +31355,19 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
         list: els.list,
         renderRow: (album, selected) => buildProblematicAlbumListItem(album, selected),
         onNearEnd: () => {
-          const query = String(state.utility.searchQuery || '').trim();
-          if (query.length >= 2) void loadNextProblematicServerSearchPage();
+          if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
           void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey);
+      problematicFilesVirtualList.render(items, selectedKey, { footer: moreToLoad ? PROBLEMATIC_LOADING_MORE_TEXT : '' });
       // A refresh can move the track's album; keep it in view until the user scrolls.
       if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
-      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join(''));
+      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
+        + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
       const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
@@ -31284,35 +31453,29 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
 
   const activeSearchQuery = String(state.utility.searchQuery || '').trim();
-  if (!items.length
-      && activeSearchQuery.length >= 2
-      && state.utility.problematicServerSearchPendingQuery === activeSearchQuery
-      && state.utility.problematicServerSearchSettledQuery !== activeSearchQuery) {
+  const serverQuery = problematicServerQuery();
+  // Rows still to come after the last one shown: the search's or filter's next pages, or the list's.
+  const moreToLoad = serverQuery.key
+    ? state.utility.problematicServerSearchHasMore === true
+    : Boolean(state.utility.problematicHasMore || state.utility.problematicArtistHasMore);
+  if (!items.length && serverQuery.key && state.utility.problematicServerSearchSettledQuery !== serverQuery.key) {
     replaceListContents('<div class="utility-empty-state compact">Searching...</div>');
     els.detail.innerHTML = '<div class="utility-empty-state">Searching problematic albums...</div>';
     return;
   }
-  if (!items.length && activeSearchQuery.length >= 2
-      && state.utility.problematicServerSearchHasMore) {
-    void loadNextProblematicServerSearchPage();
-    replaceListContents('<div class="utility-empty-state compact">Searching...</div>');
-    els.detail.innerHTML = '<div class="utility-empty-state">Searching problematic albums...</div>';
-    return;
-  }
-  if (!items.length
-      && (state.utility.problematicHasMore || state.utility.problematicArtistHasMore)) {
-    if (activeSearchQuery) void loadProblematicPagesUntilLocalQueryMatch(activeSearchQuery);
+  if (!items.length && moreToLoad) {
+    if (serverQuery.key) void loadNextProblematicServerSearchPage();
     else {
       void loadNextProblematicFilesPage();
       void loadNextProblematicArtistPage();
     }
-    replaceListContents('<div class="utility-empty-state compact">Loading more matching albums...</div>');
-    els.detail.innerHTML = '<div class="utility-empty-state">Loading more matching albums...</div>';
+    replaceListContents(`<div class="utility-empty-state compact">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`);
+    els.detail.innerHTML = `<div class="utility-empty-state">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`;
     return;
   }
   if (!items.length) {
-    replaceListContents('<div class="utility-empty-state compact">No matching problematic albums found.</div>');
-    els.detail.innerHTML = '<div class="utility-empty-state">No matching problematic albums found.</div>';
+    replaceListContents('<div class="utility-empty-state compact">Nothing found.</div>');
+    els.detail.innerHTML = '<div class="utility-empty-state">Nothing found.</div>';
     return;
   }
 
@@ -31334,7 +31497,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   if (
     selectedProblematicMissing
     && state.utility.selectedProblematicKey
-    && state.utility.problematicFilesComplete === false
+    && state.utility.loading
   ) {
     renderTree('');
     els.detail.innerHTML = '<div class="utility-empty-state">Loading problematic albums...</div>';
@@ -31389,11 +31552,18 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
   initializeRepairSelections(selectedAlbum);
-  els.detail.innerHTML = buildProblematicAlbumDetail(selectedAlbum);
-  const coverImage = els.detail.querySelector?.('img[data-gallery-cover-src]');
-  const coverUrl = coverImage?.getAttribute?.('data-gallery-cover-src');
-  if (coverImage && coverUrl && typeof loadGalleryCoverPreviewImage === 'function') {
-    void loadGalleryCoverPreviewImage(coverImage, coverUrl);
+  const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
+  const shownDetail = renderedProblematicDetails.get(els.detail);
+  // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
+  // replacing it restarted its cover and looked like the album loading a second time.
+  if (!shownDetail || shownDetail.html !== detailHtml || shownDetail.node !== els.detail.firstElementChild) {
+    els.detail.innerHTML = detailHtml;
+    renderedProblematicDetails.set(els.detail, { html: detailHtml, node: els.detail.firstElementChild });
+    const coverImage = els.detail.querySelector?.('img[data-gallery-cover-src]');
+    const coverUrl = coverImage?.getAttribute?.('data-gallery-cover-src');
+    if (coverImage && coverUrl && typeof loadGalleryCoverPreviewImage === 'function') {
+      void loadGalleryCoverPreviewImage(coverImage, coverUrl);
+    }
   }
   if (state.utility.focusedTrackPath) {
     const focusedTrackPath = String(state.utility.focusedTrackPath);
@@ -32220,6 +32390,11 @@ function disposeUtilityTabAlignment(els = getUtilityModalElements()) {
 
 const utilityLoopStereoLoads = new WeakMap();
 
+function isSavedLoopPaneShown() {
+  if (typeof getUtilityModalElements === 'function' && getUtilityModalElements()?.overlay?.hidden) return false;
+  return !state.utility.activeTab || state.utility.activeTab === 'loops';
+}
+
 function updateUtilityLoopStereoWaveform(loopId, audio) {
   const canvas = document.querySelector(`[data-loop-stereo-waveform="${cssEscape(loopId)}"]`);
   if (!canvas || !audio) return;
@@ -32237,13 +32412,16 @@ function updateUtilityLoopStereoWaveform(loopId, audio) {
     drawCombinedLoopWaveform(canvas, peaks, duration > 0 ? (Number(audio.currentTime) || 0) / duration : 0);
     return;
   }
-  if (cached?.loading) return;
-  const entry = { peaks: null, loading: true, retryAt: 0 };
+  if (cached?.loading || (cached?.abandoned && !isSavedLoopPaneShown())) return;
+  const entry = { peaks: null, loading: true, retryAt: 0, abandoned: false };
   utilityLoopStereoLoads.set(canvas, entry);
-  Promise.resolve(loadSavedLoopWaveformPeaks(loopId)).catch(() => null).then(peaks => {
+  const isWanted = () => canvas.isConnected && isSavedLoopPaneShown();
+  Promise.resolve(loadSavedLoopWaveformPeaks(loopId, isWanted)).catch(() => null).then(peaks => {
     entry.loading = false;
     entry.peaks = peaks;
-    entry.retryAt = Date.now() + 5000;
+    // A wait given up because the loop left the screen is not a failure to back off from.
+    entry.abandoned = !peaks && !isWanted();
+    entry.retryAt = entry.abandoned ? 0 : Date.now() + 5000;
     if (canvas.isConnected
         && document.querySelector(`[data-loop-stereo-waveform="${cssEscape(loopId)}"]`) === canvas) {
       updateUtilityLoopStereoWaveform(loopId, audio);
@@ -33080,17 +33258,16 @@ async function openSavedLoopCreation(loopId) {
     durationSeconds: sessionDurationSeconds,
   };
   setSavedLoopEditorBusy(id, true);
+  const isOpenWanted = () => state.utility.savedLoopOpenEpoch[id] === openEpoch && isSavedLoopPaneShown();
   let elements = null;
   try {
     elements = mountSavedLoopControls(id);
     syncSavedLoopRange(id, { startSeconds: 0, endSeconds: sessionDurationSeconds });
     const mountedActionController = elements.actionRoot?._loopActionController;
-    const waveform = await loadSavedLoopWaveformPeaks(id);
+    const waveform = await loadSavedLoopWaveformPeaks(id, isOpenWanted);
     if (elements.actionRoot?._loopActionController !== mountedActionController) return false;
     if (!waveform) throw new Error('Failed to load saved loop waveform.');
-    if (state.utility.savedLoopOpenEpoch[id] !== openEpoch
-        || (typeof getUtilityModalElements === 'function' && getUtilityModalElements()?.overlay?.hidden)
-        || (state.utility.activeTab && state.utility.activeTab !== 'loops')) return false;
+    if (!isOpenWanted()) return false;
     const currentElements = getSavedLoopRangeElements(id);
     if (currentElements.root !== elements.root) {
       elements = mountSavedLoopControls(id);
@@ -33107,9 +33284,7 @@ async function openSavedLoopCreation(loopId) {
     startSavedLoopExpirySession(id);
     return true;
   } catch (error) {
-    if (state.utility.savedLoopOpenEpoch[id] !== openEpoch
-        || (typeof getUtilityModalElements === 'function' && getUtilityModalElements()?.overlay?.hidden)
-        || (state.utility.activeTab && state.utility.activeTab !== 'loops')) return false;
+    if (!isOpenWanted()) return false;
     setSavedLoopEditMode(id, false);
     console.error('[AlbumHaven][Loops] Failed to open saved-loop editor.', error);
     showToast(error.message || 'Failed to open loop editor.', 'error', 4200);
@@ -33484,10 +33659,6 @@ async function loadProblematicFiles(force = false, options = {}) {
     options.renderInitialPage === true
     && state.utility.activeTab === 'problematic-files'
   );
-  const canRenderBoundedPage = () => (
-    !String(state.utility.searchQuery || '').trim()
-    && !(state.utility.selectedProblemFilters || []).length
-  );
   const navigationOwnsRendering = () => Boolean(
     state.utility.problematicNavigationActiveToken,
   );
@@ -33516,21 +33687,18 @@ async function loadProblematicFiles(force = false, options = {}) {
     if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
     return;
   }
-  // A refresh keeps the complete list it replaces on screen; only a first load paints a bounded page.
-  const refreshesCompleteList = state.utility.loaded === true
-    && state.utility.problematicFilesComplete === true;
-  // An open tab's refresh commits the next complete list at once: a bounded page committed first
-  // showed a filtered view's few rows of it until the rest came.
-  const replacesShownList = refreshesCompleteList && problematicFilesTabOnScreen();
-  const completeOnly = options.completeOnly === true || replacesShownList;
+  // The list is paged (owner, BUGFIX-14): a load reads one page, a refresh re-reads the rows already
+  // shown in one request and replaces them in one commit, so the list never shrinks to a page and regrows.
+  const refreshesShownList = state.utility.loaded === true;
+  const pageLimit = refreshesShownList
+    ? Math.min(200, Math.max(50, (state.utility.problematicFiles || []).length))
+    : 50;
   state.utility.loading = true;
-  if (!replacesShownList) {
+  if (!refreshesShownList) {
     state.utility.problematicFilesComplete = false;
     state.utility.problematicArtistItems = [];
   }
-  // The complete list carries every Artist problem, so the paint before it must not page Artists.
-  // A refresh keeps the complete list on screen until its bounded page commits: no Artist page before then.
-  state.utility.problematicArtistHasMore = options.completeOnly !== true && !refreshesCompleteList;
+  state.utility.problematicArtistHasMore = !refreshesShownList;
   state.utility.problematicArtistNextCursor = '';
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
@@ -33550,8 +33718,6 @@ async function loadProblematicFiles(force = false, options = {}) {
     let responseStatus = 0;
     let loadSucceeded = false;
     let loadError = '';
-    let boundedPayloadCommitted = false;
-    let awaitsOpenReconcile = false;
     let previousSummaryItems = [];
     try {
       const fetchSummary = async (url) => {
@@ -33612,16 +33778,41 @@ async function loadProblematicFiles(force = false, options = {}) {
         const refreshChangedSelection = continuation && previousSummary && nextSummary
           && !unchangedSelection && selectedKey !== initialDetailKey;
         initialDetailMerged = false;
-        // A track-opened album stays listed until the complete list can confirm it.
+        // A track-opened album stays listed until the complete list can confirm it, unless it no longer
+        // lists that track: a list read during a merge still held the merged-away album (FTC-TAGS-020).
+        const focusedTrackPath = String(state.utility.focusedTrackPath || '');
+        const listsFocusedTrack = (album) => {
+          const paths = [
+            ...(Array.isArray(album?.track_paths) ? album.track_paths : []),
+            ...(Array.isArray(album?.tracks) ? album.tracks.map((track) => track?.path) : []),
+          ].map((path) => String(path || '')).filter(Boolean);
+          // Only a loaded membership can show the track has left; a summary row without one keeps its pin.
+          if (!focusedTrackPath || (!paths.length && album?.detail_loaded !== true)) return true;
+          return paths.includes(focusedTrackPath);
+        };
+        // A track-opened (or selected) album stays listed while the page cannot say whether it is still a
+        // problem: only when it sorts after the page's last row and more pages follow. Within the page's
+        // range, absent means gone.
+        const pageMayHold = (album) => {
+          if (!album || data.complete !== false || data.has_more === false) return false;
+          const last = summaryItems.at(-1);
+          if (!last) return true;
+          const text = (item, field) => String(item?.[field] || '').toLowerCase();
+          return (text(album, 'name').localeCompare(text(last, 'name'))
+            || text(album, 'album_artist').localeCompare(text(last, 'album_artist'))
+            || String(album.year || '').localeCompare(String(last.year || ''))
+            || text(album, 'key').localeCompare(text(last, 'key'))) > 0;
+        };
         const pinnedKey = String(
           state.utility.pinnedProblematicKey
-          || (data.complete === false && selectedAlbum && !state.utility.problematicMutation ? selectedKey : ''),
+          || (data.complete === false && selectedAlbum && !state.utility.problematicMutation
+            && listsFocusedTrack(selectedAlbum) ? selectedKey : ''),
         );
-        const pinnedAlbum = pinnedKey && data.complete === false
-          && !summaryItems.some((item) => item.key === pinnedKey)
+        const pinCandidate = pinnedKey && !summaryItems.some((item) => item.key === pinnedKey)
           ? state.utility.problematicFiles.find((item) => item.key === pinnedKey) || null
           : null;
-        if (data.complete !== false) state.utility.pinnedProblematicKey = '';
+        const pinnedAlbum = pageMayHold(pinCandidate) ? pinCandidate : null;
+        if (!pinnedAlbum) state.utility.pinnedProblematicKey = '';
         state.utility.problematicFiles = summaryItems.map((item) => {
           if (initialDetailKey && String(item?.key || '').trim() === initialDetailKey) {
             initialDetailMerged = true;
@@ -33642,76 +33833,27 @@ async function loadProblematicFiles(force = false, options = {}) {
           refreshChangedSelection };
       };
 
-      const commitCompleteList = (completeData) => {
-        // A bounded page's reason catalog served paging; the complete list's own reasons replace it.
-        if (!Array.isArray(completeData?.problem_reason_types)) state.utility.completeProblemReasonTypes = [];
-        const committed = commitSummary(completeData, true, true);
-        state.utility.problematicArtistItems = [];
-        state.utility.problematicHasMore = false;
-        state.utility.problematicNextCursor = '';
-        state.utility.problematicArtistHasMore = false;
-        state.utility.problematicListOutdated = false;
-        return committed;
-      };
-      let data;
-      let committedSelection;
-      if (completeOnly) {
-        // The tab opened on a list loaded in the background (its bounded page is already on screen),
-        // or a complete list on screen is refreshed.
-        data = await fetchSummary('/utilities/problematic-files');
-        if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-        committedSelection = commitCompleteList(data);
-        settleInitialSummary(state.utility.problematicFiles);
-      } else {
-        data = await fetchSummary('/utilities/problematic-files?limit=50');
-        if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-        committedSelection = commitSummary(
-          data,
-          options.preserveSelectedDetail === true || data.complete === false,
-        );
-        if (refreshesCompleteList) state.utility.problematicArtistHasMore = true;
-        boundedPayloadCommitted = data.complete === false;
-        state.utility.problematicHasMore = data.has_more === true
-          || (data.has_more === undefined && data.complete === false);
-        state.utility.problematicNextCursor = String(data.next_cursor || '');
-        state.utility.problematicListOutdated = ['stale', 'revalidated']
-          .includes(String(data?.projection_cache_status || ''));
-        settleInitialSummary(state.utility.problematicFiles);
+      const data = await fetchSummary(`/utilities/problematic-files?limit=${pageLimit}`);
+      if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
+      const committedSelection = commitSummary(
+        data,
+        options.preserveSelectedDetail === true || data.complete === false,
+      );
+      // The page carries the first Artist rows; Artist paging restarts after them.
+      if (refreshesShownList) state.utility.problematicArtistItems = [];
+      state.utility.problematicArtistHasMore = true;
+      state.utility.problematicHasMore = data.has_more === true
+        || (data.has_more === undefined && data.complete === false);
+      state.utility.problematicNextCursor = String(data.next_cursor || '');
+      settleInitialSummary(state.utility.problematicFiles);
+      // Track navigation paints the page it waits on even when this load draws nothing else.
+      if (shouldRenderInitialPage()) {
+        renderProblematicFilesTab();
+        await waitForProblematicUtilityRenderFrame();
       }
-      if (boundedPayloadCommitted) {
-        state.utility.problematicFilesComplete = false;
-        scheduleProblematicServerSearch();
-        // Only an open tab reconciles with the complete list (a whole-library read); background
-        // reloads after tag edits keep paging. The complete list then supersedes paging, so
-        // reaching the bounded list's end must not request more pages.
-        const reconcile = problematicFilesTabOnScreen();
-        // A Settings-intent prefetch is reconciled by the tab about to open; paging first would only be superseded.
-        awaitsOpenReconcile = !reconcile && options.render === 'when-open';
-        if (reconcile || awaitsOpenReconcile) {
-          state.utility.problematicHasMore = false;
-          state.utility.problematicArtistHasMore = false;
-        }
-        if (state.utility.loadPromise === requestPromise) {
-          state.utility.loading = false;
-          state.utility.loadPromise = null;
-        }
-        if ((canRenderBoundedPage()
-            && shouldRender() && !navigationOwnsRendering() && !refreshesCompleteList)
-            || shouldRenderInitialPage()) {
-          renderProblematicFilesTab();
-          await waitForProblematicUtilityRenderFrame();
-        }
-        if (reconcile) {
-          // Requested only after the bounded page has painted, so it can never arrive first.
-          data = await fetchSummary('/utilities/problematic-files');
-          if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-          committedSelection = commitCompleteList(data);
-        } else if (!awaitsOpenReconcile) {
-          // The complete list already carries Artist problems; only a paged list pages them.
-          scheduleBrowserTimeout(() => { void loadNextProblematicArtistPage(); }, 0);
-        }
-      }
-      state.utility.problematicFilesComplete = !state.utility.problematicHasMore && !awaitsOpenReconcile;
+      scheduleProblematicServerSearch();
+      scheduleBrowserTimeout(() => { void loadNextProblematicArtistPage(); }, 0);
+      state.utility.problematicFilesComplete = !state.utility.problematicHasMore;
       loadSucceeded = true;
       const { selectedKey, selectedDetail, selectedSummary, refreshChangedSelection } = committedSelection;
       if (selectedSummary || refreshChangedSelection) {
@@ -33748,7 +33890,7 @@ async function loadProblematicFiles(force = false, options = {}) {
       }
       loadError = String(error?.message || error || 'Unable to load problematic files.');
       console.error('[AlbumHaven][Utilities] Failed to load problematic files.', error);
-      if (!boundedPayloadCommitted) {
+      if (!refreshesShownList) {
         state.utility.problematicFiles = [];
         state.utility.libraryWatchHealthProblems = [];
         state.utility.detailLoadPromises = {};
@@ -33823,12 +33965,18 @@ async function loadNextProblematicArtistPage() {
       const { summaryItems } = validateProblematicSummaryPayload(data);
       const known = new Set((state.utility.problematicArtistItems || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
-      state.utility.problematicArtistItems = data.cursor_restarted === true
-        ? summaryItems
-        : [...(state.utility.problematicArtistItems || []), ...additions];
+      const changed = additions.length > 0 || data.cursor_restarted === true;
+      // An unchanged owner keeps its array, so the merged list is not built again.
+      if (changed) {
+        state.utility.problematicArtistItems = data.cursor_restarted === true
+          ? summaryItems
+          : [...(state.utility.problematicArtistItems || []), ...additions];
+      }
+      const hadMore = state.utility.problematicArtistHasMore;
       state.utility.problematicArtistNextCursor = String(data.next_cursor || '');
       state.utility.problematicArtistHasMore = data.has_more === true && summaryItems.length > 0;
-      if ((additions.length || data.cursor_restarted === true)
+      // The last Artist page also ends "Loading more results…".
+      if ((changed || hadMore !== state.utility.problematicArtistHasMore)
           && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) {
         renderProblematicFilesTab();
       }
@@ -33885,49 +34033,24 @@ async function loadNextProblematicFilesPage() {
   return request;
 }
 
-async function loadProblematicPagesUntilLocalQueryMatch(query) {
-  const normalizedQuery = String(query || '').trim();
-  if (!normalizedQuery) return null;
-  while (
-    String(state.utility.searchQuery || '').trim() === normalizedQuery
-    && (state.utility.problematicHasMore || state.utility.problematicArtistHasMore)
-    && !(typeof getFilteredProblematicAlbums === 'function' && getFilteredProblematicAlbums().length)
-  ) {
-    const previousBaseCursor = String(state.utility.problematicNextCursor || '');
-    const previousArtistCursor = String(state.utility.problematicArtistNextCursor || '');
-    const previousBaseHasMore = state.utility.problematicHasMore === true;
-    const previousArtistHasMore = state.utility.problematicArtistHasMore === true;
-    await Promise.all([
-      previousBaseHasMore ? loadNextProblematicFilesPage() : null,
-      previousArtistHasMore ? loadNextProblematicArtistPage() : null,
-    ]);
-    const baseProgressed = String(state.utility.problematicNextCursor || '') !== previousBaseCursor
-      || (state.utility.problematicHasMore === true) !== previousBaseHasMore;
-    const artistProgressed = String(state.utility.problematicArtistNextCursor || '') !== previousArtistCursor
-      || (state.utility.problematicArtistHasMore === true) !== previousArtistHasMore;
-    if (!baseProgressed && !artistProgressed) break;
-  }
-  if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
-  return typeof getFilteredProblematicAlbums === 'function'
-    ? getFilteredProblematicAlbums()
-    : [];
+// One page of a search or filter (problematicServerQuery) from the server.
+function problematicServerQueryUrl({ q, reasons }, cursor = '') {
+  const params = new URLSearchParams({ limit: '50' });
+  if (q) params.set('q', q);
+  reasons.forEach((reason) => params.append('reason', reason));
+  if (cursor) params.set('cursor', cursor);
+  return `/utilities/problematic-files?${params}`;
 }
 
-function problematicFilesTabOnScreen() {
-  return typeof getUtilityModalElements === 'function' && isUtilityModalOpen();
-}
-
-// Search the server so every album is covered, including matches beyond the
-// bounded local inventory.
 function scheduleProblematicServerSearch() {
   if (problematicServerSearchTimer) clearBrowserTimeout(problematicServerSearchTimer);
   problematicServerSearchTimer = 0;
-  const query = String(state.utility.searchQuery || '').trim();
-  const cacheKey = query.toLocaleLowerCase();
+  const query = problematicServerQuery();
   state.utility.problematicServerSearchRequestToken = Number(
     state.utility.problematicServerSearchRequestToken || 0,
   ) + 1;
-  if (!query && state.utility.problematicServerSearchSettledQuery) {
+  if (!query.key && state.utility.problematicServerSearchSettledQuery) {
+    // The album chosen from the results stays listed once the search is cleared.
     const selectedKey = String(state.utility.selectedProblematicKey || '');
     const selectedSearchItem = (state.utility.problematicServerSearchItems || [])
       .find((item) => String(item?.key || '') === selectedKey);
@@ -33937,29 +34060,24 @@ function scheduleProblematicServerSearch() {
       state.utility.pinnedProblematicKey = selectedKey;
     }
   }
-  if (state.utility.problematicServerSearchSettledQuery !== query) {
+  if (state.utility.problematicServerSearchSettledQuery !== query.key) {
     state.utility.problematicServerSearchItems = [];
     state.utility.problematicServerSearchSettledQuery = '';
     state.utility.problematicServerSearchHasMore = false;
-    state.utility.problematicServerSearchNextOffset = 0;
     state.utility.problematicServerSearchNextCursor = '';
   }
   state.utility.problematicServerSearchPendingQuery = '';
-  if (query.length === 1 && state.utility.problematicFilesComplete === false) {
-    void loadProblematicPagesUntilLocalQueryMatch(query);
-    return;
-  }
-  if (query.length < 2) return;
-  const cached = state.utility.problematicServerSearchCache?.[cacheKey];
+  if (!query.key) return;
+  const cached = state.utility.problematicServerSearchCache?.[query.key];
   if (cached) {
     state.utility.problematicServerSearchItems = cached.items;
-    state.utility.problematicServerSearchSettledQuery = query;
+    state.utility.problematicServerSearchSettledQuery = query.key;
     state.utility.problematicServerSearchHasMore = cached.hasMore;
     state.utility.problematicServerSearchNextCursor = cached.nextCursor;
     if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     return;
   }
-  state.utility.problematicServerSearchPendingQuery = query;
+  state.utility.problematicServerSearchPendingQuery = query.key;
   problematicServerSearchTimer = scheduleBrowserTimeout(() => {
     problematicServerSearchTimer = 0;
     void searchProblematicFilesOnServer(query);
@@ -33971,9 +34089,7 @@ async function searchProblematicFilesOnServer(query) {
   const searchToken = Number(state.utility.problematicServerSearchRequestToken || 0);
   let data;
   try {
-    const response = await fetch(`/utilities/problematic-files?q=${encodeURIComponent(query)}&limit=50`, {
-      headers: { Accept: 'application/json' },
-    });
+    const response = await fetch(problematicServerQueryUrl(query), { headers: { Accept: 'application/json' } });
     if (!response.ok) return;
     data = await response.json();
   } catch (error) {
@@ -33981,28 +34097,21 @@ async function searchProblematicFilesOnServer(query) {
     return;
   }
   // A newer query or reload supersedes this answer.
-  if (String(state.utility.searchQuery || '').trim() !== query
+  if (problematicServerQuery().key !== query.key
     || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
     || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
   state.utility.problematicServerSearchPendingQuery = '';
-  state.utility.problematicServerSearchSettledQuery = query;
+  state.utility.problematicServerSearchSettledQuery = query.key;
   state.utility.problematicServerSearchItems = Array.isArray(data?.items) ? data.items : [];
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
-  state.utility.problematicServerSearchNextOffset = Number(data?.next_offset || state.utility.problematicServerSearchItems.length);
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
-  state.utility.problematicServerSearchCache = {
-    [query.toLocaleLowerCase()]: {
-      items: state.utility.problematicServerSearchItems,
-      hasMore: state.utility.problematicServerSearchHasMore,
-      nextCursor: state.utility.problematicServerSearchNextCursor,
-    },
-  };
+  rememberProblematicServerSearchAnswer();
   if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
 }
 
 async function loadNextProblematicServerSearchPage() {
-  const query = String(state.utility.searchQuery || '').trim();
-  if (query.length < 2 || state.utility.problematicServerSearchSettledQuery !== query
+  const query = problematicServerQuery();
+  if (!query.key || state.utility.problematicServerSearchSettledQuery !== query.key
       || !state.utility.problematicServerSearchHasMore) return null;
   if (state.utility.problematicServerSearchLoadPromise) return state.utility.problematicServerSearchLoadPromise;
   const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
@@ -34010,12 +34119,12 @@ async function loadNextProblematicServerSearchPage() {
   const cursor = String(state.utility.problematicServerSearchNextCursor || '');
   const request = (async () => {
     try {
-      const response = await fetch(`/utilities/problematic-files?q=${encodeURIComponent(query)}&limit=50&cursor=${encodeURIComponent(cursor)}`, {
+      const response = await fetch(problematicServerQueryUrl(query, cursor), {
         headers: { Accept: 'application/json' },
       });
       if (!response.ok) return null;
       const data = await response.json();
-      if (String(state.utility.searchQuery || '').trim() !== query
+      if (problematicServerQuery().key !== query.key
           || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
           || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return null;
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
@@ -34026,6 +34135,7 @@ async function loadNextProblematicServerSearchPage() {
         : [...state.utility.problematicServerSearchItems, ...additions];
       state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
       state.utility.problematicServerSearchHasMore = data?.has_more === true;
+      rememberProblematicServerSearchAnswer();
       if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
       return additions;
     } finally {
@@ -34036,14 +34146,6 @@ async function loadNextProblematicServerSearchPage() {
   })();
   state.utility.problematicServerSearchLoadPromise = request;
   return request;
-}
-
-async function waitForProblematicFilesComplete() {
-  if (state.utility.problematicFilesComplete !== false) return true;
-  const pending = state.utility.completeLoadPromise || state.utility.loadPromise;
-  if (!pending) return false;
-  await pending;
-  return state.utility.problematicFilesComplete === true;
 }
 
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
@@ -35136,17 +35238,7 @@ function loadActiveUtilityTab(force = false) {
   }
   const freshPrefetch = state.utility.loaded
     && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
-  // A list loaded in the background (bounded, or from an outdated stored copy) reconciles
-  // with the complete list once its tab is open.
-  const reconcileOpenedList = (result) => {
-    const needsCompleteList = state.utility.loaded === true
-      && (state.utility.problematicFilesComplete === false || state.utility.problematicListOutdated === true)
-      && !state.utility.loading
-      && !state.utility.completeLoadPromise
-      && problematicFilesTabOnScreen();
-    return needsCompleteList ? loadProblematicFiles(true, { completeOnly: true }) : result;
-  };
-  return Promise.resolve(loadProblematicFiles(force && !freshPrefetch)).then(reconcileOpenedList);
+  return loadProblematicFiles(force && !freshPrefetch);
 }
 
 function scheduleUtilityOpenLoad(force = false, delay = 0) {
@@ -36980,6 +37072,108 @@ function bindCoverLookupMobileSheetSwipe(overlay) {
   bindTarget(body, () => Number(body.scrollTop || 0) <= 0);
 }
 
+// Owner (11-28): a user's PASTED IMAGES stay with the album between opens. The server keeps the pasting user's
+// images per album (at most 10, each removed after 7 days unused); a kept image is shown from its own URL.
+const COVER_LOOKUP_PASTED_IMAGES_URL = '/utilities/cover-lookup/pasted-images';
+
+// The picture a PASTED IMAGES card shows and saves: the pasted data, or the kept image's URL after a reopen.
+function coverLookupPastedImageUrl(item) {
+  return String(item?.data_url || item?.preview_url || '').trim();
+}
+
+function coverLookupAlbumId(album) {
+  const albumId = Number(album?.album_id ?? album?.id);
+  return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
+}
+
+function coverLookupPastedImagesRequest(body) {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+async function readCoverLookupPastedImagesResponse(response) {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Pasted images are unavailable.');
+  return data;
+}
+
+function keptCoverLookupPastedImage(albumId, item) {
+  return {
+    id: `kept-${item.id}`,
+    stored_id: String(item.id),
+    filename: String(item.filename || 'Pasted image'),
+    album: 'Pasted image',
+    resolution: '',
+    width: Number(item.width || 0) || 0,
+    height: Number(item.height || 0) || 0,
+    mime_type: String(item.mime_type || ''),
+    size_bytes: Number(item.size_bytes || 0) || 0,
+    preview_url: `${COVER_LOOKUP_PASTED_IMAGES_URL}/${albumId}/${encodeURIComponent(String(item.id))}`,
+  };
+}
+
+async function loadCoverLookupPastedImages(album, session) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || typeof fetch !== 'function') return;
+  try {
+    const data = await readCoverLookupPastedImagesResponse(await fetch(
+      '/utilities/cover-lookup/pasted-images/list', coverLookupPastedImagesRequest({ album_id: albumId }),
+    ));
+    if (session !== coverLookupModalSession) return;
+    const current = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
+    const shown = new Set(current.map((item) => item.stored_id).filter(Boolean));
+    // Newest first, like images pasted in this opening.
+    const kept = (Array.isArray(data.items) ? data.items : []).slice().reverse()
+      .filter((item) => !shown.has(String(item?.id || '')))
+      .map((item) => keptCoverLookupPastedImage(albumId, item));
+    if (!kept.length) return;
+    state.coverLookup.modal.pastedImages = [...current, ...kept];
+    renderCoverLookupModal();
+  } catch (error) {
+    console.warn('[AlbumHaven][CoverLookup] Failed to load kept pasted images.', error);
+  }
+}
+
+// Keeps newly extracted images for this user and album. A copy the server already keeps is not shown twice,
+// and an eleventh image drops the oldest with a short note.
+async function keepCoverLookupPastedImages(album, items) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || !items.length || typeof fetch !== 'function') return;
+  const session = coverLookupModalSession;
+  for (const item of items) {
+    let data;
+    try {
+      data = await readCoverLookupPastedImagesResponse(await fetch(
+        '/utilities/cover-lookup/pasted-images',
+        coverLookupPastedImagesRequest({
+          album_id: albumId, data_url: item.data_url, filename: item.filename, width: item.width, height: item.height,
+        }),
+      ));
+    } catch (error) {
+      console.warn('[AlbumHaven][CoverLookup] Failed to keep a pasted image.', error);
+      continue;
+    }
+    if (session !== coverLookupModalSession) return;
+    const storedId = String(data.item?.id || '');
+    const evicted = new Set((data.evicted_ids || []).map(String));
+    let images = state.coverLookup.modal.pastedImages || [];
+    const copy = images.find((image) => image !== item && image.stored_id === storedId);
+    if (copy) {
+      images = images.filter((image) => image !== item);
+      if (String(item.object_url || '').startsWith('blob:')) URL.revokeObjectURL(item.object_url);
+      state.coverLookup.modal.suggestedCardKey = `pasted:${copy.id}`;
+    } else {
+      item.stored_id = storedId;
+    }
+    if (evicted.size) {
+      images = images.filter((image) => !evicted.has(String(image.stored_id || '')));
+      state.coverLookup.modal.manualStatusText = 'Only the 10 newest pasted images are kept; the oldest was removed.';
+      state.coverLookup.modal.manualStatusTone = 'neutral';
+    }
+    state.coverLookup.modal.pastedImages = images;
+    if (copy || evicted.size) renderCoverLookupModal();
+  }
+}
+
 function revokeCoverLookupPastedImageUrls() {
   const items = [
     ...(Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : []),
@@ -37048,10 +37242,31 @@ function isSameCoverLookupPicture(left, right) {
   return distance <= COVER_LOOKUP_SAME_PICTURE_DISTANCE;
 }
 
-// The local card already showing this picture, read from its loaded preview; a card still loading never matches.
-function findCoverLookupLocalCardShowing(fingerprint) {
+// A LOCAL, OTHER ART or PASTED IMAGES card is named by its item key: `local:<cover ref>` or `pasted:<image id>`.
+function parseCoverLookupCardKey(key) {
+  const match = /^(local|pasted):(.+)$/.exec(String(key || ''));
+  return match ? { kind: match[1], ref: match[2] } : null;
+}
+
+function coverLookupCardKeyMatches(left, right) {
+  const a = parseCoverLookupCardKey(left);
+  const b = parseCoverLookupCardKey(right);
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind === 'local' ? coverLookupLocalPathMatches(a.ref, b.ref) : a.ref === b.ref;
+}
+
+function isSuggestedCoverLookupCard(kind, ref) {
+  const suggested = String(state.coverLookup.modal.suggestedCardKey || '');
+  return Boolean(suggested && ref) && coverLookupCardKeyMatches(suggested, `${kind}:${ref}`);
+}
+
+// The LOCAL, OTHER ART or PASTED IMAGES card already showing this picture, read from its loaded preview; a card
+// still loading never matches.
+function findCoverLookupCardShowing(fingerprint) {
   if (!fingerprint || typeof document === 'undefined') return '';
-  const cards = document.querySelectorAll?.('#cover-lookup-modal [data-select-local-cover]') || [];
+  const cards = document.querySelectorAll?.(
+    '#cover-lookup-modal [data-cover-lookup-item-key^="local:"], #cover-lookup-modal [data-cover-lookup-item-key^="pasted:"]',
+  ) || [];
   for (const card of cards) {
     const image = card.querySelector('img.cover-lookup-art-preview-image');
     if (!image?.complete || !image.naturalWidth) continue;
@@ -37060,7 +37275,7 @@ function findCoverLookupLocalCardShowing(fingerprint) {
       image.__coverLookupFingerprint = coverLookupPictureFingerprint(image, image.naturalWidth, image.naturalHeight);
     }
     if (isSameCoverLookupPicture(fingerprint, image.__coverLookupFingerprint)) {
-      return String(card.getAttribute('data-select-local-cover') || '');
+      return String(card.getAttribute('data-cover-lookup-item-key') || '');
     }
   }
   return '';
@@ -37074,10 +37289,9 @@ async function addPastedImageToCoverLookup(file) {
   if (Number(file.size || 0) > MAX_COVER_LOOKUP_IMAGE_BYTES) {
     throw new Error('Images must be 32 MB or smaller.');
   }
-  const stagedCount = (Array.isArray(state.coverLookup.modal.pastedImages)
-    ? state.coverLookup.modal.pastedImages.length : 0)
-    + (Array.isArray(state.coverLookup.modal.manualImageAttachments)
-      ? state.coverLookup.modal.manualImageAttachments.length : 0);
+  // PASTED IMAGES are kept by the server (the oldest leaves past 10); this bounds one Extract.
+  const stagedCount = Array.isArray(state.coverLookup.modal.manualImageAttachments)
+    ? state.coverLookup.modal.manualImageAttachments.length : 0;
   if (stagedCount >= MAX_COVER_LOOKUP_STAGED_IMAGES) {
     throw new Error(`You can stage up to ${MAX_COVER_LOOKUP_STAGED_IMAGES} images.`);
   }
@@ -37158,6 +37372,14 @@ function removePastedImageFromCoverLookup(imageId) {
   const objectUrl = String(removed.object_url || '').trim();
   if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
   state.coverLookup.modal.pastedImages = items.filter(item => String(item?.id || '') !== id);
+  const albumId = coverLookupAlbumId(state.coverLookup.modal.album);
+  if (removed.stored_id && albumId && typeof fetch === 'function') {
+    fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+      album_id: albumId, image_id: removed.stored_id,
+    })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+      console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image.', error);
+    });
+  }
   if (String(state.coverLookup.modal.pendingPastedImageId || '') === id) {
     state.coverLookup.modal.pendingPastedImageId = '';
   }
@@ -37183,23 +37405,37 @@ function removeCoverLookupPendingAttachment(imageId) {
 function extractCoverLookupPendingAttachments() {
   const attachments = Array.isArray(state.coverLookup.modal.manualImageAttachments)
     ? state.coverLookup.modal.manualImageAttachments : [];
-  if (!attachments.length) return 0;
-  const staged = attachments.filter((item) => {
-    const localRef = findCoverLookupLocalCardShowing(item.fingerprint);
-    if (!localRef) return true;
-    // Already one of the album's images: point at it instead of staging a copy.
-    state.coverLookup.modal.suggestedLocalRef = localRef;
+  let matchedCardKey = '';
+  const staged = [];
+  for (const item of attachments) {
+    const stagedCopy = staged.find((earlier) => isSameCoverLookupPicture(item.fingerprint, earlier.fingerprint));
+    const cardKey = stagedCopy ? `pasted:${stagedCopy.id}` : findCoverLookupCardShowing(item.fingerprint);
+    if (!cardKey) {
+      staged.push(item);
+      continue;
+    }
+    // The lookup already shows this picture: point at that card instead of staging a copy.
+    matchedCardKey = cardKey;
     const objectUrl = String(item.object_url || '').trim();
     if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
-    return false;
-  });
+  }
+  if (matchedCardKey) state.coverLookup.modal.suggestedCardKey = matchedCardKey;
   state.coverLookup.modal.pastedImages = [
     ...staged,
     ...(Array.isArray(state.coverLookup.modal.pastedImages)
       ? state.coverLookup.modal.pastedImages : []),
   ];
   state.coverLookup.modal.manualImageAttachments = [];
-  return attachments.length;
+  keepCoverLookupPastedImages(state.coverLookup.modal.album, staged);
+  return matchedCardKey;
+}
+
+// Owner (sandbox2): after Extract, the gallery scrolls to the card a pasted copy matched.
+function revealCoverLookupCard(cardKey) {
+  if (!cardKey || typeof document === 'undefined') return;
+  const card = Array.from(document.querySelectorAll('#cover-lookup-modal [data-cover-lookup-item-key]'))
+    .find((node) => coverLookupCardKeyMatches(node.getAttribute('data-cover-lookup-item-key'), cardKey));
+  card?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'smooth' });
 }
 
 async function handleCoverLookupClipboardPaste(clipboardData) {
@@ -37417,6 +37653,34 @@ function getCoverLookupCandidateSource(task, candidateSnapshot) {
   };
 }
 
+// The cover a lookup notification shows: its best candidate, or its first cover when the task names none.
+function getCoverLookupShownCandidate(candidates, bestCandidateId) {
+  const covers = (Array.isArray(candidates) ? candidates : [])
+    .filter((candidate) => String(candidate?.art_kind || 'cover').trim() === 'cover');
+  const bestId = String(bestCandidateId || '').trim();
+  return covers.find((candidate) => bestId && String(candidate?.id || '').trim() === bestId) || covers[0] || null;
+}
+
+function coverLookupShortEdge(width, height) {
+  return Math.min(Number(width) || 0, Number(height) || 0);
+}
+
+// INT-028: a cover is suggested only after a recent cover search for this album that the user has not acted
+// on yet (or for an album with no cover at all), and only when it is sharper than the current cover (never
+// the same or a lower resolution).
+function isCoverLookupSuggestable(candidate, { awaitsDecision, currentCoverEdge }) {
+  return Boolean(awaitsDecision && candidate)
+    && String(candidate?.art_kind || 'cover') === 'cover'
+    && !candidate?.display_only
+    && (!currentCoverEdge || coverLookupShortEdge(candidate?.width, candidate?.height) > currentCoverEdge);
+}
+
+// The suggestion both the notification card and Cover Look Up show (the green frame), or null.
+function getCoverLookupSuggestion(candidates, bestCandidateId, rule) {
+  const shown = getCoverLookupShownCandidate(candidates, bestCandidateId);
+  return isCoverLookupSuggestable(shown, rule) ? shown : null;
+}
+
 function coverLookupCandidateTimestamp(value) {
   const timestamp = Date.parse(String(value || '').trim());
   return Number.isFinite(timestamp) ? timestamp : 0;
@@ -37488,28 +37752,27 @@ function applyCoverLookupCandidateSource(candidateSource) {
     possibleMatches = previousMatches;
     retainedPreviousMatches = true;
   }
-  // The suggestion is the lookup's best selectable cover. It stays marked whatever the user selects,
-  // so the card shown in Notifications is always identifiable in the gallery.
+  // The suggestion is the cover the notification shows: the lookup's best cover, or its first cover when
+  // the task names none. It stays marked whatever the user selects, so it is identifiable in the gallery.
   const bestCandidateId = String(candidateSource.bestCandidateId || '').trim();
-  // INT-028: a cover is suggested only after a recent cover search for this album that the user has not acted
-  // on yet (or for an album with no cover at all), and only when it is sharper than the current cover (never
-  // the same or a lower resolution).
+  const shownCandidateId = String(
+    getCoverLookupShownCandidate(candidateSource.candidates, bestCandidateId)?.id || '',
+  ).trim();
   const suggestionTask = (state.coverLookup.tasks || []).find((item) => String(item?.id || '') === String(modal.taskId || ''));
   const activeLocalCover = (modal.localCovers || []).find((cover) => cover?.is_active);
   const hasCurrentCover = Boolean(activeLocalCover || String(modal.album?.cover_ref || '').trim()
     || String(modal.album?.remote_cover_url || '').trim());
   const searchAwaitsDecision = !hasCurrentCover
     || (Boolean(suggestionTask) && !isActionedCoverLookupNotification(suggestionTask));
-  const shortEdge = (width, height) => Math.min(Number(width) || 0, Number(height) || 0);
-  const currentCoverEdge = shortEdge(
-    activeLocalCover?.width ?? modal.album?.local_cover_width,
-    activeLocalCover?.height ?? modal.album?.local_cover_height,
-  );
-  const isSelectableSuggestion = (matches, candidateId) => searchAwaitsDecision && Boolean(candidateId) && matches.some((candidate) => (
-    String(candidate?.id || '') === candidateId
-    && String(candidate?.art_kind || 'cover') === 'cover'
-    && !Boolean(candidate?.display_only)
-    && (!currentCoverEdge || shortEdge(candidate?.width, candidate?.height) > currentCoverEdge)
+  const suggestionRule = {
+    awaitsDecision: searchAwaitsDecision,
+    currentCoverEdge: coverLookupShortEdge(
+      activeLocalCover?.width ?? modal.album?.local_cover_width,
+      activeLocalCover?.height ?? modal.album?.local_cover_height,
+    ),
+  };
+  const isSelectableSuggestion = (matches, candidateId) => Boolean(candidateId) && matches.some((candidate) => (
+    String(candidate?.id || '') === candidateId && isCoverLookupSuggestable(candidate, suggestionRule)
   ));
   const hasExplicitRemoteSelection = Boolean(overrideGeneration && overrideCandidateId);
   if (hasExplicitRemoteSelection) {
@@ -37535,7 +37798,7 @@ function applyCoverLookupCandidateSource(candidateSource) {
       }
     }
     modal.possibleMatches = possibleMatches;
-    modal.suggestedRemoteId = isSelectableSuggestion(possibleMatches, bestCandidateId) ? bestCandidateId : '';
+    modal.suggestedRemoteId = isSelectableSuggestion(possibleMatches, shownCandidateId) ? shownCandidateId : '';
     modal.selectedRemoteId = String(selectedOverride?.id || '');
     return;
   }
@@ -37561,7 +37824,7 @@ function applyCoverLookupCandidateSource(candidateSource) {
     || modal.album?.cover_selection_origin === 'user'
     || Boolean(task && isActionedCoverLookupNotification(task))
     || Boolean(modal.pendingLocalRef || modal.pendingPastedImageId);
-  modal.suggestedRemoteId = bestCandidateIsSelectable ? bestCandidateId : '';
+  modal.suggestedRemoteId = isSelectableSuggestion(possibleMatches, shownCandidateId) ? shownCandidateId : '';
   if (hasPendingNonRemoteSelection) {
     modal.selectedRemoteId = '';
     return;
@@ -38038,8 +38301,7 @@ function syncCoverLookupSelectionUi() {
         : card.hasAttribute('data-cover-lookup-local-active') && !state.coverLookup.modal.artboxCleared
     );
     card.classList.toggle('is-active', shouldBeActive);
-    card.classList.toggle('is-suggested', Boolean(state.coverLookup.modal.suggestedLocalRef)
-      && coverLookupLocalPathMatches(localPath, state.coverLookup.modal.suggestedLocalRef));
+    card.classList.toggle('is-suggested', isSuggestedCoverLookupCard('local', localPath));
     if (shouldBeActive) {
       card.setAttribute('data-cover-lookup-local-active', '1');
     } else {
@@ -38103,8 +38365,10 @@ function syncCoverLookupSelectionUi() {
     }
   });
   modal.querySelectorAll('[data-select-pasted-cover]').forEach((card) => {
-    const isActive = String(card.getAttribute('data-select-pasted-cover') || '') === pendingPastedImageId;
+    const imageId = String(card.getAttribute('data-select-pasted-cover') || '');
+    const isActive = imageId === pendingPastedImageId;
     card.classList.toggle('is-active', isActive);
+    card.classList.toggle('is-suggested', isSuggestedCoverLookupCard('pasted', imageId));
     let check = card.querySelector('.cover-lookup-art-check');
     if (isActive && !check) {
       check = document.createElement('span');
@@ -38413,7 +38677,7 @@ function applyOptimisticRemoteCoverSelection(album, selectedMatch, coverRef) {
 
 function applyOptimisticPastedCoverSelection(album, pastedItem) {
   if (!album || !pastedItem) return;
-  const imageUrl = String(pastedItem?.data_url || pastedItem?.preview_url || '').trim();
+  const imageUrl = coverLookupPastedImageUrl(pastedItem);
   if (!imageUrl) return;
   const updatedAlbum = {
     ...album,
@@ -39055,29 +39319,21 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAn
       : '';
     const currentUserCoverUrl = String(task?.current_user_cover_preview_url || '').trim()
       || payloadUserCoverUrl;
-    const possibleMatches = Array.isArray(task?.possible_matches) ? task.possible_matches : [];
-    const bestCandidateId = String(task?.best_candidate_id || '').trim();
-    const bestCandidate = possibleMatches.find((candidate) => (
-      String(candidate?.id || '').trim() === bestCandidateId
-      && String(candidate?.art_kind || 'cover').trim() === 'cover'
-    )) || possibleMatches.find((candidate) => (
-      String(candidate?.art_kind || 'cover').trim() === 'cover'
-    ));
-    const bestCandidatePreviewUrl = String(
-      task?.best_candidate_preview_url
-      || bestCandidate?.thumbnail_url
-      || bestCandidate?.preview_url
-      || bestCandidate?.url
-      || '',
-    ).trim();
-    const bestCandidateCoverUrl = buildRemoteCoverLookupImageUrl(
-      bestCandidatePreviewUrl,
-      bestCandidateId || bestCandidate?.id || '',
+    const currentCoverUrl = currentUserCoverUrl || String(task?.current_cover_preview_url || '').trim();
+    // A summary names only the candidate it shows; a full task lists them all.
+    const candidates = Array.isArray(task?.possible_matches) && task.possible_matches.length
+      ? task.possible_matches
+      : [task?.best_candidate].filter(Boolean);
+    const suggestion = !savePending && getCoverLookupSuggestion(candidates, task?.best_candidate_id, {
+      awaitsDecision: !currentCoverUrl || !isActionedCoverLookupNotification(task),
+      currentCoverEdge: coverLookupShortEdge(task?.current_cover_width, task?.current_cover_height),
+    });
+    const suggestionUrl = suggestion ? buildRemoteCoverLookupImageUrl(
+      suggestion.thumbnail_url || suggestion.preview_url || suggestion.url,
+      suggestion.id,
       { preview: true },
-    );
-    const coverUrl = currentUserCoverUrl
-      || bestCandidateCoverUrl
-      || String(task?.current_cover_preview_url || '').trim();
+    ) : '';
+    const coverUrl = suggestionUrl || currentCoverUrl;
     const coverMarkup = coverUrl
       ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}" alt="" decoding="async">`
       : '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
@@ -39303,7 +39559,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   // UI-14 (owner): in the album cover's Cover Look Up, the second artbox's art is dimmed and cannot be chosen.
   const inSecondArtbox = !inFirstArtbox && typeof isCoverLookupItemInSecondArtbox === 'function' && isCoverLookupItemInSecondArtbox(item, kind);
   const inOtherArtbox = inFirstArtbox || inSecondArtbox;
-  const previewFallbackImageUrl = '/static/images/remote-preview-unavailable.png';
+  const previewFallbackImageUrl = '/static/images/remote-preview-unavailable-card.webp';
   const sourceBadge = buildRemoteCoverSourceBadge(item?.source);
   const remoteSourceLabel = getRemoteCoverSourceLabel(item?.source, item?.source_label);
   const imageUrl = kind === 'remote'
@@ -39311,7 +39567,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     : kind === 'saved-remote'
       ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', `saved:${item?.id || item?.url || ''}`, { preview: true })
       : kind === 'pasted'
-        ? String(item?.object_url || item?.data_url || '').trim()
+        ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
       : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', {
         size: 480,
         revision: localCardImageRevision(item),
@@ -39322,7 +39578,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     : kind === 'saved-remote'
       ? buildRemoteCoverLookupDisplayUrl(item, item?.url || item?.thumbnail_url || '', `full:saved:${item?.id || item?.url || ''}`)
       : kind === 'pasted'
-        ? String(item?.object_url || item?.data_url || '').trim()
+        ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
       : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', { revision: localCardImageRevision(item), preferRevision: true });
   const isActive = !inOtherArtbox && (kind === 'local'
     ? (!state.coverLookup.modal.selectedRemoteId && (
@@ -39346,9 +39602,8 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
       : ((!isOtherRemoteArt || isSelectableOtherRemoteArt)
         && (state.coverLookup.modal.selectedRemoteId === String(item?.id || '')
           || (typeof isSecondArtboxSavedRemoteActive === 'function' && isSecondArtboxSavedRemoteActive(item)))));
-  const isSuggested = kind === 'local'
-    ? Boolean(String(state.coverLookup.modal.suggestedLocalRef || ''))
-      && coverLookupLocalPathMatches(item?.candidate_cover_ref, state.coverLookup.modal.suggestedLocalRef)
+  const isSuggested = kind === 'local' || kind === 'pasted'
+    ? isSuggestedCoverLookupCard(kind, kind === 'local' ? item?.candidate_cover_ref : item?.id)
     : kind === 'remote'
     && Boolean(String(state.coverLookup.modal.suggestedRemoteId || ''))
     && String(item?.id || '') === String(state.coverLookup.modal.suggestedRemoteId || '');
@@ -40958,7 +41213,7 @@ function getCoverLookupSelectedSaveChoice() {
   }
   if (modal.pendingPastedImageId) {
     const image = (modal.pastedImages || []).find((item) => String(item?.id || '') === String(modal.pendingPastedImageId));
-    return `pasted:${image?.data_url || ''}`;
+    return `pasted:${image?.data_url || image?.stored_id || ''}`;
   }
   return `local:${modal.pendingLocalRef || ''}`;
 }
@@ -41713,7 +41968,7 @@ async function openCoverLookupModal(album, options = {}) {
   state.coverLookup.modal.activeLocalSelectionRef = '';
   // UI-14: the second artbox's lookup starts with its own saved art selected; deselecting it lets Save empty it.
   state.coverLookup.modal.artboxCleared = false;
-  state.coverLookup.modal.suggestedLocalRef = '';
+  state.coverLookup.modal.suggestedCardKey = '';
   if (state.coverLookup.modal.artboxSlot && typeof getAlbumAdditionalArtwork === 'function') {
     state.coverLookup.modal.activeLocalSelectionRef = String(getAlbumAdditionalArtwork(album)?.cover_ref || '');
   }
@@ -41752,9 +42007,13 @@ async function openCoverLookupModal(album, options = {}) {
     els.saveRemote.hidden = false;
     ButtonComponent.setDisabled(els.saveRemote, true);
   }
+  // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
+  // so its round trip overlaps that work instead of following it.
+  const galleryLoaded = refreshCoverLookupGallery(false);
+  if (!state.coverLookup.modal.artboxSlot) loadCoverLookupPastedImages(album, coverLookupModalSession);
   renderCoverLookupModal();
   restoreCoverLookupDrawerScroll();
-  await refreshCoverLookupGallery(false);
+  await galleryLoaded;
   reveal();
   if (!els.overlay.hidden) {
     restoreCoverLookupDrawerScroll();
@@ -41785,7 +42044,7 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   revokeCoverLookupPastedImageUrls();
   state.coverLookup.modal.pastedImages = [];
   state.coverLookup.modal.manualImageAttachments = [];
-  state.coverLookup.modal.suggestedLocalRef = '';
+  state.coverLookup.modal.suggestedCardKey = '';
   state.coverLookup.modal.manualBusy = false;
   state.coverLookup.modal.manualPendingCount = 0;
   state.coverLookup.modal.manualStatusText = '';
@@ -42494,11 +42753,12 @@ async function addRemoteCoverLinksFromLookup() {
   const attachmentCount = Array.isArray(state.coverLookup.modal.manualImageAttachments)
     ? state.coverLookup.modal.manualImageAttachments.length : 0;
   if (!album || (!urls.length && !attachmentCount)) return;
-  extractCoverLookupPendingAttachments();
+  const matchedCardKey = extractCoverLookupPendingAttachments();
   if (!urls.length) {
     state.coverLookup.modal.manualStatusText = '';
     state.coverLookup.modal.manualStatusTone = 'neutral';
     renderCoverLookupModal();
+    revealCoverLookupCard(matchedCardKey);
     return;
   }
   try {
@@ -42508,6 +42768,7 @@ async function addRemoteCoverLinksFromLookup() {
     state.coverLookup.modal.manualStatusText = '';
     state.coverLookup.modal.manualStatusTone = 'neutral';
     renderCoverLookupModal();
+    revealCoverLookupCard(matchedCardKey);
     const response = await fetch('/utilities/cover-lookup/add-remote', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -42555,9 +42816,9 @@ async function savePastedCoverFromLookup(imageId) {
   const album = state.coverLookup.modal.album;
   const taskId = String(state.coverLookup.modal.taskId || '');
   const pastedItem = (state.coverLookup.modal.pastedImages || []).find((item) => String(item?.id || '') === String(imageId || ''));
-  if (!album || !pastedItem?.data_url || state.coverLookup.modal.saving
+  if (!album || !coverLookupPastedImageUrl(pastedItem) || state.coverLookup.modal.saving
       || isCoverLookupMutationBlockingControls(album)) return;
-  const choice = `pasted:${pastedItem.data_url}`;
+  const choice = `pasted:${pastedItem.data_url || pastedItem.stored_id}`;
   if (repeatsPendingCoverLookupSave(album, choice)) return;
   const inventoryKey = buildCoverLookupGalleryCacheKey(album);
   let previousAlbum = null;
@@ -42584,7 +42845,7 @@ async function savePastedCoverFromLookup(imageId) {
     }
     cacheOptimisticLocalCoverGallery(album, {
       candidate_cover_ref: optimisticPath,
-      preview_url: pastedItem.data_url,
+      preview_url: coverLookupPastedImageUrl(pastedItem),
       filename: optimisticFilename,
       width: pastedItem.width,
       height: pastedItem.height,
@@ -42622,6 +42883,7 @@ async function savePastedCoverFromLookup(imageId) {
         task_id: taskId,
         image_id: String(pastedItem.id || ''),
         data_url: String(pastedItem.data_url || ''),
+        pasted_image_id: String(pastedItem.stored_id || ''),
         mime_type: String(pastedItem.mime_type || ''),
         filename: String(pastedItem.filename || 'pasted-image'),
       }),
@@ -42648,7 +42910,7 @@ async function savePastedCoverFromLookup(imageId) {
       cacheReplacedLocalCoverBackup(album, selectedCoverPath, data.replaced_cover_backup);
       cacheOptimisticLocalCoverGallery(album, {
         candidate_cover_ref: selectedCoverPath,
-        preview_url: pastedItem.data_url,
+        preview_url: coverLookupPastedImageUrl(pastedItem),
         // A pasted image is always saved as the album folder's cover.jpg.
         filename: 'cover.jpg',
         width: pastedItem.width,
@@ -45284,6 +45546,59 @@ function handleTrackModalCoverImageLoad(imageElement) {
   }
 }
 
+const trackModalCoverRenderTokens = new WeakMap();
+
+function loadTrackModalCoverImage(imageElement, coverSrc, isCurrent) {
+  void loadGalleryCoverPreviewImage(imageElement, coverSrc, { isCurrent }).catch((error) => {
+    if (!isCurrent()) return;
+    console.error('[AlbumHaven][Covers] Failed to load the track-modal cover preview.', error);
+    handleAlbumDisplayCoverImageError(imageElement);
+  });
+}
+
+function isCoverDecodedOnPage(coverSrc) {
+  const absoluteSrc = new URL(coverSrc, window.location.href).href;
+  return Array.from(document.images || []).some((image) => (
+    image.currentSrc === absoluteSrc && image.complete && image.naturalWidth > 0
+  ));
+}
+
+// A changed cover never blanks the one on screen. One already decoded on the page, such as the
+// cover just picked in Cover Look Up, takes its place at once; any other loads and decodes off
+// the page first. One that cannot decode goes through the ordinary visible load, which owns the
+// retry, remote fallback and placeholder.
+async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtml, ownsSwap, ownsModalCover) {
+  const createVisual = () => {
+    const host = document.createElement('span');
+    host.innerHTML = visualHtml;
+    const image = host.querySelector('img');
+    return { image, visual: image.closest('.track-modal-cover-visual') };
+  };
+  if (isCoverDecodedOnPage(coverSrc)) {
+    const next = createVisual();
+    next.image.setAttribute('data-production-cover-src', coverSrc);
+    next.image.setAttribute('src', coverSrc);
+    shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
+    if (next.image.complete && next.image.naturalWidth > 0) handleTrackModalCoverImageLoad(next.image);
+    return;
+  }
+  const replacement = createVisual();
+  let decoded = false;
+  try {
+    if (await loadGalleryCoverPreviewImage(replacement.image, coverSrc, { isCurrent: ownsSwap })) {
+      if (typeof replacement.image.decode === 'function') await replacement.image.decode();
+      decoded = true;
+    }
+  } catch (_error) {
+    decoded = false;
+  }
+  if (!ownsSwap()) return;
+  const next = decoded ? replacement : createVisual();
+  if (decoded) handleTrackModalCoverImageLoad(next.image);
+  shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
+  if (!decoded) loadTrackModalCoverImage(next.image, coverSrc, () => ownsModalCover(next.image));
+}
+
 function getAlbumDuplicateSources(album) {
   return Array.isArray(album?.duplicate_sources) ? album.duplicate_sources.filter((source) => source && Array.isArray(source.tracks)) : [];
 }
@@ -45721,12 +46036,23 @@ function renderTrackModalRelease(album) {
     const reusableCoverImage = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
       && (
         existingProductionSrc === coverSrc
-        ||
-        existingCoverImage.getAttribute('src') === coverSrc
+        // The preview loader records the absolute URL of the cover it loaded.
+        || existingProductionSrc === new URL(coverSrc, window.location.href).href
+        || existingCoverImage.getAttribute('src') === coverSrc
         || existingCoverImage.currentSrc === new URL(coverSrc, window.location.href).href
       )
       ? existingCoverImage
       : null;
+    const existingCoverIsDecoded = canInspectHtmlElements && existingCoverImage instanceof HTMLImageElement
+      && existingCoverImage.getAttribute('data-cover-visual-state') === 'ready'
+      && existingCoverImage.complete
+      && existingCoverImage.naturalWidth > 0;
+    const retainedCoverImage = !reusableCoverImage
+      && existingCoverIsDecoded
+      && els.cover.dataset?.coverAlbumKey === resolvedAlbumKey
+      ? existingCoverImage
+      : null;
+    const mountedCoverImage = reusableCoverImage || retainedCoverImage;
     const localCoverRefRaw = String(album?.cover_ref || '').trim();
     const remoteCoverUrlRaw = String(album?.remote_cover_thumbnail_url || album?.remote_cover_url || '').trim();
     const localCoverRef = escapeHtml(localCoverRefRaw);
@@ -45749,34 +46075,36 @@ function renderTrackModalRelease(album) {
       ? els.cover.querySelector('.track-modal-cover-image-slot')
       : null;
     if (canInspectHtmlElements && coverImageSlot instanceof HTMLElement) {
+      const renderToken = {};
+      trackModalCoverRenderTokens.set(els.cover, renderToken);
+      if (els.cover.dataset) els.cover.dataset.coverAlbumKey = resolvedAlbumKey;
+      const coverVisualHtml = buildTrackModalCoverVisualHtml({
+        albumName: String(album?.name || ''),
+        localCoverRef: localCoverRefRaw,
+        remoteCoverUrl: remoteCoverUrlRaw,
+      });
       let modalCoverImage = null;
-      if (reusableCoverImage instanceof HTMLImageElement) {
+      if (mountedCoverImage instanceof HTMLImageElement) {
         const visual = document.createElement('span');
         visual.classList.add('track-modal-cover-visual');
-        const coverIsPending = (
-          reusableCoverImage.getAttribute('data-cover-visual-state') !== 'ready'
-          || !reusableCoverImage.complete
-          || reusableCoverImage.naturalWidth <= 0
-        );
-        if (coverIsPending) {
+        if (!existingCoverIsDecoded) {
           visual.classList.add('is-loading');
           const placeholder = document.createElement('span');
           placeholder.classList.add('cover-placeholder');
           placeholder.setAttribute('aria-hidden', 'true');
           visual.appendChild(placeholder);
         }
-        reusableCoverImage.setAttribute('data-cover-ref', localCoverRefRaw);
-        reusableCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
-        reusableCoverImage.setAttribute('alt', `Album cover for ${String(album?.name || '')}`);
-        visual.appendChild(reusableCoverImage);
+        // A retained cover keeps describing itself until its replacement takes its place.
+        if (mountedCoverImage === reusableCoverImage) {
+          mountedCoverImage.setAttribute('data-cover-ref', localCoverRefRaw);
+          mountedCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
+          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.name || '')}`);
+        }
+        visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
-        modalCoverImage = reusableCoverImage;
+        modalCoverImage = mountedCoverImage;
       } else {
-        coverImageSlot.outerHTML = buildTrackModalCoverVisualHtml({
-          albumName: String(album?.name || ''),
-          localCoverRef: localCoverRefRaw,
-          remoteCoverUrl: remoteCoverUrlRaw,
-        });
+        coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
       }
       if (
@@ -45784,19 +46112,20 @@ function renderTrackModalRelease(album) {
         && modalCoverImage instanceof HTMLImageElement
         && typeof loadGalleryCoverPreviewImage === 'function'
       ) {
-        const ownsCurrentModalCover = () => {
-          if (els.overlay.hidden || !modalCoverImage.isConnected) return false;
-          if (els.cover.querySelector('.track-modal-cover-visual img') !== modalCoverImage) return false;
+        const ownsModalCover = (imageElement) => {
+          if (els.overlay.hidden || !imageElement.isConnected) return false;
+          if (els.cover.querySelector('.track-modal-cover-visual img') !== imageElement) return false;
           const currentAlbum = state.modalReleases[state.modalReleaseIndex] || null;
           return getTrackModalAlbumRequestKey(currentAlbum) === resolvedAlbumKey;
         };
-        void loadGalleryCoverPreviewImage(modalCoverImage, coverSrc, {
-          isCurrent: ownsCurrentModalCover,
-        }).catch((error) => {
-          if (!ownsCurrentModalCover()) return;
-          console.error('[AlbumHaven][Covers] Failed to load the track-modal cover preview.', error);
-          handleAlbumDisplayCoverImageError(modalCoverImage);
-        });
+        if (retainedCoverImage) {
+          // A later render supersedes a swap; a visible load survives same-cover re-renders.
+          const ownsSwap = () => ownsModalCover(retainedCoverImage)
+            && trackModalCoverRenderTokens.get(els.cover) === renderToken;
+          void replaceTrackModalCoverWhenDecoded(retainedCoverImage, coverSrc, coverVisualHtml, ownsSwap, ownsModalCover);
+        } else {
+          loadTrackModalCoverImage(modalCoverImage, coverSrc, () => ownsModalCover(modalCoverImage));
+        }
       }
     }
   } else {
@@ -54294,6 +54623,7 @@ async function handleUtilityBootstrapClick(event) {
       state.utility.selectedProblemFilters = nextSelectedFilters;
       state.utility.deferProblematicAutoSelection = true;
       reconcileProblematicSelectionForFilters(nextSelectedFilters);
+      scheduleProblematicServerSearch();
       state.utility.problemDropdownOpen = true;
       state.utility.showRepairedDisplay = true;
       renderUtilityModalContent();
@@ -54313,6 +54643,7 @@ async function handleUtilityBootstrapClick(event) {
     state.utility.selectedProblemFilters = nextSelectedFilters;
     state.utility.deferProblematicAutoSelection = true;
     reconcileProblematicSelectionForFilters(nextSelectedFilters);
+    scheduleProblematicServerSearch();
     state.utility.problemDropdownOpen = false;
     state.utility.showRepairedDisplay = true;
     renderUtilityModalContent();
@@ -59299,10 +59630,12 @@ function initMobileNavigation() {
     if (event.target.closest?.('[data-mobile-back]')) navigateMobileBack();
 
   });
-  // Enforce presentation restrictions at all delegated mobile action entry points.
+  // Enforce presentation restrictions at all delegated mobile action entry points. Revert rule and
+  // saved-loop Delete are hidden only on the phone page (mobile-layout.css); a mobile client wider
+  // than 900 px shows the desktop layout, where they stay usable.
   document.addEventListener('click', (event) => {
     if (!isMobileClient()) return;
-    if (event.target.closest?.('[data-open-track-modal-duplicate-folder], [data-open-problematic-album-folder], [data-open-non-album-tag-editor], [data-open-tag-editor], [data-edit-tags], [data-edit-album-tags], [data-edit-track-tags], [data-revert-version-exception], [data-revert-problem-ignore], [data-delete-saved-loop]')) {
+    if (event.target.closest?.('[data-open-track-modal-duplicate-folder], [data-open-problematic-album-folder], [data-open-non-album-tag-editor], [data-open-tag-editor], [data-edit-tags], [data-edit-album-tags], [data-edit-track-tags], .is-mobile-page :is([data-revert-version-exception], [data-revert-problem-ignore], [data-delete-saved-loop])')) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
   }, true);

@@ -20,11 +20,17 @@ function syncAlbumTrackCreditMotion(root) {
     frame = 0;
     // Read every width before writing any class: interleaving forced one
     // synchronous layout per row.
-    const overflowing = rows.map((row) => !reduced.matches && visible.has(row)
-      && resolveRunningLineMotion({
-        clientWidth: row.clientWidth, scrollWidth: row.firstElementChild.scrollWidth,
-      }).overflowing);
-    rows.forEach((row, index) => row.classList.toggle('is-credit-overflowing', overflowing[index]));
+    const motions = rows.map((row) => (!reduced.matches && visible.has(row)
+      ? resolveRunningLineMotion({ clientWidth: row.clientWidth, scrollWidth: row.firstElementChild.scrollWidth })
+      : null));
+    // The pan's distance and duration are custom properties: without them its animation
+    // shorthand is invalid and the credit never moves.
+    rows.forEach((row, index) => {
+      const motion = motions[index];
+      row.classList.toggle('is-credit-overflowing', Boolean(motion?.overflowing));
+      if (motion?.overflowing) applyRunningLineMotion(row, motion);
+      else clearRunningLineMotion(row);
+    });
   };
   const schedule = () => {
     if (!disposed && !frame) frame = requestAnimationFrame(refresh);
@@ -275,6 +281,23 @@ function buildAlbumTrackTableHtml(config = {}) {
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
   return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+}
+
+// Collapsible sections keep their summary's aria-expanded current, and the table hides its
+// aggregate totals while any section is collapsed. A class set here replaces a relational
+// selector on [open] that restyled every row of a long Loose Tracks list per toggle (INT-034).
+function syncAlbumTrackTableSections(root) {
+  root?.querySelectorAll?.('.album-track-table__disc--collapsible').forEach((details) => {
+    const summary = details.querySelector?.('summary');
+    const trackTable = details.closest?.('.album-track-table');
+    const syncExpanded = () => {
+      summary?.setAttribute('aria-expanded', details.open ? 'true' : 'false');
+      trackTable?.classList?.toggle('album-track-table--collapsed-disc',
+        Boolean(trackTable.querySelector?.('.album-track-table__disc--collapsible:not([open])')));
+    };
+    syncExpanded();
+    details.addEventListener?.('toggle', syncExpanded);
+  });
 }
 
 // A playback tick reaches only the rows whose state can change: those marked current or

@@ -2145,6 +2145,26 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-058 a cold Album Details opening paints every LOCAL image of an album with files",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:canonical-persistence"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool"
+    ],
+    "expectedContracts": [
+      "cold-album-details-opening-paints-every-local-image"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-048 every Cover Look Up opening shows all of its cards at once",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -7591,6 +7611,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "the lookup glows on the cover its notification shows while a local cover stays selected",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the lookup glows on the cover its notification shows while a local cover stays selected"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "the lookup glows on the named best cover its notification shows among duplicate provider covers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the lookup glows on the named best cover its notification shows among duplicate provider covers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artQualityAlert.spec.js",
     "case": "an expanded SmallAlert shows its whole message, wrapping instead of cutting it (owner, 11-08)",
     "profile": null,
@@ -10007,6 +10057,26 @@
     "config": "playwright.mobile-feedback.config.js",
     "project": "",
     "test": "tests/e2e/mobile-feedback/settingsInteractions.spec.js",
+    "case": "mobile Problematic Files list scrolls by touch and wheel to its last entry and opens it",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:extended-mobile-media"
+    ],
+    "expectedContracts": [
+      "mobile Problematic Files list scrolls by touch and wheel to its last entry and opens it"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-feedback.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-feedback/settingsInteractions.spec.js",
     "case": "mobile Library Refresh reloads saved settings and remains read-only after resizing",
     "profile": null,
     "setupScope": "isolated",
@@ -10278,6 +10348,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/problemFilterMenuScroll.spec.js",
+    "case": "desktop › ticking and unticking a filter low in the scrolled menu keeps the menu open where it was",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop: ticking and unticking a filter low in the scrolled menu keeps the menu open where it was"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problemFilterMenuScroll.spec.js",
+    "case": "phone › ticking and unticking a filter low in the scrolled menu keeps the menu open where it was",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone: ticking and unticking a filter low in the scrolled menu keeps the menu open where it was"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/problemExclusionRuleOrder.spec.js",
     "case": "a queued and then saved Ignore shows each rule at its reload position",
     "profile": null,
@@ -10287,6 +10387,156 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a queued and then saved Ignore shows each rule at its reload position"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a desktop browser › version exception: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a desktop browser › version exception: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a desktop browser › album exclusion: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a desktop browser › album exclusion: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a desktop browser › file exclusion: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a desktop browser › file exclusion: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a desktop browser › exclusion just added in Problematic Files: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a desktop browser › exclusion just added in Problematic Files: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a desktop browser › exclusion in the legacy grouped list: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a desktop browser › exclusion in the legacy grouped list: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a mobile client wider than 900 px › version exception: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a mobile client wider than 900 px › version exception: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a mobile client wider than 900 px › album exclusion: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a mobile client wider than 900 px › album exclusion: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a mobile client wider than 900 px › file exclusion: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a mobile client wider than 900 px › file exclusion: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a mobile client wider than 900 px › exclusion just added in Problematic Files: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a mobile client wider than 900 px › exclusion just added in Problematic Files: No keeps the rule, Yes reverts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "Revert rule on a mobile client wider than 900 px › exclusion in the legacy grouped list: No keeps the rule, Yes reverts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Revert rule on a mobile client wider than 900 px › exclusion in the legacy grouped list: No keeps the rule, Yes reverts it"
     ],
     "ownerApproval": "approved"
   },
@@ -11005,6 +11255,28 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/mobileTreeModeButtons.functional.spec.js",
+    "case": "FTC-MOBILE-TREE-MODE-001 mode buttons switch the tree without loading; choosing an artist loads the gallery once",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "search:mobile-tree-mode"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "mobile-tree-mode-buttons-never-load",
+      "mobile-tree-mode-buttons-keep-gallery",
+      "mobile-tree-item-loads-gallery-once"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/dropdownControl.spec.js",
@@ -11033,6 +11305,23 @@
     "expectedContracts": [
       "predefined-dropdown-readonly-without-caret",
       "production-dropdown-pointer-toggle"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/dropdownControl.spec.js",
+    "case": "the Edit Tags exception dropdown opens and closes in the frame after the press, all in one step",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shared-dropdown-press-toggles-in-next-frame",
+      "shared-dropdown-open-close-single-step",
+      "exception-dropdown-defaults-to-none"
     ],
     "ownerApproval": "approved"
   },
@@ -12676,6 +12965,54 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/looseTracksNavigationCycles.spec.js",
+    "case": "Loose Tracks open, back and scroll cycles stay bounded at phone width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-track-navigation-cycles-bounded",
+      "loose-track-rendering-responsiveness"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksNavigationCycles.spec.js",
+    "case": "Loose Tracks open, back and scroll cycles stay bounded at desktop width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-track-navigation-cycles-bounded",
+      "loose-track-rendering-responsiveness"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksNavigationCycles.spec.js",
+    "case": "Loose Tracks open, back and scroll cycles stay bounded at crossing the phone breakpoint each cycle",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-track-navigation-cycles-bounded",
+      "loose-track-rendering-responsiveness"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
     "case": "mobile classic_bar places Gallery-style source badges for its layout at 320px",
     "profile": null,
@@ -13254,7 +13591,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryHeaderMobileActions.spec.js",
-    "case": "mobile keeps country then genres on one line when they fit",
+    "case": "mobile keeps the country on the name line and the top genre after the count",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -13269,7 +13606,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryHeaderMobileActions.spec.js",
-    "case": "mobile wraps labels to a second line without moving the right-side actions",
+    "case": "mobile never wraps the labels: a genre without room is dropped whole and the header stays two lines",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -13733,6 +14070,306 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-header-labels-never-cut"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 2 buttons at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 3 buttons at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 4 buttons at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 2 buttons at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 3 buttons at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 4 buttons at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 2 buttons at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 3 buttons at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 4 buttons at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 2 buttons at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 3 buttons at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 4 buttons at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 2 buttons at 430px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 3 buttons at 430px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 4 buttons at 430px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 2 buttons at 600px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 3 buttons at 600px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "phone artist header is two lines beside 4 buttons at 600px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "a long artist name moves the controls to line two before it is ellipsized",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "a button that appears later refits the two lines",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-two-lines"
     ],
     "ownerApproval": "approved"
   },
@@ -14213,6 +14850,276 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverLookupPastedDuplicate.spec.js",
+    "case": "extracting a pasted copy of a local image scrolls the gallery to that card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pasted-duplicate-scrolls-to-existing-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedDuplicate.spec.js",
+    "case": "extracting a different pasted image does not scroll to the local card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "distinct-pasted-image-keeps-gallery-scroll"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/pageHeaderAlignment.spec.js",
+    "case": "desktop page headers keep Back before the title; a narrow-only Back takes no room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "page-header-back-before-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedDuplicate.spec.js",
+    "case": "extracting the same pasted image again keeps one PASTED card, scrolled to and glowing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "repeated-paste-reveals-existing-pasted-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedDuplicate.spec.js",
+    "case": "pasting the same image twice before one Extract stages it once, scrolled to and glowing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "same-batch-paste-stages-once"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedDuplicate.spec.js",
+    "case": "extracting a pasted copy of an OTHER ART image adds no card and glows on that card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "other-art-paste-reveals-other-art-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedDuplicate.spec.js",
+    "case": "extracting a pasted copy of OTHER ART held by the second artbox adds no card and glows on that card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artbox-other-art-paste-reveals-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedKept.spec.js",
+    "case": "pasted images are shown again when the lookup is opened again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "kept-pasted-images-return-on-reopen"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedKept.spec.js",
+    "case": "pasting an eleventh image keeps the 10 newest and says the oldest was removed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "eleventh-pasted-image-drops-oldest-with-note"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedKept.spec.js",
+    "case": "deleting a pasted image card forgets it for later openings",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "deleted-pasted-image-is-forgotten"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Gallery card hoard marker widens and narrows smoothly with its own width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-expands-smoothly"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Gallery card hoard marker keeps its background and border while hovered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-hover-keeps-colors"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Gallery card new_arrivals marker widens and narrows smoothly with its own width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-expands-smoothly"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Gallery card new_arrivals marker keeps its background and border while hovered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-hover-keeps-colors"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Album Details art hoard marker widens and narrows smoothly with its own width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-expands-smoothly"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Album Details art hoard marker keeps its background and border while hovered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-hover-keeps-colors"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Album Details art new_arrivals marker widens and narrows smoothly with its own width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-expands-smoothly"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceMarkerHover.spec.js",
+    "case": "Album Details art new_arrivals marker keeps its background and border while hovered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "source-marker-hover-keeps-colors"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverLookupSelectionDuringUpdate.spec.js",
     "case": "a card pressed while a candidate update re-renders the gallery shows its blue frame in the next frame",
     "profile": null,
@@ -14597,6 +15504,156 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the PF filter icon stays put closed, open, and with a selection at 390 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Artist Family trigger and panel meet at square corners at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Artist Family trigger and panel meet at square corners at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "PF filter trigger and panel meet at square corners at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PF filter trigger and panel meet at square corners at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Log History calendar trigger and panel meet at square corners at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Log History calendar trigger and panel meet at square corners at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Appearance sections trigger and panel meet at square corners at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Appearance sections trigger and panel meet at square corners at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Settings trigger and panel meet at square corners at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Settings trigger and panel meet at square corners at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Artist Family trigger and panel meet at square corners at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Artist Family trigger and panel meet at square corners at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "PF filter trigger and panel meet at square corners at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PF filter trigger and panel meet at square corners at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Log History calendar trigger and panel meet at square corners at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Log History calendar trigger and panel meet at square corners at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Appearance sections trigger and panel meet at square corners at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Appearance sections trigger and panel meet at square corners at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Settings trigger and panel meet at square corners at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Settings trigger and panel meet at square corners at 375 px"
     ],
     "ownerApproval": "approved"
   },

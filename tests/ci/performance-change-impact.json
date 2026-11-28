@@ -1,6 +1,8 @@
 {
   "schemaVersion": 1,
   "requiredPaths": [
+    "music_app/services/postgres_connections.py",
+    "music_app/services/postgres_first_requests.py",
     "music_app/services/problematic_index.py",
     "migrations/postgres/0268_create_album_duplicate_results.sql",
     "migrations/postgres/0269_index_stray_decision_lookups.sql",
@@ -407,7 +409,11 @@
         "music_app/routes/api_wave_d_asgi_routes.py",
         "music_app/services/library_browse_postgres.py",
         "tests/e2e/syntheticLargeLibrary/coverLookupPerformance.spec.js",
-        "tests/e2e/syntheticLargeLibrary/projectionPendingWindows.js"
+        "tests/e2e/syntheticLargeLibrary/projectionPendingWindows.js",
+        "migrations/postgres/0301_create_remote_cover_previews.sql",
+        "migrations/postgres/0309_create_cover_lookup_pasted_images.sql",
+        "music_app/services/cover_lookup_pasted_images_postgres.py",
+        "music_app/static/images/remote-preview-unavailable-card.webp"
       ],
       "targets": [
         "cover-lookup"
@@ -457,6 +463,13 @@
         "tests/e2e/syntheticLargeLibrary/editTagsApiConsecutivePerformance.spec.js"
       ],
       "targets": ["edit-tags-split-merge", "edit-tags-api-consecutive"]
+    },
+    {
+      "paths": [
+        "music_app/services/postgres_connections.py",
+        "music_app/services/postgres_first_requests.py"
+      ],
+      "targets": ["all-artists", "selected-artist", "root-album-browse", "app-open-all-artists", "artist-tree-scroll-navigation", "artist-family", "search-all-artists", "search-browse", "utility-problematic-files", "problematic-files-focused", "cover-lookup"]
     }
   ]
 }

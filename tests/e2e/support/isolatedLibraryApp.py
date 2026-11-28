@@ -1120,6 +1120,8 @@ def register_gapless_playback_fixture(
                 "library_root_id": "isolated-e2e-root",
                 "library_root_category": "main_library",
                 "exception_type": None,
+                # A fresh read of these untagged files reports no compilation tag.
+                "compilation_tag": None,
                 "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
                 "comment": "",
             },
@@ -1652,16 +1654,24 @@ def build_file_cache(
     if alias_overflow_artist_index is None:
         raise RuntimeError("The isolated E2E inventory needs one generic artist for fixture balancing.")
     reserved_indices.add(alias_overflow_artist_index)
-    problematic_sidebar_artist_indices = [
+    generic_artist_indices = [
         index
         for index in range(artist_count)
         if index not in reserved_indices
+    ]
+    # Each sidebar fixture is one generic artist's album: first every generic artist's
+    # first album, then their next albums once the reserved fixtures leave fewer
+    # generic artists than sidebar fixtures.
+    problematic_sidebar_slots = [
+        (artist_index, album_index)
+        for album_index in range(albums_per_artist)
+        for artist_index in generic_artist_indices
     ][:PROBLEMATIC_TRACK_SIDEBAR_FIXTURE_COUNT]
-    if len(problematic_sidebar_artist_indices) != PROBLEMATIC_TRACK_SIDEBAR_FIXTURE_COUNT:
-        raise RuntimeError("The isolated E2E inventory needs artists for Problematic Files sidebar scrolling.")
-    problematic_sidebar_fixture_number_by_artist_index = {
-        artist_index: fixture_number
-        for fixture_number, artist_index in enumerate(problematic_sidebar_artist_indices, start=1)
+    if len(problematic_sidebar_slots) != PROBLEMATIC_TRACK_SIDEBAR_FIXTURE_COUNT:
+        raise RuntimeError("The isolated E2E inventory needs albums for Problematic Files sidebar scrolling.")
+    problematic_sidebar_fixture_number_by_slot = {
+        slot: fixture_number
+        for fixture_number, slot in enumerate(problematic_sidebar_slots, start=1)
     }
     redistributed_album_count = len(alias_fixture_indices) * max(0, albums_per_artist - 1)
     ddt_gallery_extra_album_count = len(DDT_GALLERY_ALBUMS) - albums_per_artist
@@ -1733,10 +1743,8 @@ def build_file_cache(
             is_problematic_track_navigation_fixture = (
                 artist == PROBLEMATIC_TRACK_ARTIST and album_index == 1
             )
-            problematic_sidebar_fixture_number = (
-                problematic_sidebar_fixture_number_by_artist_index.get(artist_index)
-                if album_index == 0
-                else None
+            problematic_sidebar_fixture_number = problematic_sidebar_fixture_number_by_slot.get(
+                (artist_index, album_index)
             )
             is_problematic_sidebar_scroll_fixture = problematic_sidebar_fixture_number is not None
             is_track_credit_fixture = (
@@ -2478,6 +2486,8 @@ def build_file_cache(
                     "library_root_id": "isolated-e2e-root",
                     "library_root_category": "main_library",
                     "exception_type": None,
+                    # The generated files carry no compilation tag (TCMP), as a fresh read reports.
+                    "compilation_tag": None,
                     "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
                     "comment": (
                         f"{TRACK_DESCRIPTION} artist={artist_index} album={album_index} "
@@ -2870,7 +2880,6 @@ def persist_preloaded_fixture_library_root(
 
 def seed_functional_cover_search_cache(
     setup_database_url: str,
-    cache_path: Path,
     *,
     connect=None,
     updated_at: float | None = None,
@@ -2969,7 +2978,7 @@ def seed_functional_cover_search_cache(
 
     from music_app.services.cover_provider_cache import CoverSearchCache, cover_query_key
 
-    cache = CoverSearchCache(cache_path)
+    cache = CoverSearchCache(setup_database_url, connect=connect)
     seed_time = time.time() if updated_at is None else float(updated_at)
     seeded_keys: set[str] = set()
     for artist, album, year, edition in cache_rows:
@@ -4206,7 +4215,7 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         port: int,
         cover_specs: list[dict[str, Any]],
         *,
-        cover_cache_path: Path | None = None,
+        cover_cache_database_url: str | None = None,
         derivative_root: Path | None = None,
         itunes_search_delay_seconds: float = 0,
     ) -> None:
@@ -4451,7 +4460,7 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         self.problematic_complete_list_gate.set()
         self.cover_lookup_mode = "no-results"
         self.cover_lookup_mode_lock = threading.Lock()
-        self.cover_cache_path = cover_cache_path
+        self.cover_cache_database_url = cover_cache_database_url
         self.cover_lookup_evidence_lock = threading.Lock()
         self.cover_lookup_evidence = {
             "apple_search_requests": 0,
@@ -4670,8 +4679,12 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
             raise ValueError(f"Unsupported cover lookup fixture mode: {normalized_mode}")
         with self.cover_lookup_mode_lock:
             self.cover_lookup_mode = normalized_mode
-        if self.cover_cache_path is not None:
-            self.cover_cache_path.unlink(missing_ok=True)
+        if self.cover_cache_database_url:
+            # A new lookup mode starts without remembered provider answers.
+            import psycopg
+
+            with psycopg.connect(self.cover_cache_database_url) as connection:
+                connection.execute("delete from library.cover_provider_cache_entries")
 
     def get_cover_lookup_mode(self) -> str:
         with self.cover_lookup_mode_lock:
@@ -5678,14 +5691,14 @@ class ProviderFixtureService:
         port: int,
         cover_specs: list[dict[str, Any]],
         *,
-        cover_cache_path: Path | None = None,
+        cover_cache_database_url: str | None = None,
         derivative_root: Path | None = None,
         itunes_search_delay_seconds: float = 0,
     ) -> None:
         self._server = _ProviderFixtureServer(
             port,
             cover_specs,
-            cover_cache_path=cover_cache_path,
+            cover_cache_database_url=cover_cache_database_url,
             derivative_root=derivative_root,
             itunes_search_delay_seconds=itunes_search_delay_seconds,
         )
@@ -5947,7 +5960,6 @@ def main() -> None:
         if fixture_profile == "functional-core":
             seed_functional_cover_search_cache(
                 setup_database_url,
-                Path(os.environ["MUSIC_COVER_CACHE_PATH"]),
                 preserve_provider_scenarios=not args.seed_all_functional_cover_misses,
             )
         if not is_preloaded_fixture and not reuse_state:
@@ -5983,7 +5995,7 @@ def main() -> None:
         provider_service = ProviderFixtureService(
             provider_port,
             cover_specs,
-            cover_cache_path=Path(os.environ["MUSIC_COVER_CACHE_PATH"]),
+            cover_cache_database_url=setup_database_url,
             derivative_root=temp_root / "provider-artwork",
         )
         provider_service.start()

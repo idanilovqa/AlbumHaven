@@ -493,8 +493,12 @@ def _configure_asgi_app(app, runtime) -> None:
             response.headers["Expires"] = "0"
         return response
 
-    # Outermost, so it compresses the final JSON body after every other middleware.
+    # Outside every middleware that changes a body, so it compresses the final JSON body.
     app.add_middleware(JsonGzipMiddleware)
+    # Around everything: background warm-up steps aside from a request's arrival until its response starts.
+    from music_app.services.foreground_requests import ForegroundRequestMiddleware
+
+    app.add_middleware(ForegroundRequestMiddleware)
     app.mount("/static", CompressedStaticFiles(directory=str(static_dir)), name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)

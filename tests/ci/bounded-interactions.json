@@ -13556,6 +13556,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/foreground_requests.py#ForegroundRequestMiddleware.__call__",
+      "action": "Count each HTTP request as in flight from its arrival until its response starts, so background warm-up steps aside",
+      "entrypoints": [
+        "py:music_app/services/foreground_requests.py#ForegroundRequestMiddleware.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/foreground_requests.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/postgres_connections.py#_warm_pool_later",
+      "action": "Warm a request pool's new connection once it sits idle, one connection at a time and never beside a request",
+      "entrypoints": [
+        "py:music_app/services/postgres_connections.py#_warm_pool_later:background:thread"
+      ],
+      "owners": [
+        "music_app/services/postgres_connections.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_reference_boundary.py#CoverReferenceBoundary.__call__",
       "action": "Rewrite cover paths to references in each JSON/HTML response and references to paths in each JSON request body, one batched store call each",
       "entrypoints": [

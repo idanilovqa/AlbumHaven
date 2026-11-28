@@ -1915,3 +1915,32 @@ def test_lifespan_template_warmup_preserves_template_reload():
     after = environment.get_template("index.html")
     assert after is not before
     assert after.render() == "after"
+
+
+def test_the_browse_warm_up_never_builds_the_root_gallery_page_or_the_full_sidebar(monkeypatch):
+    # 11-28: the root page and the whole artist sidebar on every warm connection slowed the first request.
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.postgres_first_requests import first_request_warmers
+
+    whole_library = []
+    for name in (
+        "build_root_startup_preview_payload", "build_root_sidebar_payload", "build_projected_root_sidebar_payload",
+        "build_root_album_browse_payload", "build_root_counts_payload", "build_library_loose_tracks_payload",
+    ):
+        monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, name,
+                            lambda _self, *_args, _name=name, **_kwargs: whole_library.append(_name))
+    zero_row = []
+    for name in ("build_search_payload", "build_selected_artist_payload", "build_cover_state_entries_by_paths"):
+        monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, name,
+                            lambda _self, *args, _name=name, **kwargs: zero_row.append((_name, args, kwargs)))
+
+    first_request_warmers({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/test"})["browse"](
+        lambda *_args, **_kwargs: None
+    )
+
+    assert whole_library == []
+    assert [name for name, _args, _kwargs in zero_row] == [
+        "build_cover_state_entries_by_paths", "build_selected_artist_payload", "build_search_payload",
+    ]
+    selected = zero_row[1][2]["query_params"]
+    assert "root_sidebar" not in selected, "the selected-artist read never builds the whole sidebar"

@@ -525,7 +525,7 @@ def test_a_request_pool_keeps_its_warm_minimum_open_past_the_idle_timeout(driver
     assert len(_open_connections(driver)) == 8
 
 
-def test_a_broken_idle_connection_is_replaced_and_warmed_before_it_is_lent(driver, monkeypatch):
+def test_a_broken_idle_connection_is_replaced_and_its_replacement_warmed(driver, monkeypatch):
     monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
     monkeypatch.setattr(postgres_connections, "_IDLE_CHECK_SECONDS", 0.0)
     warmed = []
@@ -543,7 +543,8 @@ def test_a_broken_idle_connection_is_replaced_and_warmed_before_it_is_lent(drive
     _wait_until(lambda: len(browse._pool) >= 2)
     replacements = list(browse._pool)
     assert not set(map(id, replacements)) & set(map(id, broken))
-    assert set(map(id, replacements)) <= set(map(id, warmed)), "each replacement is warmed before it is lent"
+    # Each replacement runs the warm-up once it sits idle.
+    _wait_until(lambda: set(map(id, replacements)) <= set(map(id, warmed)))
 
 
 def test_startup_warm_up_runs_each_workloads_statements_on_every_warm_connection_before_the_first_request(
@@ -583,3 +584,105 @@ def test_a_failing_warm_statement_never_fails_the_prewarm_or_leaves_a_transactio
 
     with postgres_connections.pooled_connection(_URL, workload="browse") as connection:
         assert connection.pgconn.transaction_status == TransactionStatus.IDLE
+
+
+def test_the_warm_up_waits_while_a_foreground_request_is_in_flight_and_runs_after_it(driver, monkeypatch):
+    # 11-28: warm-up reads beside the first selected-artist request after a start pushed it past its budget.
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    ran = []
+    request = foreground_requests.foreground_request()
+    request.__enter__()
+    prewarm = threading.Thread(target=postgres_connections.prewarm_connection_pool, args=(_URL,), kwargs={
+        "warmers": {"browse": lambda connect: ran.append(connect(_URL).execute("select warm"))}})
+    prewarm.start()
+    time.sleep(0.5)
+    assert ran == [], "no warm-up read runs while a request is in flight"
+    request.__exit__(None, None, None)
+    prewarm.join(10)
+    assert not prewarm.is_alive()
+    assert len(ran) >= 2
+
+
+def test_a_request_arriving_mid_warm_up_stops_its_remaining_reads(driver, monkeypatch):
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setattr(postgres_connections, "_FOREGROUND_WAIT_SECONDS", 0.3)
+    reads = []
+
+    def warm(connect):
+        reads.append("first")
+        with foreground_requests.foreground_request():  # a request arrives during the first read
+            for name in ("second", "third"):
+                try:
+                    connect(_URL)
+                    reads.append(name)
+                except Exception:
+                    pass
+
+    postgres_connections.prewarm_connection_pool(_URL, warmers={"browse": warm})
+
+    assert "second" not in reads and "third" not in reads
+    browse = postgres_connections._pools[(_URL, "browse")]
+    assert not any(getattr(connection, "_album_haven_warmed", False) for connection in browse._pool)
+
+
+def test_only_one_connection_warms_at_a_time_across_pools(driver, monkeypatch):
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    active, overlaps = [0], []
+    lock = threading.Lock()
+
+    def warm(connect):
+        with lock:
+            active[0] += 1
+            overlaps.append(active[0])
+        time.sleep(0.02)
+        with lock:
+            active[0] -= 1
+
+    warmers = dict.fromkeys(("default", "browse", "cover-references", "cover_inventory"), warm)
+    postgres_connections.prewarm_connection_pool(_URL, warmers=warmers)
+
+    assert overlaps and max(overlaps) == 1
+
+
+def test_a_request_counts_as_in_flight_from_arrival_until_its_response_starts():
+    import asyncio
+
+    from music_app.services import foreground_requests
+
+    seen = []
+
+    async def app(_scope, _receive, send):
+        seen.append(("handling", foreground_requests.busy()))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        seen.append(("streaming body", foreground_requests.busy()))
+        await send({"type": "http.response.body", "body": b""})
+
+    async def send(_message):
+        pass
+
+    middleware = foreground_requests.ForegroundRequestMiddleware(app)
+    asyncio.run(middleware({"type": "http"}, None, send))
+    asyncio.run(middleware({"type": "websocket"}, None, send))
+
+    assert seen == [
+        ("handling", True), ("streaming body", False),  # an HTTP request
+        ("handling", False), ("streaming body", False),  # a websocket is never a request in flight
+    ]
+    assert not foreground_requests.busy()
+
+
+def test_a_new_connection_is_lent_at_once_and_warmed_only_once_it_sits_idle(driver, monkeypatch):
+    # 11-28: warming inside the pool's connect step held the first selected-artist request for a cold read.
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setitem(postgres_connections._connection_warmers, (_URL, "browse"), lambda connect: time.sleep(1.0))
+    started = time.perf_counter()
+
+    with postgres_connections.pooled_connection(_URL, workload="browse"):
+        assert time.perf_counter() - started < 0.5
+    browse = postgres_connections._pools[(_URL, "browse")]
+    _wait_until(lambda: len(browse._pool) >= 2 and all(
+        getattr(connection, "_album_haven_warmed", False) for connection in browse._pool), timeout=10)

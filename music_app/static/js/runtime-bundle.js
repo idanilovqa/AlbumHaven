@@ -25135,7 +25135,7 @@ async function watchSaveTask(taskId, context = {}) {
           showRepairAlert(
             [completionMessage, ...completionWarnings].join(' '),
             hasCompletionWarning ? 'warning' : 'success',
-            8000,
+            hasCompletionWarning ? 8000 : 2000,
             {
               title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
             },

@@ -526,6 +526,11 @@ async def status(request: Request) -> JSONResponse:
     if getattr(request.app.state, "musicbrainz_enrichment_api_service", None) is not None:
         status_actions += ("catalogue.enrichment.request",)
     payload["allowed_actions"] = allowed_actions_for_request(request, status_actions).as_payload()
+    # The automatic artist-relations setup's progress is shown on the Library status page, the owner's alone.
+    if allowed_actions_for_request(request, ("library.refresh.read",)).as_payload().get("library.refresh.read") is not True:
+        payload["relation_projection"] = {
+            key: value for key, value in payload["relation_projection"].items() if key != "backfill"
+        }
     return JSONResponse(payload)
 
 
@@ -1670,7 +1675,7 @@ async def utilities_log_history(request: Request) -> JSONResponse:
     except Exception:
         logging.getLogger(__name__).warning('Operational history is unavailable')
         return JSONResponse({'ok': False, 'error': 'Operational history is unavailable'}, status_code=503)
-    actions = allowed_actions_for_request(request, ('library.logs.read', 'library.logs.export'))
+    actions = allowed_actions_for_request(request, ('library.logs.read', 'library.logs.export', 'library.relations.retry'))
     return JSONResponse({'ok': True, **snapshot, 'allowed_actions': actions.as_payload()}, headers={'Cache-Control': 'no-store'})
 
 

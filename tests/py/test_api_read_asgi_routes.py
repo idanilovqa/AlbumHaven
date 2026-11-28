@@ -118,6 +118,34 @@ def test_asgi_status_allows_musicbrainz_sync_only_for_the_library_owner(app, own
     assert (allowed.get("catalogue.enrichment.request") is True) is owner
 
 
+@pytest.mark.parametrize("owner", [True, False])
+def test_asgi_status_shows_the_relations_setup_progress_only_to_the_library_owner(app, owner):
+    """Owner (11-28): the automatic artist-relations setup's progress is the owner's, on the Library status page."""
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
+
+    asgi_app = _make_asgi_app()
+    asgi_app.state.library_state["relation_compatibility_backfill"] = {
+        "state": "running", "phase": "Building current relations", "step": 2, "steps": 6, "elapsed_ms": 900,
+    }
+    if not owner:
+        listener = CurrentActor(
+            state=ActorState.ACTIVE, account_id=8, session_id=12, username_display="listener",
+            current_library_id=1, library_relationships=(LibraryRelationship(1, "member", False),),
+            capability_grants=(CapabilityGrant("capability.view", "library", 1), CapabilityGrant("capability.play", "library", 1)),
+        )
+        asgi_app.state.current_actor_resolver = SimpleNamespace(resolve=lambda _token: listener)
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/status")
+
+    assert status == 200
+    backfill = _decode_json(body)["relation_projection"].get("backfill")
+    if owner:
+        assert backfill == {"state": "running", "phase": "Building current relations", "step": 2, "steps": 6,
+                            "elapsed_ms": 900}
+    else:
+        assert backfill is None
+
+
 def test_asgi_status_offers_no_musicbrainz_sync_while_enrichment_is_off(app):
     asgi_app = _make_asgi_app()
     asgi_app.state.musicbrainz_enrichment_api_service = None
@@ -5206,7 +5234,7 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_problematic_fal
         "ok": True,
         "items": [{"id": "entry-1", "message": "Refresh started"}],
         "revision": "test-process:4",
-        "allowed_actions": {"library.logs.read": True, "library.logs.export": True},
+        "allowed_actions": {"library.logs.read": True, "library.logs.export": True, "library.relations.retry": True},
     }
     assert log_headers["cache-control"] == "no-store"
     assert detail_calls == ["artist/album", "query-album", "missing"]
@@ -5273,7 +5301,7 @@ def test_asgi_loops_and_log_history_use_asgi_config_without_flask_bridge(app, as
         "ok": True,
         "items": [{"id": "entry-1", "message": "Refresh started"}],
         "revision": "test-process:4",
-        "allowed_actions": {"library.logs.read": True, "library.logs.export": True},
+        "allowed_actions": {"library.logs.read": True, "library.logs.export": True, "library.relations.retry": True},
     }
     assert log_headers["cache-control"] == "no-store"
     assert seen_config_markers == ["from-request-app-state", "from-request-app-state"]
@@ -5303,7 +5331,7 @@ def test_asgi_log_history_returns_non_cacheable_empty_transient_snapshot(
     assert headers["cache-control"] == "no-store"
     assert _decode_json(body) == {
         "ok": True, "items": [], "revision": "test-process:0",
-        "allowed_actions": {"library.logs.read": True, "library.logs.export": True},
+        "allowed_actions": {"library.logs.read": True, "library.logs.export": True, "library.relations.retry": True},
     }
 
 

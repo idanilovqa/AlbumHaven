@@ -3342,6 +3342,27 @@ function formatDurationCompact(totalSeconds) {
 }
 
 
+// The automatic artist-relations setup (status relation_projection.backfill), while it runs. Owner (11-28):
+// shown only on the Library status page.
+function relationBackfillProgress(data = {}) {
+  const backfill = data?.relation_projection?.backfill;
+  if (!backfill || backfill.state !== 'running') return null;
+  const steps = Math.max(0, Number(backfill.steps) || 0);
+  const step = Math.min(steps, Math.max(0, Number(backfill.step) || 0));
+  return {
+    phase: String(backfill.phase || 'Preparing'),
+    step,
+    steps,
+    percent: steps > 0 ? Math.round((Math.max(0, step - 1) / steps) * 100) : 0,
+  };
+}
+
+function relationBackfillStageDetail(data = {}) {
+  const progress = relationBackfillProgress(data);
+  return progress ? `${progress.phase} · ${progress.percent}%` : '';
+}
+
+
 function scanStageElapsedDetail(data = {}, stage = '') {
   const elapsed = stage === 'covers'
     ? Number(data.covers_elapsed_seconds)
@@ -3411,6 +3432,13 @@ function buildLoaderStatusLines(data, options = {}) {
         detail: estimateParts.join(' | '),
       });
     }
+  }
+  const relationBackfill = options.scanPageVisible ? relationBackfillProgress(data) : null;
+  if (relationBackfill) {
+    lines.push({
+      title: 'Preparing artist relationships',
+      detail: `${relationBackfill.phase} · ${relationBackfill.percent}% (step ${relationBackfill.step} of ${relationBackfill.steps})`,
+    });
   }
   if (data.relations_in_progress && String(data.scan_phase || '').trim().toLowerCase() !== 'finalizing') {
     lines.push({
@@ -7053,6 +7081,7 @@ function resolveLibraryScanPhaseStates(data = {}) {
   else if (data.covers_in_progress) currentStage = 'covers';
   else if (data.scan_in_progress && ['discovering', 'discovery', 'enumerating', 'preparing', 'idle'].includes(phase)) currentStage = 'discover';
   else if (data.scan_in_progress) currentStage = 'metadata';
+  else if (relationBackfillProgress(data)) currentStage = 'relations';
 
   const currentIndex = stages.indexOf(currentStage);
   if (currentIndex >= 0) {
@@ -7239,7 +7268,8 @@ function renderLibraryLoader(data = {}, options = {}) {
     return;
   }
 
-  const ready = scanPageVisible && !(Boolean(data.scan_in_progress) || relBusy || coverBusy || state.awaitingInitialDataRefresh || pendingViewTransition);
+  const ready = scanPageVisible && !(Boolean(data.scan_in_progress) || relBusy || coverBusy || state.awaitingInitialDataRefresh || pendingViewTransition
+    || relationBackfillProgress(data));
   spinner.hidden = Boolean(scanPageVisible && ready);
   setDomPropertyIfChanged(readyCheck, 'hidden', !ready);
   const lines = buildLoaderStatusLines(data, {
@@ -7270,6 +7300,8 @@ function renderLibraryLoader(data = {}, options = {}) {
         detail = buildCoverProgressDetail(data);
       } else if (stage === 'relations' && data.relations_in_progress) {
         detail = `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} artists`;
+      } else if (stage === 'relations' && stateName === 'current') {
+        detail = relationBackfillStageDetail(data);
       } else if (stage === 'discover' && data.scan_in_progress && stateName === 'current') {
         detail = `${Number(data.scan_total || 0)} files found`;
       } else if (stage === 'metadata' && data.scan_in_progress && stateName === 'current') {
@@ -24211,7 +24243,8 @@ function getUtilityLogHistoryController() {
       if (!navigationOnly && page.snapshot) owner.logHistoryLoaded = true;
       if (!navigationOnly) owner.allowedActions = { ...(owner.allowedActions || {}),
         'library.logs.read': page.allowed_actions?.['library.logs.read'] === true,
-        'library.logs.export': page.allowed_actions?.['library.logs.export'] === true };
+        'library.logs.export': page.allowed_actions?.['library.logs.export'] === true,
+        'library.relations.retry': page.allowed_actions?.['library.relations.retry'] === true };
       if (publishNavigation && !Object.keys(query || {}).length) owner.logHistory = items;
     },
     exportQuery: async request => {
@@ -24260,11 +24293,38 @@ function utilityLogButton(label, action, { disabled = false } = {}) {
   return window.ButtonComponent.renderButton({ label, ariaLabel: label, disabled, attributes: { 'data-log-history-action': action } });
 }
 
+// Owner (11-28): a failing background relation catch-up's entry carries the owner's Retry.
+function canRetryRelationCatchUp(item) {
+  return Boolean(item && item.event_type === 'relation_catch_up' && item.retryable === true
+    && state.utility.allowedActions?.['library.relations.retry'] === true);
+}
+
+function buildRelationCatchUpRetry() {
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({
+    label: 'Retry', ariaLabel: 'Retry the relation catch-up', disabled: state.utility.relationCatchUpRetryPending === true,
+    attributes: { 'data-log-history-action': 'retry-relation-catch-up', 'data-retry-relation-catch-up': '' },
+  })}</div>`;
+}
+
+async function retryRelationCatchUp() {
+  const owner = state.utility;
+  if (owner.relationCatchUpRetryPending || owner.allowedActions?.['library.relations.retry'] !== true) return;
+  owner.relationCatchUpRetryPending = true;
+  renderUtilityLogHistory();
+  try {
+    await fetch('/library/relations/retry', { method: 'POST', headers: { Accept: 'application/json' } });
+  } finally {
+    owner.relationCatchUpRetryPending = false;
+    if (state.utility === owner) renderUtilityLogHistory();
+  }
+}
+
 function buildUtilityLogHistoryConsole(value) {
   const selected = value.items.find(item => String(item.id) === value.selectedEventId);
   const title = selected ? escapeHtml(selected.action || 'Log entry') : value.temporaryRowId ? 'Logs for selected period' : 'Recent activity';
   return `<div class="utility-log-console-detail"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
+    ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
     ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
     ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
     ${buildConsoleLog(value.items)}
@@ -24386,6 +24446,7 @@ async function handleUtilityLogHistoryAction(action) {
   if (action === 'more') return controller.loadMore();
   if (action === 'clear') { controller.clear(); const id = controller.getState().selectedEventId; return id ? controller.selectEvent(id) : controller.refresh(); }
   if (action === 'export-current') return downloadUtilityLogHistory();
+  if (action === 'retry-relation-catch-up') return retryRelationCatchUp();
 }
 
 // END js/runtime/utility-log-history-ui.js

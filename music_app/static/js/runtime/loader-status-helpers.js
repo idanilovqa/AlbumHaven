@@ -14,6 +14,27 @@ function formatDurationCompact(totalSeconds) {
 }
 
 
+// The automatic artist-relations setup (status relation_projection.backfill), while it runs. Owner (11-28):
+// shown only on the Library status page.
+function relationBackfillProgress(data = {}) {
+  const backfill = data?.relation_projection?.backfill;
+  if (!backfill || backfill.state !== 'running') return null;
+  const steps = Math.max(0, Number(backfill.steps) || 0);
+  const step = Math.min(steps, Math.max(0, Number(backfill.step) || 0));
+  return {
+    phase: String(backfill.phase || 'Preparing'),
+    step,
+    steps,
+    percent: steps > 0 ? Math.round((Math.max(0, step - 1) / steps) * 100) : 0,
+  };
+}
+
+function relationBackfillStageDetail(data = {}) {
+  const progress = relationBackfillProgress(data);
+  return progress ? `${progress.phase} · ${progress.percent}%` : '';
+}
+
+
 function scanStageElapsedDetail(data = {}, stage = '') {
   const elapsed = stage === 'covers'
     ? Number(data.covers_elapsed_seconds)
@@ -83,6 +104,13 @@ function buildLoaderStatusLines(data, options = {}) {
         detail: estimateParts.join(' | '),
       });
     }
+  }
+  const relationBackfill = options.scanPageVisible ? relationBackfillProgress(data) : null;
+  if (relationBackfill) {
+    lines.push({
+      title: 'Preparing artist relationships',
+      detail: `${relationBackfill.phase} · ${relationBackfill.percent}% (step ${relationBackfill.step} of ${relationBackfill.steps})`,
+    });
   }
   if (data.relations_in_progress && String(data.scan_phase || '').trim().toLowerCase() !== 'finalizing') {
     lines.push({

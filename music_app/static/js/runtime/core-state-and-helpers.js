@@ -712,6 +712,7 @@ function resolveLibraryScanPhaseStates(data = {}) {
   else if (data.covers_in_progress) currentStage = 'covers';
   else if (data.scan_in_progress && ['discovering', 'discovery', 'enumerating', 'preparing', 'idle'].includes(phase)) currentStage = 'discover';
   else if (data.scan_in_progress) currentStage = 'metadata';
+  else if (relationBackfillProgress(data)) currentStage = 'relations';
 
   const currentIndex = stages.indexOf(currentStage);
   if (currentIndex >= 0) {
@@ -898,7 +899,8 @@ function renderLibraryLoader(data = {}, options = {}) {
     return;
   }
 
-  const ready = scanPageVisible && !(Boolean(data.scan_in_progress) || relBusy || coverBusy || state.awaitingInitialDataRefresh || pendingViewTransition);
+  const ready = scanPageVisible && !(Boolean(data.scan_in_progress) || relBusy || coverBusy || state.awaitingInitialDataRefresh || pendingViewTransition
+    || relationBackfillProgress(data));
   spinner.hidden = Boolean(scanPageVisible && ready);
   setDomPropertyIfChanged(readyCheck, 'hidden', !ready);
   const lines = buildLoaderStatusLines(data, {
@@ -929,6 +931,8 @@ function renderLibraryLoader(data = {}, options = {}) {
         detail = buildCoverProgressDetail(data);
       } else if (stage === 'relations' && data.relations_in_progress) {
         detail = `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} artists`;
+      } else if (stage === 'relations' && stateName === 'current') {
+        detail = relationBackfillStageDetail(data);
       } else if (stage === 'discover' && data.scan_in_progress && stateName === 'current') {
         detail = `${Number(data.scan_total || 0)} files found`;
       } else if (stage === 'metadata' && data.scan_in_progress && stateName === 'current') {

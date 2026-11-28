@@ -338,3 +338,18 @@ def test_the_relation_retry_route_starts_the_owners_retry():
 
     assert calls == [True]
     assert json.loads(response.body) == {"ok": True, "started": True}
+
+
+def test_the_retry_control_is_hidden_from_anyone_without_the_relation_retry_capability():
+    from music_app.services.capability_ui import ACTION_SELECTORS
+
+    assert ACTION_SELECTORS["library.relations.retry"] == ("[data-retry-relation-catch-up]",)
+
+
+def test_the_log_history_page_projects_the_relation_retry_grant():
+    """The page's entries learn whether this actor may retry (the Retry button reads it)."""
+    from music_app.routes import api_read_asgi_routes
+
+    source = open(api_read_asgi_routes.__file__, encoding="utf-8").read()
+    start = source.index('@router.get("/utilities/log-history")')
+    assert "'library.relations.retry'" in source[start:source.index("@router.post('/utilities/log-history/export')")]

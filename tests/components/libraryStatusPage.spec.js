@@ -193,3 +193,28 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
     }
   });
 }
+
+// Owner (11-28): the automatic artist-relations setup shows its progress only on the Library status page, in its
+// existing "Refresh artist relations" stage and progress lines.
+test('the Library status page shows the running relations setup in its relations stage', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await mountStatusComponent(page, {
+    scan_in_progress: false, covers_in_progress: false, relations_in_progress: false, scan_outcome: 'completed',
+    relation_projection: { backfill: {
+      state: 'running', phase: 'Building legacy relations', step: 3, steps: 6, elapsed_ms: 3570,
+    } },
+  });
+  // The gallery shows nothing of it.
+  await expect(page.getByText('Preparing artist relationships')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Open status component', exact: true }).click();
+  const stage = page.getByRole('list', { name: 'Scan phases' }).getByRole('listitem')
+    .filter({ hasText: 'Refresh artist relations' });
+  await expect(stage).toHaveClass(/\bis-current\b/);
+  await expect(stage).toContainText('Building legacy relations · 33%');
+  const statePage = page.getByRole('region', { name: 'Library State', exact: true });
+  await expect(statePage.getByRole('heading', { name: 'Preparing artist relationships', exact: true })).toBeVisible();
+  await expect(statePage.getByText('Building legacy relations · 33% (step 3 of 6)', { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});

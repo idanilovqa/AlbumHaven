@@ -8027,6 +8027,28 @@
       }
     },
     {
+      "id": "js:runtime/utility-log-history-ui.js#retryRelationCatchUp",
+      "action": "The owner's Retry on a failing relation catch-up entry: one request while one is pending",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#retryRelationCatchUp:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/library/relations/retry"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-log-history-ui.js#mount",
       "action": "click listeners installed by mount",
       "entrypoints": [

@@ -15679,5 +15679,52 @@
       "the header-owned panel closes once its artist's albums have left the gallery, while the next label is still partly visible"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/libraryStatusPage.spec.js",
+    "case": "the Library status page shows the running relations setup in its relations stage",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "relations-setup-progress-on-status-page-only",
+      "relations-stage-current-with-phase-and-percent"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryRelationRetry.spec.js",
+    "case": "the owner retries a failing relation catch-up from its Log History entry",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shared-button-retry-on-failing-catch-up-entry",
+      "one-retry-while-pending"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryRelationRetry.spec.js",
+    "case": "without the relation retry capability the entry shows no Retry",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "retry-hidden-without-library-relations-retry"
+    ],
+    "ownerApproval": "approved"
   }
 ]

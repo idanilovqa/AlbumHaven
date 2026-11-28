@@ -1,52 +1,52 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-test('search auto-selection highlights within the 100 ms target and 300 ms ceiling', async () => {
+test('search auto-selection highlights within each checked-in target and ceiling', async () => {
   const benchmarks = await import('../../tests/e2e/helpers/syntheticPerformanceBenchmark.js');
   const contracts = require('../ci/performance-times.json');
   const cases = [
-    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'searchAutoSelectionMs', benchmarks.evaluateArtistFamilyLocalBenchmark],
-    [benchmarks.SEARCH_ALL_ARTISTS_LOCAL_BENCHMARK, 'searchAutoSelectionMs', benchmarks.evaluateSearchAllArtistsLocalBenchmark],
+    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'searchAutoSelectionMs', benchmarks.evaluateArtistFamilyLocalBenchmark, [75, 200, 275]],
+    [benchmarks.SEARCH_ALL_ARTISTS_LOCAL_BENCHMARK, 'searchAutoSelectionMs', benchmarks.evaluateSearchAllArtistsLocalBenchmark, [100, 200, 300]],
   ];
-  for (const [benchmark, key, evaluate] of cases) {
+  for (const [benchmark, key, evaluate, [targetMs, graceMs, hardCeilingMs]] of cases) {
     const metricId = `${benchmark.id}.${key}`;
     for (const environment of ['local', 'ci']) {
       assert.deepEqual(contracts[metricId][environment], {
-        targetMs: 100, graceMs: 200, hardCeilingMs: 300,
+        targetMs, graceMs, hardCeilingMs,
       }, `${metricId} ${environment}`);
     }
     const expectation = benchmark.expectations.find((entry) => entry.key === key);
-    assert.equal(expectation.targetMaximum, 100, metricId);
-    assert.equal(expectation.graceMs, 200, metricId);
-    assert.equal(expectation.maxAllowed, 300, metricId);
-    for (const [elapsed, expectedPassed] of [[100, true], [300, true], [301, false]]) {
+    assert.equal(expectation.targetMaximum, targetMs, metricId);
+    assert.equal(expectation.graceMs, graceMs, metricId);
+    assert.equal(expectation.maxAllowed, hardCeilingMs, metricId);
+    for (const [elapsed, expectedPassed] of [[targetMs, true], [hardCeilingMs, true], [hardCeilingMs + 1, false]]) {
       const result = evaluate({ [key]: elapsed }).results.find((entry) => entry.key === key);
       assert.equal(result.passed, expectedPassed, `${metricId} at ${elapsed} ms`);
     }
   }
 });
 
-test('every selected-artist tree gallery uses the search-speed 800 ms target and 1200 ms ceiling', async () => {
+test('every selected-artist tree gallery uses its checked-in target and ceiling', async () => {
   const benchmarks = await import('../../tests/e2e/helpers/syntheticPerformanceBenchmark.js');
   const contracts = require('../ci/performance-times.json');
   const cases = [
-    [benchmarks.ALL_ARTISTS_LOCAL_BENCHMARK, 'selectedArtistGalleryMs'],
-    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'treeCosmicGalleryReadyMs'],
-    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'treeNealGalleryReadyMs'],
-    [benchmarks.SEARCH_ALL_ARTISTS_LOCAL_BENCHMARK, 'bi2GalleryReadyMs'],
+    [benchmarks.ALL_ARTISTS_LOCAL_BENCHMARK, 'selectedArtistGalleryMs', [800, 400, 1200]],
+    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'treeCosmicGalleryReadyMs', [250, 200, 450]],
+    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'treeNealGalleryReadyMs', [25, 200, 225]],
+    [benchmarks.SEARCH_ALL_ARTISTS_LOCAL_BENCHMARK, 'bi2GalleryReadyMs', [25, 200, 225]],
   ];
 
-  for (const [benchmark, key] of cases) {
+  for (const [benchmark, key, [targetMs, graceMs, hardCeilingMs]] of cases) {
     const metricId = `${benchmark.id}.${key}`;
     for (const environment of ['local', 'ci']) {
       assert.deepEqual(contracts[metricId][environment], {
-        targetMs: 800, graceMs: 400, hardCeilingMs: 1200,
+        targetMs, graceMs, hardCeilingMs,
       }, `${metricId} ${environment}`);
     }
     const expectation = benchmark.expectations.find((entry) => entry.key === key);
-    assert.equal(expectation.targetMaximum, 800, metricId);
-    assert.equal(expectation.graceMs, 400, metricId);
-    assert.equal(expectation.maxAllowed, 1200, metricId);
+    assert.equal(expectation.targetMaximum, targetMs, metricId);
+    assert.equal(expectation.graceMs, graceMs, metricId);
+    assert.equal(expectation.maxAllowed, hardCeilingMs, metricId);
   }
 });
 
@@ -340,10 +340,10 @@ test('benchmark validation payload keeps retained threshold overlay fields for a
   assert.equal(payload.benchmarkId, 'artist-family-local-managed-chrome');
   assert.equal(payload.benchmarkVersion, '2026-06-05-managed-chrome-neal-morse-clear-search-root-restore');
   assert.ok(clearSearch);
-  assert.equal(clearSearch.targetMaximum, 800);
-  assert.equal(clearSearch.graceMs, 400);
-  assert.equal(clearSearch.allowedMaximum, 1200);
-  assert.equal(clearSearch.allowedText, '1200 ms');
+  assert.equal(clearSearch.targetMaximum, 300);
+  assert.equal(clearSearch.graceMs, 200);
+  assert.equal(clearSearch.allowedMaximum, 500);
+  assert.equal(clearSearch.allowedText, '500 ms');
 });
 
 test('benchmark validation payload keeps retained threshold overlay fields for search-all-artists evaluations', async () => {
@@ -515,65 +515,65 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
   const passingEvaluation = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1200,
     problematicResponseBytes: 2097152,
-    problematicReadyMs: 1200,
-    problematicCachedEnterMs: 1000,
+    problematicReadyMs: 700,
+    problematicCachedEnterMs: 175,
     problematicCachedExitMs: 1000,
     problematicCachedReenterMs: 1000,
     problematicMountedRowCount: 20,
     searchReadyMs: 350,
-    longestProblemFilterMs: 3300,
+    longestProblemFilterMs: 700,
     problematicIdleMemory: { peakBytes: 50331648 },
     finalMemory: { peakBytes: 50331648 },
   });
   const filterFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1000,
     problematicResponseBytes: 2097152,
-    problematicReadyMs: 1000,
-    problematicCachedEnterMs: 1000,
+    problematicReadyMs: 500,
+    problematicCachedEnterMs: 175,
     problematicCachedExitMs: 1000,
     problematicCachedReenterMs: 1000,
     problematicMountedRowCount: 20,
     searchReadyMs: 350,
-    longestProblemFilterMs: 3701,
+    longestProblemFilterMs: 901,
     problematicIdleMemory: { peakBytes: 50331648 },
     finalMemory: { peakBytes: 50331648 },
   });
   const readinessFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1000,
     problematicResponseBytes: 2097152,
-    problematicReadyMs: 1201,
-    problematicCachedEnterMs: 1000,
+    problematicReadyMs: 701,
+    problematicCachedEnterMs: 175,
     problematicCachedExitMs: 1000,
     problematicCachedReenterMs: 1000,
     problematicMountedRowCount: 20,
     searchReadyMs: 350,
-    longestProblemFilterMs: 3300,
+    longestProblemFilterMs: 700,
     problematicIdleMemory: { peakBytes: 50331648 },
     finalMemory: { peakBytes: 50331648 },
   });
   const coldApiFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1201,
     problematicResponseBytes: 2097152,
-    problematicReadyMs: 1000,
-    problematicCachedEnterMs: 1000,
+    problematicReadyMs: 500,
+    problematicCachedEnterMs: 175,
     problematicCachedExitMs: 1000,
     problematicCachedReenterMs: 1000,
     problematicMountedRowCount: 20,
     searchReadyMs: 350,
-    longestProblemFilterMs: 3300,
+    longestProblemFilterMs: 700,
     problematicIdleMemory: { peakBytes: 50331648 },
     finalMemory: { peakBytes: 50331648 },
   });
   const responseSizeFailure = evaluateUtilityProblematicFilesLocalBenchmark({
     coldProblematicApiMs: 1000,
     problematicResponseBytes: 2097153,
-    problematicReadyMs: 1000,
-    problematicCachedEnterMs: 1000,
+    problematicReadyMs: 500,
+    problematicCachedEnterMs: 175,
     problematicCachedExitMs: 1000,
     problematicCachedReenterMs: 1000,
     problematicMountedRowCount: 20,
     searchReadyMs: 350,
-    longestProblemFilterMs: 3300,
+    longestProblemFilterMs: 700,
     problematicIdleMemory: { peakBytes: 50331648 },
     finalMemory: { peakBytes: 50331648 },
   });
@@ -746,17 +746,17 @@ test('utility problematic-files benchmark guards the cold API, payload size, vis
   assert.equal(passingEvaluation.results.find((result) => result.key === 'coldProblematicApiMs')?.graceUsed, true);
   assert.equal(responseSizeExpectation?.maxAllowed, 2097152);
   assert.equal(responseSizeExpectation?.units, 'bytes');
-  assert.equal(readinessExpectation?.targetMaximum, 1000);
+  assert.equal(readinessExpectation?.targetMaximum, 500);
   assert.equal(readinessExpectation?.graceMs, 200);
-  assert.equal(readinessExpectation?.maxAllowed, 1200);
+  assert.equal(readinessExpectation?.maxAllowed, 700);
   assert.equal(passingEvaluation.results.find((result) => result.key === 'problematicReadyMs')?.graceUsed, true);
-  assert.equal(longestFilterExpectation?.targetMaximum, 3300);
-  assert.equal(longestFilterExpectation?.graceMs, 400);
-  assert.equal(longestFilterExpectation?.maxAllowed, 3700);
+  assert.equal(longestFilterExpectation?.targetMaximum, 700);
+  assert.equal(longestFilterExpectation?.graceMs, 200);
+  assert.equal(longestFilterExpectation?.maxAllowed, 900);
   assert.equal(filterFailure.failures.length, 1);
-  assert.match(filterFailure.failures[0], /longestProblemFilterMs hard-fail: exceeded 3700 ms/);
+  assert.match(filterFailure.failures[0], /longestProblemFilterMs hard-fail: exceeded 900 ms/);
   assert.equal(readinessFailure.failures.length, 1);
-  assert.match(readinessFailure.failures[0], /problematicReadyMs hard-fail: exceeded 1200 ms/);
+  assert.match(readinessFailure.failures[0], /problematicReadyMs hard-fail: exceeded 700 ms/);
   assert.equal(coldApiFailure.failures.length, 1);
   assert.match(coldApiFailure.failures[0], /coldProblematicApiMs hard-fail: exceeded 1200 ms/);
   assert.equal(responseSizeFailure.failures.length, 1);
@@ -771,8 +771,8 @@ test('utility benchmark fails closed when a required metric is absent or non-fin
   const validMetrics = {
     coldProblematicApiMs: 1000,
     problematicResponseBytes: 2097152,
-    problematicReadyMs: 1000,
-    problematicCachedEnterMs: 1000,
+    problematicReadyMs: 500,
+    problematicCachedEnterMs: 175,
     problematicCachedExitMs: 1000,
     problematicCachedReenterMs: 1000,
     problematicMountedRowCount: 20,

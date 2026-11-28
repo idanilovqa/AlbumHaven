@@ -1221,7 +1221,7 @@ def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool |
 
 def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, dict[str, object]] | None:
     """For each given track path an item Problematic Files lists: that item's key and reasons, the first item in
-    list order winning, with pending ignores laid over as the list shows them. Read per path (0302's index),
+    list order winning, with pending ignores laid over as the list shows them. Read per path (0310's index),
     never the whole list. None while no ready index can say."""
     wanted = {str(path) for path in paths if str(path or "").strip()}
     if not refresh(repository):

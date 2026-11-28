@@ -594,7 +594,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0298_create_ignored_repair_intents.sql",
         "0299_create_android_attestation_revocations.sql",
         "0301_create_remote_cover_previews.sql",
-        "0302_key_problematic_items_by_track_path.sql",
+        "0310_key_problematic_items_by_track_path.sql",
     ]
 
 

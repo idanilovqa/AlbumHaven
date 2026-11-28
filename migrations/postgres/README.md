@@ -348,6 +348,14 @@ has never been loaded, startup imports the old file once, off the request path, 
 `scripts/android_attestation_revocations.py` makes later updates through the migrator role. For rollback, roll back the application first
 (the older version reads the file again); the tables can stay.
 
+Migration `0310_key_problematic_items_by_track_path.sql` adds a GIN expression index on
+`library.problematic_index_items (item -> 'track_paths')`, so Loose Tracks reads, per track path, whether
+Problematic Files lists a track and with which reasons (never the whole list), and the nullable
+`progress_done` and `progress_total` columns on `library.non_album_track_store_state`, which the one-time
+Loose Tracks store build writes with each committed batch for the page's "Preparing Loose Tracks… N%" note.
+It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
+the index and columns can stay unused.
+
 Migration `0086_create_root_gallery_projection.sql` adds the derived,
 library-scoped Gallery projection and its transactional invalidation boundary.
 Rollback first disables projection readers and writers, then removes its triggers,

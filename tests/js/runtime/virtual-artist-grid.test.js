@@ -1234,6 +1234,44 @@ test('ordinary wheel intent preserves accumulated visual phase', () => {
   assert.equal(containerEl.style.translate, '0 -120.25px');
 });
 
+test('a settle timer delayed by a blocked main thread waits one more window before settling', () => {
+  const { context } = createRuntimeContext();
+  let now = 1000;
+  context.performance = { now: () => now };
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.scheduleMeasureRows = () => {};
+  const pendingSettle = () => context.__scheduledBrowserTimeouts.at(-1);
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  assert.equal(virtualGrid.isScrollSettled, false);
+  const firstSettle = pendingSettle();
+  assert.equal(firstSettle.delay, 96);
+
+  now += 96 + 400;
+  firstSettle.callback();
+  assert.equal(virtualGrid.isScrollSettled, false, 'a stalled timer must not settle a gesture');
+  const recheck = pendingSettle();
+  assert.notEqual(recheck, firstSettle);
+
+  now += 400;
+  recheck.callback();
+  assert.equal(virtualGrid.isScrollSettled, true, 'the recheck settles even when it is late too');
+});
+
+test('a settle timer firing on time settles the scroll', () => {
+  const { context } = createRuntimeContext();
+  let now = 1000;
+  context.performance = { now: () => now };
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  virtualGrid.scheduleMeasureRows = () => {};
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  now += 96 + 10;
+  context.__scheduledBrowserTimeouts.at(-1).callback();
+
+  assert.equal(virtualGrid.isScrollSettled, true);
+});
+
 test('ordinary scrolling preserves visual phase at the clamped gallery end', () => {
   const { context, scrollEl, containerEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);

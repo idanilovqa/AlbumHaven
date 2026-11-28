@@ -43110,6 +43110,9 @@ const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
+const VIRTUAL_GRID_SCROLL_SETTLE_MS = 96;
+// How late the settle timer may fire before a blocked main thread is assumed.
+const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
 const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
@@ -44644,11 +44647,21 @@ class VirtualArtistGrid {
     }
   }
 
-  scheduleSettledMeasurement() {
+  scheduleSettledMeasurement(stallRecheck = false) {
     if (this._measureTimeout) clearBrowserTimeout(this._measureTimeout);
+    const readNow = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? () => performance.now()
+      : null;
+    const dueAt = readNow ? readNow() + VIRTUAL_GRID_SCROLL_SETTLE_MS : 0;
     this._measureTimeout = scheduleBrowserTimeout(() => {
       this._measureTimeout = 0;
       if (this._touchScrollGestureActive) return;
+      // A settle timer that fires late means the main thread was blocked, and the input of a
+      // continuing gesture may still be queued behind it: wait one more settle window.
+      if (!stallRecheck && readNow && readNow() - dueAt > VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS) {
+        this.scheduleSettledMeasurement(true);
+        return;
+      }
       this.isScrollSettled = true;
       const deferredSetGroups = this._deferredSetGroups;
       const deferredAppends = this._deferredAppends;
@@ -44688,7 +44701,7 @@ class VirtualArtistGrid {
       }
       if (deferredSetGroups) return;
       this.scheduleMeasureRows(true);
-    }, 96);
+    }, VIRTUAL_GRID_SCROLL_SETTLE_MS);
   }
 
   stabilizeReflowAnchor(anchor) {

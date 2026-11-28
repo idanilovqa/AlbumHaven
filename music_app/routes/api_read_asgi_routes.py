@@ -526,11 +526,6 @@ async def status(request: Request) -> JSONResponse:
     if getattr(request.app.state, "musicbrainz_enrichment_api_service", None) is not None:
         status_actions += ("catalogue.enrichment.request",)
     payload["allowed_actions"] = allowed_actions_for_request(request, status_actions).as_payload()
-    # The automatic artist-relations setup's progress is shown on the Library status page, the owner's alone.
-    if allowed_actions_for_request(request, ("library.refresh.read",)).as_payload().get("library.refresh.read") is not True:
-        payload["relation_projection"] = {
-            key: value for key, value in payload["relation_projection"].items() if key != "backfill"
-        }
     return JSONResponse(payload)
 
 
@@ -583,7 +578,6 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             "startup_rebuilt": bool(library_state.get("relation_projection_startup_rebuilt")),
             "rebuild_reason": str(library_state.get("relation_projection_rebuild_reason") or ""),
             "duration_ms": float(library_state.get("relation_projection_duration_ms") or 0.0),
-            "backfill": dict(library_state.get("relation_compatibility_backfill") or {}),
         },
         "pending_cover_refresh_after_scan": bool(library_state.get("pending_cover_refresh_after_scan")),
         "last_scan_display": format_timestamp(float(library_state.get("last_scan") or 0.0)),

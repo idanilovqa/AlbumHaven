@@ -353,3 +353,29 @@ def test_the_log_history_page_projects_the_relation_retry_grant():
     source = open(api_read_asgi_routes.__file__, encoding="utf-8").read()
     start = source.index('@router.get("/utilities/log-history")')
     assert "'library.relations.retry'" in source[start:source.index("@router.post('/utilities/log-history/export')")]
+
+
+# Owner (11-28): the automatic artist-relations setup reports through the status fields the Library status page's
+# "Refresh artist relations" step already shows (relations_in_progress, relations_processed / relations_total).
+def test_the_relations_setup_reports_through_the_existing_relations_status_fields():
+    from music_app.services.relation_reconciliation import RELATIONS_SETUP_SOURCE, relations_status_fields
+
+    running = {"state": "running", "phase": "Building legacy relations", "step": 3, "steps": 6, "elapsed_ms": 3570}
+    assert relations_status_fields(running) == {
+        "relations_in_progress": True, "relations_phase": "Building legacy relations",
+        "relations_processed": 2, "relations_total": 6, "relations_source": RELATIONS_SETUP_SOURCE,
+    }
+    assert relations_status_fields({"state": "completed", "phase": "Done", "step": 6, "steps": 6}) == {
+        "relations_in_progress": False, "relations_phase": "Idle",
+        "relations_processed": 6, "relations_total": 6, "relations_source": RELATIONS_SETUP_SOURCE,
+    }
+    for state in ("parked", "cancelled"):
+        fields = relations_status_fields({"state": state, "phase": "Building current relations"})
+        assert fields["relations_in_progress"] is False and fields["relations_phase"] == "Idle"
+
+
+def test_the_app_wires_the_setup_progress_into_the_library_status():
+    import music_app
+
+    source = open(music_app.__file__, encoding="utf-8").read()
+    assert "progress=lambda update: runtime.library_state.update(relations_status_fields(update))" in source

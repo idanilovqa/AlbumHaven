@@ -157,6 +157,24 @@ class RelationReconciliationOwner:
             self._logger.exception("Relation catch-up Log History entry could not be written.")
 
 
+# The automatic artist-relations setup reports through the Library status page's existing relations step.
+RELATIONS_SETUP_SOURCE = "setup"
+
+
+def relations_status_fields(update: Mapping[str, object]) -> dict[str, object]:
+    """The relations status fields for one backfill progress update: steps finished of all its steps."""
+    steps = int(update.get("steps") or 0)
+    running = update.get("state") == "running"
+    finished = max(0, int(update.get("step") or 0) - 1) if running else steps if update.get("state") == "completed" else 0
+    return {
+        "relations_in_progress": running,
+        "relations_phase": str(update.get("phase") or "Preparing artist relations") if running else "Idle",
+        "relations_processed": finished,
+        "relations_total": steps,
+        "relations_source": RELATIONS_SETUP_SOURCE,
+    }
+
+
 _HISTORY_ENTRIES = {
     "failed": ("Relation catch-up failed", "error"),
     "parked": ("Relation catch-up needs initialization", "error"),

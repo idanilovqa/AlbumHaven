@@ -194,27 +194,44 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
   });
 }
 
-// Owner (11-28): the automatic artist-relations setup shows its progress only on the Library status page, in its
-// existing "Refresh artist relations" stage and progress lines.
-test('the Library status page shows the running relations setup in its relations stage', async ({ page }) => {
+// Owner (11-28): the automatic artist-relations setup reports through the relations status fields, so the page's
+// existing step 4 shows its progress; a relations-only run marks steps 1-3 as not needed (as a cover-only run does)
+// and the page names the relations work rather than a library scan.
+test('a relations-only run lights step 4 with its progress and marks steps 1-3 not needed', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await mountStatusComponent(page, {
-    scan_in_progress: false, covers_in_progress: false, relations_in_progress: false, scan_outcome: 'completed',
-    relation_projection: { backfill: {
-      state: 'running', phase: 'Building legacy relations', step: 3, steps: 6, elapsed_ms: 3570,
-    } },
+    scan_in_progress: false, covers_in_progress: false, scan_outcome: 'completed',
+    relations_in_progress: true, relations_phase: 'Building legacy relations', relations_source: 'setup',
+    relations_processed: 2, relations_total: 6,
   });
-  // The gallery shows nothing of it.
-  await expect(page.getByText('Preparing artist relationships')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Open status component', exact: true }).click();
-  const stage = page.getByRole('list', { name: 'Scan phases' }).getByRole('listitem')
-    .filter({ hasText: 'Refresh artist relations' });
-  await expect(stage).toHaveClass(/\bis-current\b/);
-  await expect(stage).toContainText('Building legacy relations · 33%');
   const statePage = page.getByRole('region', { name: 'Library State', exact: true });
-  await expect(statePage.getByRole('heading', { name: 'Preparing artist relationships', exact: true })).toBeVisible();
-  await expect(statePage.getByText('Building legacy relations · 33% (step 3 of 6)', { exact: true })).toBeVisible();
+  await expect(statePage.getByRole('heading', { level: 2 })).toHaveText('Refreshing artist relations');
+  await expect(statePage.getByText('Scanning the library')).toHaveCount(0);
+  await expect(statePage.locator('#library-loader-status')).toHaveText('Building legacy relations · 2 of 6 steps');
+  const steps = statePage.getByRole('list', { name: 'Scan phases' });
+  for (const stage of ['discover', 'metadata', 'covers']) {
+    const item = steps.locator(`[data-scan-stage="${stage}"]`);
+    await expect(item).toHaveClass(/\bis-inactive\b/);
+    await expect(item).not.toHaveClass(/\bis-complete\b/);
+    await expect(item).toContainText('Not needed for this relations update');
+  }
+  const relations = steps.locator('[data-scan-stage="relations"]');
+  await expect(relations).toHaveClass(/\bis-current\b/);
+  await expect(relations).toContainText('Refresh artist relations');
+  await expect(relations).toContainText('2 of 6 steps');
   expect(errors).toEqual([]);
+});
+
+test('an ordinary relations refresh keeps counting artists in step 4', async ({ page }) => {
+  await mountStatusComponent(page, {
+    scan_in_progress: false, covers_in_progress: false, scan_outcome: 'completed',
+    relations_in_progress: true, relations_phase: 'Building artist families', relations_source: 'local',
+    relations_processed: 40, relations_total: 120,
+  });
+
+  await page.getByRole('button', { name: 'Open status component', exact: true }).click();
+  await expect(page.locator('[data-scan-stage="relations"]')).toContainText('40 of 120 artists');
 });

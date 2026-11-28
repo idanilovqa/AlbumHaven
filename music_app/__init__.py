@@ -698,6 +698,7 @@ def create_asgi_app():
         # 005Q: start-up readiness starts it when tag edits would refuse for want of reconciliation.
         from music_app.services.relation_reconciliation import RelationReconciliationOwner
         from music_app.services.relation_reconciliation import history_writer as relation_history_writer
+        from music_app.services.relation_reconciliation import relations_status_fields
 
         runtime.relation_reconciliation = RelationReconciliationOwner(
             runtime.config,
@@ -713,8 +714,8 @@ def create_asgi_app():
                 "relation_projection_rebuild_reason": "needs_initialization",
                 "last_error": "Library relationships need the explicit initialization: " + message,
             }),
-            # The one-time compatibility backfill's phase shows in /status (relation_projection.backfill).
-            progress=lambda update: runtime.library_state.update({"relation_compatibility_backfill": dict(update)}),
+            # The automatic artist-relations setup's progress shows in the Library status page's relations step.
+            progress=lambda update: runtime.library_state.update(relations_status_fields(update)),
             history=relation_history_writer(runtime.config, runtime.logger),
             logger=runtime.logger,
         )

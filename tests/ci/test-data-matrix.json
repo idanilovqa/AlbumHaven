@@ -15824,15 +15824,31 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/libraryStatusPage.spec.js",
-    "case": "the Library status page shows the running relations setup in its relations stage",
+    "case": "a relations-only run lights step 4 with its progress and marks steps 1-3 not needed",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "relations-setup-progress-on-status-page-only",
-      "relations-stage-current-with-phase-and-percent"
+      "relations-setup-through-relations-status-fields",
+      "relations-only-steps-not-needed",
+      "relations-only-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/libraryStatusPage.spec.js",
+    "case": "an ordinary relations refresh keeps counting artists in step 4",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "relations-step-counts-artists"
     ],
     "ownerApproval": "approved"
   },

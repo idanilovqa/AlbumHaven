@@ -1242,6 +1242,8 @@ export class CoverLookupActions {
 
   async openTaskWithKeyboard(taskTitle, key = 'Enter') {
     const opener = this.coverLookup.taskOpenButtonByTitle(taskTitle);
+    // Keyboard focus needs the active page; a case driving a second session leaves this one inactive.
+    await opener.page().bringToFront();
     await opener.focus();
     await expect(opener).toBeFocused();
     await opener.press(key);

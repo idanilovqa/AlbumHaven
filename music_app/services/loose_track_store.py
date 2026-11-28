@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 BUILDER_VERSION = 1
@@ -25,6 +26,8 @@ DRAIN_BATCH = 500
 # Tracks a build loads and commits at a time (keyed, like a drain).
 BUILD_BATCH = 500
 FAILED_BUILD_RETRY_SECONDS = 300
+# pg advisory lock (namespace, library id) held by the one running build, in any process.
+_BUILD_LOCK_NAMESPACE = 295
 
 _LOGGER = logging.getLogger("music_app")
 
@@ -41,7 +44,8 @@ _LIBRARY_SQL = """(
 
 def load_state(connection: Any) -> dict[str, object] | None:
     row = connection.execute(
-        f"""select builder_version, status, error, retry_after, built_at, progress_done, progress_total
+        f"""select builder_version, status, error, retry_after, built_at, progress_done, progress_total,
+              progress_after, build_started_at, build_horizon
             from library.non_album_track_store_state where library_id = {_LIBRARY_SQL}"""
     ).fetchone()
     return dict(row) if row else None
@@ -192,18 +196,52 @@ def _set_state(connection: Any, status: str, *, error: str | None = None, retry_
                 else library.non_album_track_store_state.progress_done end,
               progress_total = case when excluded.status = 'building' then null
                 else library.non_album_track_store_state.progress_total end,
+              progress_after = case when excluded.status = 'building' then null
+                else library.non_album_track_store_state.progress_after end,
+              build_started_at = case when excluded.status = 'building' then null
+                else library.non_album_track_store_state.build_started_at end,
+              build_horizon = case when excluded.status = 'building' then null
+                else library.non_album_track_store_state.build_horizon end,
               updated_at = now()""",
         {"version": BUILDER_VERSION, "status": status, "error": error, "retry": retry_seconds},
     )
 
 
-def _set_progress(connection: Any, done: int, total: int) -> None:
-    """Committed with the batch it counts, so a reader never sees progress ahead of the stored rows."""
+def _set_progress(connection: Any, done: int, total: int, after: int) -> None:
+    """Committed with the batch it counts, so a reader never sees progress ahead of the stored rows, and a build
+    stopped by a restart continues after the last track id it committed."""
     connection.execute(
-        f"""update library.non_album_track_store_state set progress_done = %(done)s, progress_total = %(total)s
+        f"""update library.non_album_track_store_state
+            set progress_done = %(done)s, progress_total = %(total)s, progress_after = %(after)s
             where library_id = {_LIBRARY_SQL}""",
-        {"done": done, "total": total},
+        {"done": done, "total": total, "after": after},
     )
+
+
+def _resumable(state: Mapping[str, object] | None) -> bool:
+    """A build of this builder version that a restart stopped after it recorded where it started."""
+    return (
+        bool(state) and state.get("status") == "building" and state.get("builder_version") == BUILDER_VERSION
+        and state.get("build_started_at") is not None and state.get("build_horizon") is not None
+    )
+
+
+@contextmanager
+def _build_lock(connect: Any) -> Iterator[bool]:
+    """Whether this caller is the one builder; the lock is held on its own connection for the whole build."""
+    with connect() as connection:
+        locked = bool(dict(connection.execute(
+            f"select pg_try_advisory_lock(%s, coalesce({_LIBRARY_SQL}, 0)::integer) as locked",
+            (_BUILD_LOCK_NAMESPACE,),
+        ).fetchone())["locked"])
+        connection.commit()  # the session lock outlives the transaction; the connection then waits idle
+        try:
+            yield locked
+        finally:
+            if locked:
+                connection.execute(
+                    f"select pg_advisory_unlock(%s, coalesce({_LIBRARY_SQL}, 0)::integer)", (_BUILD_LOCK_NAMESPACE,))
+                connection.commit()
 
 
 def _seconds_until_retry(state: Mapping[str, object] | None) -> float | None:
@@ -226,32 +264,56 @@ def needs_build(state: Mapping[str, object] | None) -> bool:
 
 
 def build(inventory: Any, connect: Any, *, progress=None) -> int:
-    """Build every row once (start-up, builder change or owner rebuild); return the tracks written."""
+    """Build every row once (start-up, builder change or owner rebuild); return the tracks written.
+
+    Only one build runs, in any process: a caller that finds another build running returns 0 without reading
+    anything. A build a restart stopped continues after its last committed batch."""
+    with _build_lock(connect) as locked:
+        return _build_locked(inventory, connect, progress=progress) if locked else 0
+
+
+def _build_locked(inventory: Any, connect: Any, *, progress=None) -> int:
     import time
 
     report = progress or (lambda stage, **values: _LOGGER.info("Loose Tracks store: %s %s", stage, values))
     started = time.monotonic()
     with connect() as connection:
-        _set_state(connection, "building")
+        state = load_state(connection)
+        resume = _resumable(state)
+        if not resume:
+            _set_state(connection, "building")
         connection.commit()
     try:
         with connect() as connection:
             # Marks committed before this snapshot are covered by the batches; later ones stay for the drain.
             # Rows a batch does not touch keep their older updated_at and are removed at the end, so readers
             # see the earlier list replaced gradually, never emptied (6.5). A retry builds over what is there.
-            started_row = dict(connection.execute(
-                f"""select pg_snapshot_xmin(pg_current_snapshot())::text as horizon,
-                      clock_timestamp() as build_started,
-                      (select count(*) from library.local_tracks where library_id = {_LIBRARY_SQL}) as tracks"""
-            ).fetchone())
-            horizon, build_started, total = (
-                started_row["horizon"], started_row["build_started"], int(started_row["tracks"]),
-            )
-            _set_progress(connection, 0, total)
+            # A resumed build keeps its first start's horizon and start time, so both rules hold for it too.
+            if resume:
+                horizon, build_started = state["build_horizon"], state["build_started_at"]
+                total, done, after = (int(state.get(key) or 0) for key in ("progress_total", "progress_done",
+                                                                           "progress_after"))
+                report("resuming", done=done, total=total)
+            else:
+                started_row = dict(connection.execute(
+                    f"""select pg_snapshot_xmin(pg_current_snapshot())::text as horizon,
+                          clock_timestamp() as build_started,
+                          (select count(*) from library.local_tracks where library_id = {_LIBRARY_SQL}) as tracks"""
+                ).fetchone())
+                horizon, build_started, total = (
+                    started_row["horizon"], started_row["build_started"], int(started_row["tracks"]),
+                )
+                done = after = 0
+                connection.execute(
+                    f"""update library.non_album_track_store_state
+                        set build_started_at = %(started)s, build_horizon = %(horizon)s
+                        where library_id = {_LIBRARY_SQL}""",
+                    {"started": build_started, "horizon": horizon},
+                )
+                _set_progress(connection, 0, total, 0)
+                report("reading", total=total)
             connection.commit()
-            report("reading", total=total)
-            written = done = 0
-            after = 0
+            written = 0
             while True:
                 # Keyed batches in track id order: each loads and commits only its own tracks.
                 track_ids = [int(dict(row)["id"]) for row in connection.execute(
@@ -265,7 +327,7 @@ def build(inventory: Any, connect: Any, *, progress=None) -> int:
                 _write_rows(connection, rows)
                 _delete_rows(connection, sorted(set(track_ids) - set(rows)))
                 after, done, written = track_ids[-1], done + len(track_ids), written + len(rows)
-                _set_progress(connection, done, max(total, done))
+                _set_progress(connection, done, max(total, done), after)
                 connection.commit()
                 report("batch", done=done, total=max(total, done), tracks=written)
             # Rows no batch touched belong to tracks that are gone.
@@ -352,8 +414,10 @@ def prepare(inventory: Any, connect: Any) -> float | None:
     wait = _seconds_until_retry(state)
     if wait:
         return wait  # a failed build whose retry time has not come
-    if needs_build(state):
-        build(inventory, connect)
+    if needs_build(state) and not build(inventory, connect):
+        with connect() as connection:
+            if not is_ready(load_state(connection)):
+                return None  # another builder runs; the store's marks drain once it is ready
     while True:
         with connect() as connection:
             cleared = drain(inventory, connection)

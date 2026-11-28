@@ -1,0 +1,97 @@
+"""The Loose Tracks store reads the whole library once: the one-time build. A restart with a current store reads
+nothing, a second preparation while one build runs does not start another, and a build stopped by a restart
+continues after its last committed batch instead of starting again."""
+from __future__ import annotations
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+
+TRACKS = 5
+
+
+class _Stopped(BaseException):
+    """A process stopped mid-build (a restart): no exception handler of the build runs."""
+
+
+@pytest.fixture
+def store(watcher_repair_inventory, monkeypatch):
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*(fixture.entry(f"Owner/Loose/{track:02d}.flac", album="") for track in range(TRACKS)))
+    monkeypatch.setattr(loose_track_store, "BUILD_BATCH", 2)
+    fixture.repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    fixture.loaded = []
+    load = loose_track_store._load_candidates
+
+    def counted(inventory, connection, track_ids=None):
+        fixture.loaded.extend(track_ids or ())
+        return load(inventory, connection, track_ids)
+
+    monkeypatch.setattr(loose_track_store, "_load_candidates", counted)
+    fixture.prepare = lambda: loose_track_store.prepare(
+        fixture.repository._inventory_repository, fixture.repository._owned_connection_context)
+    fixture.build = lambda progress=None: loose_track_store.build(
+        fixture.repository._inventory_repository, fixture.repository._owned_connection_context, progress=progress)
+    return fixture
+
+
+def _loose_paths(fixture):
+    payload = fixture.repository.build_library_loose_tracks_payload(query_params={})
+    return sorted(track["path"] for track in payload["library_non_album_tracks"])
+
+
+def _state(fixture):
+    from music_app.services import loose_track_store
+
+    with fixture.repository._owned_connection_context() as connection:
+        return loose_track_store.load_state(connection)
+
+
+def test_live_a_restart_with_a_current_store_reads_no_track(store):
+    store.prepare()
+    assert len(store.loaded) == TRACKS, "the one-time build reads each track once"
+    store.loaded.clear()
+
+    store.prepare()  # the next start-up's owner pass
+
+    assert store.loaded == [], "a current store is reused: no whole-library pass"
+    assert len(_loose_paths(store)) == TRACKS
+
+
+def test_live_a_second_preparation_while_one_build_runs_starts_no_second_pass(store):
+    """A save or read queues the store's owner while the start-up build runs: it must not build again."""
+    second = []
+
+    def during_build(stage, **_values):
+        if stage == "batch" and not second:
+            second.append(True)
+            store.prepare()
+
+    store.build(progress=during_build)
+
+    assert sorted(store.loaded) == sorted(set(store.loaded)) and len(store.loaded) == TRACKS, (
+        "each track is read once, by the one running build")
+    assert _state(store)["status"] == "ready"
+    assert len(_loose_paths(store)) == TRACKS
+
+
+def test_live_a_build_stopped_by_a_restart_continues_after_its_last_committed_batch(store):
+    def stop_after_first_batch(stage, **_values):
+        if stage == "batch":
+            raise _Stopped()
+
+    with pytest.raises(_Stopped):
+        store.build(progress=stop_after_first_batch)
+    first = list(store.loaded)
+    assert _state(store)["status"] == "building", "precondition: the stopped build left its state"
+    store.loaded.clear()
+
+    store.prepare()  # the restarted app's owner pass
+
+    assert not set(store.loaded) & set(first), "the committed batch is not read again"
+    assert len(first) + len(store.loaded) == TRACKS, "the rest is read once"
+    assert _state(store)["status"] == "ready"
+    assert len(_loose_paths(store)) == TRACKS, "the resumed build keeps the first batch's rows"

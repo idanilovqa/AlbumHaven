@@ -351,8 +351,10 @@ has never been loaded, startup imports the old file once, off the request path, 
 Migration `0310_key_problematic_items_by_track_path.sql` adds a GIN expression index on
 `library.problematic_index_items (item -> 'track_paths')`, so Loose Tracks reads, per track path, whether
 Problematic Files lists a track and with which reasons (never the whole list), and the nullable
-`progress_done` and `progress_total` columns on `library.non_album_track_store_state`, which the one-time
-Loose Tracks store build writes with each committed batch for the page's "Preparing Loose Tracks… N%" note.
+`progress_done`, `progress_total`, `progress_after`, `build_started_at` and `build_horizon` columns on
+`library.non_album_track_store_state`. The one-time Loose Tracks store build writes them with each committed
+batch: the page's "Preparing Loose Tracks… N%" note reads the first two, and a build a restart stopped
+continues after `progress_after` with its first start's time and horizon instead of reading the library again.
 It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
 the index and columns can stay unused.
 

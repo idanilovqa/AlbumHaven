@@ -4691,7 +4691,7 @@ test('watchSaveTask reconciles a provided terminal payload without polling and e
   assert.deepEqual(JSON.parse(JSON.stringify(alerts)), [[
     'Saved changes to 1 track in “Old Album”.',
     'success',
-    2000,
+    8000,
     { title: 'Tags updated' },
   ]]);
   assert.deepEqual(settledClaims, [mutationClaim]);

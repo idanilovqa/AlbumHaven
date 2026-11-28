@@ -14880,6 +14880,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/pageHeaderAlignment.spec.js",
+    "case": "desktop page headers keep Back before the title; a narrow-only Back takes no room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "page-header-back-before-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverLookupPastedDuplicate.spec.js",
     "case": "extracting the same pasted image again keeps one PASTED card, scrolled to and glowing",
     "profile": null,

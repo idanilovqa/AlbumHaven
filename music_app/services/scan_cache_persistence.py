@@ -772,7 +772,7 @@ class PostgresScanCacheAdapter:
             )
             # A watcher batch is not a complete physical album. Compare against
             # its persisted source siblings before classifying partial copies.
-            from music_app.services.album_local_membership import physical_album_root, physical_album_root_sql
+            from music_app.services.album_local_membership import physical_album_root
 
             incoming_album_identities = sorted(
                 {
@@ -808,18 +808,8 @@ class PostgresScanCacheAdapter:
                 if path
             }
             physical_roots = sorted({physical_album_root(path).replace('\\', '/') for path in context_paths})
-            context_sql = _load_file_entries_sql().replace(
-                "order by library.local_track_files.private_path;",
-                _targeted_membership_context_candidates_sql()
-                + "and (concat_ws(E'\\x1f', "
-                "regexp_replace(lower(btrim(coalesce(library.local_track_files.scan_file_album_artist, ''))), '[[:space:]]+', ' ', 'g'), "
-                "regexp_replace(lower(btrim(coalesce(library.local_track_files.scan_file_album, ''))), '[[:space:]]+', ' ', 'g')) "
-                "= any(%(album_identities)s::text[]) "
-                f"or {physical_album_root_sql('library.local_track_files.private_path')} = any(%(physical_roots)s::text[])) "
-                "order by library.local_track_files.private_path;",
-            )
             membership_context = {}
-            for raw_row in connection.execute(context_sql, {
+            for raw_row in connection.execute(_targeted_membership_context_sql(), {
                 "source": _SOURCE, "album_identities": incoming_album_identities,
                 "identity_artists": sorted({identity.split("\x1f", 1)[0] for identity in incoming_album_identities}),
                 "identity_albums": sorted({identity.split("\x1f", 1)[1] for identity in incoming_album_identities}),
@@ -7984,6 +7974,22 @@ def _targeted_membership_context_candidates_sql() -> str:
           where candidate.scan_cache_stale is false
             and {physical_album_root_sql('candidate.private_path')} = any(%(physical_roots)s::text[])
         )) """
+
+
+def _targeted_membership_context_sql() -> str:
+    """The file entries a targeted publication's albums share an identity or physical root with."""
+    from music_app.services.album_local_membership import physical_album_root_sql
+
+    return _load_file_entries_sql().replace(
+        "order by library.local_track_files.private_path;",
+        _targeted_membership_context_candidates_sql()
+        + "and (concat_ws(E'\\x1f', "
+        "regexp_replace(lower(btrim(coalesce(library.local_track_files.scan_file_album_artist, ''))), '[[:space:]]+', ' ', 'g'), "
+        "regexp_replace(lower(btrim(coalesce(library.local_track_files.scan_file_album, ''))), '[[:space:]]+', ' ', 'g')) "
+        "= any(%(album_identities)s::text[]) "
+        f"or {physical_album_root_sql('library.local_track_files.private_path')} = any(%(physical_roots)s::text[])) "
+        "order by library.local_track_files.private_path;",
+    )
 
 
 def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: bool = False) -> str:

@@ -935,6 +935,12 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
       // Its connections die with it: what the slow network had not yet delivered never arrives.
       relay.dropConnections();
       await page.waitForTimeout(SERVER_DOWN_MS);
+      // What arrived plays to its end; from then on nothing renders.
+      await expect.poll(async () => {
+        const before = (await playbackEvidence.playbackMark()).renderedFrame;
+        await page.waitForTimeout(2000);
+        return (await playbackEvidence.playbackMark()).renderedFrame === before;
+      }, { timeout: 60_000, intervals: [0] }).toBe(true);
       const silentFrom = await playbackEvidence.playbackMark();
       heldAt = await shownSeconds();
       await page.waitForTimeout(3000);

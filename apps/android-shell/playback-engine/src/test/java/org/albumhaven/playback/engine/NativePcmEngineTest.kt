@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.ref.WeakReference
 
 /** Five milliseconds at the test rate, a deep-buffer output's callback. */
 const val CALLBACK_FRAMES = RATE / 200
@@ -42,6 +43,26 @@ class NativePcmEngineTest {
 
         assertThrows(IllegalStateException::class.java) { engine.release() }
         assertEquals(listOf("release"), operations)
+    }
+
+    // A caller still holding a released engine does not keep its twelve-second rings.
+    @Test
+    fun releaseLetsGoOfThePcmRingsWhileTheEngineIsStillHeld() {
+        val harness = PcmHarness(first)
+        harness.engine.start(first.pcm)
+        harness.deliver()
+        val rings = listOf("currentRing", "continuityRing").map { name ->
+            WeakReference(NativePcmEngine::class.java.getDeclaredField(name).also { it.isAccessible = true }.get(harness.engine))
+        }
+
+        harness.engine.release()
+
+        for (attempt in 1..20) {
+            if (rings.all { it.get() == null }) break
+            System.gc()
+            Thread.sleep(10)
+        }
+        assertEquals(listOf(null, null), rings.map { it.get() })
     }
 
     @Test

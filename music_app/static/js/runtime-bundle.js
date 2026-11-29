@@ -9997,8 +9997,13 @@ async function silenceStreamingPlaybackForHandover() {
     node.port.postMessage({ type: 'silence' });
   }
   if (!await engine.pendingSilence.promise) return null;
+  // Counted from now, while the context still runs: a pause waits for it before it suspends, as suspending
+  // cuts off what the output still holds, the fade among it, and would end this wait before it was heard.
+  const playedOut = waitOutStreamingOutputLatency(context);
+  engine.outputDrain = playedOut;
+  void playedOut.finally(() => { if (engine.outputDrain === playedOut) engine.outputDrain = null; });
   return async () => {
-    await waitOutStreamingOutputLatency(context);
+    await playedOut;
     return engine.snapshot.paused !== false;
   };
 }
@@ -10011,9 +10016,9 @@ function syncStreamingSoundPermission(node = streamingEngineState().node) {
 }
 
 // What was rendered is heard only after the output's latency: "I am silent" waits that long. The audio
-// thread counts that many more rendered frames and says so, and a context that stops running has nothing
-// left to play out; a hidden tab's timers can wait up to a second, so the timer only settles what neither
-// ends.
+// thread counts that many more rendered frames and says so, and a context that stops running plays nothing
+// more (this page's own pause waits for a handover's count before it suspends); a hidden tab's timers can wait
+// up to a second, so the timer only settles what neither ends.
 function waitOutStreamingOutputLatency(context) {
   if (context.state !== 'running') return Promise.resolve();
   const engine = streamingEngineState();
@@ -12801,6 +12806,11 @@ async function pauseBrowserStreaming() {
     engine.pendingSeek = null;
     // Reconfigure the clock too: the replacement boundary may already be queued.
     return startStreamingTrack(currentTrack, { startSeconds, autoplay: false });
+  }
+  // Silenced for Play here elsewhere: the fade is still in the output and must be heard out first.
+  if (engine.outputDrain) {
+    await engine.outputDrain;
+    if (engine.startRequestId !== startRequestId) return;
   }
   await engine.context.suspend();
   if (engine.startRequestId === startRequestId && engine.mode !== 'error') engine.mode = 'paused';

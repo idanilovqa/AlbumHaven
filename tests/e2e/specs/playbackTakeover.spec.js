@@ -97,7 +97,9 @@ function sampleClaimRequests(page, ms) {
 // The holder as last seen before it showed the song playing elsewhere, the last audio it rendered, and the
 // taker from its first rendered audio on.
 function readHandover(holderSamples, takerSamples, titles) {
-  const shown = holderSamples.filter(({ elsewhere }) => !elsewhere).at(-1);
+  // During a switch the time read once without a readable value (hosted run 46243466444): the place is the
+  // last time it showed.
+  const shown = holderSamples.filter(({ elsewhere, time }) => !elsewhere && Number.isFinite(displayedSeconds(time))).at(-1);
   const lastSoundAt = holderSamples.filter(({ sounded }) => sounded).at(-1)?.at ?? Number.NEGATIVE_INFINITY;
   const firstSound = takerSamples.findIndex(({ sounded }) => sounded);
   const playing = firstSound < 0 ? [] : takerSamples.slice(firstSound);

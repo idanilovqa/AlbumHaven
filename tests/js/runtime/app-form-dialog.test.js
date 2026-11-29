@@ -84,11 +84,11 @@ test('query controls shrink to the form body without a horizontal scrollbar', ()
 test('reading form has one Close action and restores normal form controls afterward', async () => {
  const h=setup();const modes=new Set();h.nodes.get('app-form-modal').classList={add:value=>modes.add(value),remove:value=>modes.delete(value)};
  const pending=h.context.showAppFormDialog({mode:'reading',title:'Guide',contentHtml:'<article>Instructions</article>'});
- assert.equal(h.nodes.get('app-form-submit').hidden,true);assert.equal(h.nodes.get('app-form-cancel').textContent,'Close');
+ assert.equal(h.nodes.get('app-form-submit').hidden,true);assert.equal(h.nodes.get('app-form-cancel').hidden,true);
  assert.ok(modes.has('app-form-reading'));h.fire('app-form-cancel','click');await pending;
  assert.ok(!modes.has('app-form-reading'));
  const ordinary=h.context.showAppFormDialog({title:'Normal'});assert.equal(h.nodes.get('app-form-submit').hidden,false);
- assert.equal(h.nodes.get('app-form-cancel').textContent,'Cancel');h.fire('app-form-cancel','click');await ordinary;
+ assert.equal(h.nodes.get('app-form-cancel').hidden,false);assert.equal(h.nodes.get('app-form-cancel').textContent,'Cancel');h.fire('app-form-cancel','click');await ordinary;
 });
 
 

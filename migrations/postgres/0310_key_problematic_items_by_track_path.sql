@@ -17,4 +17,13 @@ alter table library.non_album_track_store_state
   add column if not exists build_started_at timestamptz,
   add column if not exists build_horizon text;
 
+-- The one-time Loose Tracks build finds its candidate tracks through the loader's eligibility branches. Each has
+-- an index: 0045 (stored album), 0294 (membership problems) and this one, the scanned-exception branch with the
+-- loader's exact predicate (0067's leaves out Custom Collection, so it cannot serve it).
+create index if not exists local_track_files_active_scanned_loose_exception_idx
+  on library.local_track_files (track_id)
+  where scan_cache_stale is false
+    and lower(btrim(coalesce(metadata #>> '{scan_cache,file_entry,exception_type}', '')))
+      in ('interview', 'non-album rarity', 'non album rarity', 'custom collection');
+
 -- The tables' grants (0188, 0295) cover the new index and columns.

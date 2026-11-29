@@ -326,13 +326,12 @@ def _build_rows(inventory: Any, connect: Any, *, progress=None) -> int:
                 report("resuming", done=done, total=total)
             else:
                 started_row = dict(connection.execute(
-                    f"""select pg_snapshot_xmin(pg_current_snapshot())::text as horizon,
-                          clock_timestamp() as build_started,
-                          (select count(*) from library.local_tracks where library_id = {_LIBRARY_SQL}) as tracks"""
+                    """select pg_snapshot_xmin(pg_current_snapshot())::text as horizon,
+                          clock_timestamp() as build_started"""
                 ).fetchone())
-                horizon, build_started, total = (
-                    started_row["horizon"], started_row["build_started"], int(started_row["tracks"]),
-                )
+                horizon, build_started = started_row["horizon"], started_row["build_started"]
+                # Only tracks that may be loose are read (owner, 2026-11-29), never every track.
+                total = inventory.count_non_album_candidate_tracks(connection=connection)
                 done = after = 0
                 connection.execute(
                     f"""update library.non_album_track_store_state
@@ -345,12 +344,9 @@ def _build_rows(inventory: Any, connect: Any, *, progress=None) -> int:
             connection.commit()
             written = 0
             while True:
-                # Keyed batches in track id order: each loads and commits only its own tracks.
-                track_ids = [int(dict(row)["id"]) for row in connection.execute(
-                    f"""select id from library.local_tracks
-                        where library_id = {_LIBRARY_SQL} and id > %(after)s order by id limit %(batch)s""",
-                    {"after": after, "batch": BUILD_BATCH},
-                ).fetchall()]
+                # Keyed batches of candidate tracks in id order: each loads and commits only its own tracks.
+                track_ids = inventory.load_non_album_candidate_track_ids(
+                    connection=connection, after=after, limit=BUILD_BATCH)
                 if not track_ids:
                     break
                 rows = _rows_by_track(_load_candidates(inventory, connection, track_ids))

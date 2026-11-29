@@ -130,8 +130,6 @@ def test_live_the_deploy_step_leaves_the_store_ready_so_the_first_start_reads_no
 
 def test_live_the_one_time_build_reads_only_candidate_tracks_and_stores_what_a_full_read_stores(store, monkeypatch):
     """Owner (2026-11-29): the build reads only tracks that may be loose, never every track of the library."""
-    import json
-
     from music_app.services import loose_track_store
 
     store.seed(
@@ -154,8 +152,8 @@ def test_live_the_one_time_build_reads_only_candidate_tracks_and_stores_what_a_f
     with store.repository._owned_connection_context() as connection:
         stored = {row["track_id"]: row["track"] for row in connection.execute(
             "select track_id, track from library.non_album_track_rows")}
-    assert json.dumps(stored, sort_keys=True, default=str) == json.dumps(
-        loose_track_store._jsonable(full_read), sort_keys=True, default=str), "the same store as a full read"
+    as_stored = loose_track_store._jsonable({str(key): track for key, track in stored.items()})
+    assert as_stored == loose_track_store._jsonable(full_read), "the same store as a full read"
 
 
 def test_live_candidate_tracks_are_found_through_indexes_never_a_whole_table_read(store):

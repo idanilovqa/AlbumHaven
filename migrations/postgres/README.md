@@ -363,6 +363,9 @@ Problematic Files lists a track and with which reasons (never the whole list), a
 `library.non_album_track_store_state`. The one-time Loose Tracks store build writes them with each committed
 batch: the page's "Preparing Loose Tracks… N%" note reads the first two, and a build a restart stopped
 continues after `progress_after` with its first start's time and horizon instead of reading the library again.
+It also adds `local_track_files_active_scanned_loose_exception_idx`, a partial index with the loader's exact
+scanned-exception predicate (0067's leaves out Custom Collection), so the one-time build finds its candidate
+tracks through indexes (0045, 0294 and this one) and reads only those, never every track.
 It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
 the index and columns can stay unused.
 

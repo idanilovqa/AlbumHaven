@@ -105,9 +105,11 @@ function sampleClaimRequests(page, ms) {
 // The holder as last seen before it showed the song playing elsewhere, the last audio it rendered, and the
 // taker from its first rendered audio on.
 function readHandover(holderSamples, takerSamples, titles) {
-  // During a switch the time read once without a readable value (hosted run 46243466444): the place is the
-  // last time it showed.
-  const shown = holderSamples.filter(({ elsewhere, time }) => !elsewhere && Number.isFinite(displayedSeconds(time))).at(-1);
+  // The place is what the holder showed while it last sounded. In the frames of a switch between its last
+  // sound and "Playing in another tab" its time read blank once and 1:00 once (hosted runs 46243466444 and
+  // 46249120636); a holder that paused before the press sounded nothing in the window, so its last time shown.
+  const readable = holderSamples.filter(({ elsewhere, time }) => !elsewhere && Number.isFinite(displayedSeconds(time)));
+  const shown = readable.filter(({ sounded }) => sounded).at(-1) || readable.at(-1);
   const lastSoundAt = holderSamples.filter(({ sounded }) => sounded).at(-1)?.at ?? Number.NEGATIVE_INFINITY;
   const firstSound = takerSamples.findIndex(({ sounded }) => sounded);
   const playing = firstSound < 0 ? [] : takerSamples.slice(firstSound);
@@ -121,6 +123,8 @@ function readHandover(holderSamples, takerSamples, titles) {
     takerSong: songOf(takerShown?.title),
     takerSeconds: displayedSeconds(takerShown?.time),
     playing,
+    // What each showed, for a failure's message.
+    shownText: `holder ${JSON.stringify([shown?.title, shown?.time])}, then ${JSON.stringify(readable.slice(-3).map(({ time }) => time))}; taker ${JSON.stringify([takerShown?.title, takerShown?.time])}`,
   };
 }
 
@@ -213,9 +217,9 @@ async function playHereAndExpectContinuity({ holder, taker, titles, paths, why, 
   expect(handover.song, `${why}: the holder showed a song of the album`).not.toBe('');
   expect(Number.isFinite(handover.firstSoundAt), `${why}: one press sounds here`).toBe(true);
   expect(handover.firstSoundAt, `${why}: never both browsers sounding at once`).toBeGreaterThan(handover.lastSoundAt);
-  expect(handover.takerSong, `${why}: the song the holder had`).toBe(handover.song);
-  expect(handover.takerSeconds, `${why}: at the holder's place`).toBeGreaterThanOrEqual(handover.seconds - 1);
-  expect(handover.takerSeconds, `${why}: at the holder's place`).toBeLessThanOrEqual(handover.seconds + 2);
+  expect(handover.takerSong, `${why}: the song the holder had (${handover.shownText})`).toBe(handover.song);
+  expect(handover.takerSeconds, `${why}: at the holder's place (${handover.shownText})`).toBeGreaterThanOrEqual(handover.seconds - 1);
+  expect(handover.takerSeconds, `${why}: at the holder's place (${handover.shownText})`).toBeLessThanOrEqual(handover.seconds + 2);
   expectWithoutGlitch(handover.playing, why);
   const evidence = await taker.playbackEvidence.waitForTrackPlaybackEvidence(
     { after: mark, path: paths[handover.song] }, { timeout: 5000 });

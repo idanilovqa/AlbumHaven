@@ -1941,6 +1941,15 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       const featured = credited.map((album) => ({ ...album, artist_relationship: 'featured' }));
       if (featured.length) primaryGroups.splice(0, primaryGroups.length, { artist: selectedArtist, albums: featured });
     }
+    // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
+    // Featured On; the family lists only the albums the page does not. Its artist stays family.
+    const featuredFromFamily = lostOwnAlbums ? [] : takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
+    if (featuredFromFamily.length) {
+      const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
+      const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);
+      if (own) own.albums = [...(own.albums || []), ...featured];
+      else primaryGroups.push({ artist: selectedArtist, albums: featured });
+    }
     // A featured album none of whose tracks credits the artist any more leaves its page.
     primaryGroups.splice(0, primaryGroups.length, ...primaryGroups
       .map((group) => ({ ...group, albums: (group?.albums || []).filter((album) => albumStillCreditsArtist(album, selectedArtist, options.tagEdits)) }))
@@ -1953,9 +1962,10 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       options.onSelectedArtistEmptied?.(destination);
       return candidates;
     }
-    const nextFamilyArtists = allFamilyGroups
-      .map((group) => String(group.artist || '').trim())
-      .filter((artist) => artist && artist !== selectedArtist);
+    const nextFamilyArtists = [
+      ...allFamilyGroups.map((group) => String(group.artist || '').trim()),
+      ...featuredFromFamily.map((album) => String(album?.album_artist || '').trim()),
+    ].filter((artist) => artist && artist !== selectedArtist);
     // An artist whose mounted family group this edit emptied (an undone credit move) is no longer family.
     const emptiedFamilyArtists = new Set(
       ((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])

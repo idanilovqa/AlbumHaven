@@ -9369,3 +9369,33 @@ test('FTC-TAGS-051 a save that takes the last credit of the page\'s artist keeps
   assert.equal(JSON.stringify(context.state.view), before);
   assert.deepEqual(opened, ['Dark Moor']);
 });
+
+test('FTC-TAGS-051 an album split off to a new album artist that still credits the page\'s artist shows under its Featured On, not as family', () => {
+  const context = loadHelpers();
+  const { path, own, merged, discography } = darkMoorShadowland();
+  const remaining = { ...merged, tracks: merged.tracks.slice(1), track_count_preview: 9 };
+  const primary = { artist: 'Dark Moor', albums: [merged, ...discography] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor',
+    related_artists: [],
+    artist_groups: [primary],
+    primary_artist_groups: [primary],
+    family_artist_groups: [],
+  };
+
+  context.applyUpdatedAlbumsToCurrentView([remaining, own], {
+    originalAlbum: merged,
+    skipRender: true,
+    tagEdits: { [path(1)]: { album_artist: 'Dark Moor2' } },
+  });
+
+  const view = JSON.parse(JSON.stringify(context.state.view));
+  assert.deepEqual(view.family_artist_groups, []);
+  assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
+    album.name, album.album_artist, album.artist_relationship || 'owned', album.tracks.length]).sort()]),
+  [['Dark Moor', [
+    ['Ars Musica', 'Dark Moor', 'owned', 1], ['Shadowland', 'Dark Moor', 'owned', 9],
+    ['Shadowland', 'Dark Moor2', 'featured', 1], ['Tarot', 'Dark Moor', 'owned', 1],
+  ]]]);
+});

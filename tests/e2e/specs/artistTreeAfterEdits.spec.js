@@ -87,7 +87,9 @@ async function saveAndExpectOneRender(page, tagEditorActions, describe, expected
       `A later tree went back on ${artist}.`).toEqual([]);
   }
   const between = seen.slice(1, -1).map(frame => ({ at: Math.round(frame.at), context: frame.context, sections: sectionsOf(frame) }));
-  expect(between, 'The page drew another structure between what it showed and the saved result.').toEqual([]);
+  const final = { context: seen.at(-1).context, sections: sectionsOf(seen.at(-1)) };
+  expect({ between, final }, 'The page drew another structure between what it showed and the saved result.')
+    .toEqual({ between: [], final });
   return seen.at(-1);
 }
 

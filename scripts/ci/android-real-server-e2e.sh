@@ -12,6 +12,16 @@ ca="$3"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 shell_dir="$root/apps/android-shell"
 
+mkdir -p "$reports"
+# The device's whole log, kept on the host, so a run that loses the device still shows why.
+adb logcat -v threadtime > "$reports/device-logcat.txt" 2>&1 &
+logcat=$!
+# The runner's memory, and what its kernel ended, in case the emulator itself goes.
+while true; do { date -u +%T; free -m | sed -n 2p; } >> "$reports/host-memory.txt"; sleep 5; done &
+memory=$!
+trap 'kill "$logcat" "$memory" 2>/dev/null || true; sudo dmesg -T 2>/dev/null | grep -iE "killed process|out of memory|oom" > "$reports/host-kills.txt" || true' EXIT
+{ adb devices -l; adb shell getprop | grep -iE "adb|qemu"; adb shell ip -br addr; } > "$reports/device-before.txt" 2>&1 || true
+
 run_phone() {
   local class="$1" status=0
   (cd "$shell_dir" && ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest \
@@ -20,6 +30,8 @@ run_phone() {
     "-Pandroid.testInstrumentationRunnerArguments.albumHavenRealServerPort=$port") || status=$?
   mkdir -p "$reports/$class"
   cp -r "$shell_dir/app/build/reports/androidTests" "$shell_dir/app/build/outputs/androidTest-results" "$reports/$class/" 2>/dev/null || true
+  { adb devices; adb shell getprop sys.boot_completed; adb shell settings get global airplane_mode_on; } \
+    > "$reports/$class/device-after.txt" 2>&1 || true
   return "$status"
 }
 

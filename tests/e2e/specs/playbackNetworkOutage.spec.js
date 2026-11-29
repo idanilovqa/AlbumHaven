@@ -929,6 +929,8 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
 
     await stepLogger.step('The server process stops: what arrived plays out, then the head waits silently on Pause', async () => {
       const stoppedAt = await shownSeconds();
+      // What the slow network had passed on of the playback socket when the server stopped.
+      const delivered = JSON.stringify({ stoppedAt, ...relay.playbackDelivery });
       stopWatching = watchPlayer(page, player);
       serverStopped = true;
       await managedAppLifecycle.stop();
@@ -940,7 +942,7 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
         const before = (await playbackEvidence.playbackMark()).renderedFrame;
         await page.waitForTimeout(2000);
         return (await playbackEvidence.playbackMark()).renderedFrame === before;
-      }, { timeout: 60_000, intervals: [0] }).toBe(true);
+      }, { timeout: 60_000, intervals: [0], message: `silent once what arrived has played: ${delivered}` }).toBe(true);
       const silentFrom = await playbackEvidence.playbackMark();
       heldAt = await shownSeconds();
       await page.waitForTimeout(3000);

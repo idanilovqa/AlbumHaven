@@ -25,7 +25,7 @@ async function expectEditTagsUsable({ trackModalActions, tagEditorActions, stepL
     await expect(editTagsButton).toBeVisible();
     await expect(editTagsButton).toBeEnabled();
     await expect(editTagsButton).toBeInViewport({ ratio: 1 });
-    await expect(trackModalActions.trackModal.dialog.locator('#track-modal-folder')).toBeVisible();
+    await expect(trackModalActions.trackModal.folderButton).toBeVisible();
     const trackCount = await trackRows.count();
     expect(trackCount).toBeGreaterThan(0);
     // A real pointer click: Playwright refuses it when another element covers the button.
@@ -54,7 +54,7 @@ test.describe('Edit Tags on a desktop window', () => {
       await page.setViewportSize({ width: 800, height: 900 });
       await openAlbumDetails(actions);
       await expect(trackModalActions.trackModal.editTagsButton).toBeHidden();
-      await expect(page.locator('#track-modal-folder')).toBeHidden();
+      await expect(trackModalActions.trackModal.folderButton).toBeHidden();
     });
 
     await stepLogger.step('Widening that page to 1440 px brings Edit Tags back without a reload', async () => {

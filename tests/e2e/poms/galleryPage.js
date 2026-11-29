@@ -378,6 +378,10 @@ export class GalleryPage extends BasePage {
     return '[data-sidebar-artist]';
   }
 
+  sidebarArtistEntriesNamed(artist) {
+    return this.page.locator(`${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(artist)}]`);
+  }
+
   get coverReadyStateSelector() {
     return '.cover img, .cover-placeholder';
   }

@@ -107,9 +107,11 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       const updates = albumUpdatesFor(album, filenames, fields);
       const startedAt = performance.now();
       const postPromise = postEditTags(page, album, updates);
+      // Settled into an outcome so a POST that fails first never leaves an unhandled rejection; the
+      // probe's own failure is rethrown where it is awaited below.
       const concurrentProbe = delay(CONCURRENT_PROBE_DELAY_MS)
-        .then(() => probeStatus('concurrentStatusProbeMs', `${label} concurrent /status`));
-      concurrentProbe.catch(() => {}); // Awaited below; never an unhandled rejection if the POST fails first.
+        .then(() => probeStatus('concurrentStatusProbeMs', `${label} concurrent /status`))
+        .then((value) => ({ error: null, value }), (error) => ({ error, value: null }));
       const response = observe(`${label} POST`, await postPromise);
       const acceptedMs = record('acceptedMs', performance.now() - startedAt);
       const body = await response.text();
@@ -133,7 +135,9 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       }
       const completedMs = record('completedMs', performance.now() - startedAt);
       expect(taskStatus, `${label} save task ${JSON.stringify(taskPayload)}`).toBe('completed');
-      const concurrentStatusProbeMs = await concurrentProbe;
+      const concurrentProbeOutcome = await concurrentProbe;
+      if (concurrentProbeOutcome.error) throw concurrentProbeOutcome.error;
+      const concurrentStatusProbeMs = concurrentProbeOutcome.value;
       await waitForProjection({ splitFilenames, title });
       const browseConsistentMs = record('browseConsistentMs', performance.now() - startedAt);
       await expectRemixesPhysicalState(expect, { splitFilenames, titles: { [TITLE_TRACK]: title } });

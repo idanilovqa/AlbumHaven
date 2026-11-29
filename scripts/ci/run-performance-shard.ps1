@@ -11,7 +11,11 @@ param(
     [int]$VariantCount = 0,
     [int]$SourceMaxEdge = 0,
     [ValidatePattern('^\d+$')][string]$ExpectedPostgresMajor = '17',
-    [ValidateRange(1, 65535)][int]$PostgresPort = $(if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { $env:ALBUM_HAVEN_TEST_POSTGRES_PORT } else { 5432 }),
+    # 5432 is the default only on GitHub Actions; elsewhere the isolated test port must be named.
+    [ValidateRange(1, 65535)][int]$PostgresPort = $(
+        if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }
+        elseif ($env:GITHUB_ACTIONS -ceq 'true') { 5432 } else { 0 }
+    ),
     [string]$RepositoryRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$RunnerTemp = $env:RUNNER_TEMP,
     [string]$GithubEnv = $env:GITHUB_ENV,
@@ -25,6 +29,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PostgresPort -eq 0) {
+    throw 'Set ALBUM_HAVEN_TEST_POSTGRES_PORT (or pass -PostgresPort) to the isolated test PostgreSQL port. Port 5432 is the default only on GitHub Actions.'
+}
 $targetNames = @($Targets.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $grepArgument = if ([string]::IsNullOrWhiteSpace($Grep)) { @() } else { @("--grep=$Grep") }
 if ($targetNames.Count -lt 1 -or $targetNames.Count -gt 17) {

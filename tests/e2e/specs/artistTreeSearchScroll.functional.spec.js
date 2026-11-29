@@ -12,18 +12,15 @@ test.describe('Artist Tree scroll during a search', () => {
     searchToolbarActions,
     stepLogger,
   }) => {
-    const rail = page.locator('#shell-navigation-rail');
-    const scrollGeometry = () => rail.evaluate((node) => ({
-      scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
-      pending: node.hasAttribute('data-search-pending'),
-    }));
+    const navigation = navigationPanelActions.navigationPanel;
+    const scrollGeometry = () => navigation.readArtistRailScrollGeometry();
     await stepLogger.step('Scroll the long full Artist Tree', async () => {
       await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       await navigationPanelActions.setArtistTreeFolded(false);
       const before = await scrollGeometry();
       expect(before.scrollHeight, JSON.stringify(before)).toBeGreaterThan(before.clientHeight + 100);
-      await rail.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+      await navigationPanelActions.scrollArtistTreeToEnd();
       await expect.poll(async () => (await scrollGeometry()).scrollTop).toBeGreaterThan(100);
     });
     await stepLogger.step('While the search runs, the emptied tree has no scrollbar', async () => {
@@ -38,28 +35,17 @@ test.describe('Artist Tree scroll during a search', () => {
           uploadThroughput: -1,
         }],
       });
-      // parity-check: allow-read-only-measurement-evaluate -- record the rail's scroll geometry on every frame
-      await page.evaluate(() => {
-        const node = document.getElementById('shell-navigation-rail');
-        window.__treeScrollFrames = [];
-        const read = () => {
-          if (node.hasAttribute('data-search-pending')) {
-            window.__treeScrollFrames.push({ scrollTop: node.scrollTop, overflow: node.scrollHeight - node.clientHeight });
-          }
-          if (!window.__treeScrollStop) requestAnimationFrame(read);
-        };
-        requestAnimationFrame(read);
-      });
+      const recording = await navigation.startArtistRailSearchScrollRecording();
       await searchToolbarActions.search(SEARCH_ARTIST, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(SEARCH_ARTIST);
       await cdp.send('Network.emulateNetworkConditionsByRule', { matchedNetworkConditions: [] });
       await cdp.detach();
-      const frames = await page.evaluate(() => { window.__treeScrollStop = true; return window.__treeScrollFrames; });
+      const frames = await navigation.finishFrameRecording(recording);
       expect(frames.length, 'the running search was observed').toBeGreaterThan(0);
       expect(frames.filter((frame) => frame.overflow > 0 || frame.scrollTop !== 0), JSON.stringify(frames.slice(0, 5))).toEqual([]);
     });
     await stepLogger.step('The short results fit: no scrollbar and the tree at its top', async () => {
-      await expect(page.locator(`#sidebar-list [data-sidebar-artist="${SEARCH_ARTIST}"]`).first()).toBeVisible();
+      await expect(navigation.sidebarArtistNamed(SEARCH_ARTIST).first()).toBeVisible();
       const after = await scrollGeometry();
       expect(after.pending).toBe(false);
       expect(after.scrollHeight, JSON.stringify(after)).toBeLessThanOrEqual(after.clientHeight);

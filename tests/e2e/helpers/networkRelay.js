@@ -57,11 +57,17 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     }
   };
 
-  const throttle = () => {
+  // Passes a connection's answers on unchanged until [limit.on] is set, then at the playback rate.
+  const throttle = (limit) => {
     let allowance = playbackBytesPerSecond;
     let last = Date.now();
     return new Transform({
       transform(chunk, _encoding, done) {
+        if (!limit.on) {
+          last = Date.now();
+          done(null, chunk);
+          return;
+        }
         const forward = (offset) => {
           const now = Date.now();
           allowance = Math.min(playbackBytesPerSecond, allowance + ((now - last) / 1000) * playbackBytesPerSecond);
@@ -119,15 +125,20 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     }
     pair(client, upstream);
     link(client, upstream);
-    // The request line says whether this connection is the playback socket.
-    client.once('data', (head) => {
-      const playback = playbackBytesPerSecond > 0 && head.toString('latin1', 0, 64).includes('/playback/pcm');
-      if (!playback) return link(upstream, client);
-      const limiter = throttle();
-      limiter.on('error', () => {});
-      sockets.add(limiter);
-      return link(link(upstream, limiter), client);
+    if (!playbackBytesPerSecond) {
+      link(upstream, client);
+      return;
+    }
+    // A request line says when this connection becomes the playback socket: the browser may open it
+    // on a keep-alive connection that served other requests first.
+    const limit = { on: false };
+    client.on('data', (chunk) => {
+      if (/^GET \S*\/playback\/pcm/u.test(chunk.toString('latin1', 0, 64))) limit.on = true;
     });
+    const limiter = throttle(limit);
+    limiter.on('error', () => {});
+    sockets.add(limiter);
+    link(link(upstream, limiter), client);
   };
 
   const listen = () => new Promise((resolve, reject) => {

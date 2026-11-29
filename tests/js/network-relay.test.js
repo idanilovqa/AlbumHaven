@@ -6,11 +6,15 @@ const { pathToFileURL } = require('node:url');
 
 const relayUrl = pathToFileURL(path.join(__dirname, '..', 'e2e', 'helpers', 'networkRelay.js')).href;
 
-async function withApp(run) {
-  const app = http.createServer((request, response) => response.end(`app ${request.url}`));
+const PLAYBACK_BODY = 'x'.repeat(20_000);
+
+async function withApp(run, relayOptions = {}) {
+  const app = http.createServer((request, response) => response.end(
+    request.url.startsWith('/playback/pcm') ? PLAYBACK_BODY : `app ${request.url}`,
+  ));
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
   const { startNetworkRelay } = await import(relayUrl);
-  const relay = await startNetworkRelay(app.address().port);
+  const relay = await startNetworkRelay(app.address().port, relayOptions);
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   // On the keep-alive connection, or with [fresh] on a new one.
   const get = (pathname, { fresh = false } = {}) => new Promise((resolve, reject) => {
@@ -61,4 +65,16 @@ test('gateway answers every request with the tunnel page until restore', async (
     assert.deepEqual(await get('/after', { fresh: true }), { status: 200, body: 'app /after' });
     await assert.rejects(relay.gateway(504), /no tunnel page/);
   });
+});
+
+test('the playback rate holds for a playback request on a keep-alive connection that served others first', async () => {
+  await withApp(async ({ get }) => {
+    let started = Date.now();
+    assert.deepEqual(await get('/view-data'), { status: 200, body: 'app /view-data' });
+    assert.ok(Date.now() - started < 500, 'other answers pass at full speed');
+    started = Date.now();
+    assert.equal((await get('/playback/pcm?stream=1')).body, PLAYBACK_BODY);
+    // The first 10 000 bytes go at once, the rest at 10 000 bytes a second.
+    assert.ok(Date.now() - started >= 800, `the playback answer took ${Date.now() - started} ms`);
+  }, { playbackBytesPerSecond: 10_000 });
 });

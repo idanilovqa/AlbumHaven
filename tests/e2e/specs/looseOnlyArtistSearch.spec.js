@@ -17,8 +17,23 @@ async function expectSearchOpensTheLooseTrack(session) {
   await galleryActions.waitForGalleryReady();
   await searchToolbarActions.search(TRACKS[0], { submitWithEnter: true });
   await searchToolbarActions.waitForQuery(TRACKS[0]);
+  // TEMPORARY DIAGNOSTIC: who closes Loose Tracks after it opens.
+  await galleryActions.galleryPage.page.evaluate(() => {
+    window.__looseCloses = [];
+    const original = window.closeNonAlbumModal;
+    window.closeNonAlbumModal = (...args) => {
+      window.__looseCloses.push({ at: performance.now(), query: String(window.state?.view?.query || ''), stack: new Error().stack });
+      return original(...args);
+    };
+  });
   // Library-wide Loose Tracks sits under the folded Artist Tree; opening it folds the tree when needed.
-  await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+  try {
+    await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+  } catch (error) {
+    const closes = await galleryActions.galleryPage.page.evaluate(() => window.__looseCloses);
+    throw new Error(`${error.message}
+LOOSE CLOSES: ${JSON.stringify(closes, null, 1)}`);
+  }
   const row = artistPageSettingsActions.artistPageSettings.nonAlbumTrackRowByTitle(TRACKS[0]);
   await expect(row).toBeVisible();
   await expect(row).toHaveAttribute('data-track-search-match', 'true');

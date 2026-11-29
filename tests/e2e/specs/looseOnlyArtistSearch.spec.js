@@ -20,6 +20,22 @@ async function expectSearchOpensTheLooseTrack(session) {
   // TEMPORARY DIAGNOSTIC: who closes Loose Tracks after it opens.
   await galleryActions.galleryPage.page.evaluate(() => {
     window.__looseCloses = [];
+    window.__looseOpens = [];
+    window.__looseErrors = [];
+    window.addEventListener('error', event => window.__looseErrors.push(String(event.error?.stack || event.message)));
+    window.addEventListener('unhandledrejection', event => window.__looseErrors.push(String(event.reason?.stack || event.reason)));
+    document.addEventListener('click', event => window.__looseOpens.push({ click: event.target?.outerHTML?.slice(0, 300) }), true);
+    const originalOpen = window.openNonAlbumModal;
+    window.openNonAlbumModal = (...args) => {
+      try {
+        const result = originalOpen(...args);
+        window.__looseOpens.push({ opened: JSON.stringify(args), hidden: document.getElementById('non-album-modal')?.hidden });
+        return result;
+      } catch (error) {
+        window.__looseOpens.push({ threw: String(error?.stack || error) });
+        throw error;
+      }
+    };
     const original = window.closeNonAlbumModal;
     window.closeNonAlbumModal = (...args) => {
       window.__looseCloses.push({ at: performance.now(), query: String(window.state?.view?.query || ''), stack: new Error().stack });
@@ -30,7 +46,11 @@ async function expectSearchOpensTheLooseTrack(session) {
   try {
     await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
   } catch (error) {
-    const closes = await galleryActions.galleryPage.page.evaluate(() => window.__looseCloses);
+    const closes = await galleryActions.galleryPage.page.evaluate(() => ({
+      closes: window.__looseCloses, opens: window.__looseOpens, errors: window.__looseErrors,
+      modal: document.getElementById('non-album-modal')?.outerHTML?.slice(0, 400),
+      view: { query: window.state?.view?.query, selected: window.state?.view?.selected_artist },
+    }));
     throw new Error(`${error.message}
 LOOSE CLOSES: ${JSON.stringify(closes, null, 1)}`);
   }

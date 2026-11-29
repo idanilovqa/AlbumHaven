@@ -1242,7 +1242,11 @@ def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str
     rebuilt = repository._build_problematic_files_payload_from_rows(
         connection=connection,
         rows=_browse()._lay_pending_ignored_repairs(
-            repository._load_problematic_file_rows(connection=connection, album_ids=sorted(set(album_ids.values()))),
+            # The page's approved statement budget has no room for the planner reset; what follows on this
+            # connection (the page's pending intents and payload) is read by key.
+            repository._load_problematic_file_rows(
+                connection=connection, album_ids=sorted(set(album_ids.values())), leave_seqscan_off=True,
+            ),
             connection,
         ),
         missing_rows=[],

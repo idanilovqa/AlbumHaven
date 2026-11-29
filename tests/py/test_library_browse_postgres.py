@@ -16567,6 +16567,12 @@ def test_problematic_album_reads_end_their_seqscan_setting_with_the_read(scope):
     assert connection.commands[-1] == "SET LOCAL enable_seqscan TO DEFAULT"
     assert connection.commands.count("SET LOCAL enable_seqscan TO DEFAULT") == 1
 
+    # The Problematic Files page overlay's approved statement budget has no room for the reset.
+    connection.commands.clear()
+    repository._load_problematic_file_rows(connection=connection, album_ids=[101], leave_seqscan_off=True)
+    assert connection.commands[0] == "SET LOCAL enable_seqscan = off"
+    assert "SET LOCAL enable_seqscan TO DEFAULT" not in connection.commands
+
 
 def test_a_loose_group_the_index_does_not_list_never_reads_the_whole_library(monkeypatch):
     """Review M4: while the problematic index can be read, it alone answers a loose-track group's detail. A

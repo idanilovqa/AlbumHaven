@@ -4581,6 +4581,7 @@ class PostgresLibraryBrowseRepository:
         candidate_summary: bool = True,
         connection: Any | None = None,
         album_ids: list[int] | None = None,
+        leave_seqscan_off: bool = False,
     ) -> list[object]:
         normalized_album_key = re.sub(r"::year::\d{4}$", "", str(album_key or "").strip()) or None
         selected_album_ids = [int(album_id) for album_id in (album_ids or [])]
@@ -4598,8 +4599,10 @@ class PostgresLibraryBrowseRepository:
         def load_rows(active_connection: Any) -> list[object]:
             if normalized_album_key or use_selected_album_ids:
                 # The physical-parent expression index beats six full file scans for selected albums; the
-                # setting ends with this read, so the request's later reads plan as usual.
-                return read_without_sequential_scans(active_connection, lambda: read_rows(active_connection))
+                # setting ends with this read (unless the caller says otherwise), so later reads plan as usual.
+                return read_without_sequential_scans(
+                    active_connection, lambda: read_rows(active_connection), reset=not leave_seqscan_off,
+                )
             return read_rows(active_connection)
 
         def read_rows(active_connection: Any) -> list[object]:

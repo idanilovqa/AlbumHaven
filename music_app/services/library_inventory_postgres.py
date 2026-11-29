@@ -229,13 +229,16 @@ class PostgresLibraryInventoryRepository:
         return self._connect(self._database_url)
 
 
-def read_without_sequential_scans(connection: Any, read: Callable[[], _Read]) -> _Read:
+def read_without_sequential_scans(connection: Any, read: Callable[[], _Read], *, reset: bool = True) -> _Read:
     """Run ``read`` with sequential scans off for its own statements: the planner setting is reset once it
     succeeds, so the transaction's later reads plan as usual. A failed statement aborts the transaction, whose
-    rollback undoes the SET LOCAL; a reset sent into it would only replace the original error with its own."""
+    rollback undoes the SET LOCAL; a reset sent into it would only replace the original error with its own.
+    Without ``reset`` the setting holds to the end of the transaction, for a caller whose later reads are keyed
+    and whose statement budget has no room for the reset."""
     connection.execute("SET LOCAL enable_seqscan = off")
     result = read()
-    connection.execute("SET LOCAL enable_seqscan TO DEFAULT")
+    if reset:
+        connection.execute("SET LOCAL enable_seqscan TO DEFAULT")
     return result
 
 

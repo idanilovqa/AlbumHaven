@@ -80,6 +80,8 @@ _UNAVAILABLE_DATABASES: set[str] = set()
 _PROGRESS: dict[str, dict[str, int]] = {}
 # Databases whose duplicate results this process has seen ready.
 _DUPLICATES_READY: set[str] = set()
+# Library scans running now, by database (the scan worker registers each, see ``library_scan``).
+_SCANNING: dict[str, int] = {}
 
 _LIBRARY_SQL = """
     select libraries.id
@@ -990,9 +992,55 @@ def _maintain(repository: Any) -> None:
         queue_maintenance(repository)
 
 
+@contextmanager
+def library_scan(repository: Any) -> Iterator[None]:
+    """A library scan's run. It marks albums as it publishes, faster than reads could evaluate
+    them, so meanwhile card reads leave marks to the background pass; when it ends, however it
+    ends, that pass evaluates them."""
+    database_url = repository._database_url
+    with _QUEUED_LOCK:
+        _SCANNING[database_url] = _SCANNING.get(database_url, 0) + 1
+    try:
+        yield
+    finally:
+        with _QUEUED_LOCK:
+            remaining = _SCANNING.pop(database_url, 1) - 1
+            if remaining:
+                _SCANNING[database_url] = remaining
+        queue_maintenance(repository)
+
+
+def library_scan_running(database_url: str) -> bool:
+    with _QUEUED_LOCK:
+        return database_url in _SCANNING
+
+
+_WAITING_MARKS_SQL = """
+    select exists (select 1 from library.problematic_index_dirty_albums where library_id = %(library_id)s)
+        or exists (select 1 from library.problematic_loose_groups
+                   where library_id = %(library_id)s and marked_xid is not null) as marked
+"""
+
+
+def _queue_waiting_marks(repository: Any) -> None:
+    """Hand marked albums and loose groups to the background pass without evaluating them."""
+    try:
+        with repository._browse_connection_context() as connection:
+            library_id = _library_id(connection)
+            marked = library_id is not None and bool(_value(
+                connection.execute(_WAITING_MARKS_SQL, {"library_id": library_id}).fetchone(), "marked",
+            ))
+    except Exception:
+        _LOGGER.warning("Problematic Files marks could not be checked.", exc_info=True)
+        return
+    if marked:
+        queue_maintenance(repository)
+
+
 def duplicate_results_readable(repository: Any) -> bool:
     """Whether cards may read stored duplicate results now, after evaluating the last save's
-    marks unless a running pass holds them. Readiness comes first, and a read never waits.
+    marks unless a running pass holds them. While a library scan runs, the marks are left to
+    the background pass instead (``library_scan``). Readiness comes first, and a read never waits.
     The results' own version decides it: they stay readable while the Problematic Files
     items rebuild. False until their backfill is done; /status shows that work as pending."""
     if not _available(repository):
@@ -1011,7 +1059,10 @@ def duplicate_results_readable(repository: Any) -> bool:
             queue_maintenance(repository)
             return False
         _DUPLICATES_READY.add(database_url)
-    refresh(repository)
+    if library_scan_running(database_url):
+        _queue_waiting_marks(repository)
+    else:
+        refresh(repository)
     return True
 
 

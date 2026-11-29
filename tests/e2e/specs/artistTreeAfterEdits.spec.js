@@ -280,9 +280,15 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
     await utilityProblematicFilesActions.search(album);
     await utilityProblematicFilesActions.waitForSearchResults(album);
-    await utilityProblematicFilesActions.selectAlbumByTitle(album);
-    expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons)
-      .toContain('Mixed album metadata in one folder');
+    // Both albums of the folder are listed, each with the reason.
+    const listed = await utilityProblematicFilesActions.readVisibleListItems();
+    const shadowlands = listed.flatMap((item, index) => (item.title === album ? [index] : []));
+    expect(shadowlands).toHaveLength(2);
+    for (const index of shadowlands) {
+      await utilityProblematicFilesActions.selectListItemByIndex(index);
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons)
+        .toContain('Mixed album metadata in one folder');
+    }
     await settingsModalAppBarActions.closeSettings();
 
     // 3-4: from the new artist's page its album goes back to the band: the page stays, with Featured On only.

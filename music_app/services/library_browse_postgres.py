@@ -12881,14 +12881,18 @@ def _albums_with_poor_art_page_sql() -> str:
           select library.local_albums.id as album_id, library.local_albums.album_key,
                  library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata)
                    as min_edge
-          from app.bootstrap_owners
-          join library.libraries
-            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
-           and library.libraries.name = 'Local Library'
-           and library.libraries.library_kind = 'local'
-          join library.local_albums
-            on library.local_albums.library_id = library.libraries.id
-          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          from library.local_albums
+          -- One library id, so the index scan walks (library, edge, id) in order and stops after the page.
+          where library.local_albums.library_id = (
+              select library.libraries.id
+              from app.bootstrap_owners
+              join library.libraries
+                on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+               and library.libraries.name = 'Local Library'
+               and library.libraries.library_kind = 'local'
+              where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+              limit 1
+            )
             and library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata)
                 < %(minimum_edge)s
             and (library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata),

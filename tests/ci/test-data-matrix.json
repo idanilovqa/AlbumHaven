@@ -16442,5 +16442,93 @@
       "phone-layout-hides-edit-tags-and-folder"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/relationReconciliationEdit.spec.js",
+    "case": "FTC-TAGS-045 saves edits while relations await reconciliation and parks the replay for initialization",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "relations:compatibility-evidence-removed"
+    ],
+    "filesystemScenarios": [
+      "media-copy:relation-reconciliation-edit"
+    ],
+    "expectedContracts": [
+      "edit-saves-while-reconciliation-due",
+      "gallery-follows-saved-edit-at-once",
+      "replay-parked-for-initialization-saves-continue"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:relation-reconciliation-edit",
+      "filesystemCopy": "media/cases/relation-reconciliation-edit"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (desktop, steelblue)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (desktop, paper)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (phone, steelblue)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (phone, paper)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
   }
 ]

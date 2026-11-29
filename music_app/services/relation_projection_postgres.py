@@ -1780,10 +1780,14 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
         ) as member_artist on true"""),
         )
         for old, replacement in replacements:
-            assert sql.count(old) == 1, old[:60]
+            # Not an assert: python -O strips those, and a missed replacement would read the whole library.
+            if sql.count(old) != 1:
+                raise RuntimeError(f"The scoped relation SQL lost a replacement target: {old[:60]!r}")
             sql = sql.replace(old, replacement)
         # The album and featured-artist columns now come from the keyed lookups' aliases.
-        head, _, select = sql.partition('        album_facts as materialized (')
+        head, found, select = sql.partition('        album_facts as materialized (')
+        if not found:
+            raise RuntimeError("The scoped relation SQL lost its album_facts section.")
         select = select.replace('library.local_albums.', 'local_albums.').replace(
             'library.local_album_featured_artists.', 'local_album_featured_artists.')
         sql = head + '        album_facts as materialized (' + select

@@ -1641,8 +1641,7 @@ class PostgresScanCacheAdapter:
                                  if int(row["album_id"]) in inherited_destination_ids}
             inherited_paths = {path for path in changed_paths if str(Path(path)) in inherited_members}
             if inherited_paths:
-                connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {
-                    "album_ids": sorted(inherited_destination_ids),
+                connection.execute(_synchronize_album_cover_file_entries_sql(moved_paths=True), {
                     "active_paths": sorted(inherited_paths),
                     "cover_inherited_from_structural_edit": True,
                 })
@@ -2072,13 +2071,11 @@ class PostgresScanCacheAdapter:
                 _refresh_edited_album_metadata(connection, self._build_albums,
                     [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields)
             # Staying in the same album must preserve distinct disc/track covers.
-            cover_album_ids = [destination_album_id] if destination_album_id and destination_album_id != source_album_id else []
-            if cover_album_ids:
+            if destination_album_id and destination_album_id != source_album_id:
                 with persistence_stage("cover_entry_sync"):
                     connection.execute(
-                        _synchronize_album_cover_file_entries_sql(by_album_ids=True),
+                        _synchronize_album_cover_file_entries_sql(moved_paths=True),
                         {
-                            "album_ids": cover_album_ids,
                             "active_paths": sorted(normalized_paths),
                             "cover_inherited_from_structural_edit": (
                                 input_path_count < source_album_track_file_count
@@ -7849,7 +7846,7 @@ def _load_targeted_album_memberships_sql() -> str:
 
 
 def _synchronize_album_cover_file_entries_sql(
-    *, by_album_ids: bool = False,
+    *, moved_paths: bool = False,
 ) -> str:
     selection_fields = ", ".join(
         f"'{field}', album.metadata -> '{field}'"
@@ -7858,7 +7855,7 @@ def _synchronize_album_cover_file_entries_sql(
     structural_cover_field = (
         ", 'cover_inherited_from_structural_edit', "
         "%(cover_inherited_from_structural_edit)s::boolean"
-        if by_album_ids
+        if moved_paths
         else ""
     )
     album_filter = (
@@ -7870,18 +7867,18 @@ def _synchronize_album_cover_file_entries_sql(
           where selected_files.private_path = any(%(active_paths)s::text[])
             and selected_files.scan_cache_stale is false
         )"""
-        if by_album_ids
+        if moved_paths
         else "album.album_key = any(%(album_keys)s::text[])"
     )
     # A save writes only the files it moves, after reconciliation settles their album: untouched
     # tracks keep their folder cache, and a destination without a cover erases no folder image.
-    moved_only = "and files.private_path = any(%(active_paths)s::text[])" if by_album_ids else ""
+    moved_only = "and files.private_path = any(%(active_paths)s::text[])" if moved_paths else ""
     cover_fields = f"""jsonb_build_object(
             'album_id', album.id, 'cover_path', album.cover_path,
             {selection_fields}
           )"""
     inherited = ""
-    if by_album_ids:
+    if moved_paths:
         cover_fields = f"""case when nullif(btrim(album.cover_path), '') is null
             then jsonb_build_object('album_id', album.id) else {cover_fields} end"""
         inherited = f" || jsonb_build_object({structural_cover_field.lstrip(', ')})"

@@ -744,7 +744,7 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
         assert len(missing_calls) == 1 and len(missing_calls[0]) == size
     else:
         assert len(hydrated) == 1 and len(hydrated[0]) == size
-    assert load_options == [{"context": {"library_id": 1}, "allow_stale": True}]
+    assert load_options == [{"context": {"library_id": 1}, "allow_stale": True, "include_sidebar": True}]
     assert calls[-2:] == [("rollback", None), ("close", None)]
 
 
@@ -1020,8 +1020,8 @@ def test_persisted_gallery_anchor_resolves_published_artist_alias(monkeypatch, s
     from music_app.services import gallery_projection_postgres as projection
     header = {"source_generation": 1, "revision": "r1", "sidebar": [],
               "album_count": 1, "occurrence_count": 1}
-    monkeypatch.setattr(projection, "_ready_header", lambda *_: None if stale else header)
-    monkeypatch.setattr(projection, "_latest_compatible_header", lambda *_: header)
+    monkeypatch.setattr(projection, "_ready_header", lambda *_args, **_kwargs: None if stale else header)
+    monkeypatch.setattr(projection, "_latest_compatible_header", lambda *_args, **_kwargs: header)
     displayed_artist = "Artist alias" if stale else "Canonical artist"
 
     class Cursor:

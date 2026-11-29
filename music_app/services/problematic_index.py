@@ -1303,9 +1303,12 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
 
 
 def loose_group_detail(repository: Any, item_key: str) -> dict[str, object] | None:
-    """The detail of an indexed loose-track group, from its files alone."""
-    if not refresh(repository):
-        return None
+    """The detail of an indexed loose-track group, from its files alone; None while the index cannot be read."""
+    return indexed_loose_group_detail(repository, item_key) if refresh(repository) else None
+
+
+def indexed_loose_group_detail(repository: Any, item_key: str) -> dict[str, object] | None:
+    """``loose_group_detail`` for a caller that has just refreshed the index: None when it lists no such group."""
     browse = _browse()
     with repository._browse_connection_context() as connection:
         row = connection.execute(

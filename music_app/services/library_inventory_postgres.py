@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from typing import Any, TypeVar
 
 from music_app.services.album_local_membership import physical_album_folder_sql
 from music_app.services.postgres_connections import leased_connection as _leased_connection
@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover - keeps the module importable without ps
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 DEFAULT_NON_ALBUM_CANDIDATE_LIMIT = 1000
 MAX_NON_ALBUM_CANDIDATE_LIMIT = 5000
+_Read = TypeVar("_Read")
 
 
 def local_inventory_identity_key(value: object) -> str:
@@ -164,11 +165,9 @@ class PostgresLibraryInventoryRepository:
             # A keyed batch reaches each library table by primary key from its own rows. With a small table's
             # statistics the planner scanned the whole table once per batch row instead (a read that grows with
             # the library), so sequential scans are off for this one statement, as for the keyed problematic reads.
-            active_connection.execute("set local enable_seqscan = off")
-            try:
-                return [dict(_row_mapping(row)) for row in active_connection.execute(sql, params).fetchall()]
-            finally:
-                active_connection.execute("set local enable_seqscan to default")
+            return read_without_sequential_scans(active_connection, lambda: [
+                dict(_row_mapping(row)) for row in active_connection.execute(sql, params).fetchall()
+            ])
 
         if connection is None:
             with self._connect_to_database() as owned_connection:
@@ -230,6 +229,16 @@ class PostgresLibraryInventoryRepository:
         return self._connect(self._database_url)
 
 
+def read_without_sequential_scans(connection: Any, read: Callable[[], _Read]) -> _Read:
+    """Run ``read`` with sequential scans off for its own statements: the planner setting is reset once it
+    succeeds, so the transaction's later reads plan as usual. A failed statement aborts the transaction, whose
+    rollback undoes the SET LOCAL; a reset sent into it would only replace the original error with its own."""
+    connection.execute("SET LOCAL enable_seqscan = off")
+    result = read()
+    connection.execute("SET LOCAL enable_seqscan TO DEFAULT")
+    return result
+
+
 def _connect(database_url: str) -> Any:
     return _leased_connection(database_url)
 
@@ -262,15 +271,17 @@ def _non_album_value_predicate_sql(value_expression: str) -> str:
     )"""
 
 
-def _non_album_eligibility_branches_sql() -> str:
+def _non_album_eligibility_branch_sqls(
+    *, selected: str = "library.local_track_files.id as track_file_id", tail: str = "",
+) -> list[str]:
     """The loader's unkeyed eligibility branches after its membership-problem branch: files whose stored album
     is empty or a loose value (0045's index), files scanned as an exception (0310's index), and files an
-    exception override names. Each branch is served by its own index or the small override table."""
+    exception override names. Each branch is served by its own index or the small override table. Each selects
+    ``selected`` and ends with ``tail``, appended to its last condition."""
     stored_non_album_predicate = _non_album_value_predicate_sql(
         "coalesce(library.local_track_files.scan_file_album, '')")
-    return f"""
-          union
-          select library.local_track_files.id as track_file_id
+    return [f"""
+          select {selected}
           from library.local_tracks
           join bootstrap_context
             on bootstrap_context.library_id = library.local_tracks.library_id
@@ -278,11 +289,9 @@ def _non_album_eligibility_branches_sql() -> str:
             on library.local_track_files.track_id = library.local_tracks.id
           where library.local_track_files.scan_cache_stale is false
             and (%(track_id_count)s = 0 or library.local_tracks.id = any(%(track_ids)s::bigint[]))
-            and {stored_non_album_predicate}
-
-          union
-
-          select library.local_track_files.id as track_file_id
+            and {stored_non_album_predicate}{tail}
+""", f"""
+          select {selected}
           from library.local_tracks
           join bootstrap_context
             on bootstrap_context.library_id = library.local_tracks.library_id
@@ -290,11 +299,9 @@ def _non_album_eligibility_branches_sql() -> str:
             on library.local_track_files.track_id = library.local_tracks.id
           where library.local_track_files.scan_cache_stale is false
             and (%(track_id_count)s = 0 or library.local_tracks.id = any(%(track_ids)s::bigint[]))
-            and {_NON_ALBUM_SCANNED_EXCEPTION_PREDICATE}
-
-          union
-
-          select library.local_track_files.id as track_file_id
+            and {_NON_ALBUM_SCANNED_EXCEPTION_PREDICATE}{tail}
+""", f"""
+          select {selected}
           from library.exception_overrides
           join bootstrap_context
             on bootstrap_context.library_id = library.exception_overrides.library_id
@@ -302,11 +309,9 @@ def _non_album_eligibility_branches_sql() -> str:
             on library.local_track_files.private_path = library.exception_overrides.track_key
           join library.local_tracks
             on library.local_tracks.id = library.local_track_files.track_id
-           and library.local_tracks.library_id = library.exception_overrides.library_id
-
-          union
-
-          select library.local_track_files.id as track_file_id
+           and library.local_tracks.library_id = library.exception_overrides.library_id{tail}
+""", f"""
+          select {selected}
           from library.exception_overrides
           join bootstrap_context
             on bootstrap_context.library_id = library.exception_overrides.library_id
@@ -314,35 +319,57 @@ def _non_album_eligibility_branches_sql() -> str:
             on library.local_tracks.id = library.exception_overrides.track_id
            and library.local_tracks.library_id = library.exception_overrides.library_id
           join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-    """
+            on library.local_track_files.track_id = library.local_tracks.id{tail}
+"""]
+
+
+def _non_album_eligibility_branches_sql() -> str:
+    return "".join(f"\n          union\n{branch}" for branch in _non_album_eligibility_branch_sqls())
 
 
 def _non_album_candidate_track_ids_sql(*, count: bool) -> str:
     """Case 64's one-time build: the tracks that hold a possible loose-track file in any root, found through
     the loader's own eligibility branches (each by its candidate index), never by reading every track. The
-    loader's candidate predicate then decides, per batch, which of them are loose."""
-    selected = "count(distinct files.track_id) as candidate_tracks" if count else "distinct files.track_id"
-    paging = "" if count else """
-          where files.track_id > %(after)s
-          order by files.track_id
-          limit %(limit)s"""
-    return f"""
-        with bootstrap_context as (
-          {_bootstrap_context_sql()}
-        ),
-        eligible_track_file_ids as (
-          select files.id as track_file_id
+    loader's candidate predicate then decides, per batch, which of them are loose.
+
+    A page is each branch's first ``%(limit)s`` distinct tracks after ``%(after)s``, read in id order from its
+    own index, then the first ``%(limit)s`` of their union: a page never reads the tracks after it."""
+    membership_branch = """
+          select {selected}
           from library.local_track_files files
           join library.library_roots roots on roots.id = files.library_root_id
           join bootstrap_context on bootstrap_context.library_id = roots.library_id
           where files.scan_cache_stale is false
-            and nullif(files.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', '') is not null
-          {_non_album_eligibility_branches_sql()}
+            and nullif(files.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', '') is not null{tail}
+"""
+    page = """
+            and {track_id} > %(after)s
+          order by {track_id}
+          limit %(limit)s"""
+    # Distinct per branch: a track with several files takes one of its branch's places.
+    distinct = "" if count else "distinct "
+    branches = [
+        membership_branch.format(
+            selected=f"{distinct}files.track_id", tail="" if count else page.format(track_id="files.track_id"),
+        ),
+        *_non_album_eligibility_branch_sqls(
+            selected=f"{distinct}library.local_track_files.track_id",
+            tail="" if count else page.format(track_id="library.local_track_files.track_id"),
+        ),
+    ]
+    union = "\n          union\n".join(branches if count else (f"({branch})" for branch in branches))
+    selected = "count(distinct track_id) as candidate_tracks" if count else "track_id"
+    paging = "" if count else """
+        order by track_id
+        limit %(limit)s"""
+    return f"""
+        with bootstrap_context as (
+          {_bootstrap_context_sql()}
+        ),
+        candidate_tracks(track_id) as ({union}
         )
         select {selected}
-        from eligible_track_file_ids
-        join library.local_track_files files on files.id = eligible_track_file_ids.track_file_id{paging}
+        from candidate_tracks{paging}
     """
 
 
@@ -519,58 +546,65 @@ def _non_album_candidates_sql(
     keyed_tracks: bool = False,
 ) -> str:
     active_root = "" if all_roots else " and {table}.is_active is true"
-    artist_scope = """
+    # The main select names its relations by these aliases; a batch reaches them by primary key (main_from).
+    batch = membership_folders or keyed_tracks
+    tracks, files, artists, albums, roots = (
+        ("batch_tracks", "batch_track_files", "batch_artists", "batch_albums", "batch_roots") if batch
+        else ("library.local_tracks", "library.local_track_files", "library.local_artists", "library.local_albums",
+              "library.library_roots")
+    )
+    artist_scope = f"""
         and (
-            lower(btrim(coalesce(library.local_artists.name, ''))) = any(%(artist_names)s::text[])
-            or lower(btrim(coalesce(library.local_tracks.metadata ->> 'artist', ''))) = any(%(artist_names)s::text[])
-            or lower(btrim(coalesce(library.local_tracks.metadata ->> 'album_artist', ''))) = any(%(artist_names)s::text[])
-            or lower(coalesce(library.local_tracks.metadata -> 'artists', '[]'::jsonb)::text) like any(%(artist_path_patterns)s::text[])
-            or lower(btrim(coalesce(library.local_track_files.metadata #>> '{scan_cache,file_entry,artist}', ''))) = any(%(artist_names)s::text[])
-            or lower(btrim(coalesce(library.local_track_files.metadata #>> '{scan_cache,file_entry,album_artist}', ''))) = any(%(artist_names)s::text[])
-            or lower(coalesce(library.local_track_files.metadata #> '{scan_cache,file_entry,artists}', '[]'::jsonb)::text) like any(%(artist_path_patterns)s::text[])
+            lower(btrim(coalesce({artists}.name, ''))) = any(%(artist_names)s::text[])
+            or lower(btrim(coalesce({tracks}.metadata ->> 'artist', ''))) = any(%(artist_names)s::text[])
+            or lower(btrim(coalesce({tracks}.metadata ->> 'album_artist', ''))) = any(%(artist_names)s::text[])
+            or lower(coalesce({tracks}.metadata -> 'artists', '[]'::jsonb)::text) like any(%(artist_path_patterns)s::text[])
+            or lower(btrim(coalesce({files}.metadata #>> '{{scan_cache,file_entry,artist}}', ''))) = any(%(artist_names)s::text[])
+            or lower(btrim(coalesce({files}.metadata #>> '{{scan_cache,file_entry,album_artist}}', ''))) = any(%(artist_names)s::text[])
+            or lower(coalesce({files}.metadata #> '{{scan_cache,file_entry,artists}}', '[]'::jsonb)::text) like any(%(artist_path_patterns)s::text[])
             or lower(active_track_files.private_path) like any(%(artist_path_patterns)s::text[])
         )
     """ if filter_artists else ""
-    query_scope = """
+    query_scope = f"""
         and not exists (
             select 1
             from unnest(%(query_patterns)s::text[]) as query_pattern(pattern)
             where lower(concat_ws(
                 ' ',
-                library.local_tracks.title,
-                library.local_tracks.metadata ->> 'artist',
-                library.local_tracks.metadata -> 'artists',
-                library.local_tracks.metadata ->> 'album_artist',
-                library.local_tracks.metadata ->> 'album',
-                library.local_artists.name,
-                library.local_albums.title,
+                {tracks}.title,
+                {tracks}.metadata ->> 'artist',
+                {tracks}.metadata -> 'artists',
+                {tracks}.metadata ->> 'album_artist',
+                {tracks}.metadata ->> 'album',
+                {artists}.name,
+                {albums}.title,
                 regexp_replace(
-                    coalesce(library.local_track_files.relative_path, active_track_files.private_path, ''),
+                    coalesce({files}.relative_path, active_track_files.private_path, ''),
                     '^.*[\\\\/]',
                     ''
                 ),
-                library.local_track_files.metadata #> '{scan_cache,file_entry,artists}'
+                {files}.metadata #> '{{scan_cache,file_entry,artists}}'
             )) not like query_pattern.pattern
         )
     """ if filter_query else ""
     candidate_scope = (
-        """(
-          nullif(library.local_track_files.metadata #>>
-            '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
+        f"""(
+          nullif({files}.metadata #>>
+            '{{scan_cache,file_entry,local_album_membership_problem}}', '') is not null
           and lower(btrim(coalesce(
             case when exception_override.override_payload ? 'exception_type'
               then exception_override.override_payload ->> 'exception_type'
-              else library.local_track_files.metadata #>> '{scan_cache,file_entry,exception_type}' end,
+              else {files}.metadata #>> '{{scan_cache,file_entry,exception_type}}' end,
             ''
           ))) = ''
         )"""
         if membership_problems_only
         # Case 64: the one predicate the Loose Tracks store's triggers also call (migration 0295).
-        else """library.loose_track_qualifies(
-          library.local_track_files.scan_file_album,
-          library.local_tracks.metadata ->> 'album',
-          library.local_albums.title,
-          library.local_track_files.metadata,
+        else f"""library.loose_track_qualifies(
+          {files}.scan_file_album,
+          {tracks}.metadata ->> 'album',
+          {albums}.title,
+          {files}.metadata,
           exception_override.exception_type,
           exception_override.override_payload
         )"""
@@ -639,7 +673,6 @@ def _non_album_candidates_sql(
     # looked up by its key); otherwise it was re-run per outer row of the main join.
     # A keyed load (case 64: the Loose Tracks drain; a search's cached ids) is a batch like a folder batch:
     # each of its files reaches its rows by primary key, so its reads follow the batch, never the library.
-    batch = membership_folders or keyed_tracks
     batch_materialized = "materialized " if batch else ""
     active_track_files = """
           select
@@ -802,6 +835,49 @@ def _non_album_candidates_sql(
             {membership_group_scope}
             {""}
           {other_eligibility_branches}"""
+    # A batch's main select (case 55) starts from its own files and reaches each relation from that row by its
+    # primary key, so rows read are the batch's size times a constant. Fence, not redundant: each offset 0 stops
+    # subquery pull-up, so every lookup stays a per-row probe whatever the statistics; joined freely, the
+    # planner read whole tables.
+    main_from = f"""        from active_track_files
+        cross join bootstrap_context
+        join lateral (
+          select tracks.* from library.local_tracks tracks where tracks.id = active_track_files.track_id offset 0
+        ) batch_tracks
+          on batch_tracks.library_id = bootstrap_context.library_id
+        cross join lateral (
+          select files.* from library.local_track_files files where files.id = active_track_files.id offset 0
+        ) batch_track_files
+        left join lateral (
+          select artists.* from library.local_artists artists where artists.id = batch_tracks.artist_id offset 0
+        ) batch_artists
+          on batch_artists.library_id = batch_tracks.library_id
+        left join lateral (
+          select albums.* from library.local_albums albums where albums.id = batch_tracks.album_id offset 0
+        ) batch_albums
+          on batch_albums.library_id = batch_tracks.library_id
+        join lateral (
+          select roots.* from library.library_roots roots
+          where roots.id = active_track_files.library_root_id offset 0
+        ) batch_roots
+          on batch_roots.library_id = batch_tracks.library_id{active_root.format(table="batch_roots")}
+""" if batch else f"""        from library.local_tracks
+        join bootstrap_context
+          on bootstrap_context.library_id = library.local_tracks.library_id
+        join active_track_files
+          on active_track_files.track_id = library.local_tracks.id
+        join library.local_track_files
+          on library.local_track_files.id = active_track_files.id
+        left join library.local_artists
+          on library.local_artists.id = library.local_tracks.artist_id
+         and library.local_artists.library_id = library.local_tracks.library_id
+        left join library.local_albums
+          on library.local_albums.id = library.local_tracks.album_id
+         and library.local_albums.library_id = library.local_tracks.library_id
+        join library.library_roots
+          on library.library_roots.id = active_track_files.library_root_id
+         and library.library_roots.library_id = library.local_tracks.library_id{active_root.format(table="library.library_roots")}
+"""
     sql = f"""
         with bootstrap_context as (
           {_bootstrap_context_sql()}
@@ -824,61 +900,61 @@ def _non_album_candidates_sql(
           from exception_candidates
         )
         select
-          library.local_tracks.id as track_id,
-          library.local_tracks.track_key,
-          library.local_tracks.title as track_title,
-          library.local_tracks.disc_number,
-          library.local_tracks.track_number,
-          library.local_tracks.duration_seconds,
-          library.local_tracks.metadata -> 'artist' as raw_track_artist,
-          library.local_tracks.metadata -> 'year' as raw_track_year,
-          library.local_tracks.metadata ->> 'album' as raw_track_album,
-          library.local_tracks.metadata ->> 'album_artist' as raw_track_album_artist,
-          library.local_artists.id as artist_id,
-          library.local_artists.artist_key,
-          library.local_artists.name as artist_name,
-          library.local_artists.sort_name as artist_sort_name,
-          library.local_albums.id as album_id,
-          library.local_albums.album_key,
-          library.local_albums.title as album_title,
-          library.local_albums.release_year as album_release_year,
-          library.local_albums.cover_path as album_cover_path,
-          library.local_albums.metadata ->> 'album_artist' as raw_album_artist,
-          library.local_albums.metadata -> 'edition' as album_edition,
-          library.local_albums.metadata -> 'cover_revision' as album_cover_revision,
+          {tracks}.id as track_id,
+          {tracks}.track_key,
+          {tracks}.title as track_title,
+          {tracks}.disc_number,
+          {tracks}.track_number,
+          {tracks}.duration_seconds,
+          {tracks}.metadata -> 'artist' as raw_track_artist,
+          {tracks}.metadata -> 'year' as raw_track_year,
+          {tracks}.metadata ->> 'album' as raw_track_album,
+          {tracks}.metadata ->> 'album_artist' as raw_track_album_artist,
+          {artists}.id as artist_id,
+          {artists}.artist_key,
+          {artists}.name as artist_name,
+          {artists}.sort_name as artist_sort_name,
+          {albums}.id as album_id,
+          {albums}.album_key,
+          {albums}.title as album_title,
+          {albums}.release_year as album_release_year,
+          {albums}.cover_path as album_cover_path,
+          {albums}.metadata ->> 'album_artist' as raw_album_artist,
+          {albums}.metadata -> 'edition' as album_edition,
+          {albums}.metadata -> 'cover_revision' as album_cover_revision,
           active_track_files.id as track_file_id,
           active_track_files.private_path,
-          library.local_track_files.relative_path,
-          library.local_track_files.file_size_bytes,
-          library.local_track_files.modified_at,
-          library.local_track_files.content_signature,
-          library.local_track_files.metadata as track_file_metadata,
-          (library.local_track_files.metadata #> '{{scan_cache,file_entry}}') || jsonb_build_object(
+          {files}.relative_path,
+          {files}.file_size_bytes,
+          {files}.modified_at,
+          {files}.content_signature,
+          {files}.metadata as track_file_metadata,
+          ({files}.metadata #> '{{scan_cache,file_entry}}') || jsonb_build_object(
             -- album_local_membership.current_membership_label for a file of an album: the obsolete stored mixed-folder
             -- label is no label, so the file stays in its album. A file without an album keeps any label and stays
             -- listed (never vanishes); the payloads show the obsolete one as no reason.
-            'local_album_membership_problem', case when library.local_tracks.album_id is not null
-              then nullif(nullif(library.local_track_files.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', ''),
+            'local_album_membership_problem', case when {tracks}.album_id is not null
+              then nullif(nullif({files}.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', ''),
                 'Mixed album metadata in one folder')
-              else nullif(library.local_track_files.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', '') end
+              else nullif({files}.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', '') end
           ) as file_entry,
-          library.local_track_files.metadata #>> '{{scan_cache,file_entry,album}}' as raw_file_album,
-          library.local_track_files.metadata #>> '{{scan_cache,file_entry,album_artist}}' as raw_file_album_artist,
-          library.local_track_files.metadata #>> '{{scan_cache,file_entry,artist}}' as raw_file_artist,
-          library.local_track_files.metadata #>> '{{scan_cache,file_entry,title}}' as raw_file_title,
-          library.local_track_files.metadata #>> '{{scan_cache,file_entry,library_root_category}}' as raw_file_category,
-          library.library_roots.id as root_id,
-          {_membership_problem_group_identity_sql("library.library_roots.id", "active_track_files.private_path")} as membership_group_id,
+          {files}.metadata #>> '{{scan_cache,file_entry,album}}' as raw_file_album,
+          {files}.metadata #>> '{{scan_cache,file_entry,album_artist}}' as raw_file_album_artist,
+          {files}.metadata #>> '{{scan_cache,file_entry,artist}}' as raw_file_artist,
+          {files}.metadata #>> '{{scan_cache,file_entry,title}}' as raw_file_title,
+          {files}.metadata #>> '{{scan_cache,file_entry,library_root_category}}' as raw_file_category,
+          {roots}.id as root_id,
+          {_membership_problem_group_identity_sql(roots + ".id", "active_track_files.private_path")} as membership_group_id,
           {_membership_problem_folder_sql("active_track_files.private_path")} as membership_group_folder,
-          library.library_roots.root_path,
-          library.library_roots.root_kind,
+          {roots}.root_path,
+          {roots}.root_kind,
           coalesce(
-            nullif(library.local_track_files.metadata ->> 'library_root_category', ''),
+            nullif({files}.metadata ->> 'library_root_category', ''),
             nullif(
-              library.local_track_files.metadata #>> '{{scan_cache,file_entry,library_root_category}}',
+              {files}.metadata #>> '{{scan_cache,file_entry,library_root_category}}',
               ''
             ),
-            library.library_roots.root_kind
+            {roots}.root_kind
           ) as library_root_category,
           exception_override.id as exception_override_id,
           exception_override.track_key as exception_override_track_key,
@@ -890,23 +966,7 @@ def _non_album_candidates_sql(
             exception_override.override_payload ? 'exception_type',
             false
           ) as exception_override_present
-        from library.local_tracks
-        join bootstrap_context
-          on bootstrap_context.library_id = library.local_tracks.library_id
-        join active_track_files
-          on active_track_files.track_id = library.local_tracks.id
-        join library.local_track_files
-          on library.local_track_files.id = active_track_files.id
-        left join library.local_artists
-          on library.local_artists.id = library.local_tracks.artist_id
-         and library.local_artists.library_id = library.local_tracks.library_id
-        left join library.local_albums
-          on library.local_albums.id = library.local_tracks.album_id
-         and library.local_albums.library_id = library.local_tracks.library_id
-        join library.library_roots
-          on library.library_roots.id = active_track_files.library_root_id
-         and library.library_roots.library_id = library.local_tracks.library_id{active_root.format(table="library.library_roots")}
-        left join (
+{main_from}        left join (
           select
             ranked_exception_overrides.track_file_id,
             ranked_exception_overrides.id,
@@ -925,69 +985,17 @@ def _non_album_candidates_sql(
           on exception_override.track_file_id = active_track_files.id
         where (
             %(track_id_count)s = 0
-            or library.local_tracks.id = any(%(track_ids)s::bigint[])
+            or {tracks}.id = any(%(track_ids)s::bigint[])
         )
-        {"and library.local_tracks.album_id is null" if unassigned_only else ""}
+        {"and " + tracks + ".album_id is null" if unassigned_only else ""}
         {artist_scope}
         {query_scope}
         and ({candidate_scope})
         order by
-          coalesce(nullif(library.local_artists.sort_name, ''), library.local_artists.name, ''),
-          library.local_tracks.title,
+          coalesce(nullif({artists}.sort_name, ''), {artists}.name, ''),
+          {tracks}.title,
           active_track_files.private_path,
           active_track_files.id
         {limit_clause};
     """
-    return _keyed_folder_batch_sql(sql, all_roots=all_roots) if batch else sql
-
-
-# A drain batch's main select (case 55): every row is the batch's own file, and each relation it shows is
-# reached from that row by its primary key in a fenced lateral, so no plan can read the library's tables:
-# rows read are the batch's size times a constant, whatever the statistics.
-_MAIN_SELECT_MARKER = "        select\n          library.local_tracks.id as track_id,"
-_MAIN_FROM_START = "        from library.local_tracks\n"
-_MAIN_FROM_END = "        left join (\n          select\n            ranked_exception_overrides.track_file_id,"
-_BATCH_QUALIFIERS = (
-    ("library.local_track_files.", "batch_track_files."),
-    ("library.local_tracks.", "batch_tracks."),
-    ("library.local_artists.", "batch_artists."),
-    ("library.local_albums.", "batch_albums."),
-    ("library.library_roots.", "batch_roots."),
-)
-
-
-def _keyed_folder_batch_sql(sql: str, *, all_roots: bool) -> str:
-    head, marker, tail = sql.partition(_MAIN_SELECT_MARKER)
-    tail = marker + tail
-    start, end = tail.index(_MAIN_FROM_START), tail.index(_MAIN_FROM_END)
-    # The shared join block (tail[start:end]) is replaced for the batch; the rest reads the batch's rows.
-    selected = tail[:start] + "\0" + tail[end:]
-    for qualifier, batch_qualifier in _BATCH_QUALIFIERS:
-        selected = selected.replace(qualifier, batch_qualifier)
-    active_root = "" if all_roots else "\n         and batch_roots.is_active is true"
-    # Fence, not redundant: each offset 0 stops subquery pull-up, so every lookup below stays a per-row probe
-    # of its table's primary key whatever the statistics; joined freely, the planner read whole tables.
-    keyed_joins = f"""        from active_track_files
-        cross join bootstrap_context
-        join lateral (
-          select tracks.* from library.local_tracks tracks where tracks.id = active_track_files.track_id offset 0
-        ) batch_tracks
-          on batch_tracks.library_id = bootstrap_context.library_id
-        cross join lateral (
-          select files.* from library.local_track_files files where files.id = active_track_files.id offset 0
-        ) batch_track_files
-        left join lateral (
-          select artists.* from library.local_artists artists where artists.id = batch_tracks.artist_id offset 0
-        ) batch_artists
-          on batch_artists.library_id = batch_tracks.library_id
-        left join lateral (
-          select albums.* from library.local_albums albums where albums.id = batch_tracks.album_id offset 0
-        ) batch_albums
-          on batch_albums.library_id = batch_tracks.library_id
-        join lateral (
-          select roots.* from library.library_roots roots
-          where roots.id = active_track_files.library_root_id offset 0
-        ) batch_roots
-          on batch_roots.library_id = batch_tracks.library_id{active_root}
-"""
-    return head + selected.replace("\0", keyed_joins)
+    return sql

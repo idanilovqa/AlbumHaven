@@ -1902,3 +1902,19 @@ def test_valid_legacy_projection_requires_normalized_index():
     }
     assert projection.relation_projection_stale_reason(scan_cache) == ''
     assert projection.relation_projection_readiness_stale_reason(scan_cache) == 'normalized_relation_index_not_initialized'
+
+
+def test_scoped_relation_sql_checks_its_replacements_without_assert():
+    """Review L5: the scoped relation SQL is the whole-library SQL with keyed lookups replaced in. It checked
+    each replacement with assert, which python -O strips, so a lost target would silently read the library.
+    The checks raise explicitly, and every replacement applies."""
+    import ast
+    import inspect
+
+    from music_app.services import relation_projection_postgres as relations
+
+    tree = ast.parse(inspect.getsource(relations._relation_source_rows_sql))
+    assert not [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
+    scoped = relations._relation_source_rows_sql(scoped=True)
+    assert "scoped_tracks as materialized" in scoped
+    assert "join library.local_album_featured_artists" not in scoped

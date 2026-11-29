@@ -47,6 +47,7 @@ from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
     local_inventory_identity_key,
+    read_without_sequential_scans,
 )
 from music_app.services.listen_through import (
     apply_album_preference_overlay,
@@ -366,10 +367,10 @@ def retain_duplicate_projections_after_tag_save(
     with _UTILITY_PROJECTION_CACHE_LOCK:
         for kind, replacement in replacements.items():
             cache_key = cache_keys[kind]
-            if _UTILITY_PROJECTION_CACHE.get(cache_key) is not cached[kind]:
-                continue  # A newer writer replaced it meanwhile; its result stands.
             _UTILITY_PROJECTION_GENERATIONS[cache_key] = _UTILITY_PROJECTION_GENERATIONS.get(cache_key, 0) + 1
-            if replacement is None:
+            # A projection replaced meanwhile (an interleaved save's retention, say) was derived without this
+            # save's edits, so it is dropped rather than kept with this save's albums still in it.
+            if replacement is None or _UTILITY_PROJECTION_CACHE.get(cache_key) is not cached[kind]:
                 _UTILITY_PROJECTION_CACHE.pop(cache_key, None)
             else:
                 _UTILITY_PROJECTION_CACHE[cache_key] = replacement
@@ -845,28 +846,55 @@ class PostgresLibraryBrowseRepository:
         from music_app.services import loose_track_store
 
         browse_only = bool(self._config.get("SHARED_LIBRARY_BROWSE_ONLY"))
-        waiting = 0
-        # One browse lease: the state, the waiting-mark count and, on the writer, an inline drain of at most
-        # INLINE_DRAIN_LIMIT marked tracks (each by key). More wait for the background drain.
+        family_context = None
         with self._browse_connection_context() as connection:
             state = loose_track_store.load_state(connection)
             ready = loose_track_store.is_ready(state)
-            if ready and not browse_only:
-                waiting = loose_track_store.waiting_marks(
-                    connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1,
+            relation_alias_maps = None
+            if not state:
+                candidates = []
+            elif selected_artist:
+                # An artist reads only its own rows, by their scope keys (0300): the library-wide list is capped,
+                # so an artist past the cap read nothing from it. Its marked tracks are read fresh by key, so
+                # this read never drains or commits.
+                relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+                family_context = _selected_artist_family_context_from_state(
+                    selected_artist,
+                    config=self._config,
+                    connect=self._connect,
+                    alias_to_canonical=relation_alias_maps["alias_to_canonical"],
+                    canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
+                    connection=connection,
                 )
-                if 0 < waiting <= loose_track_store.INLINE_DRAIN_LIMIT:
-                    loose_track_store.drain(
-                        self._inventory_repository, connection, limit=loose_track_store.INLINE_DRAIN_LIMIT,
+                visible_artist_names = _expanded_artist_name_list(
+                    [selected_artist, *family_context["family_artists"]],
+                    family_context["alias_to_canonical"],
+                    family_context["canonical_to_aliases"],
+                )
+                candidates = self._read_stored_loose_candidates(
+                    connection,
+                    visible_artist_names,
+                    family_context["alias_to_canonical"],
+                    family_context["canonical_to_aliases"],
+                    ready=ready,
+                )
+            else:
+                # On the writer, an inline drain of at most INLINE_DRAIN_LIMIT marked tracks (each by key) in this
+                # browse lease; more wait for the background drain.
+                if ready and not browse_only:
+                    waiting = loose_track_store.waiting_marks(
+                        connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1,
                     )
-                    connection.commit()
-                elif waiting:
-                    self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
-            # Root activity, the loader's cap and order, and the alias maps apply here, at read. While the store
-            # builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
-            candidates = loose_track_store.read_candidates(
-                connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
-            ) if state else []
+                    if 0 < waiting <= loose_track_store.INLINE_DRAIN_LIMIT:
+                        loose_track_store.drain(
+                            self._inventory_repository, connection, limit=loose_track_store.INLINE_DRAIN_LIMIT,
+                        )
+                        connection.commit()
+                    elif waiting:
+                        self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
+                # Root activity, the loader's cap and order, and the alias maps apply here, at read. While the
+                # store builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
+                candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
                 {} if ready
@@ -889,7 +917,7 @@ class PostgresLibraryBrowseRepository:
                     **({"non_album_tracks_failed": True} if failed else {}),
                     "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
                 }
-            relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+            relation_alias_maps = relation_alias_maps or self._load_relation_alias_maps(connection=connection)
             loaded = _non_album_entries_from_inventory_candidates(
                 candidates,
                 visible_library_categories=[],
@@ -909,25 +937,7 @@ class PostgresLibraryBrowseRepository:
                 config=self._config,
                 configured_root_paths=configured_root_paths,
             )
-            if query and relation_alias_maps is None:
-                relation_alias_maps = self._load_relation_alias_maps(connection=connection)
-            if selected_artist:
-                relation_alias_maps = relation_alias_maps or self._load_relation_alias_maps(
-                    connection=connection
-                )
-                family_context = _selected_artist_family_context_from_state(
-                    selected_artist,
-                    config=self._config,
-                    connect=self._connect,
-                    alias_to_canonical=relation_alias_maps["alias_to_canonical"],
-                    canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
-                    connection=connection,
-                )
-                visible_artist_names = _expanded_artist_name_list(
-                    [selected_artist, *family_context["family_artists"]],
-                    family_context["alias_to_canonical"],
-                    family_context["canonical_to_aliases"],
-                )
+            if family_context is not None:
                 tracks = _filter_non_album_snapshot_tracks(
                     tracks,
                     visible_library_categories=list(
@@ -950,8 +960,8 @@ class PostgresLibraryBrowseRepository:
                 visible_library_categories=list(
                     view_state.get("visible_library_categories") or []
                 ),
-                alias_to_canonical=(relation_alias_maps or {}).get("alias_to_canonical", {}),
-                canonical_to_aliases=(relation_alias_maps or {}).get("canonical_to_aliases", {}),
+                alias_to_canonical=relation_alias_maps["alias_to_canonical"],
+                canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
                 query=query,
             )
             return {
@@ -990,7 +1000,27 @@ class PostgresLibraryBrowseRepository:
 
         if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
             return None
-        marked = loose_track_store.marked_track_ids(connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1)
+        return self._read_stored_loose_candidates(
+            connection, visible_artist_names, alias_to_canonical, canonical_to_aliases, ready=True,
+        )
+
+    def _read_stored_loose_candidates(
+        self,
+        connection: Any,
+        visible_artist_names: Iterable[object] | None,
+        alias_to_canonical: Mapping[str, object],
+        canonical_to_aliases: Mapping[str, object],
+        *,
+        ready: bool,
+    ) -> list[dict[str, object]]:
+        """The stored rows in scope (see ``_stored_loose_candidates_in_scope``). While the store is not ready the
+        rows stored so far are returned as stored: nothing is queued and no mark is read fresh."""
+        from music_app.services import loose_track_store
+
+        marked = (
+            loose_track_store.marked_track_ids(connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1)
+            if ready else []
+        )
         if marked and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
             self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
         if visible_artist_names is None:
@@ -1374,7 +1404,7 @@ class PostgresLibraryBrowseRepository:
             projection_context = gallery_projection_context(connection) if paged else None
             cached_page = load_gallery_projection_page(
                 connection, view_state, query_params or {}, context=projection_context,
-                allow_stale=True,
+                allow_stale=True, include_sidebar=not _request_flag((query_params or {}).get("omit_sidebar")),
             ) if projection_context else None
             projection_stale = bool(cached_page and cached_page[3].get("projection_stale"))
             refresh_projection = bool(
@@ -1614,7 +1644,7 @@ class PostgresLibraryBrowseRepository:
             "artist_family_filters": [],
             "artists_sidebar": artists_sidebar,
             "album_count": album_count,
-            "artist_count": len(artists_sidebar),
+            "artist_count": len(artists_sidebar or ()),
             "query": "",
             "search_filters": _build_search_filter_state(),
             "search_filter_contract": _build_search_filter_contract(),
@@ -1660,6 +1690,10 @@ class PostgresLibraryBrowseRepository:
                 payload.pop("non_album_tracks", None)
             if _request_flag((query_params or {}).get("omit_sidebar")):
                 payload.pop("artists_sidebar", None)
+                if artists_sidebar is None:
+                    # The membership page did not read the sidebar it was told to omit, so it has no count:
+                    # the client keeps the one it holds, as it does for the sidebar.
+                    payload.pop("artist_count", None)
         _queue_display_cover_variants_for_groups(
             self._config,
             preview_artist_groups,
@@ -1676,7 +1710,7 @@ class PostgresLibraryBrowseRepository:
                     "phase_ms": {key: round(value, 2) for key, value in phase_ms.items()},
                     "page_occurrence_count": sum(len(group["albums"]) for group in preview_artist_groups),
                     "album_count": album_count,
-                    "artist_count": len(artists_sidebar),
+                    "artist_count": None if artists_sidebar is None else len(artists_sidebar),
                 }, sort_keys=True),
             )
         return payload
@@ -3613,10 +3647,10 @@ class PostgresLibraryBrowseRepository:
 
     def build_problematic_file_detail_payload(self, album_key: object) -> dict[str, object] | None:
         normalized_album_key = str(album_key or "")
-        if _is_problematic_loose_tracks_key(normalized_album_key):
-            indexed = problematic_index.loose_group_detail(self, normalized_album_key)
-            if indexed is not None:
-                return indexed
+        if _is_problematic_loose_tracks_key(normalized_album_key) and problematic_index.refresh(self):
+            # While the index can be read it alone answers a loose group: the fallback below reads every
+            # loose group's header in the library.
+            return problematic_index.indexed_loose_group_detail(self, normalized_album_key)
         # One pooled connection for every read (each new connection cost ~250 ms); an album
         # the index lists as present skips the missing-album query (~225 ms on a real library).
         with self._browse_connection_context() as connection:
@@ -4563,9 +4597,12 @@ class PostgresLibraryBrowseRepository:
 
         def load_rows(active_connection: Any) -> list[object]:
             if normalized_album_key or use_selected_album_ids:
-                # The physical-parent expression index beats six full file scans for selected albums.
-                active_connection.execute("SET LOCAL enable_seqscan = off")
+                # The physical-parent expression index beats six full file scans for selected albums; the
+                # setting ends with this read, so the request's later reads plan as usual.
+                return read_without_sequential_scans(active_connection, lambda: read_rows(active_connection))
+            return read_rows(active_connection)
 
+        def read_rows(active_connection: Any) -> list[object]:
             def execute(build_sql: Callable[[bool], str], params: Mapping[str, object]) -> Any:
                 return _execute_problematic_sql(active_connection, self._database_url, build_sql, params)
 
@@ -4911,14 +4948,7 @@ class PostgresLibraryBrowseRepository:
             ):
                 return False
             _UTILITY_PROJECTION_CACHE[cache_key] = deepcopy(payload)
-            if (
-                (kind in _REWARMED_UTILITY_KINDS and self._allow_background_prewarm)
-                or (
-                    kind == "loose-tracks"
-                    and self._use_shared_connection_pool
-                    and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY")
-                )
-            ):
+            if kind in _REWARMED_UTILITY_KINDS and self._allow_background_prewarm:
                 _UTILITY_PROJECTION_REWARM[cache_key] = partial(
                     self.queue_utility_projection_prewarm, kind
                 )
@@ -5474,6 +5504,10 @@ def _prepare_root_gallery_snapshot(
             "occurrence_count": len(ordered), "revision": revision}
 
 
+# A keyed cursor carries its entry's artist id and album key besides the revision.
+_ROOT_GALLERY_CURSOR_MAX_LENGTH = 2048
+
+
 def _root_gallery_page_size(params: Mapping[str, object]) -> int:
     raw_size = str(params.get("gallery_page_size", "50"))
     if not raw_size.isdecimal() or not 1 <= int(raw_size) <= 100:
@@ -5494,36 +5528,56 @@ def _root_gallery_page_bounds(
     offset = 0
     cursor = params.get("gallery_cursor")
     if cursor:
-        try:
-            if not isinstance(cursor, str) or len(cursor) > 256:
-                raise ValueError
-            token = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-            if not isinstance(token, list) or len(token) != 3 or token[0] != 1 or type(token[2]) is not int:
-                raise ValueError
-            if token[1] != revision:
-                raise ValueError("Gallery changed; restart required.")
-            offset = token[2]
-            if not 0 <= offset <= count:
-                raise ValueError
-        except (ValueError, TypeError, binascii.Error, UnicodeError) as error:
-            if "restart" in str(error):
-                raise
-            raise ValueError("Invalid gallery cursor.") from error
+        token = _root_gallery_cursor_token(cursor)
+        if token[1] != revision:
+            raise ValueError("Gallery changed; restart required.")
+        offset = token[2]
+        if not 0 <= offset <= count:
+            raise ValueError("Invalid gallery cursor.")
     elif anchor_offset is not None:
         leading_context = max(1, size // 3)
         offset = max(0, min(anchor_offset - leading_context, max(0, count - size)))
     return size, offset
 
 
-def _root_gallery_page_metadata(revision: str, count: int, size: int, offset: int, length: int) -> dict[str, object]:
+def _root_gallery_cursor_token(cursor: object) -> list:
+    """A cursor's [1, revision, offset] or, from the incremental membership, [1, revision, offset, key]: the key
+    of the entry at that offset, (artist id, album key), or (artist id, None) for the artist's first entry."""
+    try:
+        if not isinstance(cursor, str) or len(cursor) > _ROOT_GALLERY_CURSOR_MAX_LENGTH:
+            raise ValueError
+        token = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if not isinstance(token, list) or len(token) not in (3, 4) or token[0] != 1 or type(token[2]) is not int:
+            raise ValueError
+        key = token[3] if len(token) == 4 else ["", None]
+        if not (isinstance(key, list) and len(key) == 2 and isinstance(key[0], str)
+                and (key[1] is None or isinstance(key[1], str))):
+            raise ValueError
+    except (ValueError, TypeError, binascii.Error, UnicodeError) as error:
+        raise ValueError("Invalid gallery cursor.") from error
+    return token
+
+
+def _root_gallery_cursor_key(params: Mapping[str, object]) -> tuple[str, str | None] | None:
+    """The entry key a cursor carries; None without a cursor or for a cursor without one."""
+    cursor = params.get("gallery_cursor")
+    token = _root_gallery_cursor_token(cursor) if cursor else []
+    return tuple(token[3]) if len(token) == 4 else None
+
+
+def _root_gallery_page_metadata(
+    revision: str, count: int, size: int, offset: int, length: int,
+    *, next_key: tuple[str, str | None] | None = None,
+) -> dict[str, object]:
     end = offset + length
     has_more = end < count
-    next_cursor = _root_gallery_cursor(revision, end) if has_more else None
+    next_cursor = _root_gallery_cursor(revision, end, next_key) if has_more else None
     return {"next_cursor": next_cursor, "has_more": has_more, "revision": revision, "page_size": size}
 
 
-def _root_gallery_cursor(revision: str, offset: int) -> str:
-    return base64.urlsafe_b64encode(json.dumps([1, revision, offset]).encode()).decode().rstrip("=")
+def _root_gallery_cursor(revision: str, offset: int, key: tuple[str, str | None] | None = None) -> str:
+    token = [1, revision, offset] if key is None else [1, revision, offset, list(key)]
+    return base64.urlsafe_b64encode(json.dumps(token).encode()).decode().rstrip("=")
 
 
 def _root_gallery_group_page_interval(

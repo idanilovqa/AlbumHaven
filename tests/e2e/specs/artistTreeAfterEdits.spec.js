@@ -56,9 +56,9 @@ function sectionOf(frame, artist) {
 const OPTIMISTIC_BUDGET_MS = 150 + 200;
 
 // From the Save click the page keeps what it showed, or shows the saved result, and draws nothing between.
-// ``describe`` reads a frame as ``expected`` shows it. ``tree``: an artist the tree gains (``adds``) or loses
-// (``removes``) at the click, and keeps so.
-async function saveAndExpectOneRender(page, tagEditorActions, describe, expected, tree = {}) {
+// ``describe`` reads a frame as ``expected`` shows it. ``timed``: an artist the tree gains (``adds``) or loses
+// (``removes``), and a subtitle the open Album Details comes to show (``details``), each at the click and kept.
+async function saveAndExpectOneRender(page, tagEditorActions, describe, expected, timed = {}) {
   const frames = new GalleryStructureFrames(page);
   await frames.start();
   expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
@@ -74,17 +74,20 @@ async function saveAndExpectOneRender(page, tagEditorActions, describe, expected
     shownAt ??= last.at;
     return elapsed - shownAt > 1500 ? expected : 'shown, not yet kept for 1.5 s';
   }, { message: 'The saved result shows and stays.', timeout: 30000 }).toEqual(expected);
-  const { frames: seen, trees } = await frames.stop();
+  const { frames: seen, trees, details } = await frames.stop();
   expect(describe(seen.at(-1))).toEqual(expected);
-  for (const [artist, listed] of [[tree.adds, true], [tree.removes, false]]) {
-    if (!artist) continue;
-    const shows = ({ names }) => names.includes(artist) === listed;
-    const first = trees.findIndex(shows);
-    expect(first, `The tree never ${listed ? 'listed' : 'dropped'} ${artist}.`).toBeGreaterThanOrEqual(0);
-    expect(trees[first].at, `The tree ${listed ? 'listed' : 'dropped'} ${artist} too long after the Save click.`)
-      .toBeLessThanOrEqual(OPTIMISTIC_BUDGET_MS);
-    expect(trees.slice(first).filter(frame => !shows(frame)).map(({ at }) => Math.round(at)),
-      `A later tree went back on ${artist}.`).toEqual([]);
+  const changes = [
+    [timed.adds, trees, ({ names }) => names.includes(timed.adds), `The tree's ${timed.adds} row`],
+    [timed.removes, trees, ({ names }) => !names.includes(timed.removes), `The tree's drop of ${timed.removes}`],
+    [timed.details, details, ({ subtitle }) => subtitle.includes(timed.details), `Album Details' ${timed.details}`],
+  ];
+  for (const [wanted, timeline, shows, what] of changes) {
+    if (!wanted) continue;
+    const first = timeline.findIndex(shows);
+    expect(first, `${what} never showed.`).toBeGreaterThanOrEqual(0);
+    expect(timeline[first].at, `${what} showed too long after the Save click.`).toBeLessThanOrEqual(OPTIMISTIC_BUDGET_MS);
+    expect(timeline.slice(first).filter(frame => !shows(frame)).map(({ at }) => Math.round(at)),
+      `${what} went away again.`).toEqual([]);
   }
   const between = seen.slice(1, -1).map(frame => ({ at: Math.round(frame.at), context: frame.context, sections: sectionsOf(frame) }));
   const final = { context: seen.at(-1).context, sections: sectionsOf(seen.at(-1)) };
@@ -320,5 +323,36 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     // Search finds nothing under the undone artist's name, and the tree keeps no row for it.
     await expect(galleryPage.libraryLoaderTitle).toHaveText('Nothing found');
     expect(await navigationPanelActions.readHydratedSidebarArtistNames()).not.toContain(renamed);
+  });
+
+  test('FTC-TAGS-052 an Album Artist edit from Album Details that makes a new artist shows it in the tree, the page and Album Details at Save, and draws the page once', { tag: '@area:tag-edit' }, async ({
+    page, managedAppLifecycle, galleryActions, appBarActions, navigationPanelActions, tagEditorActions, trackModalActions,
+  }) => {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 8);
+    const band = `Quillmere ${suffix}`;
+    const renamed = `Quillmere Collective ${suffix}`;
+    const moved = 'North Shore';
+    const kept = 'South Shore';
+    await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
+      ...albumTracks(band, moved, ['Harbor', 'Tide', 'Lantern']),
+      ...albumTracks(band, kept, ['Gull', 'Pier']),
+    ]);
+    await openArtist(galleryActions, band);
+    await galleryActions.selectAlbumDetailsByIdentity({ artist: band, album: moved, year: '2026' });
+    await trackModalActions.waitForInteractiveSummary();
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 3 });
+    await tagEditorActions.selectAllTracks();
+    await tagEditorActions.setArtist(renamed);
+    await tagEditorActions.setAlbumArtist(renamed);
+    // At the click: the tree lists the new artist, Album Details names it, and the band's page lets the album go.
+    await saveAndExpectOneRender(page, tagEditorActions,
+      frame => ({ page: frame.context, albums: sectionsOf(frame).flatMap(({ blocks }) => blocks.flatMap(({ albums }) => albums)) }),
+      { page: band, albums: [[kept, 2]] }, { adds: renamed, details: renamed });
+    expect(await navigationPanelActions.readSidebarArtistAlbumCount(renamed)).toBe(1);
+    await trackModalActions.close();
+    await openArtist(galleryActions, renamed);
+    await expect(galleryActions.galleryPage.albumCard.cardsByArtistAndAlbum(renamed, moved)
+      .locator(galleryActions.galleryPage.albumCard.trackCountWithinCardSelector)).toHaveText('3 tracks');
   });
 });

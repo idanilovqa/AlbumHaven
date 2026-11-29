@@ -3,7 +3,8 @@ import { AlbumCard } from './albumCard.js';
 
 // Each distinct Gallery structure drawn after the click that confirms a save: the page's artist, and per
 // artist section its kind, its name, its subsection titles and its cards with their track counts. The Artist
-// Tree's names are timed on their own, since the tree changes at the click while the page may wait.
+// Tree's names and the open Album Details' subtitle are timed on their own, since they change at the click
+// while the page may wait.
 export class GalleryStructureFrames extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
@@ -15,6 +16,8 @@ export class GalleryStructureFrames extends BasePage {
     this.observation = await this.page.evaluateHandle((selectors) => {
       const seen = [];
       const trees = [];
+      const details = [];
+      const readDetails = () => text(document.querySelector(selectors.details));
       let clickedAt = null;
       let running = true;
       const text = node => String(node?.textContent || '').replace(/\s+/gu, ' ').trim();
@@ -54,6 +57,7 @@ export class GalleryStructureFrames extends BasePage {
           clickedAt = event.timeStamp;
           seen.push({ at: 0, ...read() });
           trees.push({ at: 0, names: readTree() });
+          details.push({ at: 0, subtitle: readDetails() });
         }
       }, { capture: true });
       const sample = () => {
@@ -68,15 +72,17 @@ export class GalleryStructureFrames extends BasePage {
           if (JSON.stringify(names) !== JSON.stringify(trees.at(-1).names)) {
             trees.push({ at: performance.now() - clickedAt, names });
           }
+          const subtitle = readDetails();
+          if (subtitle !== details.at(-1).subtitle) details.push({ at: performance.now() - clickedAt, subtitle });
         }
         requestAnimationFrame(sample);
       };
       requestAnimationFrame(sample);
       return {
-        read: () => ({ elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen, trees }),
+        read: () => ({ elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen, trees, details }),
         finish() {
           running = false;
-          return { frames: seen, trees };
+          return { frames: seen, trees, details };
         },
       };
     }, {
@@ -86,6 +92,7 @@ export class GalleryStructureFrames extends BasePage {
       trackCount: this.albumCard.trackCountWithinCardSelector,
       context: '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
       tree: '#sidebar-list',
+      details: '#track-modal-subtitle',
       confirmButton: '#tag-edit-confirm-modal button',
     });
   }

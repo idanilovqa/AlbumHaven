@@ -3149,7 +3149,8 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     const generationB = await coverLookupActions.startSearch();
     generationBTaskId = String(generationB.task?.id || '').trim();
     expect(generationBTaskId).not.toBe('');
-    expect(generationBTaskId).not.toBe(generationATaskId);
+    // A repeated search reuses the album's finished task (as FTC-COVERS-036 asserts) and starts a new run.
+    expect(generationBTaskId).toBe(generationATaskId);
     await coverLookupActions.waitForCandidateImageFixtureBlocked();
     await coverLookupActions.waitForLaterProviderFixtureBlocked();
   });
@@ -3184,7 +3185,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
       candidate_id: generationAChoice.id,
       snapshot_generation: generationATaskId,
     });
-    expect(saved.requestPayload.task_id).not.toBe(generationBTaskId);
+    expect(saved.requestPayload.candidate_id).not.toBe(generationBCandidate.id);
     expect(await coverPathForReference(saved.payload.optimistic_cover_ref)).toMatch(/[\\/]cover\.jpg$/i);
     await trackModalActions.close();
     await coverLookupActions.openDrawer();
@@ -3226,6 +3227,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
       label: 'persisted generation-A cover after generation-B completion',
     });
     expect(persisted.sha256).toBe(savedCoverRevision.toUpperCase());
+    expect(persisted.sha256.toLowerCase()).not.toBe(generationBCandidateImage.sha256.toLowerCase());
 
     await trackModalActions.openCoverLookup();
     await coverLookupActions.waitForModalReady();

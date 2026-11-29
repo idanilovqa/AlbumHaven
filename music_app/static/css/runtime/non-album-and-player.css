@@ -277,8 +277,8 @@ align-items: start;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
-/* Without a count, the divider runs to the edge. */
-.subsection-label { grid-template-columns: max-content minmax(0, 1fr); }
+/* Settings subsection labels: the name only, no divider or indent, close under their section heading (owner, 11-29). */
+.subsection-label { grid-template-columns: max-content; min-height: 0; margin: 0; }
 
 .artist-subsection-count {
     color: var(--muted);

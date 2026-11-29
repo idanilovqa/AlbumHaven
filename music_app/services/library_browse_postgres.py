@@ -1465,8 +1465,11 @@ class PostgresLibraryBrowseRepository:
                         or hydrated.get(occurrence["album_key"])
                     )
                     if album is None:
+                        # A stale projection is served until its refresh publishes and can
+                        # still list an album deleted since; drop it instead of a restart the
+                        # same stale page would repeat.
                         if projection_stale:
-                            raise GalleryProjectionPending("Gallery is being prepared.")
+                            continue
                         raise ValueError("Gallery changed; restart required.")
                     album = _copy_album_for_artist_occurrence(album, occurrence)
                     group = groups.setdefault(occurrence["artist_id"], dict(artist=artist,
@@ -1475,6 +1478,9 @@ class PostgresLibraryBrowseRepository:
                     if artist_musicbrainz is not None:
                         group["artist_musicbrainz"] = artist_musicbrainz
                     group["albums"].append(album)
+                if projection_stale and page and not groups:
+                    # Every album on the stale page is gone: wait for its refresh to publish.
+                    raise GalleryProjectionPending("Gallery is being prepared.")
                 preview_artist_groups = list(groups.values())
                 # The page's cards carry their duplicate warnings, read by key from the stored results. The
                 # default gallery's read evaluates nothing: waiting marks go to the background pass.

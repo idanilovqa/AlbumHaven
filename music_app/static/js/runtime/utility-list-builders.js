@@ -183,7 +183,7 @@ function buildUtilitySectionHeading(title, id = '') {
 
 // A subsection label under a section heading, in the gallery's release-type group style.
 function buildUtilitySubsectionLabel(title, id = '') {
-  return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h5>`;
+  return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
 }
 
 function buildUtilityIntegrationDetail(item) {

@@ -138,7 +138,12 @@ for (const [label, width] of [['desktop', 1000], ['phone', 375]]) {
           expect(item.style.color, `${key} ${item.text} uses the shared golden token`).toBe(result.token);
           expect(item.visibleText, `${key} ${item.text} renders in capitals`).toBe(item.text.toUpperCase());
           expect(Math.abs(item.left - result.contentLeft - result.gallery.indent), `${key} ${item.text} indent`).toBeLessThanOrEqual(1);
-          expectRuleToBodyEdge(result, key, item);
+          // Owner (11-29): a Settings subsection label is its name only, with no divider.
+          expect(item.line, `${key} ${item.text} has no divider`).toBeNull();
+        }
+        if (key === 'library') {
+          const gap = result.labels[0].titleBox.top - result.headings[0].titleBox.bottom;
+          expect(gap, 'MAIN LIBRARY sits close under LIBRARY').toBeLessThanOrEqual(10);
         }
         if (key === 'library') for (const copy of LIBRARY_COPY) expect(result.text, `library copy ${copy}`).toContain(copy);
         if (key === 'lastfm') {

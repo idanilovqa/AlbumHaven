@@ -153,6 +153,8 @@ test('FTC-TAGS-039 a save whose fold decision failed folds its copy at once from
 
   assert.equal(folded, true);
   assert.deepEqual(shownAlbums(), ['Twin'], 'the copy folds into its original at once');
+  // The save's own render of the folded view (hosted run 46234982074) must not read as the library's fold.
+  view.show();
   view.state.view = { artist_groups: groups() };
   view.show();
   assert.deepEqual(shownAlbums(), ['Twin'], 'the completion refresh does not bring the folded copy back');

@@ -43760,6 +43760,8 @@ const saveFoldDecisions = (() => {
           if (!failed && !save.decision && Array.isArray(committedFolds?.albums) && committedFolds.albums.length) {
             save.decision = { albums: committedFolds.albums };
             folded = stillOwns() && showFolds(save.decision);
+            // This page folded this view: a render of it is not the library holding the fold.
+            if (folded) save.patchedView = state.view;
           }
           if (!failed && save.decision) settling.push(save);
           return folded;

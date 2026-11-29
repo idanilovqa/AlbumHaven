@@ -15814,10 +15814,11 @@
     },
     {
       "id": "py:services/state.py#_run_poor_art_cover_lookup",
-      "action": "After a quick or full rescan, search covers for the albums with missing or poor art, read through the min-edge index a batch at a time",
+      "action": "After a quick or full rescan, search covers for the albums with missing or poor art, read a page at a time through the min-edge index and refreshed one album at a time",
       "entrypoints": [
         "py:music_app/services/state.py#_run_poor_art_cover_lookup:background:executor",
-        "py:music_app/services/state.py#_refresh_covers_for_track_paths:refresh:name"
+        "py:music_app/services/state.py#_refresh_covers_for_track_paths:refresh:name",
+        "py:music_app/services/state.py#_refresh_poor_art_album:refresh:name"
       ],
       "owners": [
         "music_app/services/state.py",

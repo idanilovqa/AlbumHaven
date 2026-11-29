@@ -362,12 +362,13 @@ def test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_produ
                 return page
 
             def build_album_payloads_by_track_paths(self, track_paths):
-                assert set(track_paths) == set(poor)
-                counts.returned_rows += len(poor_albums)
-                return [album_to_dict(album) for album in poor_albums]
+                assert set(track_paths) <= set(poor), "only an album with poor art is read"
+                albums = [album for album in poor_albums if {str(track.path) for track in album.tracks} & set(track_paths)]
+                counts.returned_rows += len(albums)
+                return [album_to_dict(album) for album in albums]
 
             def build_track_file_entries_by_paths(self, track_paths):
-                assert set(track_paths) == set(poor)
+                assert set(track_paths) <= set(poor), "only an album with poor art is read"
                 counts.returned_rows += len(track_paths)
                 return {path: dict(poor[path]) for path in track_paths}
 

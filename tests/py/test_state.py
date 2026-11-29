@@ -6141,7 +6141,11 @@ def _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh):
     monkeypatch.setattr(state_module, "PostgresLibraryBrowseRepository", RepositoryStub)
     monkeypatch.setattr(state_module, "refresh_cover_artwork_request", refresh)
     monkeypatch.setattr(state_module, "invalidate_targeted_cover_projections", lambda *_args, **_kwargs: None)
-    return submissions, reads
+    stored = SimpleNamespace(revision=0)
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: SimpleNamespace(
+        load_inventory_mutation_revision=lambda: stored.revision,
+    ))
+    return submissions, reads, stored
 
 
 def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_results(
@@ -6150,15 +6154,19 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
     """Owner (2026-11-29): the rescan pass searches the albums the indexed missing-or-poor-art read names,
     reading only their rows a batch at a time, and an earlier "nothing better found" does not stop it."""
     paths_by_album = {f"album-{index:02d}": {f"album-{index:02d}/track.flac"} for index in range(30)}
-    calls = []
+    calls, revisions = [], []
 
     def refresh(**kwargs):
-        calls.append((set(kwargs["get_state"]()["file_cache"]), kwargs["force_search"]))
+        state = kwargs["get_state"]()
+        calls.append((set(state["file_cache"]), kwargs["force_search"]))
+        revisions.append(state["inventory_mutation_revision"])
+        stored.revision += 1  # this album's write advances the stored revision
         return {"changed": False, "failed": 1}
 
-    submissions, reads = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    submissions, reads, stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
     monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
-    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 2}
+    stored.revision = 4  # writes the published state never heard of advanced the stored revision
 
     state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, {"album-00"})
     assert reads == [], "nothing is read until the cover worker runs"
@@ -6166,10 +6174,12 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
 
     edge, batch = state_module.automatic_cover_repair_minimum_edge(), state_module._POOR_ART_COVER_LOOKUP_BATCH_ALBUMS
     assert reads == [(edge, (-1, 0), batch), (edge, (0, 24), batch), (edge, (0, 29), batch)], "keyset pages"
-    searched = [paths for paths, _ttl in calls]
-    assert [len(paths) for paths in searched] == [24, 5], "the scan's added album is not searched twice"
-    assert set().union(*searched) == set().union(*(paths_by_album[f"album-{index:02d}"] for index in range(1, 30)))
+    searched = [paths for paths, _forced in calls]
+    assert searched == [paths_by_album[f"album-{index:02d}"] for index in range(1, 30)], (
+        "each album is refreshed on its own; the scan's added album is not searched twice"
+    )
     assert {forced for _paths, forced in calls} == {True}, "a rescan asks the providers again"
+    assert revisions == list(range(4, 4 + 29)), "each album starts from the stored revision the last one advanced"
 
 
 def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new_scan(
@@ -6189,7 +6199,7 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
             library_state["scan_in_progress"] = True  # then the user starts a new scan
         return {"changed": False, "failed": 0}
 
-    submissions, _reads = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    submissions, _reads, _stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
     monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
     state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
     submissions[0]()

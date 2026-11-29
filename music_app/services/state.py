@@ -86,7 +86,7 @@ _RELATION_REBUILD_PENDING = False
 _RELATION_REBUILD_REQUEST_GENERATION = 0
 _BULK_COVER_JOB_WORKERS = 1
 _WATCHER_COVER_REFRESH_MAX_ATTEMPTS = 3
-# Albums searched per targeted read after a rescan: each batch reads only its own rows.
+# Albums per indexed page read after a rescan; each album is then refreshed reading only its own rows.
 _POOR_ART_COVER_LOOKUP_BATCH_ALBUMS = 25
 _STARTUP_METADATA_REPAIR_ENV = "ALBUM_HAVEN_STARTUP_METADATA_REPAIR"
 # An album that is still being copied in publishes a new inventory revision per
@@ -429,8 +429,8 @@ def _run_poor_art_cover_lookup(
     """The albums come a page at a time, worst art first, from the indexed missing-or-poor-art read, never a
     library pass. The job planner still skips any whose art turns out good, a user-chosen cover only gets
     suggestions, and the providers are asked again rather than an earlier answer reused, since a user-started
-    rescan is a retry. A batch overtaken by a save runs again, reusing what its search just found; a newer scan ends the pass, since its own end starts
-    the next one."""
+    rescan is a retry. An album overtaken by a save runs again, reusing what its search just found; a newer
+    scan ends the pass, since its own end starts the next one."""
     with _CACHE_LOCK:
         scan_generation = int(library_state.get("scan_generation") or 0)
 
@@ -448,27 +448,13 @@ def _run_poor_art_cover_lookup(
             limit=_POOR_ART_COVER_LOOKUP_BATCH_ALBUMS,
         )):
             after = page[-1][0]
-            batch = [(key, paths) for _position, key, paths in page if key not in skip_album_keys and paths]
-            if not batch:
-                continue
-            batch_keys = tuple(key for key, _paths in batch)
-            track_paths = set().union(*(paths for _key, paths in batch))
-            for attempt in range(_WATCHER_COVER_REFRESH_MAX_ATTEMPTS):
-                with _CACHE_LOCK:
-                    targeted_state = _targeted_cover_state(library_state)
-                try:
-                    _refresh_covers_for_track_paths(
-                        library_state, config, logger, targeted_state, track_paths, batch_keys,
-                        force_search=attempt == 0,
-                    )
+            for _position, key, track_paths in page:
+                if superseded():
                     break
-                except _WatcherCoverRefreshStale:
-                    if superseded():
-                        break
-                except Exception:
-                    logger.exception("Rescan cover lookup failed for %s albums.", len(batch_keys))
-                    break
-            searched += len(batch_keys)
+                if key in skip_album_keys or not track_paths:
+                    continue
+                _refresh_poor_art_album(library_state, config, logger, key, track_paths, superseded)
+                searched += 1
     except Exception:
         logger.exception("Rescan cover lookup stopped.")
     if superseded():
@@ -476,6 +462,42 @@ def _run_poor_art_cover_lookup(
     if searched:
         log_app_event(config, logger, "Cover art refresh after a rescan completed", level="info",
                       poor_art_album_count=searched)
+
+
+def _refresh_poor_art_album(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    logger: object,
+    album_key: str,
+    track_paths: set[str],
+    superseded: Callable[[], bool],
+) -> None:
+    """One album of the rescan pass, as its own targeted refresh. Each album's write checks the inventory
+    revision it started from, and the pass's own writes advance the stored revision, so albums are not batched
+    into one refresh (a batch's first write would void every later one) and each starts from the stored
+    revision."""
+    for attempt in range(_WATCHER_COVER_REFRESH_MAX_ATTEMPTS):
+        try:
+            stored_revision = int(select_scan_cache_adapter(config).load_inventory_mutation_revision())
+        except Exception:
+            stored_revision = 0
+        with _CACHE_LOCK:
+            library_state["inventory_mutation_revision"] = max(
+                stored_revision, int(library_state.get("inventory_mutation_revision") or 0),
+            )
+            targeted_state = _targeted_cover_state(library_state)
+        try:
+            _refresh_covers_for_track_paths(
+                library_state, config, logger, targeted_state, track_paths, (album_key,),
+                force_search=attempt == 0,
+            )
+            return
+        except _WatcherCoverRefreshStale:
+            if superseded():
+                return
+        except Exception:
+            logger.exception("Rescan cover lookup failed for album %r.", album_key)
+            return
 
 
 def _drain_watcher_cover_refresh_queue(

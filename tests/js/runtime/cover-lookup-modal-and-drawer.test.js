@@ -9857,3 +9857,72 @@ require('node:test')('the first render of an opening measures nothing: it opens 
   context.renderCoverLookupModal();
   assert.equal(anchorCaptures, 1);
 });
+
+// Review fixes (release 0.12.0): pasted images kept for later openings.
+const flushCoverLookupWork = () => new Promise((resolve) => setImmediate(resolve));
+
+require('node:test')('kept pasted images join the cards as they are after the pictures load, not as they were', async () => {
+  const context = loadHelper({
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, items: [{ id: 's1', filename: 'kept.jpg' }] }) }),
+  });
+  context.renderCoverLookupModal = () => {};
+  let showPicture = null;
+  context.loadCoverLookupKeptPicture = () => new Promise((resolve) => { showPicture = () => resolve({}); });
+  context.findCoverLookupLocalCardShowingPicture = async () => '';
+  const album = { album_id: 7 };
+  context.state.coverLookup.modal.album = album;
+  context.state.coverLookup.modal.pastedImages = [{ id: 'kept-old', stored_id: 'old' }];
+
+  const loading = context.loadCoverLookupPastedImages(album, vm.runInContext('coverLookupModalSession', context));
+  while (!showPicture) await flushCoverLookupWork();
+  // While the kept picture loads, the user removes the old card and pastes a new image.
+  context.state.coverLookup.modal.pastedImages = [{ id: 'new-paste' }];
+  showPicture();
+  await loading;
+
+  assert.deepEqual([...context.state.coverLookup.modal.pastedImages].map((item) => item.id), ['new-paste', 'kept-s1']);
+});
+
+require('node:test')('a pasted image removed before the server kept it is forgotten once the server answers', async () => {
+  const requests = [];
+  let answerKeep = null;
+  const context = loadHelper({
+    fetch: (url, options) => {
+      requests.push([url, JSON.parse(options.body)]);
+      if (url === '/utilities/cover-lookup/pasted-images') return new Promise((resolve) => { answerKeep = resolve; });
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    },
+  });
+  context.renderCoverLookupModal = () => {};
+  const album = { album_id: 7 };
+  const pasted = { id: 'p1', data_url: 'data:image/png;base64,AA', filename: 'p1.png', width: 1, height: 1 };
+  context.state.coverLookup.modal.album = album;
+  context.state.coverLookup.modal.pastedImages = [pasted];
+
+  const keeping = context.keepCoverLookupPastedImages(album, [pasted]);
+  assert.equal(context.removePastedImageFromCoverLookup('p1'), true);
+  answerKeep({ ok: true, json: async () => ({ ok: true, item: { id: 's9' } }) });
+  await keeping;
+  await flushCoverLookupWork();
+
+  assert.deepEqual(
+    requests.filter(([url]) => url === '/utilities/cover-lookup/pasted-images/delete').map(([, body]) => body),
+    [{ album_id: 7, image_id: 's9' }],
+    'the removed card does not come back on the next opening',
+  );
+  assert.equal(context.state.coverLookup.modal.pastedImages.length, 0);
+});
+
+require('node:test')('LOCAL cover delete buttons use the shared Button disabled state', () => {
+  const button = () => ({ disabled: false, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } });
+  const deleteButtons = [button(), button()];
+  const save = button();
+  const overlay = { querySelectorAll: (selector) => (selector === '[data-delete-local-cover]' ? deleteButtons : []) };
+  const context = loadHelper({
+    document: {
+      getElementById: (id) => ({ 'cover-lookup-modal': overlay, 'cover-lookup-save-remote-button': save }[id] || null),
+    },
+  });
+  context.syncCoverLookupSaveButton();
+  assert.deepEqual(deleteButtons.map((item) => [item.disabled, item.attributes['aria-disabled']]), [[false, 'false'], [false, 'false']]);
+});

@@ -2301,17 +2301,19 @@ test('UI-5: a split opens the chooser from a notification the server listed with
 });
 
 
-test('UI-5: a server still reporting the split never opens the chooser over an optimistic merge', async () => {
+function loadOptimisticMergeWithLaggingSplit() {
   const trackPath = (n) => `N:/Music/DDT/Remixes/${String(n).padStart(2, '0')}.flac`;
   const all = Array.from({ length: 11 }, (_, index) => ({ path: trackPath(index + 1) }));
   const original = { album_id: 40, key: 'ддт::ремиксы::year::2000', name: 'Ремиксы', album_artist: 'ДДТ', year: 2000, tracks: all };
   const remixes = { key: 'ддт::ремиксы::year::2000', name: 'Ремиксы', album_artist: 'ДДТ', year: 2000, tracks: all.slice(5) };
   const remixes2 = { key: 'ддт::ремиксы2', name: 'Ремиксы2', album_artist: 'ДДТ', year: 2000, tracks: all.slice(0, 5) };
   const overlay = { hidden: true, classList: { toggle() {}, contains: () => false }, toggleAttribute() {}, removeAttribute() {}, setAttribute() {}, hasAttribute: () => false };
-  const timers = [];
+  const timers = new Map();
+  let nextTimer = 0;
   const context = {
     window: {}, URLSearchParams, console, ButtonComponent, HTMLButtonElement: class {},
-    setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {},
+    setTimeout: (fn) => { nextTimer += 1; timers.set(nextTimer, fn); return nextTimer; },
+    clearTimeout: (id) => { timers.delete(id); },
     state: { coverLookup: { tasks: [{ id: 't1', album_payload: { ...original } }], modal: { pastedImages: [] } } },
     getAlbumTrackPaths: album => new Set((album?.tracks || []).map(item => item.path)),
     mergeCoverLookupTasksWithNotifications: tasks => tasks,
@@ -2331,9 +2333,23 @@ test('UI-5: a server still reporting the split never opens the chooser over an o
   context.recordCoverLookupOptimisticSplit(remixes2, [{ key: 'ддт::ремиксы', name: 'Ремиксы', album_artist: 'ДДТ', year: 2000, tracks: all.slice(0, 5) }]);
   context.state.coverLookup.modal.album = context.state.coverLookup.tasks[0].album_payload;
   context.state.coverLookup.modal.taskId = 't1';
+  return { context, choosers, timers };
+}
+
+test('UI-5: a server still reporting the split never opens the chooser over an optimistic merge', async () => {
+  const { context, choosers, timers } = loadOptimisticMergeWithLaggingSplit();
   await context.refreshCoverLookupGallery(false);
   assert.equal(choosers.length, 0, 'the merge the page already made wins over the server lagging behind');
-  assert.equal(timers.length, 1, 'the gallery is asked again until the server has the merge');
+  assert.equal(timers.size, 1, 'the gallery is asked again until the server has the merge');
+});
+
+// Review fix (release 0.12.0): each lagging split answer used to start its own untracked 2 s refresh.
+test('lagging split answers keep one retry, and closing the lookup cancels it', async () => {
+  const { context, timers } = loadOptimisticMergeWithLaggingSplit();
+  for (let answer = 0; answer < 4; answer += 1) await context.refreshCoverLookupGallery(false, { coalesce: true });
+  assert.equal(timers.size, 1, 'one retry however many split answers arrive');
+  context.closeCoverLookupModal({ immediate: true });
+  assert.equal(timers.size, 0, 'closing the lookup cancels the retry');
 });
 
 

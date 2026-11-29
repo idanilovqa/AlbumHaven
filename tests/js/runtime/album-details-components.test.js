@@ -159,6 +159,16 @@ test('missing Album Details uses OnPageAlert and renders no track table', () => 
   assert.doesNotMatch(html, /album-track-table/);
 });
 
+// Review fix (release 0.12.0): a render during a Re-scan keeps its button disabled, so it cannot start twice.
+test('a running Re-scan renders its button disabled and busy', () => {
+  const context = loadComponents();
+  const rescanButton = (config) => context.buildMissingAlbumDetailsHtml({ canRemove: true, albumKey: 'a', ...config })
+    .match(/<button[^>]*data-rescan-missing-album="1"[^>]*>/)[0];
+  assert.match(rescanButton({ rescanRunning: true }), / disabled aria-disabled="true"/);
+  assert.match(rescanButton({ rescanRunning: true }), /aria-busy="true"/);
+  assert.doesNotMatch(rescanButton({}), /disabled|aria-busy/);
+});
+
 // Owner (2026-11-24): a Re-scan's answer stays in the Album Details alert instead of a vanishing toast.
 test('a Re-scan message replaces the stored reason in the missing alert; a found album gets a success alert', () => {
   const context = loadComponents();

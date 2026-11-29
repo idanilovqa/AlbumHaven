@@ -60,7 +60,7 @@ async function rowGeometry(page, scope) {
 }
 
 for (const width of [1440, 390]) {
-  test(`Loose Tracks rows use the larger table density with a gap under the title at ${width}px`, async ({ page }) => {
+  test(`Loose Tracks rows sit between Album Details and the old roomy size, with a small gap under the title at ${width}px`, async ({ page }) => {
     await mountTables(page, width);
     const loose = await rowGeometry(page, '#loose');
     const album = await rowGeometry(page, '#album');
@@ -68,10 +68,14 @@ for (const width of [1440, 390]) {
     expect(album.density).toBe('compact');
     expect(loose.density).toBe('default');
     await expect(page.locator('#loose .compact-data-table[data-cdt-density="compact"]')).toHaveCount(0);
-    expect(loose.titleFontSize).toBeGreaterThan(album.titleFontSize);
-    expect(loose.secondaryFontSize).toBeGreaterThan(album.secondaryFontSize);
-    expect(loose.rowHeight).toBeGreaterThan(album.rowHeight);
-    // The second line sits clearly below the title instead of touching it.
-    expect(loose.gap, JSON.stringify(loose)).toBeGreaterThanOrEqual(4);
+    // Owner (11-29): the roomy rows (55 px) felt enormous; Loose Tracks sits in between: normal text size, a small
+    // gap under the title, rows taller than Album Details' compact ones but well under the old size.
+    expect(loose.titleFontSize).toBe(album.titleFontSize);
+    expect(loose.secondaryFontSize).toBeGreaterThanOrEqual(album.secondaryFontSize);
+    expect(loose.rowHeight, JSON.stringify({ loose, album })).toBeGreaterThan(album.rowHeight);
+    expect(loose.rowHeight, JSON.stringify({ loose, album })).toBeLessThanOrEqual(50);
+    // The second line still sits below the title instead of touching it.
+    expect(loose.gap, JSON.stringify(loose)).toBeGreaterThanOrEqual(1);
+    expect(loose.gap, JSON.stringify(loose)).toBeLessThanOrEqual(3);
   });
 }

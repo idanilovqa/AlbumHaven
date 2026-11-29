@@ -65,7 +65,7 @@ def seeded_app(monkeypatch, tmp_path):
         entries += [_entry(music_dir, f"Other {index:05d}/Album {index:05d}/01.flac", f"Album {index:05d}")
                     for index in range(unrelated)]
         PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
-            Path("unused-intents.json"), {entry["path"]: entry for entry in entries}, "intents-bounded", 1.0,
+            {entry["path"]: entry for entry in entries}, "intents-bounded", 1.0,
             observed_library_root_ids={"intents-main"})
         _finish_live_startup(config)
         return app, config

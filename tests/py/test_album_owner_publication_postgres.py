@@ -25,8 +25,8 @@ def album_state(fixture, title):
 
 
 def republish_loaded_snapshot(fixture):
-    cache = fixture.adapter.load_snapshot(Path('unused-watcher-repair.json'), 'watcher-repair')[0]
-    fixture.adapter.save_snapshot(Path('unused-watcher-repair.json'), cache, 'watcher-repair', 2.0,
+    cache = fixture.adapter.load_snapshot('watcher-repair')[0]
+    fixture.adapter.save_snapshot(cache, 'watcher-repair', 2.0,
         observed_library_root_ids={root['id'] for root in fixture.roots})
     ready(fixture)
     return cache

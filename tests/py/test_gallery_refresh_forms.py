@@ -36,7 +36,7 @@ def test_a_snapshot_save_queues_the_full_refresh(monkeypatch, queued, tmp_path):
     adapter.save_snapshot = lambda *_args, **_kwargs: {"saved": True}
     monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
 
-    cache.save_cache_to_disk_for_config(CONFIG, tmp_path / "cache.json", {}, "root", 0.0)
+    cache.save_cache_to_disk_for_config(CONFIG, {}, "root", 0.0)
 
     assert queued == ["full"]
 

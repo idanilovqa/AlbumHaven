@@ -25,7 +25,6 @@ def _explicit_config(tmp_path: Path) -> dict[str, object]:
     data_dir.mkdir()
     music_dir.mkdir()
     return {
-        "CACHE_PATH": data_dir / "library_cache.json",
         "DATA_DIR": data_dir,
         "MUSIC_DIR": music_dir,
     }
@@ -306,8 +305,8 @@ def test_finalize_save_task_marks_task_completed(tmp_path, monkeypatch):
     monkeypatch.setattr(
         save_tasks_module,
         "save_cache_to_disk_for_config",
-        lambda config, cache_path, file_cache, root_identity, last_scan, **kwargs: monkeypatch_payloads.append(
-            (config, cache_path, dict(file_cache), root_identity, last_scan, dict(kwargs))
+        lambda config, file_cache, root_identity, last_scan, **kwargs: monkeypatch_payloads.append(
+            (config, dict(file_cache), root_identity, last_scan, dict(kwargs))
         ),
     )
     monkeypatch.setattr(save_tasks_module, "library_root_cache_identity", lambda config: "identity-1")
@@ -560,7 +559,6 @@ def test_finalize_relation_rebuild_preserves_cover_selected_after_initial_rebase
 
     def publish_full_snapshot(
         _config,
-        _cache_path,
         file_cache,
         _root_identity,
         _last_scan,
@@ -978,7 +976,7 @@ def test_scoped_postgres_exception_finalizer_avoids_global_cache_publication(
     monkeypatch.setattr(
         save_tasks_module,
         "save_cache_to_disk_for_config",
-        lambda _config, _cache_path, file_cache, *_args, **_kwargs: full_publications.append(
+        lambda _config, file_cache, *_args, **_kwargs: full_publications.append(
             dict(file_cache)
         ),
     )

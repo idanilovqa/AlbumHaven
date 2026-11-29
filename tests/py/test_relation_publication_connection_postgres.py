@@ -47,7 +47,7 @@ def library(watcher_repair_inventory):
 def _store_inventory(library):
     """Tracks and files but no relation publication yet, like a freshly restored fixture database."""
     library.fixture.adapter.save_snapshot(
-        "unused.json", library.entries, "watcher-repair", 1.0,
+        library.entries, "watcher-repair", 1.0,
         observed_library_root_ids={root["id"] for root in library.fixture.roots},
     )
 
@@ -106,7 +106,7 @@ def _failed_revision_read(library, monkeypatch):
         patched.setattr(scan, "_load_inventory_mutation_revision", fail)
         with pytest.raises(RuntimeError, match="revision read failed"):
             scan.PostgresScanCacheAdapter(library.config).save_snapshot(
-                "unused.json", library.entries, "watcher-repair", 2.0,
+                library.entries, "watcher-repair", 2.0,
             )
 
 
@@ -127,7 +127,7 @@ def _gallery_refresh_of_a_request(library, connect):
 
 def _final_scan_publication(library, connect):
     scan.PostgresScanCacheAdapter(library.config, connect=connect).save_snapshot(
-        "unused.json", library.entries, "watcher-repair", 3.0, rebuild_relation_projection=True,
+        library.entries, "watcher-repair", 3.0, rebuild_relation_projection=True,
         observed_library_root_ids={root["id"] for root in library.fixture.roots},
     )
 

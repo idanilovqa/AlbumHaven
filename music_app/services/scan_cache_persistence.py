@@ -178,12 +178,11 @@ class StructuralTagEditDestinationConflict(RuntimeError):
 class ScanCacheAdapter(Protocol):
     backend: str
 
-    def load_snapshot(self, cache_path: Path, root_identity: object) -> ScanCacheSnapshot:
+    def load_snapshot(self, root_identity: object) -> ScanCacheSnapshot:
         ...
 
     def save_snapshot(
         self,
-        cache_path: Path,
         file_cache: dict[str, dict[str, object]],
         root_identity: object,
         last_scan: float,
@@ -434,9 +433,9 @@ class PostgresScanCacheAdapter:
             if payload.get("root_id")
         }
 
-    def load_snapshot(self, cache_path: Path, root_identity: object) -> ScanCacheSnapshot:
+    def load_snapshot(self, root_identity: object) -> ScanCacheSnapshot:
         try:
-            return self.load_snapshot_strict(cache_path, root_identity)
+            return self.load_snapshot_strict(root_identity)
         except Exception as exc:
             return {}, 0.0, {}, 0.0, f"Could not read Postgres scan cache: {exc}"
 
@@ -983,8 +982,7 @@ class PostgresScanCacheAdapter:
                 **({"identity_conflicts": identity_conflicts} if identity_conflicts else {}),
             }
 
-    def load_snapshot_strict(self, cache_path: Path, root_identity: object) -> ScanCacheSnapshot:
-        del cache_path
+    def load_snapshot_strict(self, root_identity: object) -> ScanCacheSnapshot:
         with self._connect_to_database() as connection:
             _ensure_bootstrap_context(connection)
             snapshot_row = _first_row(connection.execute(_load_scan_snapshot_sql()))
@@ -2337,7 +2335,6 @@ class PostgresScanCacheAdapter:
 
     def save_snapshot(
         self,
-        cache_path: Path,
         file_cache: dict[str, dict[str, object]],
         root_identity: object,
         last_scan: float,
@@ -2362,7 +2359,6 @@ class PostgresScanCacheAdapter:
         of it stamped old values over rows a running scan had just written.
         """
         publication_started_at = perf_counter()
-        del cache_path
         file_cache = _without_nul_file_entries(file_cache)
         committed_relation_state: dict[str, object] | None = None
         repaired_cover_entries: dict[str, dict[str, object]] = {}

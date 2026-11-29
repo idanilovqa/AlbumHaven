@@ -429,8 +429,7 @@ def test_native_scan_receipt_includes_final_commit_hook_journal(compatibility_in
           from library.local_relation_dirty_albums order by album_id limit 1 returning album_id""").fetchone()
         hook_ids.append(row['album_id'])
 
-    fixture.adapter.save_snapshot(Path('unused-watcher-repair.json'),
-        {item['path']: item for item in (fixture.joint, fixture.solo, fixture.unrelated, added)},
+    fixture.adapter.save_snapshot({item['path']: item for item in (fixture.joint, fixture.solo, fixture.unrelated, added)},
         'watcher-repair', 1.0, observed_library_root_ids={root['id'] for root in fixture.roots},
         before_commit=final_hook)
     assert hook_ids == [-42]
@@ -462,7 +461,7 @@ def test_a_root_first_native_scan_keeps_the_library_relation_publication(watcher
         root_identity = 'watcher-repair'
     first = fixture.entry('First/Album/one.flac', artist='First Artist', album='First Album')
     first['album_artist'] = first['artist']
-    fixture.adapter.save_snapshot(Path('unused-watcher-repair.json'), {first['path']: first}, root_identity, 2.0,
+    fixture.adapter.save_snapshot({first['path']: first}, root_identity, 2.0,
                                   observed_library_root_ids={root['id'] for root in fixture.roots})
     assert relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)['ready']
     with isolatedPostgres._connect(fixture.setup_url) as connection:

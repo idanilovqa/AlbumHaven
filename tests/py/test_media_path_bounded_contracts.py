@@ -278,7 +278,7 @@ def recovery_runtime(tmp_path, monkeypatch):
     class SnapshotAdapter:
         """Recovery loads only the journal's file entries, by key; the whole library snapshot is never read."""
 
-        def load_snapshot(self, _cache_path, _root_identity):
+        def load_snapshot(self, _root_identity):
             pytest.fail("tag edit recovery loaded the whole library snapshot")
 
         def load_file_entries(self, paths):
@@ -303,7 +303,6 @@ def recovery_runtime(tmp_path, monkeypatch):
     runtime = SimpleNamespace(
         config={
             "MUSIC_DIR": music_dir,
-            "CACHE_PATH": tmp_path / "inert-cache.json",
             "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
             "PERSISTENCE_BACKENDS": {"library_roots": "postgres"},
         },

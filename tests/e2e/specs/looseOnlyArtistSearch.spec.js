@@ -17,13 +17,14 @@ async function expectSearchOpensTheLooseTrack(session) {
   await galleryActions.waitForGalleryReady();
   await searchToolbarActions.search(TRACKS[0], { submitWithEnter: true });
   await searchToolbarActions.waitForQuery(TRACKS[0]);
-  const looseTracks = artistPageSettingsActions.artistPageSettings.libraryWideNonAlbumTracksButton;
-  await expect(looseTracks).toHaveAttribute('data-search-match', 'true');
+  // Library-wide Loose Tracks sits under the folded Artist Tree; opening it folds the tree when needed.
   await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
   const row = artistPageSettingsActions.artistPageSettings.nonAlbumTrackRowByTitle(TRACKS[0]);
   await expect(row).toBeVisible();
   await expect(row).toHaveAttribute('data-track-search-match', 'true');
   await artistPageSettingsActions.closeNonAlbumTracks();
+  await expect(artistPageSettingsActions.artistPageSettings.libraryWideNonAlbumTracksButton)
+    .toHaveAttribute('data-search-match', 'true');
   await searchToolbarActions.clearSearch({ submitWithEnter: true });
   await searchToolbarActions.waitForQuery('');
 }

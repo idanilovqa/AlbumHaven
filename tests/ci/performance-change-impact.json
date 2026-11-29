@@ -114,7 +114,9 @@
     "tests/e2e/helpers/postgresProjectionFixture.js",
     "migrations/postgres/0300_key_loose_track_rows_by_artist.sql",
     "migrations/postgres/0311_index_album_cover_min_edge.sql",
-    "music_app/services/relation_reconciliation.py"
+    "music_app/services/relation_reconciliation.py",
+    "music_app/services/missing_album_auto_removal.py",
+    "migrations/postgres/0314_index_auto_removal_touch_lookups.sql"
   ],
   "rules": [
     {
@@ -184,6 +186,8 @@
       "paths": [
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/empty_local_album_retirement.py",
+        "music_app/services/missing_album_auto_removal.py",
+        "migrations/postgres/0314_index_auto_removal_touch_lookups.sql",
         "music_app/services/relation_projection_postgres.py",
         "music_app/services/gallery_projection_postgres.py",
         "music_app/services/local_cover_inventory.py",

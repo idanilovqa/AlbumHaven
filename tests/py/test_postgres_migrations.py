@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-121:] == [
+    assert migration_names[-123:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -599,7 +599,41 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0309_create_cover_lookup_pasted_images.sql",
         "0310_key_problematic_items_by_track_path.sql",
         "0311_index_album_cover_min_edge.sql",
+        "0314_index_auto_removal_touch_lookups.sql",
+        "0315_revoke_unused_copy_retirement.sql",
     ]
+
+
+def test_auto_removal_touch_index_migration_only_adds_the_keyed_lookup_indexes():
+    """PR #159 review H3: each user-data reference of a deleted New Arrivals file is an index lookup."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0314_index_auto_removal_touch_lookups.sql").read_text(encoding="utf-8"))
+
+    for index, target in (
+        ("track_preferences_track_key_idx", "app.track_preferences (track_key)"),
+        ("listen_history_track_key_idx", "integration.listen_history (track_key)"),
+        ("pending_scrobbles_track_key_idx", "integration.pending_scrobbles (track_key)"),
+        ("lastfm_loved_tracks_track_key_idx", "integration.lastfm_loved_tracks (track_key)"),
+        ("saved_loop_orders_track_id_idx", "app.saved_loop_orders (track_id)"),
+        ("tag_edit_intents_changes_path_idx", "library.tag_edit_intents using gin (changes jsonb_path_ops)"),
+    ):
+        assert f"create index if not exists {index} on {target};" in sql
+    assert sql.count("create index if not exists") == 6
+    for forbidden in ("concurrently", "create table", "alter table", "insert into", "update ", "delete from", "drop "):
+        assert forbidden not in sql
+
+
+def test_unused_copy_retirement_migration_only_revokes_the_app_role_and_leaves_0180_unchanged():
+    """PR #159 review M9: 0180 is applied and immutable; the uncalled SECURITY DEFINER delete loses its grant."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0315_revoke_unused_copy_retirement.sql").read_text(encoding="utf-8"))
+    applied = _normalized_sql((MIGRATIONS_DIR / "0180_add_confirmed_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert ("revoke execute on function library.retire_confirmed_duplicate_copy_files(bigint, jsonb, jsonb) "
+            "from album_haven_app;") in sql
+    assert "grant " not in sql and "drop " not in sql and "create " not in sql
+    assert "grant execute on function library.retire_confirmed_duplicate_copy_files" in applied
+    callers = [path for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
+               if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8")]
+    assert callers == [], "a caller would need the grant back through a reviewed migration"
 
 
 def test_user_cover_choice_migration_adds_three_checked_partial_indexes_and_documents_its_restore_order():

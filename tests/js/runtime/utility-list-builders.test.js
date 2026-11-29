@@ -9419,3 +9419,36 @@ test("FTC-TAGS-051 a family member's album that comes to credit the page's artis
   assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
     album.name, album.artist_relationship || 'owned'])]), [['Dark Moor2', [['Demo', 'owned'], ['Tarot', 'featured']]]]);
 });
+
+// FTC-ALBUM-DETAILS-006: an album-only split of a compilation names the new album after its one track artist, yet
+// no Album Artist was edited; the split shows at Save.
+test('an album-only split whose new album takes its track artist still renders at Save', () => {
+  const context = loadHelpers();
+  const track = (number, artist, album = 'Signal Collection') => ({
+    path: `D:/Music/Signal Collection/0${number}.flac`, title: `Track ${number}`, track_number: number,
+    album, artist, album_artist: 'Various Artists',
+  });
+  const original = { key: 'various artists::signal collection', name: 'Signal Collection', album_artist: 'Various Artists',
+    year: 2020, tracks: [track(1, 'Signal Artist'), track(2, 'Other Artist')] };
+  const remaining = { ...original, tracks: [original.tracks[1]] };
+  const split = { key: 'signal artist::split signal', name: 'Split Signal', album_artist: 'Signal Artist', year: 2020,
+    tracks: [track(1, 'Signal Artist', 'Split Signal')] };
+  const primary = { artist: 'Various Artists', albums: [original] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Various Artists',
+    related_artists: [],
+    artist_groups: [primary],
+    primary_artist_groups: [primary],
+    family_artist_groups: [],
+  };
+  const before = JSON.stringify(context.state.view);
+
+  context.applyUpdatedAlbumsToCurrentView([remaining, split], {
+    originalAlbum: original,
+    skipRender: true,
+    tagEdits: { [original.tracks[0].path]: { album: 'Split Signal' } },
+  });
+
+  assert.notEqual(JSON.stringify(context.state.view), before);
+});

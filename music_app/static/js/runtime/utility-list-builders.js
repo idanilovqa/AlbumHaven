@@ -1929,7 +1929,8 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     // is while the save is written and draws the server's answer once (owner, 11-29).
     const selectedKey = selectedArtist.toLocaleLowerCase();
     const albumArtistKeys = new Set(candidates.map((album) => String(album?.album_artist || '').trim().toLocaleLowerCase()));
-    if (String(originalAlbum?.album_artist || '').trim().toLocaleLowerCase() === selectedKey
+    const editsAlbumArtist = Object.values(options.tagEdits || {}).some((edit) => edit && 'album_artist' in edit);
+    if (editsAlbumArtist && String(originalAlbum?.album_artist || '').trim().toLocaleLowerCase() === selectedKey
         && albumArtistKeys.has(selectedKey) && albumArtistKeys.size > 1) {
       return candidates;
     }

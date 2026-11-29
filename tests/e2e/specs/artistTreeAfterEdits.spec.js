@@ -57,7 +57,7 @@ const OPTIMISTIC_BUDGET_MS = 150 + 200;
 
 // From the Save click the page keeps what it showed, or shows the saved result, and draws nothing between.
 // ``describe`` reads a frame as ``expected`` shows it. ``timed``: an artist the tree gains (``adds``) or loses
-// (``removes``), and a subtitle the open Album Details comes to show (``details``), each at the click and kept.
+// (``removes``), and a title the open Album Details comes to show (``details``), each at the click and kept.
 async function saveAndExpectOneRender(page, tagEditorActions, describe, expected, timed = {}) {
   const frames = new GalleryStructureFrames(page);
   await frames.start();
@@ -79,7 +79,7 @@ async function saveAndExpectOneRender(page, tagEditorActions, describe, expected
   const changes = [
     [timed.adds, trees, ({ names }) => names.includes(timed.adds), `The tree's ${timed.adds} row`],
     [timed.removes, trees, ({ names }) => !names.includes(timed.removes), `The tree's drop of ${timed.removes}`],
-    [timed.details, details, ({ subtitle }) => subtitle.includes(timed.details), `Album Details' ${timed.details}`],
+    [timed.details, details, ({ title }) => title.includes(timed.details), `Album Details' ${timed.details}`],
   ];
   for (const [wanted, timeline, shows, what] of changes) {
     if (!wanted) continue;

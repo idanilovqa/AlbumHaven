@@ -3,7 +3,7 @@ import { AlbumCard } from './albumCard.js';
 
 // Each distinct Gallery structure drawn after the click that confirms a save: the page's artist, and per
 // artist section its kind, its name, its subsection titles and its cards with their track counts. The Artist
-// Tree's names and the open Album Details' subtitle are timed on their own, since they change at the click
+// Tree's names and the open Album Details' title are timed on their own, since they change at the click
 // while the page may wait.
 export class GalleryStructureFrames extends BasePage {
   constructor(page, testInfo = null) {
@@ -57,7 +57,7 @@ export class GalleryStructureFrames extends BasePage {
           clickedAt = event.timeStamp;
           seen.push({ at: 0, ...read() });
           trees.push({ at: 0, names: readTree() });
-          details.push({ at: 0, subtitle: readDetails() });
+          details.push({ at: 0, title: readDetails() });
         }
       }, { capture: true });
       const sample = () => {
@@ -72,8 +72,8 @@ export class GalleryStructureFrames extends BasePage {
           if (JSON.stringify(names) !== JSON.stringify(trees.at(-1).names)) {
             trees.push({ at: performance.now() - clickedAt, names });
           }
-          const subtitle = readDetails();
-          if (subtitle !== details.at(-1).subtitle) details.push({ at: performance.now() - clickedAt, subtitle });
+          const title = readDetails();
+          if (title !== details.at(-1).title) details.push({ at: performance.now() - clickedAt, title });
         }
         requestAnimationFrame(sample);
       };
@@ -92,7 +92,7 @@ export class GalleryStructureFrames extends BasePage {
       trackCount: this.albumCard.trackCountWithinCardSelector,
       context: '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
       tree: '#sidebar-list',
-      details: '#track-modal-subtitle',
+      details: '#track-modal-title',
       confirmButton: '#tag-edit-confirm-modal button',
     });
   }

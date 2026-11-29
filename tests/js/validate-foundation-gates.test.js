@@ -78,9 +78,9 @@ test('performance CI isolates application, trusted workflow, and pinned generato
   assert.match(job, /working-directory:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-app/);
 });
 
-test('dedicated Phase 7 jobs select their pinned Chrome executable', () => {
+test('dedicated Phase 7 and phone jobs select their pinned Chrome executable', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  for (const jobName of ['e2e_phase7_auth', 'e2e_phase7_admin']) {
+  for (const jobName of ['e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile']) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const next = workflow.slice(start + 1).match(/\n {2}[A-Za-z_][A-Za-z0-9_]*:\r?\n/);
     const job = workflow.slice(start, next ? start + 1 + next.index : workflow.length);
@@ -332,7 +332,7 @@ test('foundation validator rejects every test family losing its review-success d
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const job of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   ]) {
     assertWorkflowDrift(validator, workflow,
       replaceInJob(workflow, job, /      - review_prerequisites\r?\n/, ''),

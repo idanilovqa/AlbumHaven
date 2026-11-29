@@ -450,6 +450,8 @@ function runCli(env = process.env) {
     `run_performance=${String(performanceShards.length > 0)}`,
     `run_phase7_auth=${String(pipeline.pipelineMode === 'full' || pipeline.focusedPhase7Targets.includes('phase7-auth'))}`,
     `run_phase7_admin=${String(pipeline.pipelineMode === 'full' || pipeline.focusedPhase7Targets.includes('phase7-admin'))}`,
+    // Owner-approved (2026-11-29): the phone suites run on every full pull-request pipeline.
+    `run_mobile_e2e=${String(pipeline.pipelineMode === 'full')}`,
     `run_android=${String(runAndroid)}`,
     `selected_families_json=${JSON.stringify([
       ...(functionalShards.length ? ['e2e_functional'] : []),

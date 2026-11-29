@@ -9,9 +9,12 @@
   --border: #374151;
   --accent: #60a5fa;
   --success: #34d399;
+  --subsection-label-color: #d6c8ab;
   --star-on: #facc15;
   --star-off: #4b5563;
 }
+/* With an appearance applied, the subsection gold follows its surface's colour scheme. */
+:root[data-appearance-mode] { --subsection-label-color: light-dark(#76581a, #d6c8ab); }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body {

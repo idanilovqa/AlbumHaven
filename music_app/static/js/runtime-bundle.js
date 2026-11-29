@@ -25150,16 +25150,21 @@ function buildUtilitySectionHeading(title, id = '') {
   return `<h4 class="utility-section-heading"${id ? ` id="${escapeHtml(id)}"` : ''}><span class="utility-detail-section-title">${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h4>`;
 }
 
+// A subsection label under a section heading, in the gallery's release-type group style.
+function buildUtilitySubsectionLabel(title, id = '') {
+  return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h5>`;
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
   if (item?.key === 'local_playlist_import') {
-    return `<div class="utility-rule-detail"><h3 class="utility-rule-title">Import Local Playlist</h3><div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
+    return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
   }
   if (item?.key === 'foobar') {
     const format = state.utility.foobarFormat || 'Playback Statistics XML';
-    return `<div class="utility-rule-detail"><h3 class="utility-rule-title">Foobar2000</h3>
-      <section class="library-settings-section">${buildUtilitySectionHeading('Foobar')}<label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
+    return `<div class="utility-rule-detail">
+      <section class="library-settings-section">${buildUtilitySectionHeading('Foobar2000')}<label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
       <div class="settings-integration-actions">${button({ label: 'Save', variant: 'primary', disabled: true })}</div></section>
       <section class="library-settings-section">${buildUtilitySectionHeading('Import playback history')}<div class="settings-integration-actions">
       ${button({ label: format, attributes: { 'data-foobar-format-trigger': '1', 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })}
@@ -25191,9 +25196,10 @@ function buildUtilityIntegrationDetail(item) {
     disabled: scrobbleState.submitting || Number(pending) <= 0 || summary?.can_submit !== true,
     attributes: { 'data-submit-lastfm-scrobbles': '1' },
   })}</div>` : '';
-  return `<div class="utility-rule-detail"><h3 class="utility-rule-title settings-scrobbling-heading">Last.FM
-      ${item.connected ? '<span class="settings-connected-status"><span aria-hidden="true">&#10003;</span><span>Connected</span></span>' : ''}</h3>
+  return `<div class="utility-rule-detail">
     <section class="library-settings-section">${buildUtilitySectionHeading('Scrobbling')}
+    <p class="settings-lastfm-identity">Last.FM
+      ${item.connected ? '<span class="settings-connected-status"><span aria-hidden="true">&#10003;</span><span>Connected</span></span>' : ''}</p>
     ${scrobbleStatus}
     <form class="lastfm-integration-form" data-lastfm-integration-form="1"><div class="lastfm-credentials-grid">
       <label class="lastfm-inline-field"><span>Username</span><input class="utility-search-input" type="text" value="${escapeHtml(draft.username || item.username || '')}" data-lastfm-field="username" autocomplete="username" placeholder="Username or email" ${enabled ? '' : 'disabled'}></label>
@@ -30383,7 +30389,7 @@ function buildLibrarySettingsRootSection(category, title, description) {
 
   return `
     <section class="library-settings-section">
-      ${buildUtilitySectionHeading(title)}
+      ${buildUtilitySubsectionLabel(title)}
       <div class="library-settings-section-heading">
         ${description ? `<p>${escapeHtml(description)}</p>` : ''}
         ${window.ButtonComponent.renderButton({label: 'Add path', disabled: !canManage, attributes: {'data-add-library-root': category}})}
@@ -30408,7 +30414,7 @@ function buildLibraryDataCorrectionsSection(draft) {
         ${draft.metadata_corrections === mode.value ? 'checked' : ''} ${(mode.value === 'write_tags' ? writeDisabled : disabled) ? 'disabled' : ''}><span>${mode.label}</span>
     </label>`).join('');
   return `<section class="library-settings-section" aria-labelledby="library-data-corrections-heading">
-    ${buildUtilitySectionHeading('Library Data Corrections', 'library-data-corrections-heading')}
+    ${buildUtilitySubsectionLabel('Library data corrections', 'library-data-corrections-heading')}
     <p class="library-settings-section-description">Corrects text metadata across your whole library.</p>
     <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-data-corrections-heading">${options}</div>
   </section>`;
@@ -30422,7 +30428,7 @@ function buildUtilityLibrarySettingsDetail() {
   if (!librarySettingsState.loaded && librarySettingsState.error) {
     return `
       <div class="utility-rule-detail">
-        <h3 class="utility-rule-title">Library</h3>
+        ${buildUtilitySectionHeading('Library')}
         ${buildOnPageAlertHtml({ severity: 'error', title: 'Library settings unavailable', message: librarySettingsState.error,
           actionsHtml: ButtonComponent.renderButton({ label: 'Retry', attributes: { 'data-reload-library-settings': '1' } }) })}
       </div>
@@ -30434,13 +30440,13 @@ function buildUtilityLibrarySettingsDetail() {
   const importResult = librarySettingsState.albumRatingImportResult;
   return `
     <div class="utility-rule-detail">
-      <h3 class="utility-rule-title">Library</h3>
+      ${buildUtilitySectionHeading('Library')}
       ${librarySettingsState.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Library settings could not be updated', message: librarySettingsState.error }) : ''}
       ${buildLibrarySettingsRootSection('main_library_roots', 'Main Library', '')}
-      ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Unlistened music.')}
-      ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'Folders watched for new music.')}
+      ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Folders for the music you will never listen to. Probably.')}
+      ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'New Releases folders.')}
       <section class="library-settings-section">
-        ${buildUtilitySectionHeading('Move policy')}
+        ${buildUtilitySubsectionLabel('Move policy')}
         <p class="library-settings-section-description">Choose where albums are moved into your libraries.</p>
         <div class="library-settings-policy-grid">
           ${buildLibraryMovePolicyRow('preferred_main_write_root', draft.main_library_roots, movePolicy.preferred_main_write_root, 'Auto Move rated albums to Main library', 'Library destination', 'main')}
@@ -30449,7 +30455,7 @@ function buildUtilityLibrarySettingsDetail() {
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
       <section class="library-settings-section">
-        ${buildUtilitySectionHeading('Album ratings')}
+        ${buildUtilitySubsectionLabel('Album ratings')}
         <div class="library-settings-section-heading">
           <p>Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
           <button class="button button-secondary" type="button" data-import-album-ratings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.albumRatingImportBusy ? 'disabled' : ''}>${librarySettingsState.albumRatingImportBusy ? 'Importing ratings...' : 'Import ratings'}</button>

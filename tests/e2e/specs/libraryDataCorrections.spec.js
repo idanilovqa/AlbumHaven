@@ -99,7 +99,7 @@ test(
       await settingsModalAppBarActions.openSettings();
       await librarySettingsActions.open();
       expect(await librarySettingsActions.readDataCorrections()).toEqual({
-        heading: 'Library Data Corrections',
+        heading: 'Library data corrections',
         description: 'Corrects text metadata across your whole library.',
         options: [
           { label: 'Display only', checked: true, disabled: false },

@@ -423,7 +423,8 @@ def test_current_search_patch_rejects_null_fingerprint_before_deleting_rows(comp
 def queue_mixed_policy_native_scan(fixture):
     added = fixture.entry('Added/Fourth/four.flac', artist='Added Artist', album='Fourth')
     added['album_artist'] = added['artist']
-    fixture.seed(fixture.joint, fixture.solo, fixture.unrelated, added)
+    # Queued only: the start-up that seed runs by default would replay the receipt before the test reads it.
+    fixture.seed(fixture.joint, fixture.solo, fixture.unrelated, added, startup_baseline=False)
 
 
 @pytest.mark.parametrize('fail_first', [False, True])

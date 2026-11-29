@@ -213,11 +213,18 @@ def _delete_rows(connection: Any, track_ids: list[int]) -> None:
 
 def drain(inventory: Any, connection: Any, *, limit: int = DRAIN_BATCH) -> int:
     """Rebuild the rows of up to ``limit`` marked tracks; return how many marks were cleared."""
-    # Claimed in this transaction; a concurrent drain skips them and takes others.
+    # Claimed in this transaction; a concurrent drain skips them and takes others. Only while no build runs, in
+    # any instance: the build key held shared to the commit keeps a build (exclusive) from starting meanwhile,
+    # whose `updated_at < build_started` sweep would delete rows this drain writes. A running build drains the
+    # marks itself afterwards.
     marks = [dict(row) for row in connection.execute(
-        f"""select track_id, marked_xid::text as marked_xid from library.non_album_track_marks
-            where library_id = {_LIBRARY_SQL} order by track_id limit %(limit)s
-            for update skip locked""",
+        f"""with build_idle as materialized (
+              select pg_try_advisory_xact_lock_shared(hashtextextended('album-haven.loose-track-store.build', 0))
+                as held)
+            select marks.track_id, marks.marked_xid::text as marked_xid
+            from build_idle, library.non_album_track_marks marks
+            where build_idle.held and marks.library_id = {_LIBRARY_SQL} order by marks.track_id limit %(limit)s
+            for update of marks skip locked""",
         {"limit": int(limit)},
     ).fetchall()]
     if not marks:

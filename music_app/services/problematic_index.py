@@ -70,6 +70,14 @@ _QUEUED_LOCK = Lock()
 # After a failed pass, per database: no new pass before this monotonic time.
 _RETRY_NOT_BEFORE: dict[str, float] = {}
 RETRY_AFTER_FAILURE_SECONDS = 300
+# Per database: the builder version and error of a whole-library backfill that failed. No pass of this process
+# runs it again for that version: the explicit retry is the owner's prepare step (PREPARE_COMMAND) or a restart.
+# /status shows it. Never a timed rerun of the whole library.
+_PARKED_BACKFILLS: dict[str, tuple[str, str]] = {}
+
+
+class _BackfillFailed(RuntimeError):
+    """A whole-library backfill failed (not a transient conflict): it parks instead of backing off."""
 # Databases whose first-page detail this process has already built once.
 _WARMED: set[str] = set()
 # Databases this process has seen with a ready index, and those with a pass running.
@@ -472,6 +480,7 @@ def refresh(repository: Any, *, inline_limit: int = INLINE_ALBUM_LIMIT) -> bool:
     """
     if not _available(repository):
         return False
+    ready = False
     try:
         # The checks run on a pooled connection (a new one costs ~250 ms); only evaluating
         # marked albums needs a connection of its own.
@@ -514,6 +523,12 @@ def refresh(repository: Any, *, inline_limit: int = INLINE_ALBUM_LIMIT) -> bool:
             return False
         if getattr(error, "sqlstate", None) == "40001":  # serialization_failure
             return True  # another evaluator wrote these albums while this one took the lock
+        if ready:
+            # The inline evaluation failed, not the index: it stays readable and the pass takes the marks.
+            _LOGGER.warning("Problematic Files inline evaluation failed; the background pass evaluates the marks.",
+                            exc_info=True)
+            queue_maintenance(repository)
+            return True
         _LOGGER.warning("Problematic Files index refresh failed.", exc_info=True)
         return False
 
@@ -710,6 +725,14 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
     }))
 
 
+def _raise_backfill_failure(error: Exception) -> None:
+    """A conflict with a concurrent writer (serialization failure, deadlock) or a vanished table stays a
+    transient failure; anything else fails the backfill itself, which parks."""
+    if getattr(error, "sqlstate", None) in {"40001", "40P01"} or _is_undefined_table(error):
+        raise error
+    raise _BackfillFailed(f"{type(error).__name__}: {error}") from error
+
+
 def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebuild_duplicates: bool = False,
                       report: Callable[[str, int, int], None] | None = None, walks: int = 1) -> tuple[int, int]:
     """Backfill what is not ready, then evaluate every marked album; (marks left, marks no writer holds).
@@ -727,11 +750,16 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
     if _state(connection, library_id) != "ready":
         try:
             _backfill(repository, connection, library_id, report)
+        except Exception as error:
+            _raise_backfill_failure(error)
         finally:
             _PROGRESS.pop(repository._database_url, None)
     _READY.add(repository._database_url)
     if _duplicate_results_state(connection, library_id) != "ready":
-        _backfill_duplicate_results(repository, connection, library_id, report)
+        try:
+            _backfill_duplicate_results(repository, connection, library_id, report)
+        except Exception as error:
+            _raise_backfill_failure(error)
     _DUPLICATES_READY.add(repository._database_url)
     evaluated = outrun = 0
     # Walks by key, each mark tried once per walk. A drain's own writes set no mark; a writer's mark set
@@ -979,6 +1007,11 @@ def _maintain(repository: Any) -> None:
         if first is not None and repository._database_url not in _WARMED:
             _WARMED.add(repository._database_url)
             repository.build_problematic_file_detail_payload(_value(first, "item_key"))
+    except _BackfillFailed as failure:
+        _LOGGER.error("Problematic Files index backfill failed; parked for builder version %s until an explicit "
+                      "retry (no pass reruns it on its own).", BUILDER_VERSION, exc_info=True)
+        with _QUEUED_LOCK:
+            _PARKED_BACKFILLS[repository._database_url] = (BUILDER_VERSION, str(failure))
     except Exception:
         _LOGGER.warning("Problematic Files index maintenance failed; retrying in %d s.", RETRY_AFTER_FAILURE_SECONDS,
                         exc_info=True)
@@ -1090,6 +1123,8 @@ def in_progress(repository: Any) -> bool:
     if not _available(repository) or repository._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
         return False
     database_url = repository._database_url
+    if parked_backfill(repository) is not None:
+        return False  # nothing runs until an explicit retry; /status reports the park separately
     with _QUEUED_LOCK:
         pending = database_url not in _READY or database_url not in _DUPLICATES_READY
         busy = database_url in _QUEUED or database_url in _RUNNING
@@ -1099,10 +1134,21 @@ def in_progress(repository: Any) -> bool:
     return pending or busy
 
 
+def parked_backfill(repository: Any) -> dict[str, str] | None:
+    """For /status: the current builder version's failed backfill, parked until an explicit retry."""
+    with _QUEUED_LOCK:
+        parked = _PARKED_BACKFILLS.get(repository._database_url)
+    if parked is None or parked[0] != BUILDER_VERSION:
+        return None
+    return {"builder_version": parked[0], "error": parked[1]}
+
+
 def queue_maintenance(repository: Any) -> None:
     """Backfill or evaluate marked albums in the background (startup, saves, watcher passes)."""
     if not _available(repository) or repository._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
         return
+    if parked_backfill(repository) is not None:
+        return  # a failed whole-library backfill never reruns on its own
     with _QUEUED_LOCK:
         # A failed pass (a backfill costs minutes) waits before the next poll may start another.
         if repository._database_url in _QUEUED or time.monotonic() < _RETRY_NOT_BEFORE.get(repository._database_url, 0):

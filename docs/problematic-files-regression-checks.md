@@ -26,7 +26,7 @@ single-flight invalidation, and indexed physical-folder reads. Keep real SQL EXP
 
 ```powershell
 node --test --test-concurrency=1 tests/js/runtime/utility-problematic-load-diagnostics.test.js tests/js/runtime/problematic-files-virtual-list.test.js tests/js/runtime/utility-problematic-focused-track-render.test.js tests/js/runtime/problem-exclusion-mutations.test.js tests/js/runtime/utility-rules-search.test.js tests/js/problematic-payload-evidence.test.js tests/js/performance-change-impact.test.js tests/js/e2e-performance-helper-guards.test.js
-npx playwright test problematicFilesVirtualFocus.spec.js problemFilterMenuScroll.spec.js --config=playwright.component.config.js --workers=1
+npx playwright test problematicFilesVirtualFocus.spec.js problemFilterMenuScroll.spec.js problematicListSelectionLeaves.spec.js --config=playwright.component.config.js --workers=1
 ```
 
 Require bounded first-page painting, paging as the list scrolls (never the
@@ -57,8 +57,9 @@ Verify cold and warm loading, compact first pages, exactly one first-page
 request per open (the list is paged; BUGFIX-14), the dataset contract on the
 pages loaded by scrolling to the list's end, no redundant initial-detail
 request, populated visible detail, server-side searching/filtering, and
-scrolling. Retain the approved readiness
-budget of 1000 ms plus 200 ms grace and all other existing benchmark budgets.
+scrolling. Retain the readiness budgets in `tests/ci/performance-times.json`
+(Utilities readiness 500 ms plus 200 ms grace; focused readiness 1000 ms plus
+200 ms grace) and all other existing benchmark budgets.
 A shell appearing without usable content is not readiness.
 
 Known limit: a refresh of an open list rereads at most its first 200 rows in one

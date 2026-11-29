@@ -1,4 +1,6 @@
-"""Deploy step: fill the stored duplicate results (migration 0268) before the app serves.
+"""Deploy step: fill the stored duplicate results (migration 0268) and build the Loose Tracks store (0295)
+before the app serves, so neither the first start nor its first requests wait on a whole-library pass. An app
+started without the store still builds it once in the background, with its progress shown on the page.
 
 Order: stop every writer, apply the migrations, run this, and start the new app only
 after it exits 0. Use the same environment as the app's launcher.
@@ -55,7 +57,7 @@ def main(
     errors = sys.stderr if stderr is None else stderr
     arguments = _parser().parse_args(tuple(sys.argv[1:] if argv is None else argv))
 
-    from music_app.services import problematic_index
+    from music_app.services import loose_track_store, problematic_index
 
     started = monotonic()
 
@@ -69,7 +71,15 @@ def main(
             problematic_index.prepare_for_serving(
                 repository, rebuild_duplicates=arguments.rebuild, report=report,
             )
-        readiness = problematic_index.serving_readiness(repository)
+            loose_track_store.prepare(
+                repository._inventory_repository, repository._owned_connection_context,
+                progress=lambda stage, **values: (
+                    report("Loose Tracks store", values["done"], values["total"]) if stage == "batch" else None),
+            )
+        readiness = {
+            **problematic_index.serving_readiness(repository),
+            "loose_tracks_store": loose_track_store.serving_readiness(repository._owned_connection_context),
+        }
     except problematic_index.PreparationError as error:
         print(f"NOT READY, do not start serving: {error}", file=errors)
         return 1
@@ -82,7 +92,7 @@ def main(
 
     summary = " ".join(f"{name}={value}" for name, value in readiness.items())
     if readiness != {"problematic_index": "ready", "duplicate_results": "ready", "changed_albums_waiting": 0,
-                     "changed_loose_groups_waiting": 0}:
+                     "changed_loose_groups_waiting": 0, "loose_tracks_store": "ready"}:
         print(f"NOT READY, do not start serving: {summary}", file=errors)
         return 1
     print(f"READY {summary} elapsed_s={monotonic() - started:.1f}", file=output, flush=True)

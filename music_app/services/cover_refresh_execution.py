@@ -602,6 +602,7 @@ def _run_cover_jobs(
             return True
 
     candidate_publishers: dict[int, object] = {}
+    settled_publishers: set[int] = set()
     candidate_callbacks: dict[int, Callable[..., object]] = {}
     selected_cover_baselines = {
         id(job): {str(path): _cover_selection_values(entry)
@@ -702,21 +703,27 @@ def _run_cover_jobs(
             )
 
     def settle_candidate_publisher(
-        job: dict[str, object], detail: Mapping[str, object]
+        job: dict[str, object], detail: Mapping[str, object] | None
     ) -> None:
         publisher = candidate_publishers.get(id(job))
-        if publisher is None:
+        if publisher is None or id(job) in settled_publishers:
             return
-        reason = str(detail.get("reason") or "")
+        settled_publishers.add(id(job))
+        reason = str((detail or {}).get("reason") or "")
         terminal = (
             getattr(publisher, "fail", None)
-            if reason in miss_reasons
+            if detail is None or reason in miss_reasons
             else getattr(publisher, "complete", None)
         )
+        fail = getattr(publisher, "fail", None)
         if not callable(terminal):
             return
         try:
-            write_authority_if_current(terminal)
+            # A run that lost its progress (a newer scan or cover pass) still ends its own generation: the snapshot
+            # left "running" forever otherwise (sandbox2, 11 automatic snapshots since September). Ending it is
+            # status housekeeping on this generation only, never a cover choice, so it needs no write authority.
+            if not write_authority_if_current(terminal) and callable(fail):
+                fail()
         except Exception as exc:
             logger.warning(
                 "Automatic candidate snapshot terminal update failed album_id=%s error=%r",
@@ -1059,47 +1066,150 @@ def _run_cover_jobs(
         apply_job_result(index, job, cover_path, downloaded, detail)
         acknowledge_applied_automatic_improvement(job, downloaded, detail)
 
-    effective_job_workers = max(1, min(int(job_workers or 1), len(jobs) or 1))
-    for index, job in enumerate(jobs, start=1):
-        if id(job) in unreachable_roots:
-            label = unreachable_roots[id(job)]
-            record_job_outcome(index, job, None, False, {
-                "artist": str(job.get("artist") or ""),
-                "album": str(job.get("album") or ""),
-                "year": job.get("year") if isinstance(job.get("year"), int) else None,
-                "folder": str(job["folder"]),
-                "reason": "library_root_unavailable",
-                "library_root_label": label,
-                "message": _library_root_unavailable_message(label),
-                "resolver_trace": [],
-            })
-    not_searched = mixed_folder_jobs | set(unreachable_roots)
-    for index, job in enumerate(jobs, start=1):
-        if id(job) in mixed_folder_jobs:
-            apply_job_result(index, job, None, False, {
-                "reason": "mixed_album_folder",
-                "selection_conflict": True,
-                "resolver_trace": [],
-            })
-    if effective_job_workers > 1:
+    try:
+        effective_job_workers = max(1, min(int(job_workers or 1), len(jobs) or 1))
         for index, job in enumerate(jobs, start=1):
-            logger.verbose(
-                "Cover fetch queue item index=%s total=%s artist=%r album=%r year=%r folder=%r track_count=%s force_search=%s",
-                index,
-                len(jobs),
-                str(job.get("artist") or ""),
-                str(job.get("album") or ""),
-                job.get("year"),
-                str(job.get("folder") or ""),
-                len(job.get("track_paths") or []),
-                force_search,
-            )
-        with ThreadPoolExecutor(max_workers=effective_job_workers, thread_name_prefix="albumhaven-cover-job") as executor:
-            future_map = {
-                executor.submit(
-                    # In the run's context, so the job's cover commits share its connection.
-                    contextvars.copy_context().run,
-                    execute_cover_job,
+            if id(job) in unreachable_roots:
+                label = unreachable_roots[id(job)]
+                record_job_outcome(index, job, None, False, {
+                    "artist": str(job.get("artist") or ""),
+                    "album": str(job.get("album") or ""),
+                    "year": job.get("year") if isinstance(job.get("year"), int) else None,
+                    "folder": str(job["folder"]),
+                    "reason": "library_root_unavailable",
+                    "library_root_label": label,
+                    "message": _library_root_unavailable_message(label),
+                    "resolver_trace": [],
+                })
+        not_searched = mixed_folder_jobs | set(unreachable_roots)
+        for index, job in enumerate(jobs, start=1):
+            if id(job) in mixed_folder_jobs:
+                apply_job_result(index, job, None, False, {
+                    "reason": "mixed_album_folder",
+                    "selection_conflict": True,
+                    "resolver_trace": [],
+                })
+        if effective_job_workers > 1:
+            for index, job in enumerate(jobs, start=1):
+                logger.verbose(
+                    "Cover fetch queue item index=%s total=%s artist=%r album=%r year=%r folder=%r track_count=%s force_search=%s",
+                    index,
+                    len(jobs),
+                    str(job.get("artist") or ""),
+                    str(job.get("album") or ""),
+                    job.get("year"),
+                    str(job.get("folder") or ""),
+                    len(job.get("track_paths") or []),
+                    force_search,
+                )
+            with ThreadPoolExecutor(max_workers=effective_job_workers, thread_name_prefix="albumhaven-cover-job") as executor:
+                future_map = {
+                    executor.submit(
+                        # In the run's context, so the job's cover commits share its connection.
+                        contextvars.copy_context().run,
+                        execute_cover_job,
+                        job=job,
+                        image_extensions=image_extensions,
+                        user_agent=user_agent,
+                        cover_cache=cover_cache,
+                        force_search=force_search,
+                        allow_apple_web_fallback=allow_apple_web_fallback,
+                        allow_apple_web_fallback_when_has_cover=allow_apple_web_fallback_when_has_cover,
+                        negative_cache_ttl_seconds=negative_cache_ttl_seconds,
+                        enabled_provider_groups=config.get("COVER_PROVIDER_GROUPS"),
+                        config=config,
+                        candidate_callback=candidate_callbacks.get(id(job)),
+                        automatic_write_is_current=owns_progress,
+                        expected_inventory_mutation_revision=expected_inventory_mutation_revision,
+                        cache_lock=cache_lock,
+                        search_run=search_run,
+                    ): (index, job)
+                    for index, job in enumerate(jobs, start=1)
+                    if id(job) not in not_searched
+                }
+                for future in as_completed(future_map):
+                    _index, job = future_map[future]
+                    try:
+                        cover_path, downloaded, detail = future.result()
+                    except Exception as exc:
+                    # A guarded persistence failure or provider exception belongs to
+                    # this album only. Record it as a terminal outcome and continue
+                    # the queue instead of aborting the entire cover pass.
+                        logger.warning(
+                        "Cover job failed album_id=%s folder=%r error=%r",
+                        job.get("album_id"),
+                        str(job.get("folder") or ""),
+                        exc,
+                    )
+                        finish_job(
+                            _index,
+                            job,
+                            None,
+                            False,
+                            {
+                                "reason": "exception",
+                                "error_type": type(exc).__name__,
+                                "error": str(exc),
+                                "resolver_trace": [],
+                            },
+                        )
+                        continue
+                    finish_job(_index, job, cover_path, downloaded, detail)
+        else:
+            for index, job in enumerate(jobs, start=1):
+                if id(job) in not_searched:
+                    continue
+                current_state = get_state()
+                if scan_generation is not None and (
+                    current_state.get("scan_in_progress")
+                    or int(current_state.get("scan_generation") or 0) != scan_generation
+                ):
+                    logger.warning(
+                        "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s scan_in_progress=%s current_generation=%s expected_generation=%s",
+                        str(job.get("folder") or ""),
+                        str(job.get("artist") or ""),
+                        str(job.get("album") or ""),
+                        "scan_generation_changed",
+                        bool(current_state.get("scan_in_progress")),
+                        int(current_state.get("scan_generation") or 0),
+                        scan_generation,
+                    )
+                    changed = False
+                    break
+                if cover_generation is not None and int(current_state.get("cover_generation") or 0) != cover_generation:
+                    logger.warning(
+                        "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s current_cover_generation=%s expected_cover_generation=%s",
+                        str(job.get("folder") or ""),
+                        str(job.get("artist") or ""),
+                        str(job.get("album") or ""),
+                        "cover_generation_changed",
+                        int(current_state.get("cover_generation") or 0),
+                        cover_generation,
+                    )
+                    changed = False
+                    break
+
+                folder = job["folder"]
+                artist = str(job.get("artist") or "")
+                album = str(job.get("album") or "")
+                logger.verbose(
+                    "Cover fetch queue item index=%s total=%s artist=%r album=%r year=%r folder=%r track_count=%s force_search=%s",
+                    index,
+                    len(jobs),
+                    artist,
+                    album,
+                    job.get("year"),
+                    str(folder),
+                    len(job.get("track_paths") or []),
+                    force_search,
+                )
+                with cache_lock:
+                    if owns_progress():
+                        library_state["covers_current_folder"] = str(folder)
+                        library_state["covers_processed"] = max(
+                            int(library_state.get("covers_processed") or 0), index
+                        )
+                cover_path, downloaded, detail = execute_cover_job(
                     job=job,
                     image_extensions=image_extensions,
                     user_agent=user_agent,
@@ -1115,112 +1225,15 @@ def _run_cover_jobs(
                     expected_inventory_mutation_revision=expected_inventory_mutation_revision,
                     cache_lock=cache_lock,
                     search_run=search_run,
-                ): (index, job)
-                for index, job in enumerate(jobs, start=1)
-                if id(job) not in not_searched
-            }
-            for future in as_completed(future_map):
-                _index, job = future_map[future]
-                try:
-                    cover_path, downloaded, detail = future.result()
-                except Exception as exc:
-                # A guarded persistence failure or provider exception belongs to
-                # this album only. Record it as a terminal outcome and continue
-                # the queue instead of aborting the entire cover pass.
-                    logger.warning(
-                    "Cover job failed album_id=%s folder=%r error=%r",
-                    job.get("album_id"),
-                    str(job.get("folder") or ""),
-                    exc,
                 )
-                    finish_job(
-                        _index,
-                        job,
-                        None,
-                        False,
-                        {
-                            "reason": "exception",
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                            "resolver_trace": [],
-                        },
-                    )
-                    continue
-                finish_job(_index, job, cover_path, downloaded, detail)
-    else:
-        for index, job in enumerate(jobs, start=1):
-            if id(job) in not_searched:
-                continue
-            current_state = get_state()
-            if scan_generation is not None and (
-                current_state.get("scan_in_progress")
-                or int(current_state.get("scan_generation") or 0) != scan_generation
-            ):
-                logger.warning(
-                    "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s scan_in_progress=%s current_generation=%s expected_generation=%s",
-                    str(job.get("folder") or ""),
-                    str(job.get("artist") or ""),
-                    str(job.get("album") or ""),
-                    "scan_generation_changed",
-                    bool(current_state.get("scan_in_progress")),
-                    int(current_state.get("scan_generation") or 0),
-                    scan_generation,
-                )
-                changed = False
-                break
-            if cover_generation is not None and int(current_state.get("cover_generation") or 0) != cover_generation:
-                logger.warning(
-                    "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s current_cover_generation=%s expected_cover_generation=%s",
-                    str(job.get("folder") or ""),
-                    str(job.get("artist") or ""),
-                    str(job.get("album") or ""),
-                    "cover_generation_changed",
-                    int(current_state.get("cover_generation") or 0),
-                    cover_generation,
-                )
-                changed = False
-                break
+                finish_job(index, job, cover_path, downloaded, detail)
+                if provider_outcome_error is not None:
+                    break
 
-            folder = job["folder"]
-            artist = str(job.get("artist") or "")
-            album = str(job.get("album") or "")
-            logger.verbose(
-                "Cover fetch queue item index=%s total=%s artist=%r album=%r year=%r folder=%r track_count=%s force_search=%s",
-                index,
-                len(jobs),
-                artist,
-                album,
-                job.get("year"),
-                str(folder),
-                len(job.get("track_paths") or []),
-                force_search,
-            )
-            with cache_lock:
-                if owns_progress():
-                    library_state["covers_current_folder"] = str(folder)
-                    library_state["covers_processed"] = max(
-                        int(library_state.get("covers_processed") or 0), index
-                    )
-            cover_path, downloaded, detail = execute_cover_job(
-                job=job,
-                image_extensions=image_extensions,
-                user_agent=user_agent,
-                cover_cache=cover_cache,
-                force_search=force_search,
-                allow_apple_web_fallback=allow_apple_web_fallback,
-                allow_apple_web_fallback_when_has_cover=allow_apple_web_fallback_when_has_cover,
-                negative_cache_ttl_seconds=negative_cache_ttl_seconds,
-                enabled_provider_groups=config.get("COVER_PROVIDER_GROUPS"),
-                config=config,
-                candidate_callback=candidate_callbacks.get(id(job)),
-                automatic_write_is_current=owns_progress,
-                expected_inventory_mutation_revision=expected_inventory_mutation_revision,
-                cache_lock=cache_lock,
-                search_run=search_run,
-            )
-            finish_job(index, job, cover_path, downloaded, detail)
-            if provider_outcome_error is not None:
-                break
+    finally:
+        # A job that never reached its finish (an aborted pass, an exception) still ends the generation it began.
+        for job in jobs:
+            settle_candidate_publisher(job, None)
 
     if provider_outcome_error is not None:
         raise provider_outcome_error

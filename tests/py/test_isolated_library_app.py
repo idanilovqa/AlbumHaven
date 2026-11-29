@@ -1680,6 +1680,9 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
         def gate_problematic_complete_list(self):
             events.append("provider.gate-problematic-complete-list")
 
+        def gate_cover_lookup_gallery(self):
+            events.append("provider.gate-cover-lookup-gallery")
+
         def stop(self):
             events.append("provider.stop")
 
@@ -1806,6 +1809,7 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
             "provider.gate-pasted-cover-saves",
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
             "server.run",
             "provider.stop",
             "database.reset",
@@ -1904,6 +1908,9 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
 
         def gate_problematic_complete_list(self):
             events.append("provider.gate-problematic-complete-list")
+
+        def gate_cover_lookup_gallery(self):
+            events.append("provider.gate-cover-lookup-gallery")
 
         def stop(self):
             events.append("provider.stop")
@@ -2051,6 +2058,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "provider.gate-pasted-cover-saves",
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
             "server.run",
             "provider.stop",
             "lock.release",
@@ -2072,6 +2080,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
             "provider.gate-pasted-cover-saves",
             "app.prepare-to-serve",
             "provider.gate-problematic-complete-list",
+            "provider.gate-cover-lookup-gallery",
             "server.run",
             "provider.stop",
             "lock.release",

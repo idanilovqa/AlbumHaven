@@ -329,7 +329,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   JavaScript, component, functional, and measured browser coverage. Use real
   isolated Postgres fixtures. Skipped database checks or setup failures do not
   satisfy the gate. Run Python, Node, and browser stages serially.
-- Keep the approved 1000 ms readiness target plus 200 ms grace. Retain cold
+- Keep the approved readiness budgets: Utilities 500 ms target plus 200 ms
+  grace (700 ms ceiling); focused 1000 ms plus 200 ms grace. Retain cold
   and warm measurements, full response sizes, and populated visible detail
   assertions. Do not relax budgets or remove cases. Rerun to diagnose or to
   verify a fix, never just to reroll unchanged code until it passes.

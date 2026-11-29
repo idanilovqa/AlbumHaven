@@ -162,6 +162,26 @@ test('stale cursor recovery retains the mounted artist window instead of returni
   assert.equal(recoveryUrl.searchParams.has('gallery_cursor'), false);
 });
 
+// FTC-TAGS-050 (debug run 46259864442): a continuation in flight when a save committed came back 409, the
+// recovered window replaced the artists above the viewport, and without the held leading space the gallery
+// jumped from 15848 to 3255, moving the saved album out of place.
+test('stale cursor recovery holds the scroll position as a window refresh does', async () => {
+  const f = fixture();
+  f.scroll.scrollTop = 300;
+  f.context.fetch = (url, options) => new Promise(resolve => f.pending.push({ url, options, resolve }));
+  f.context.renderView = options => f.renders.push(options);
+  const request = f.context.loadNextRootGalleryPage();
+  f.pending[0].resolve({ status: 409, ok: false, json: async () => ({ restart_required: true }) });
+  await new Promise(resolve => setImmediate(resolve));
+  f.pending[1].resolve({
+    status: 200, ok: true,
+    json: async () => page(f.state.view.artist_groups, { gallery_page: { revision: 'r2', has_more: false, next_cursor: null } }),
+  });
+  assert.equal(await request, true);
+  assert.equal(f.renders.at(-1).holdGalleryScrollTop, true);
+  assert.equal(f.renders.at(-1).preserveScroll, true);
+});
+
 test('stale cursor recovery rejects later continuation churn without restarting again', async () => {
   const f = fixture();
   const groups = Array.from({ length: 75 }, (_, index) => ({

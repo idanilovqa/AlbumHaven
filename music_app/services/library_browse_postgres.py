@@ -229,8 +229,7 @@ def invalidate_postgres_utility_projection_cache(
 
 
 _UTILITY_PROJECTION_KINDS = (
-    "rules", "duplicate-absence",
-    "non-album-candidates", "relation-alias-maps", "loose-tracks",
+    "rules", "duplicate-absence", "relation-alias-maps", "loose-tracks",
 )
 
 
@@ -528,6 +527,7 @@ class PostgresLibraryBrowseRepository:
         connection: Any | None = None,
         defer_source_payloads: bool = False,
         indexed: bool = False,
+        evaluate_marks: bool = True,
     ) -> bool:
         """Overlay each album's duplicate state. Gallery and search cards pass ``indexed``: they
         read the persisted per-album results (FTC-TAGS-015) and never compute them."""
@@ -585,13 +585,20 @@ class PostgresLibraryBrowseRepository:
                 _cache_compact_inventory_payload(active_connection, self, kind, fingerprint, {"albums": absent}, generation)
             return {**duplicates, **known}
 
+        settled = True
         if indexed:
-            duplicates = self._indexed_duplicate_results(keys)
+            duplicates, settled = self._indexed_duplicate_results(keys, evaluate_marks=evaluate_marks)
         elif connection is None:
             with self._connect_to_database() as owned_connection:
                 duplicates = load(owned_connection)
         else:
             duplicates = load(connection)
+        if indexed and not settled:
+            # The stored results may predate marked albums the background pass has not evaluated yet (more
+            # than a read evaluates inline, as after a large rescan, or the first backfill): the client asks
+            # again for these cards instead of keeping their duplicate state until a reload.
+            for album in albums:
+                album["duplicate_state_pending"] = True
         if duplicates is None:
             from music_app.services.library import _track_album_container
 
@@ -653,28 +660,40 @@ class PostgresLibraryBrowseRepository:
                     album["total_duration_display"] = source["total_duration_display"]
         return True
 
-    def _indexed_duplicate_results(self, album_keys: list[str]) -> dict[str, dict[str, object]] | None:
-        """The persisted duplicate results of ``album_keys``; None while no index is readable.
+    def _indexed_duplicate_results(
+        self, album_keys: list[str], *, evaluate_marks: bool = True,
+    ) -> tuple[dict[str, dict[str, object]] | None, bool]:
+        """The persisted duplicate results of ``album_keys`` (None while no index is readable), and whether
+        they are settled: no marked album waits for the background pass, whose evaluation may change them.
 
         Refreshing first evaluates the few albums a save just marked, so a pair it formed or
         broke shows on both cards at once. The read uses its own connection: a caller's
         repeatable-read snapshot may predate that evaluation.
         """
-        if not problematic_index.duplicate_results_readable(self):
-            return None
+        if not problematic_index.duplicate_results_readable(self, evaluate=evaluate_marks):
+            # Unsettled while their backfill runs; settled for a repository that keeps no index at all.
+            return None, problematic_index.indexing_progress(self) is None
         with self._browse_connection_context() as connection:
-            rows = connection.execute(
-                f"""select results.album_key, results.result
-                    from library.album_duplicate_results results
-                    where results.library_id = ({_LOCAL_LIBRARY_ID_SQL})
-                      and results.album_key = any(%(album_keys)s::text[])
-                      and results.result <> '{{}}'::jsonb""",
+            row = _row_mapping(connection.execute(
+                f"""with library_scope as materialized (select ({_LOCAL_LIBRARY_ID_SQL}) as library_id)
+                    select coalesce((
+                             select jsonb_object_agg(results.album_key, results.result)
+                             from library.album_duplicate_results results
+                             where results.library_id = library_scope.library_id
+                               and results.album_key = any(%(album_keys)s::text[])
+                               and results.result <> '{{}}'::jsonb), '{{}}'::jsonb) as results,
+                           exists (select 1 from library.problematic_index_dirty_albums dirty
+                                   where dirty.library_id = library_scope.library_id
+                                     and dirty.album_id <> 0) as marks_waiting
+                    from library_scope""",
                 {"album_keys": sorted(album_keys)},
-            ).fetchall()
-        return {
-            str(payload["album_key"]): _decode_duplicate_result(payload["result"])
-            for payload in map(_row_mapping, rows)
-        }
+            ).fetchone())
+        if row.get("marks_waiting") and not evaluate_marks:
+            problematic_index.queue_maintenance(self)  # the background pass evaluates them; the cards ask again
+        return (
+            {str(key): _decode_duplicate_result(result) for key, result in _row_json_mapping(row.get("results")).items()},
+            not row.get("marks_waiting"),
+        )
 
     def compute_duplicate_results_for_album_keys(
         self,
@@ -786,7 +805,39 @@ class PostgresLibraryBrowseRepository:
         *,
         query_params: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
-        """Loose Tracks alone: no gallery is built or sent (owner PERF-1). Read from the case 64 store."""
+        """Loose Tracks alone: no gallery is built or sent (owner PERF-1). Read from the case 64 store.
+
+        A track carries the Problematic Files "!" only when Problematic Files lists it, with that entry's
+        reasons, read per track from the persisted index after the store read has left its lease. While no
+        ready index can say, no track carries one."""
+        payload = self._read_library_loose_tracks(query_params=query_params)
+        tracks = [*payload.get("library_non_album_tracks", ()), *payload.get("non_album_tracks", ())]
+        if tracks:
+            listed = problematic_index.listed_track_problems(self, (track["path"] for track in tracks)) or {}
+            for track in tracks:
+                entry = listed.get(track["path"])
+                track["is_problematic"] = entry is not None
+                if entry is not None:
+                    track["problem_reasons"] = entry["problem_reasons"]
+        return payload
+
+    def loose_tracks_preparation(self) -> dict[str, int] | None:
+        """For /status: the one-time Loose Tracks store build's progress while it is needed; one keyed read."""
+        from music_app.services import loose_track_store
+
+        try:
+            with self._browse_connection_context() as connection:
+                return loose_track_store.preparation(loose_track_store.load_state(connection))
+        except Exception:
+            # Status stays observational: an unreadable store state shows no note rather than failing the poll.
+            logging.getLogger(__name__).warning("Loose Tracks preparation state could not be read.", exc_info=True)
+            return None
+
+    def _read_library_loose_tracks(
+        self,
+        *,
+        query_params: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
         params = query_params or {}
         view_state = _root_sidebar_view_state(query_params)
         selected_artist = str(params.get("artist") or "").strip()
@@ -913,35 +964,54 @@ class PostgresLibraryBrowseRepository:
 
     def _stored_loose_candidates_in_scope(
         self,
-        connection: Any,
-        visible_artist_names: Iterable[object],
+        connection: Any | None,
+        visible_artist_names: Iterable[object] | None,
         alias_to_canonical: Mapping[str, object],
         canonical_to_aliases: Mapping[str, object],
     ) -> list[dict[str, object]] | None:
-        """The artist's own Loose Tracks store rows (case 64), read by their scope keys (0300), or None while
-        the store is not ready at its current builder version: a build or backfill has not stored every
-        track's keys yet, so the loader answers rather than show a partial list as complete.
+        """The Loose Tracks store rows (case 64): the artist's own rows read by their scope keys (0300), or
+        with ``visible_artist_names`` None every stored row. None while the store is not ready at its current
+        builder version: a request never computes loose tracks itself, the store's start-up owner prepares
+        them.
 
         The query keys are the matcher's keys of the family, expanded through the aliases, so a track whose
         own name is an alias of a family artist is found as the matcher finds it by its canonical name.
-        Read on the caller's connection, which may hold a snapshot, so nothing is drained or committed here:
-        rows of marked tracks are served as stored while the background drain catches up.
+        Read on the caller's connection (a browse lease without one), which may hold a snapshot, so nothing is
+        drained or committed here. The tracks marked for the drain are read fresh by key instead of as stored (a
+        track that has just become loose has no stored row yet); with more marked than one inline drain takes,
+        the rows are served as stored while the background drain catches up (never the loader's path scan).
         """
+        if connection is None:
+            with self._browse_connection_context() as leased:
+                return self._stored_loose_candidates_in_scope(
+                    leased, visible_artist_names, alias_to_canonical, canonical_to_aliases,
+                )
         from music_app.services import loose_track_store
 
         if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
             return None
-        if loose_track_store.waiting_marks(connection, at_most=1) and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        marked = loose_track_store.marked_track_ids(connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1)
+        if marked and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
             self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
-        names = list(visible_artist_names)
-        artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
-        artist_keys |= {
-            local_inventory_identity_key(name)
-            for name in _expanded_artist_name_list(names, alias_to_canonical or {}, canonical_to_aliases or {})
-        }
-        return loose_track_store.read_scoped_candidates(
-            connection, _non_album_scope_query_keys(artist_keys, path_parts), limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+        if visible_artist_names is None:
+            stored = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+        else:
+            names = list(visible_artist_names)
+            artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
+            artist_keys |= {
+                local_inventory_identity_key(name)
+                for name in _expanded_artist_name_list(names, alias_to_canonical or {}, canonical_to_aliases or {})
+            }
+            stored = loose_track_store.read_scoped_candidates(
+                connection, _non_album_scope_query_keys(artist_keys, path_parts), limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+            )
+        if not marked or len(marked) > loose_track_store.INLINE_DRAIN_LIMIT:
+            return stored
+        fresh = self._inventory_repository.load_non_album_candidates(
+            track_ids=marked, connection=connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
         )
+        waiting = set(marked)
+        return [row for row in stored if _coerce_int(row.get("track_id")) not in waiting] + list(fresh)
 
     def _load_non_album_entries(
         self,
@@ -954,51 +1024,17 @@ class PostgresLibraryBrowseRepository:
         connection: Any | None = None,
         include_library_wide: bool = False,
     ) -> list[dict[str, object]] | tuple[list[dict[str, object]], list[dict[str, object]]]:
-        kind = "non-album-candidates"
-        fingerprint = _duplicate_inventory_fingerprint(connection) if connection is not None else {}
+        """Loose-track entries from the Loose Tracks store only: the loader's whole-library scan never runs on
+        a request. An artist reads its own rows by their scope keys; the library-wide list reads every row."""
         scoped_artist_names = [
             str(value).strip()
             for value in visible_artist_names
             if str(value or "").strip()
         ]
-        scope_inventory_query = bool(scoped_artist_names) and not include_library_wide
-        cached = (
-            self._get_cached_utility_projection(kind)
-            if fingerprint and not scope_inventory_query
-            else None
-        )
-        reuse = bool(cached and cached.get("fingerprint") == fingerprint.get("fingerprint"))
-        cache_key = self._utility_projection_cache_key(kind)
-        with _UTILITY_PROJECTION_CACHE_LOCK:
-            generation = _UTILITY_PROJECTION_GENERATIONS.setdefault(cache_key, 0) if cache_key else 0
-        options = {"track_ids": cached["track_ids"]} if reuse else {}
-        if scope_inventory_query:
-            options["artist_names"] = scoped_artist_names
-        # An artist's loose tracks come from the case 64 store's rows read by their scope keys: the loader's
-        # artist filter matches every track file's path, a whole-library scan on each request.
-        stored = (
-            self._stored_loose_candidates_in_scope(
-                connection, scoped_artist_names, alias_to_canonical, canonical_to_aliases,
-            )
-            if scope_inventory_query and connection is not None
-            else None
-        )
-        # Exact SQL text filtering can discard fuzzy and canonical-alias matches.
-        # Keep bounded eligibility/artist reads; the Python matcher owns text search.
-        if stored is not None:
-            rows = stored
-        elif reuse and not options["track_ids"]:
-            rows = []
-        else:
-            rows = self._inventory_repository.load_non_album_candidates(
-                limit=MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **options,
-            )
-        if fingerprint and not scope_inventory_query and not reuse:
-            _cache_compact_inventory_payload(connection, self, kind, fingerprint, {
-                "track_ids": sorted({_coerce_int(row.get("track_id")) for row in rows} - {0}),
-            }, generation)
+        scope = scoped_artist_names if scoped_artist_names and not include_library_wide else None
+        rows = self._stored_loose_candidates_in_scope(connection, scope, alias_to_canonical, canonical_to_aliases)
         return _non_album_entries_from_inventory_candidates(
-            rows,
+            rows or [],
             visible_library_categories=list(
                 view_state.get("visible_library_categories") or []
             ),
@@ -1440,6 +1476,11 @@ class PostgresLibraryBrowseRepository:
                         group["artist_musicbrainz"] = artist_musicbrainz
                     group["albums"].append(album)
                 preview_artist_groups = list(groups.values())
+                # The page's cards carry their duplicate warnings, read by key from the stored results. The
+                # default gallery's read evaluates nothing: waiting marks go to the background pass.
+                self._attach_duplicate_sources(
+                    _album_payloads_from_groups(preview_artist_groups), indexed=True, evaluate_marks=False,
+                )
             elif bounded_gallery_only:
                 preview_rows = _canonicalize_artist_rows(
                     self._load_root_startup_preview_rows(
@@ -2407,12 +2448,8 @@ class PostgresLibraryBrowseRepository:
         if not normalized_album_key.startswith("non-album::"):
             return None
         relation_alias_maps = self._load_relation_alias_maps()
-        rows = self._inventory_repository.load_non_album_candidates(
-            limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
-        )
-        entries = _non_album_entries_from_inventory_candidates(
-            rows,
-            visible_library_categories=[],
+        entries = self._load_non_album_entries(
+            view_state={},
             alias_to_canonical=relation_alias_maps["alias_to_canonical"],
             canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
         )
@@ -3539,10 +3576,8 @@ class PostgresLibraryBrowseRepository:
                     {"path": path},
                 ).fetchall()
             ]
-            if not album_ids:
-                return None
             # One read covers every album holding the path; aliases are read once, on a match.
-            albums = [
+            albums = [] if not album_ids else [
                 album for album in _problematic_album_projection_payloads(
                     _lay_pending_ignored_repairs(
                         self._load_problematic_file_rows(album_ids=album_ids, connection=connection), connection)
@@ -3557,6 +3592,12 @@ class PostgresLibraryBrowseRepository:
                 self._load_relation_alias_maps(connection=connection).get("alias_to_canonical", {})
                 if albums else {}
             )
+        if not album_ids:
+            # A loose track has no album: the indexed loose-track group that lists it answers instead.
+            entry = (problematic_index.listed_track_problems(self, [path]) or {}).get(path)
+            if entry is None or not _is_problematic_loose_tracks_key(entry["key"]):
+                return None
+            return problematic_index.loose_group_detail(self, entry["key"])
         for album in albums:
             album["_suggestion_aliases"] = aliases
             detail = _problematic_album_detail_payload(album)
@@ -3638,6 +3679,26 @@ class PostgresLibraryBrowseRepository:
         ]
         _annotate_album_payload_problematic_tracks(affected_albums, rows)
         return affected_albums
+
+    def albums_with_poor_art_page(
+        self, *, minimum_edge: int, after: tuple[int, int], limit: int,
+    ) -> list[tuple[tuple[int, int], str, set[str]]]:
+        """One page of albums whose cover is missing or shorter than [minimum_edge] on a side, worst art first:
+        each album's (shorter edge, id) position, key and current track files. The pages are keyset reads of
+        the 0311 index, never a whole-library pass."""
+        page: dict[tuple[int, int], tuple[str, set[str]]] = {}
+        with self._browse_connection_context() as connection:
+            for row in connection.execute(_albums_with_poor_art_page_sql(), {
+                "minimum_edge": int(minimum_edge), "after_edge": int(after[0]), "after_id": int(after[1]),
+                "limit": int(limit),
+            }):
+                row = _row_mapping(row)
+                _key, paths = page.setdefault(
+                    (int(row["min_edge"]), int(row["album_id"])), (str(row["album_key"]), set()),
+                )
+                if row["private_path"]:
+                    paths.add(str(row["private_path"]))
+        return [(position, key, paths) for position, (key, paths) in page.items()]
 
     def build_track_file_entries_by_paths(
         self,
@@ -4918,12 +4979,12 @@ class PostgresLibraryBrowseRepository:
             if kind == "rules":
                 self.build_utility_rules_payload()
             elif kind == "loose-tracks":
-                # Case 64: the store's own owner. It builds only for start-up preparation (no store, a builder
-                # change, a failed build whose retry time came) and otherwise drains waiting marks. Nothing is
-                # cached, so a later queue always reaches the drain.
+                # Case 64: drains a ready store's waiting marks, never builds it: a request or a write queues
+                # this, and only the start-up owner (LooseTrackStoreOwner) builds. Nothing is cached, so a
+                # later queue always reaches the drain.
                 from music_app.services import loose_track_store
 
-                loose_track_store.prepare(self._inventory_repository, self._owned_connection_context)
+                loose_track_store.drain_waiting(self._inventory_repository, self._owned_connection_context)
         finally:
             with _UTILITY_PROJECTION_CACHE_LOCK:
                 _UTILITY_PROJECTION_PREWARM_INFLIGHT.discard(cache_key)
@@ -7624,33 +7685,24 @@ def _text_correction_problem_reasons(corrections: object) -> Iterable[str]:
 
 
 def problematic_detail_folders(detail: Mapping[str, object]) -> dict[str, list[str]]:
-    """The folders an open Problematic Files entry names, from its own payload (owner, 2026-11-25): the
-    album's folder or folders, and, with a duplicate problem, each folder its duplicates live in, once.
-    Paths are private: callers add these only for path readers."""
+    """The folders an open Problematic Files entry names, from its own payload (owner, 2026-11-25, round 12):
+    one list of every unique folder of the entry's tracks and, with a duplicate problem, of its duplicate
+    sources, once each. Paths are private: callers add these only for path readers."""
     from music_app.services.library import _track_album_container
 
-    def folders(paths: Iterable[object]) -> list[str]:
-        unique: dict[str, str] = {}
-        for path in paths:
-            if folder := _track_album_container(str(path or "")):
-                unique.setdefault(normcase(folder), folder)
-        return sorted(unique.values(), key=str.casefold)
-
-    rows = [row for row in detail.get("track_problem_rows") or [] if isinstance(row, Mapping)]
-    copies = {str(row.get("path") or "") for row in rows if _OUTSIDE_COPY_REASON in (row.get("reasons") or ())}
-    tracks = [str(track.get("path") or "") for track in detail.get("tracks") or [] if isinstance(track, Mapping)]
-    result = {"album_folders": folders(path for path in tracks if path not in copies)}
-    reasons = set(detail.get("problem_reasons") or ())
-    if reasons & {_OUTSIDE_COPY_REASON, "Duplicate files"}:
-        held_twice = {str(row.get("path") or "") for row in rows if "Duplicate files" in (row.get("reasons") or ())}
-        sources = (
+    paths = [track.get("path") for track in detail.get("tracks") or [] if isinstance(track, Mapping)]
+    paths += [row.get("path") for row in detail.get("track_problem_rows") or [] if isinstance(row, Mapping)]
+    if set(detail.get("problem_reasons") or ()) & {_OUTSIDE_COPY_REASON, "Duplicate files"}:
+        paths += [
             track.get("path")
             for source in detail.get("duplicate_sources") or () if isinstance(source, Mapping)
             for track in source.get("tracks") or () if isinstance(track, Mapping)
-        )
-        if duplicate_folders := folders([*copies, *held_twice, *sources]):
-            result["duplicate_folders"] = duplicate_folders
-    return result
+        ]
+    unique: dict[str, str] = {}
+    for path in paths:
+        if folder := _track_album_container(str(path or "")):
+            unique.setdefault(normcase(folder), folder)
+    return {"album_folders": sorted(unique.values(), key=str.casefold)}
 
 
 def _album_problem_tracks(
@@ -12853,6 +12905,42 @@ def _cover_state_rows_by_track_paths_sql() -> str:
     """
 
 
+def _albums_with_poor_art_page_sql() -> str:
+    return """
+        with page as (
+          select library.local_albums.id as album_id, library.local_albums.album_key,
+                 library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata)
+                   as min_edge
+          from library.local_albums
+          -- One library id, so the index scan walks (library, edge, id) in order and stops after the page.
+          where library.local_albums.library_id = (
+              select library.libraries.id
+              from app.bootstrap_owners
+              join library.libraries
+                on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+               and library.libraries.name = 'Local Library'
+               and library.libraries.library_kind = 'local'
+              where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+              limit 1
+            )
+            and library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata)
+                < %(minimum_edge)s
+            and (library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata),
+                 library.local_albums.id) > (%(after_edge)s, %(after_id)s)
+          order by 3, 1
+          limit %(limit)s
+        )
+        select page.album_id, page.album_key, page.min_edge, library.local_track_files.private_path
+        from page
+        left join library.local_tracks
+          on library.local_tracks.album_id = page.album_id
+        left join library.local_track_files
+          on library.local_track_files.track_id = library.local_tracks.id
+         and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
+        order by page.min_edge, page.album_id
+    """
+
+
 def _album_rows_by_track_paths_sql() -> str:
     return """
         with bootstrap_context as (
@@ -12875,7 +12963,7 @@ def _album_rows_by_track_paths_sql() -> str:
            and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
           where library.local_track_files.private_path = any(%(track_paths)s::text[])
         ),
-        ignored_repair_rollup as (
+        ignored_repair_rollup as materialized (
           select
             library.local_track_files.private_path as file_private_path,
             array_agg(

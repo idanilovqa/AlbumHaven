@@ -3,15 +3,18 @@ const { mountLibrarySourceCard } = require('./helpers/librarySourceCard');
 
 test('artwork hover reveals icons but only the individual action expands its label', async ({ page }) => {
   const card = await mountLibrarySourceCard(page);
+  const width = (locator) => locator.evaluate((node) => node.getBoundingClientRect().width);
   await card.art.hover();
-  await expect(card.hoard).toHaveCSS('opacity', '1');
-  await expect(card.hoard.locator('span')).toHaveCSS('max-width', '0px');
-  await expect(card.duplicate.locator('span')).toHaveCSS('max-width', '0px');
+  await expect(card.card.locator('.gallery-card__source-actions--artwork')).toHaveCSS('opacity', '1');
+  // Collapsed, each marker is the SmallAlert's 30px icon pill.
+  await expect.poll(() => width(card.hoard)).toBe(30);
+  await expect.poll(() => width(card.duplicate)).toBe(30);
   await card.hoard.hover();
-  await expect(card.hoard.locator('span')).toHaveCSS('opacity', '1');
-  await expect(card.arrivals.locator('span')).toHaveCSS('max-width', '0px');
-  await card.duplicate.focus();
-  await expect(card.duplicate.locator('span')).toHaveCSS('opacity', '1');
+  await expect.poll(() => width(card.hoard)).toBeGreaterThan(60);
+  await expect(card.hoard.locator('.small-alert__text')).toBeVisible();
+  await expect.poll(() => width(card.arrivals)).toBe(30);
+  await card.duplicate.hover();
+  await expect.poll(() => width(card.duplicate)).toBeGreaterThan(60);
 });
 
 test('disabling source icons preserves the independently focusable duplicate warning', async ({ page }) => {
@@ -21,7 +24,7 @@ test('disabling source icons preserves the independently focusable duplicate war
   await expect(card.arrivals).toBeHidden();
   await card.duplicate.focus();
   await expect(card.duplicate).toBeFocused();
-  await expect(card.duplicate).toHaveCSS('opacity', '1');
+  await expect(card.card.locator('.gallery-card__source-overlay')).toHaveCSS('opacity', '1');
   await expect(card.duplicate).toHaveAttribute('data-open-tracklist', '1');
   await expect(card.card).toHaveAttribute('data-library-sources', 'main hoard new_arrivals');
 });

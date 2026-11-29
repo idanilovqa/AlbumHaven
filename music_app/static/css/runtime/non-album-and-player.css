@@ -261,11 +261,13 @@ grid-template-columns: minmax(0, 1fr) auto;
 gap: 8px;
 align-items: start;
 }
-.artist-subsection-label {
+/* Shared subsection label: gallery release-type groups and Settings subsections. */
+.artist-subsection-label,
+.subsection-label {
   /* Match the virtual block height so mounting a divider does not move later rows. */
   min-height: 26px;
   margin: 2px 0 -2px 28px;
-  color: #d6c8ab;
+  color: var(--subsection-label-color);
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
@@ -275,6 +277,8 @@ align-items: start;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+/* Without a count, the divider runs to the edge. */
+.subsection-label { grid-template-columns: max-content minmax(0, 1fr); }
 
 .artist-subsection-count {
     color: var(--muted);

@@ -20,7 +20,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from threading import Lock
 from typing import Any
@@ -80,6 +80,8 @@ _UNAVAILABLE_DATABASES: set[str] = set()
 _PROGRESS: dict[str, dict[str, int]] = {}
 # Databases whose duplicate results this process has seen ready.
 _DUPLICATES_READY: set[str] = set()
+# Library scans running now, by database (the scan worker registers each, see ``library_scan``).
+_SCANNING: dict[str, int] = {}
 
 _LIBRARY_SQL = """
     select libraries.id
@@ -990,11 +992,60 @@ def _maintain(repository: Any) -> None:
         queue_maintenance(repository)
 
 
-def duplicate_results_readable(repository: Any) -> bool:
+@contextmanager
+def library_scan(repository: Any) -> Iterator[None]:
+    """A library scan's run. It marks albums as it publishes, faster than reads could evaluate
+    them, so meanwhile card reads leave marks to the background pass; when it ends, however it
+    ends, that pass evaluates them."""
+    database_url = repository._database_url
+    with _QUEUED_LOCK:
+        _SCANNING[database_url] = _SCANNING.get(database_url, 0) + 1
+    try:
+        yield
+    finally:
+        with _QUEUED_LOCK:
+            remaining = _SCANNING.pop(database_url, 1) - 1
+            if remaining:
+                _SCANNING[database_url] = remaining
+        queue_maintenance(repository)
+
+
+def library_scan_running(database_url: str) -> bool:
+    with _QUEUED_LOCK:
+        return database_url in _SCANNING
+
+
+_WAITING_MARKS_SQL = """
+    select exists (select 1 from library.problematic_index_dirty_albums where library_id = %(library_id)s)
+        or exists (select 1 from library.problematic_loose_groups
+                   where library_id = %(library_id)s and marked_xid is not null) as marked
+"""
+
+
+def _queue_waiting_marks(repository: Any) -> None:
+    """Hand marked albums and loose groups to the background pass without evaluating them."""
+    try:
+        with repository._browse_connection_context() as connection:
+            library_id = _library_id(connection)
+            marked = library_id is not None and bool(_value(
+                connection.execute(_WAITING_MARKS_SQL, {"library_id": library_id}).fetchone(), "marked",
+            ))
+    except Exception:
+        _LOGGER.warning("Problematic Files marks could not be checked.", exc_info=True)
+        return
+    if marked:
+        queue_maintenance(repository)
+
+
+def duplicate_results_readable(repository: Any, *, evaluate: bool = True) -> bool:
     """Whether cards may read stored duplicate results now, after evaluating the last save's
-    marks unless a running pass holds them. Readiness comes first, and a read never waits.
+    marks unless a running pass holds them. While a library scan runs, the marks are left to
+    the background pass instead (``library_scan``). Readiness comes first, and a read never waits.
     The results' own version decides it: they stay readable while the Problematic Files
-    items rebuild. False until their backfill is done; /status shows that work as pending."""
+    items rebuild. False until their backfill is done; /status shows that work as pending.
+
+    Without ``evaluate`` (the root gallery page) nothing is evaluated or checked here: the caller
+    reads whether marks wait and hands them to the background pass."""
     if not _available(repository):
         return False
     database_url = repository._database_url
@@ -1011,7 +1062,12 @@ def duplicate_results_readable(repository: Any) -> bool:
             queue_maintenance(repository)
             return False
         _DUPLICATES_READY.add(database_url)
-    refresh(repository)
+    if not evaluate:
+        return True
+    if library_scan_running(database_url):
+        _queue_waiting_marks(repository)
+    else:
+        refresh(repository)
     return True
 
 
@@ -1217,6 +1273,33 @@ def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool |
             return None
         raise
     return None if row is None else bool(_value(row, "missing"))
+
+
+def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, dict[str, object]] | None:
+    """For each given track path an item Problematic Files lists: that item's key and reasons, the first item in
+    list order winning, with pending ignores laid over as the list shows them. Read per path (0310's index),
+    never the whole list. None while no ready index can say."""
+    wanted = {str(path) for path in paths if str(path or "").strip()}
+    if not refresh(repository):
+        return None
+    if not wanted:
+        return {}
+    with repository._browse_connection_context() as connection:
+        rows = connection.execute(
+            f"""select item from library.problematic_index_items
+                where library_id = ({_LIBRARY_SQL}) and item -> 'track_paths' ?| %(paths)s::text[]
+                order by sort_name, sort_artist, sort_year, sort_key""",
+            {"paths": sorted(wanted)},
+        ).fetchall()
+        items = _with_pending_ignores(repository, connection, [
+            json.loads(item) if isinstance(item, str) else dict(item) for row in rows if (item := _value(row, "item"))
+        ])
+    listed: dict[str, dict[str, object]] = {}
+    for item in items:
+        entry = {"key": str(item.get("key") or ""), "problem_reasons": list(item.get("problem_reasons") or [])}
+        for path in wanted.intersection(map(str, item.get("track_paths") or [])):
+            listed.setdefault(path, entry)
+    return listed
 
 
 def loose_group_detail(repository: Any, item_key: str) -> dict[str, object] | None:

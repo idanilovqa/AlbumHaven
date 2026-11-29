@@ -388,7 +388,7 @@ function applyOptimisticProblemExclusionCard(album, updatedAlbum) {
   if (!listed) return;
   rememberProblematicServerSearchAnswer();
   if (!updatedAlbum && String(state.utility.selectedProblematicKey || '') === albumKey) {
-    state.utility.selectedProblematicKey = '';
+    clearProblematicSelection();
   }
   state.utility.problemExclusionSelections = {};
   state.utility.pendingRepairAction = '';

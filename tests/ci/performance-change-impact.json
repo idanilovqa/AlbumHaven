@@ -113,6 +113,7 @@
     "scripts/ci/load-fixture-profile.py",
     "tests/e2e/helpers/postgresProjectionFixture.js",
     "migrations/postgres/0300_key_loose_track_rows_by_artist.sql",
+    "migrations/postgres/0311_index_album_cover_min_edge.sql",
     "music_app/services/relation_reconciliation.py"
   ],
   "rules": [
@@ -120,7 +121,8 @@
       "paths": [
         "music_app/services/problematic_index.py",
         "migrations/postgres/0268_create_album_duplicate_results.sql",
-        "migrations/postgres/0269_index_stray_decision_lookups.sql"
+        "migrations/postgres/0269_index_stray_decision_lookups.sql",
+        "migrations/postgres/0310_key_problematic_items_by_track_path.sql"
       ],
       "targets": [
         "selected-artist",
@@ -361,6 +363,7 @@
         "music_app/services/move_executor.py",
         "music_app/services/save_tasks.py",
         "music_app/services/state.py",
+        "migrations/postgres/0311_index_album_cover_min_edge.sql",
         "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js",
         "music_app/static/js/runtime/pending-projection-fetch.js",
         "music_app/static/js/runtime/problematic-files-virtual-list.js",
@@ -479,6 +482,7 @@
         "music_app/services/scoped_relation_projection.py",
         "music_app/services/relation_reconciliation.py",
         "music_app/services/state.py",
+        "migrations/postgres/0311_index_album_cover_min_edge.sql",
         "tests/e2e/helpers/postgresProjectionFixture.js"
       ],
       "targets": ["selected-artist", "cover-lookup", "artist-family", "search-all-artists", "search-browse"]

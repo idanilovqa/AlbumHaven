@@ -787,11 +787,11 @@ function initMobileNavigation() {
     if (event.target.closest?.('[data-mobile-back]')) navigateMobileBack();
 
   });
-  // Enforce presentation restrictions at all delegated mobile action entry points. Revert rule and
-  // saved-loop Delete are hidden only on the phone page (mobile-layout.css); a mobile client wider
-  // than 900 px shows the desktop layout, where they stay usable.
+  // Enforce the phone layout's presentation restrictions at all delegated action entry points. They apply
+  // only while the phone layout is shown (mobile-layout.css): a desktop or wide-tablet window, mobile
+  // client or not, shows the desktop layout, where these actions stay usable.
   document.addEventListener('click', (event) => {
-    if (!isMobileClient()) return;
+    if (!usesMobilePageLayout()) return;
     if (event.target.closest?.('[data-open-track-modal-duplicate-folder], [data-open-problematic-album-folder], [data-open-non-album-tag-editor], [data-open-tag-editor], [data-edit-tags], [data-edit-album-tags], [data-edit-track-tags], .is-mobile-page :is([data-revert-version-exception], [data-revert-problem-ignore], [data-delete-saved-loop])')) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
@@ -969,20 +969,15 @@ function scheduleMobileAlbumThumbnail() {
   });
 }
 
-function returnMobilePageToGallery(kind) {
-  if (mobilePageState.cleaning || mobilePageState.pages.at(-1)?.kind !== kind) return false;
-  cleanupMobilePage(mobilePageState.pages.pop());
-  syncMobilePageShell();
-  writeMobilePageHistory('replace');
-  syncMobileHome();
-  return true;
-}
-
+// Retires the whole page stack synchronously, so nothing a page started (album details reloads,
+// Problematic Files paging) outlives it.
 function returnMobilePagesToGallery() {
+  if (mobilePageState.cleaning || !mobilePageState.pages.length) return false;
   while (mobilePageState.pages.length) cleanupMobilePage(mobilePageState.pages.pop());
   syncMobilePageShell();
   writeMobilePageHistory('replace');
   syncMobileHome();
+  return true;
 }
 if (typeof window !== 'undefined') window.AlbumHavenReturnToGallery = returnMobilePagesToGallery;
 

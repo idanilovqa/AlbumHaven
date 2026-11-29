@@ -249,7 +249,7 @@ def test_the_next_source_change_recovers_a_common_scope_once(monkeypatch):
     from music_app.services import state as state_service
 
     scheduled = []
-    monkeypatch.setattr(state_service, "schedule_full_gallery_projection_refresh", lambda config: scheduled.append(config))
+    monkeypatch.setattr(state_service, "queue_journaled_relation_drain", lambda config: scheduled.append(config))
     monkeypatch.setattr(state_service, "refresh_postgres_utility_projections_after_edit", lambda *_a, **_k: None)
     monkeypatch.setattr(state_service, "library_browse_postgres_is_effective", lambda _config: False)
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-recovering-common-scope"}

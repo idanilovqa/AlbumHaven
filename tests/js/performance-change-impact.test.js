@@ -186,7 +186,7 @@ test('agent guidance requires all PF performance layers without weakening the bu
   for (const required of ['test_problematic_physical_files_postgres.py', 'test_api_read_asgi_routes.py',
     'utility-problematic-load-diagnostics.test.js', 'problematicFilesVirtualFocus.spec.js',
     'functional-shards.json']) assert.ok(checks.includes(required), required);
-  assert.match(guidance, /1000 ms.*200 ms/);
+  assert.match(guidance, /Utilities 500 ms target plus 200 ms\s+grace \(700 ms ceiling\); focused 1000 ms plus 200 ms grace/);
   assert.match(checks, /skipped test does not satisfy/);
 });
 

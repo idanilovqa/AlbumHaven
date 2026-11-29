@@ -322,8 +322,9 @@ outline-offset: -3px !important;
 .ui-input-action:has(> input:disabled) { opacity: .45; cursor: not-allowed; }
 .ui-input-action:has(> input:disabled) :is(input, button) { cursor: not-allowed; }
 
-/* Text-entry controls share the calendar's muted inset focus edge. */
-:root :is(input, textarea, select):not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="hidden"]):not(.ui-input-action > input):focus {
+/* Text-entry controls share the calendar's muted inset focus edge. An open
+   anchored dropdown's field joins its control's ring instead (trigger-anchor.css). */
+:root :is(input, textarea, select):not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="hidden"]):not(.ui-input-action > input, .trigger-anchor-open > input):focus {
 outline: 1px solid var(--muted, var(--appearance-muted, #9ca3af)) !important;
 outline-offset: -1px !important;
 border-color: var(--muted, var(--appearance-muted, #9ca3af)) !important;

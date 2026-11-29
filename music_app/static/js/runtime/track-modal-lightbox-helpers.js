@@ -72,7 +72,7 @@ function renderTrackModalLoadingState(album) {
   }
   els.list.innerHTML = `
     <li class="track-modal-loading-row" role="status" aria-live="polite">
-      <span class="library-loader-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--compact library-loader-spinner" aria-hidden="true"></span>
       <span>Loading album details...</span>
     </li>
   `;

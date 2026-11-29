@@ -633,7 +633,14 @@ export class CoverLookup extends BasePage {
           selectedImageComplete: Boolean(selectedImage?.complete && selectedImage.naturalWidth > 0),
         });
       };
-      observation.observer = new MutationObserver(sample);
+      // Sample once per frame, not inside the mutating task: body.getClientRects() in a mutation callback forced a
+      // whole-page layout inside the measured opening click (52-326 ms in traced runs), which the opening budget
+      // then charged to the app. A frame callback sees each state the user can see.
+      observation.frame = 0;
+      observation.sample = sample;
+      observation.observer = new MutationObserver(() => {
+        if (!observation.frame) observation.frame = requestAnimationFrame(() => { observation.frame = 0; sample(); });
+      });
       observation.observer.observe(modal, { attributes: true, childList: true, subtree: true });
       sample();
       return observation;
@@ -645,6 +652,12 @@ export class CoverLookup extends BasePage {
       // parity-check: allow-read-only-measurement-evaluate -- stop and read the armed opening observer.
       return await handle.evaluate((observation) => {
         observation.observer.disconnect();
+        // A change still waiting for its frame is sampled now, so no rendered state is lost.
+        if (observation.frame) {
+          cancelAnimationFrame(observation.frame);
+          observation.frame = 0;
+          observation.sample();
+        }
         return observation.samples;
       });
     } finally {
@@ -786,6 +799,19 @@ export class CoverLookup extends BasePage {
 
   taskOpenButtonById(taskId) {
     return this.taskCardById(taskId).locator('.cover-lookup-task-open');
+  }
+
+  // The shared spinner a card's artbox shows from its click until Cover Look Up is on screen.
+  taskOpeningSpinnerById(taskId) {
+    return this.taskOpenButtonById(taskId).locator('.ui-spinner');
+  }
+
+  localCoverPreviewImage(index) {
+    return this.localCoverCards.nth(index).locator('img.cover-lookup-art-preview-image');
+  }
+
+  localCoverPreview(index) {
+    return this.localCoverCards.nth(index).locator('.cover-lookup-art-preview');
   }
 
   readVisibleTaskIds() {

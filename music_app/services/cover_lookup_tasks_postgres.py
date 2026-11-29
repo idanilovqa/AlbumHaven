@@ -967,6 +967,7 @@ def _load_notification_summaries_sql() -> str:
                 'current_cover_revision', current_album.metadata ->> 'cover_revision',
                 'current_cover_width', current_album.metadata -> 'local_cover_width',
                 'current_cover_height', current_album.metadata -> 'local_cover_height',
+                'possible_split', {_possible_split_sql()},
                 'best_candidate', (
                     select jsonb_build_object(
                         'id', candidate -> 'id',
@@ -1171,6 +1172,7 @@ def _load_notification_summary_page_sql(
               'current_cover_revision', current_album.metadata ->> 'cover_revision',
               'current_cover_width', current_album.metadata -> 'local_cover_width',
               'current_cover_height', current_album.metadata -> 'local_cover_height',
+              'possible_split', {_possible_split_sql()},
               'best_candidate', (
                   select jsonb_build_object(
                       'id', candidate -> 'id',
@@ -1275,6 +1277,23 @@ def _notification_document_sql() -> str:
           offset 0
         ) as task_document(metadata, source_payload, album_payload)
     """
+
+
+# The card's own track paths, as saved with its task.
+_CARD_TRACK_PATHS_SQL = """array(
+  select distinct jsonb_array_elements_text(case
+    when jsonb_typeof(coalesce(task_document.metadata -> 'track_paths',
+                               task_document.source_payload -> 'track_paths')) = 'array'
+    then coalesce(task_document.metadata -> 'track_paths', task_document.source_payload -> 'track_paths')
+    else '[]'::jsonb end))"""
+
+
+def _possible_split_sql() -> str:
+    # Owner (round 13): a card whose tracks now belong to two or more albums may open the release chooser, so
+    # its Cover Look Up waits for the gallery answer instead of flashing; every other card opens at once. One
+    # keyed read of the card's own track paths (the drawer page holds at most 50 cards).
+    owners = album_path_ownership_sql("ops.cover_lookup_tasks.library_id", _CARD_TRACK_PATHS_SQL)
+    return f"(select count(*) >= 2 from ({owners}) as owners)"
 
 
 def _current_notification_album_joins_sql() -> str:

@@ -73,7 +73,7 @@ from music_app.services.library_settings import save_library_settings_and_start_
 from music_app.services.log_history import append_log_history
 from music_app.services.manual_versions import load_manual_version_links, save_manual_version_links
 from music_app.services.metadata import build_text_repairs_for_entry, normalize_exception_value
-from music_app.services.stray_fold_decision import decide_stray_folds_for_save
+from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
 from music_app.services.problem_exclusions import (
@@ -983,6 +983,32 @@ async def _with_problematic_files_origin_album(
         _asgi_logger(request).warning("Problematic Files entry of a saved album could not be read.", exc_info=True)
         response.pop("updated_problematic_album", None)
     return response
+
+
+async def _with_committed_folds(
+    request: Request,
+    payload: Mapping[str, object],
+    value: ResponseValue,
+) -> ResponseValue:
+    """A completed save answers with the folds of its committed albums, read by its files, so a page
+    whose fold decision failed or was outdated folds the copy at once (owner, 2026-11-29, "Fold
+    immediately"). Read-only; never fails the save."""
+    updates = payload.get("updates")
+    if (
+        isinstance(value, tuple)
+        or value.get("save_task_status") != "completed"
+        or not isinstance(updates, Mapping)
+        or not updates
+    ):
+        return value
+    try:
+        folds = await run_in_threadpool(decide_committed_folds, _app_config(request), updates)
+    except Exception:
+        _asgi_logger(request).warning("The folds of a saved album could not be read.", exc_info=True)
+        return value
+    if not folds.get("ok") or not folds.get("albums"):
+        return value
+    return {**value, "folds": {"albums": folds["albums"]}}
 
 
 class _EditTagsReservation:
@@ -2199,6 +2225,8 @@ async def _run_edit_tags_payload(
         result = await _with_problematic_files_origin_album(
             request, payload, _selected_postgres_media_write_response(result),
         )
+    if _is_selected_postgres_library_browse_request(request):
+        result = await _with_committed_folds(request, payload, result)
     if isinstance(payload.get("proposal_ids"), list):
         result = _with_problem_suggestion_outcomes(result, payload["proposal_ids"])
     return result

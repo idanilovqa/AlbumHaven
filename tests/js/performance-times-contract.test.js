@@ -108,12 +108,12 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       ci: [1000, 200, 1200],
     },
     'utility-problematic-files-isolated-postgres.problematicReadyMs': {
-      local: [1000, 200, 1200],
-      ci: [1000, 200, 1200],
+      local: [500, 200, 700],
+      ci: [500, 200, 700],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedEnterMs': {
-      local: [1000, 200, 1200],
-      ci: [1000, 200, 1200],
+      local: [175, 200, 375],
+      ci: [175, 200, 375],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedExitMs': {
       local: [1000, 200, 1200],

@@ -202,14 +202,15 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
         || (Array.isArray(item?.track_paths) && item.track_paths.includes(focusedTrackPath))
       )) || null
       : null;
-    const priorKeys = Array.isArray(state.utility.problematicMutation?.priorKeys)
-      ? state.utility.problematicMutation.priorKeys
-      : [];
-    const previousIndex = priorKeys.indexOf(state.utility.selectedProblematicKey);
-    const priorSurvivor = previousIndex > 0
-      ? priorKeys.slice(0, previousIndex).reverse().find((key) => items.some((item) => item.key === key))
-      : '';
-    state.utility.selectedProblematicKey = focusedAlbum?.key || priorSurvivor || items[0].key;
+    // The selected album left the list (owner, round 12): nothing is selected and the list stays where
+    // it is. Only a freshly opened list selects its first album.
+    if (!focusedAlbum && (state.utility.selectedProblematicKey || state.utility.problematicSelectionCleared)) {
+      clearProblematicSelection();
+      renderTree('');
+      els.detail.innerHTML = '<div class="utility-empty-state">Select an entry from the list to see the details.</div>';
+      return;
+    }
+    state.utility.selectedProblematicKey = focusedAlbum?.key || items[0].key;
     state.utility.deferProblematicAutoSelection = false;
     state.utility.showRepairedDisplay = true;
   }
@@ -380,7 +381,7 @@ function blockProblematicListWhileIndexing(els, indexing, mobile) {
 function mountProblematicMutationOverlay(detail) {
   const overlayMarkup = `
     <div class="problematic-mutation-overlay" role="status" aria-live="polite">
-      <span class="problematic-mutation-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--overlay problematic-mutation-spinner" aria-hidden="true"></span>
       <span>Hold on. Your changes are being applied</span>
     </div>
   `;
@@ -403,7 +404,7 @@ function mountProblematicMutationOverlay(detail) {
     overlay.setAttribute('role', 'status');
     overlay.setAttribute('aria-live', 'polite');
     const spinner = ownerDocument.createElement('span');
-    spinner.className = 'problematic-mutation-spinner';
+    spinner.className = 'ui-spinner ui-spinner--overlay problematic-mutation-spinner';
     spinner.setAttribute('aria-hidden', 'true');
     const message = ownerDocument.createElement('span');
     message.textContent = 'Hold on. Your changes are being applied';
@@ -960,6 +961,9 @@ function renderUtilityModalShell(options) {
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
+    els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
+  }
   els.detail?.classList.remove('is-loop-detail');
   els.tabs.forEach((tab) => {
     const selected = tab.getAttribute('data-utility-tab') === activeTab;

@@ -1718,7 +1718,9 @@ def test_root_sidebar_takes_the_tree_from_a_ready_gallery_projection(
 
 def test_selected_artist_non_album_candidates_keep_raw_metadata_and_path_matching_when_scoped(
     committed_inventory_queries_for_legacy_browse_fakes,
+    monkeypatch,
 ):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     inventory = committed_inventory_queries_for_legacy_browse_fakes
@@ -1813,6 +1815,20 @@ def _ready_loose_track_store(monkeypatch, browse, tracks, *, state=None):
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
     monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [])
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda _entries, **_kwargs: [dict(track) for track in tracks])
+
+
+def _store_holds_loader_rows(monkeypatch):
+    """The Loose Tracks store holds exactly the rows the loader stand-in returns (the store is built from the
+    loader): a request reads the store, and these payload tests keep their loader stand-ins."""
+    from music_app.services import library_browse_postgres as browse
+
+    def stored(self, connection, visible_artist_names, _alias_to_canonical, _canonical_to_aliases):
+        scope = {} if visible_artist_names is None else {"artist_names": list(visible_artist_names)}
+        return self._inventory_repository.load_non_album_candidates(
+            limit=browse.MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **scope,
+        )
+
+    monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "_stored_loose_candidates_in_scope", stored)
 
 
 def test_artist_loose_tracks_use_snapshot_for_count_and_family_fetch(
@@ -1968,8 +1984,8 @@ def test_the_background_loose_tracks_owner_prepares_the_store_and_a_read_never_b
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,
 ):
-    """Case 64 (6.5's ruling) replaces the request-built snapshot: only the background owner prepares the
-    store (a build only for start-up preparation, otherwise a drain)."""
+    """Case 64 (6.5's ruling) replaces the request-built snapshot: a read never builds, and the drain it may
+    queue never builds either (only the start-up owner does)."""
     from music_app.services import library_browse_postgres as browse, loose_track_store
 
     repository = browse.PostgresLibraryBrowseRepository(
@@ -1979,7 +1995,8 @@ def test_the_background_loose_tracks_owner_prepares_the_store_and_a_read_never_b
         ),
     )
     prepared = []
-    monkeypatch.setattr(loose_track_store, "prepare", lambda inventory, connect: prepared.append(inventory))
+    monkeypatch.setattr(loose_track_store, "drain_waiting", lambda inventory, connect: prepared.append(inventory))
+    monkeypatch.setattr(loose_track_store, "prepare", lambda *_args: pytest.fail("a queued drain prepared the store"))
     _ready_loose_track_store(monkeypatch, browse, [])
     monkeypatch.setattr(
         repository,
@@ -2132,6 +2149,7 @@ def test_inventory_backed_root_full_and_non_album_detail_preserve_raw_rows_and_e
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,
 ):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services import album_details
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -2412,6 +2430,7 @@ def test_inventory_backed_search_keeps_existing_selection_semantics_without_n_pl
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,
 ):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services import artist_family_postgres
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -3202,6 +3221,7 @@ def test_postgres_library_browse_omits_category_filter_for_all_visible_categorie
 
 @pytest.mark.parametrize("all_artists", [False, True])
 def test_postgres_library_browse_builds_root_album_browse_payload_from_rows(all_artists, monkeypatch):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     def reject_unrequested_settings_work(_repository):
@@ -3346,7 +3366,8 @@ def test_postgres_library_browse_builds_root_album_browse_payload_from_rows(all_
     assert "library.libraries" in sql
 
 
-def test_postgres_root_album_browse_payload_applies_category_filter_params():
+def test_postgres_root_album_browse_payload_applies_category_filter_params(monkeypatch):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     captured_params: list[dict[str, object]] = []
@@ -3382,7 +3403,8 @@ def test_postgres_root_album_browse_payload_applies_category_filter_params():
     assert captured_params == [{"category_count": 1, "visible_categories": ["hoard"]}]
 
 
-def test_postgres_root_album_browse_groups_featured_artist_rows_by_identity_but_keeps_album_credit_text():
+def test_postgres_root_album_browse_groups_featured_artist_rows_by_identity_but_keeps_album_credit_text(monkeypatch):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     executed: list[object] = []
@@ -3452,7 +3474,8 @@ def test_postgres_root_album_browse_groups_featured_artist_rows_by_identity_but_
     assert "library.local_album_featured_artists.artist_id = library.local_artists.id" in compact_sql
 
 
-def test_postgres_root_album_browse_payload_can_omit_sidebar():
+def test_postgres_root_album_browse_payload_can_omit_sidebar(monkeypatch):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     class FakeCursor:
@@ -6026,6 +6049,7 @@ def test_root_album_browse_payload_keeps_unseen_cover_improvement_across_search_
 
 
 def test_postgres_root_full_alias_group_deduplicates_album_and_global_count(monkeypatch):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     repository = PostgresLibraryBrowseRepository(
@@ -10030,6 +10054,7 @@ def test_postgres_search_all_artists_cover_variant_queue_is_bounded_to_two(monke
 
 
 def test_postgres_root_album_browse_payload_queues_visible_display_cover_variants(monkeypatch):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services import covers as covers_module
     from music_app.services import library_browse_postgres as library_browse_postgres_module
 
@@ -13505,101 +13530,6 @@ def test_watcher_edit_still_invalidates_the_duplicate_projections_whole(monkeypa
     browse.invalidate_postgres_utility_projection_cache()
 
 
-def test_non_album_candidate_cache_reloads_rows_by_ids_and_invalidates_overrides(monkeypatch):
-    import music_app.services.library_browse_postgres as browse
-
-    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "non-album-id-cache-test"})
-    browse.invalidate_postgres_utility_projection_cache()
-    state = {"fingerprint": (1, 1, 1, 1, 1, 1, 1), "observed_at": 1}
-    monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda connection: dict(state))
-    monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **kwargs: rows)
-    calls = []
-
-    def candidates(**kwargs):
-        calls.append(kwargs)
-        return [{"track_id": 42, "title": str(len(calls))}]
-
-    monkeypatch.setattr(repository._inventory_repository, "load_non_album_candidates", candidates)
-    connection = object()
-    load = lambda: repository._load_non_album_entries(view_state={}, alias_to_canonical={}, canonical_to_aliases={}, connection=connection)
-    assert load()[0]["title"] == "1"
-    assert load()[0]["title"] == "2"
-    assert not calls[0].get("track_ids")
-    assert calls[1]["track_ids"] == [42]
-    state.update(fingerprint=(1, 1, 1, 1, 1, 2, 1), observed_at=2)
-    assert load()[0]["title"] == "3"
-    assert not calls[2].get("track_ids")
-    assert all(call["connection"] is connection for call in calls)
-    browse.invalidate_postgres_utility_projection_cache()
-
-
-def test_empty_non_album_candidate_cache_does_not_request_unrestricted_inventory(monkeypatch):
-    import music_app.services.library_browse_postgres as browse
-
-    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "empty-non-album-cache-test"})
-    browse.invalidate_postgres_utility_projection_cache()
-    fingerprint = {"fingerprint": (1, 1, 1, 1, 1), "observed_at": 1}
-    monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda connection: fingerprint)
-    monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **kwargs: rows)
-    repository._set_cached_utility_projection("non-album-candidates", {**fingerprint, "track_ids": []})
-
-    def unexpected_query(**kwargs):
-        pytest.fail("Empty cached IDs must not invoke an unrestricted inventory query")
-
-    monkeypatch.setattr(repository._inventory_repository, "load_non_album_candidates", unexpected_query)
-    assert repository._load_non_album_entries(
-        view_state={}, alias_to_canonical={}, canonical_to_aliases={}, connection=_NoLooseRulesConnection(),
-    ) == []
-    browse.invalidate_postgres_utility_projection_cache()
-
-
-@pytest.mark.parametrize("changed_versions", ["override_versions", "root_versions"])
-def test_inventory_cache_observes_late_commits_with_unchanged_max_timestamp_and_count(
-    monkeypatch, changed_versions, default_empty_inventory_fingerprint,
-):
-    import music_app.services.library_browse_postgres as browse
-
-    monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", default_empty_inventory_fingerprint)
-
-    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "late-commit-cache-test"})
-    browse.invalidate_postgres_utility_projection_cache()
-    fingerprint_row = {
-        "library_id": 1, "updated_at": 1, "inventory_revision": 1,
-        "roots_updated_at": 20, "root_count": 2,
-        "overrides_updated_at": 20, "override_count": 2, "observed_at": 30,
-        "override_versions": [[1, "newer-transaction", 20], [2, "old-version", 5]],
-        "root_versions": [[1, "newer-transaction", 20], [2, "old-version", 5]],
-    }
-
-    class Connection:
-        def execute(self, sql, params):
-            return self
-
-        def fetchone(self):
-            return dict(fingerprint_row)
-
-    eligible = [10]
-    calls = []
-
-    def candidates(**kwargs):
-        calls.append(kwargs)
-        ids = set(kwargs.get("track_ids", eligible))
-        return [{"track_id": track_id} for track_id in eligible if track_id in ids]
-
-    monkeypatch.setattr(repository._inventory_repository, "load_non_album_candidates", candidates)
-    monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **kwargs: rows)
-    load = lambda: repository._load_non_album_entries(view_state={}, alias_to_canonical={}, canonical_to_aliases={}, connection=Connection())
-    assert load() == [{"track_id": 10}]
-    # Transaction starting at 10 commits after the transaction starting at 20.
-    # Neither maximum timestamp nor row count changes, but membership does.
-    fingerprint_row[changed_versions] = [[1, "newer-transaction", 20], [2, "late-transaction", 10]]
-    fingerprint_row["observed_at"] = 40
-    eligible.append(20)
-    assert load() == [{"track_id": 10}, {"track_id": 20}]
-    assert not calls[1].get("track_ids")
-    browse.invalidate_postgres_utility_projection_cache()
-
-
 def test_inventory_fingerprint_reads_ordered_mvcc_versions_not_only_max_timestamps(
     monkeypatch, default_empty_inventory_fingerprint,
 ):
@@ -13841,9 +13771,9 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
 
         def execute(self, sql, params=None):
             reads.append(" ".join(str(sql).split()))
-            return type("Rows", (), {"fetchall": lambda _self: [{"album_key": "one", "result": stored}]})()
+            return type("Row", (), {"fetchone": lambda _self: {"results": {"one": stored}, "marks_waiting": False}})()
 
-    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository: index_readable)
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: index_readable)
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
     for computes in ("_load_duplicate_candidate_album_ids", "_duplicate_sources_from_rows", "_duplicate_inventory_fingerprint"):
         monkeypatch.setattr(browse, computes, lambda *a, **k: (_ for _ in ()).throw(AssertionError("cards never compute duplicates")))
@@ -13864,6 +13794,41 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
         assert reads == []
         assert album.get("has_duplicate_files") is None
         assert album["preview_only"] is True
+
+
+@pytest.mark.parametrize("readable, index_in_use, marks_waiting, pending", [
+    (True, True, False, False),
+    (True, True, True, True),  # a large rescan's marks wait for the background pass
+    (False, True, False, True),  # the results' backfill runs
+    (False, False, False, False),  # a repository that keeps no index: nothing will settle
+])
+def test_cards_say_their_duplicate_state_is_settling_until_the_background_pass_runs(
+    monkeypatch, readable, index_in_use, marks_waiting, pending,
+):
+    """RESCAN-DUPLICATE-MARKER: the client asks again for cards whose stored results may still change."""
+    import music_app.services.library_browse_postgres as browse
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "settling-duplicate-test"})
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": marks_waiting}})()
+
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: readable)
+    monkeypatch.setattr(browse.problematic_index, "indexing_progress",
+                        lambda _repository: {"done": 0, "total": 0} if index_in_use else None)
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
+    album = {"key": "one", "tracks": []}
+
+    repository._attach_duplicate_sources([album], indexed=True)
+
+    assert bool(album.get("duplicate_state_pending")) is pending
 
 
 @pytest.mark.parametrize("state", ["building", None, "no table"])
@@ -14070,6 +14035,7 @@ def test_duplicate_absence_cache_never_retains_positive_source_payloads(monkeypa
 ])
 @pytest.mark.parametrize("library_wide", [False, True])
 def test_non_album_search_uses_the_gallery_search_rule(monkeypatch, query, matches, library_wide):
+    _store_holds_loader_rows(monkeypatch)
     from music_app.services import library_browse_postgres as browse
 
     repository = browse.PostgresLibraryBrowseRepository(
@@ -14094,6 +14060,7 @@ def test_non_album_search_uses_the_gallery_search_rule(monkeypatch, query, match
 
 
 def test_selected_artist_non_album_read_is_scoped_before_candidate_payloads_are_loaded(monkeypatch):
+    _store_holds_loader_rows(monkeypatch)
     import music_app.services.library_browse_postgres as browse
 
     repository = browse.PostgresLibraryBrowseRepository(
@@ -14162,7 +14129,7 @@ def test_selected_artist_non_album_read_is_scoped_before_candidate_payloads_are_
     browse.invalidate_postgres_utility_projection_cache()
 
 
-@pytest.mark.parametrize("case", ["current", "marks waiting", "no store yet", "still building"])
+@pytest.mark.parametrize("case", ["current", "marks waiting", "too many marks", "no store yet", "still building"])
 def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key(monkeypatch, case):
     import music_app.services.library_browse_postgres as browse
     from music_app.services import loose_track_store
@@ -14189,7 +14156,8 @@ def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key
         "status": "building" if case == "still building" else "ready",
         "builder_version": loose_track_store.BUILDER_VERSION,
     })
-    monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: int(case == "marks waiting"))
+    marked = {"marks waiting": [8], "too many marks": list(range(1, loose_track_store.INLINE_DRAIN_LIMIT + 2))}.get(case, [])
+    monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: marked)
     monkeypatch.setattr(loose_track_store, "read_candidates", lambda *_args, **_kwargs: pytest.fail("whole-store read"))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, keys, **kwargs: (
         keyed_reads.append((sorted(keys), kwargs)) or stored
@@ -14202,19 +14170,23 @@ def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key
     )
 
     if case in {"no store yet", "still building"}:
-        # Until the store is ready at its builder version (a build or backfill has not keyed every track),
-        # the loader answers: a partial list is never shown as complete.
-        assert entries == [{"track_id": 8}] and keyed_reads == []
-        assert [call["artist_names"] for call in loader_calls] == [["Broadcast"]]
+        # Until the store is ready at its builder version the list is empty while its start-up owner prepares
+        # it: a request never runs the loader's whole-library path scan.
+        assert entries == [] and keyed_reads == [] and loader_calls == []
         return
-    # The artist's own rows by their scope keys; marked tracks are served as stored while the drain catches up,
-    # and the loader's whole-library path scan never runs.
-    assert entries == stored and loader_calls == []
+    # The artist's own rows by their scope keys, and the tracks waiting for the drain fresh by key in place of
+    # their stored rows (a track that has just become loose has none); with more waiting than one inline drain
+    # takes, the rows as stored while the background drain catches up. The loader's path scan never runs.
+    if case == "marks waiting":
+        assert entries == [*stored, {"track_id": 8}]
+        assert [call["track_ids"] for call in loader_calls] == [[8]]
+    else:
+        assert entries == stored and loader_calls == []
     assert keyed_reads == [(
         ["a:" + local_inventory_identity_key("Broadcast"), "p:broadcast"],
         {"limit": browse.MAX_NON_ALBUM_CANDIDATE_LIMIT},
     )]
-    assert drains == (["loose-tracks"] if case == "marks waiting" else [])
+    assert drains == (["loose-tracks"] if case in {"marks waiting", "too many marks"} else [])
     browse.invalidate_postgres_utility_projection_cache()
 
 
@@ -17293,10 +17265,10 @@ def test_postgres_library_browse_settings_prewarm_omits_obsolete_duplicate_ident
     assert maintained == [repository]
 
 
-def test_loose_tracks_prewarm_prepares_the_store_and_caches_nothing(monkeypatch):
+def test_loose_tracks_prewarm_drains_the_store_and_caches_nothing(monkeypatch):
     """Case 64 (6.5's ruling) replaces the cached snapshot and its invalidation re-warm: the loose-tracks
-    background job prepares the store (a build only for start-up preparation, else a drain) and caches nothing,
-    so every later queue reaches the drain."""
+    background job drains the store's waiting marks (never a build: only the start-up owner builds) and caches
+    nothing, so every later queue reaches the drain."""
     from music_app.services import library_browse_postgres as module, loose_track_store
 
     repository = module.PostgresLibraryBrowseRepository({
@@ -17304,7 +17276,7 @@ def test_loose_tracks_prewarm_prepares_the_store_and_caches_nothing(monkeypatch)
     })
     cache_key = repository._utility_projection_cache_key("loose-tracks")
     prepared = []
-    monkeypatch.setattr(loose_track_store, "prepare", lambda inventory, connect: prepared.append(inventory))
+    monkeypatch.setattr(loose_track_store, "drain_waiting", lambda inventory, connect: prepared.append(inventory))
     monkeypatch.setattr(
         repository,
         "build_library_loose_tracks_payload",

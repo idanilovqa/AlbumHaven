@@ -168,6 +168,9 @@ function Get-Contract {
             ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $migratorUrl
             ALBUM_HAVEN_FAKE_E2E_DATABASE_URL = $appUrl
             ALBUM_HAVEN_APP_DATABASE_URL = $appUrl
+            # The one port-5432 target the pytest guard admits (tests/py/postgres_target_guard.py). Exported from
+            # the tested ref: a dispatch runs main's workflow file, whose env may predate the guard.
+            ALBUM_HAVEN_CI_POSTGRES_SERVICE = "$HostName`:$Port"
         }
         fixtureLoad = [ordered]@{
             script = 'scripts/ci/load-fixture-profile.py'

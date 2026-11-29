@@ -149,6 +149,21 @@ function syncDockedCompactGeometry() {
   player.style.setProperty('--compact-docked-left', `${geometry.left}px`);
 }
 
+// Owner (11-29): a presentation change comes from a class change, often in the click that opens an overlay.
+// Reading the rail's geometry there forced a whole-page style and layout pass inside that click (257 ms on a
+// large library); it is read once in the next frame instead.
+let dockedCompactGeometryFrame = 0;
+function scheduleDockedCompactGeometry() {
+  if (dockedCompactGeometryFrame) return;
+  const requestFrame = typeof window.requestAnimationFrame === 'function'
+    ? (callback) => window.requestAnimationFrame(callback)
+    : (callback) => window.setTimeout(callback, 0);
+  dockedCompactGeometryFrame = requestFrame(() => {
+    dockedCompactGeometryFrame = 0;
+    syncDockedCompactGeometry();
+  }) || 1;
+}
+
 function syncCompactPlayerOverlayDetachment(els = compactPlayerElements()) {
   els.player?.classList.toggle('is-overlay-detached', shouldDetachCompactPlayerForOverlay({
     presentation: compactPlayerPresentation,
@@ -205,7 +220,7 @@ function syncDockedCompactPresentation(els = compactPlayerElements()) {
   }
   document.documentElement.style.setProperty('--compact-player-width',
     floating ? '96px' : rail ? '64px' : '240px');
-  syncDockedCompactGeometry();
+  scheduleDockedCompactGeometry();
   if (floating) {
     if (!compactPlayerPosition) resetCompactPlayerPosition();
     else positionFloatingCompactPlayer();

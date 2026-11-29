@@ -5978,17 +5978,10 @@ test('Problematic Files mutation completion ignores matching identities outside 
   const { UtilityProblematicFilesActions } = await import(moduleUrl);
     let disposed = false;
     let delegated = null;
-    const activeListItem = {
-      async getAttribute() { return 'album-previous'; },
-    };
     const actions = new UtilityProblematicFilesActions({
-      activeListItem,
-      titleForListItem(item) {
-        assert.equal(item, activeListItem);
-        return { async textContent() { return 'Album Previous'; } };
-      },
-      async readListItemMeta(item) { assert.equal(item, activeListItem); return 'Artist · 2009'; },
-      async waitForMutationRemovalAndPreviousSelection(expected, options) {
+      activeListItem: { async count() { return 0; } },
+      detailEmptyState: { async textContent() { return ' Select an entry from the list to see the details. '; } },
+      async waitForMutationRemovalWithoutSelection(expected, options) {
         delegated = { expected, options };
       },
     });
@@ -5996,32 +5989,21 @@ test('Problematic Files mutation completion ignores matching identities outside 
       async dispose() { disposed = true; },
     };
 
-    assert.deepEqual(await actions.waitForMutationRemovalAndPreviousSelection({
-      removedKey: 'album-removed',
-      previousKey: 'album-previous',
-      scrollTop: 237,
-    }, { timeout: 4321 }), {
-      key: 'album-previous',
-      title: 'Album Previous',
-      meta: 'Artist · 2009',
+    const expected = { removedKey: 'album-removed', previousKey: 'album-previous', previousTop: 136, scrollTop: 237 };
+    assert.deepEqual(await actions.waitForMutationRemovalWithoutSelection(expected, { timeout: 4321 }), {
+      activeCount: 0,
+      detailText: 'Select an entry from the list to see the details.',
     });
-    assert.deepEqual(delegated, {
-      expected: {
-        removedKey: 'album-removed',
-        previousKey: 'album-previous',
-        scrollTop: 237,
-      },
-      options: { timeout: 4321 },
-    });
+    assert.deepEqual(delegated, { expected, options: { timeout: 4321 } });
     assert.equal(disposed, true);
 
   const pom = read('tests/e2e/poms/utilityProblematicFilesTab.js');
   const helper = pom
-    .split('async waitForMutationRemovalAndPreviousSelection', 2)[1]
+    .split('async waitForMutationRemovalWithoutSelection', 2)[1]
     .split('\n  get ', 1)[0];
   assert.match(helper, /const list = document\.querySelector\(value\.listSelector\)/);
   assert.match(helper, /list\.querySelectorAll\(value\.itemSelector\)/);
-  assert.match(helper, /list\.querySelector\(value\.activeSelector\)/);
+  assert.match(helper, /!list\.querySelector\(value\.activeSelector\)/);
 });
 
 test('Settings measurement prepares the real button action and observes the modal in one POM condition', async () => {

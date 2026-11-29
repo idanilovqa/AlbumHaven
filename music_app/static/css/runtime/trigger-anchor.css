@@ -55,6 +55,8 @@
   --trigger-anchor-line-right: linear-gradient(to right, var(--trigger-anchor-accent) 0 5px, color-mix(in srgb, var(--trigger-anchor-accent) 65%, var(--border)) 25%, color-mix(in srgb, var(--trigger-anchor-accent) 20%, var(--border)) 65%, var(--border) 100%);
 }
 :root .trigger-anchor-open {
+  /* The ring keeps the open accent on every edge: the pointer is still over the
+     trigger after the opening click, and hover or focus never recolour it. */
   --trigger-anchor-cap: var(--trigger-anchor-accent);
   --trigger-anchor-extension: calc(var(--trigger-anchor-gap, 0px) + 2px);
   transition: --trigger-anchor-cap 220ms ease;
@@ -168,8 +170,6 @@
   clip-path: none;
 }
 
-/* Selected accents stay separate from the chosen interaction color. */
-:root .trigger-anchor-open:is(:hover, :focus-visible) { --trigger-anchor-cap: var(--appearance-interaction-outline, var(--appearance-play)); }
 /* One shared edge fade for every connected panel/dropdown. The regular border
    stays underneath; the accent becomes transparent without a terminal seam. */
 :root .trigger-anchor-surface[data-trigger-anchor-side]:not([data-trigger-anchor-side="none"])::before {
@@ -278,7 +278,10 @@
 
 /* Album Types uses the same seam position as Artist Family. The center is painted
    with the panel color while the two outer segments retain the shared accent. */
-:root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"] { border-top-width: 0; }
+/* The clip keeps the line's upper row, above the panel, so the line stays 2px. */
+:root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"] {
+  border-top-width: 0; clip-path: inset(-1px -80px -80px -80px);
+}
 :root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"]::after {
   top: -1px; height: 2px; --trigger-top-line-width: 2px; z-index: 2;
 }

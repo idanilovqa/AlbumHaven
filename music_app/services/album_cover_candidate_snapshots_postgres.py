@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Any
 
 from music_app.services.album_cover_candidate_publisher import (
@@ -18,6 +19,7 @@ except ImportError:  # pragma: no cover - keeps non-Postgres tooling importable.
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SEARCH_KINDS = frozenset({"automatic", "manual"})
 _TERMINAL_STATUSES = frozenset({"completed", "failed"})
+_ACTIVE_STATUSES = frozenset({"pending", "running"})
 _SNAPSHOT_FIELDS = (
     "album_id",
     "search_generation",
@@ -50,24 +52,46 @@ class AlbumCoverCandidateSnapshotRepository:
         self._connect = connect or _connect
         self._task_id = str(task_id or "").strip()
 
-    def _owns_search_generation(self, connection: Any, generation: str) -> bool:
+    def _owns_search_generation(self, connection: Any, generation: str, *, finishing: bool = False) -> bool:
+        # Publishing needs the task still searching. Ending the generation only needs it to still be the task's
+        # current one: a lookup the server already interrupted ends its own snapshot too, which was left
+        # "running" forever otherwise (sandbox2 album 405109, interrupted 11-17).
         if not self._task_id:
             return True
         row = connection.execute("""
             select task_key from ops.cover_lookup_tasks
             where task_key = %s
               and metadata #>> '{source_payload,search_generation}' = %s
-              and status in ('pending', 'running')
+              and (%s or status in ('pending', 'running'))
               and coalesce(metadata #>> '{source_payload,job_contract,job_kind}', '') <> 'save_remote_selection'
             for share
-        """, (self._task_id, generation)).fetchone()
+        """, (self._task_id, generation, finishing)).fetchone()
         return row is not None
 
-    def get_for_album_context(self, *, album_id: int) -> dict[str, object] | None:
+    def get_for_album_context(
+        self, *, album_id: int, finish_stale_before: datetime | None = None,
+    ) -> dict[str, object] | None:
+        """The album's snapshot. With `finish_stale_before` (a writing app), a generation still "running" with no
+        activity since then and no running lookup task is first ended as failed: its search stopped without
+        ending it (a server restart). Keyed by album; status housekeeping only, never a cover choice."""
         with self._connect_to_database() as connection:
-            cursor = connection.execute(_get_for_album_context_sql(), {"album_id": album_id})
-            row = _first_row(cursor)
+            with _transaction(connection):
+                row = _first_row(connection.execute(_get_for_album_context_sql(), {"album_id": album_id}))
+                if (
+                    finish_stale_before is not None
+                    and str(_row_mapping(row).get("status") or "") in _ACTIVE_STATUSES
+                ):
+                    row = _first_row(connection.execute(
+                        _finish_stale_generation_sql(),
+                        {"album_id": album_id, "stale_before": finish_stale_before},
+                    )) or row
         return _snapshot_from_row(row)
+
+    def stale_running_album_ids(self, *, stale_before: datetime) -> list[int]:
+        """For the one-time repair only: albums whose snapshot the same rule would end, read once, never on requests."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(_stale_running_album_ids_sql(), {"stale_before": stale_before}).fetchall()
+        return [int(_row_mapping(row)["album_id"]) for row in rows]
 
     def resolve_album_id_for_track_paths(
         self,
@@ -177,7 +201,7 @@ class AlbumCoverCandidateSnapshotRepository:
         }
         with self._connect_to_database() as connection:
             with _transaction(connection):
-                if not self._owns_search_generation(connection, str(search_generation)):
+                if not self._owns_search_generation(connection, str(search_generation), finishing=True):
                     return False
                 row = _first_row(connection.execute(_finish_generation_sql(), params))
         return bool(_row_mapping(row).get("accepted"))
@@ -441,6 +465,45 @@ def _get_for_album_context_sql() -> str:
           on active_album.album_id = library.local_album_cover_candidate_snapshots.album_id;
     """
     )
+
+
+# A generation nothing is running any more: no activity since `stale_before` and no pending or running lookup
+# task for it (the status index finds the few running tasks).
+_STALE_GENERATION_CONDITION_SQL = """
+          library.local_album_cover_candidate_snapshots.status in ('pending', 'running')
+          and library.local_album_cover_candidate_snapshots.updated_at < %(stale_before)s
+          and not exists (
+            select 1 from ops.cover_lookup_tasks
+            where ops.cover_lookup_tasks.status in ('pending', 'running')
+              and ops.cover_lookup_tasks.metadata #>> '{source_payload,search_generation}'
+                = library.local_album_cover_candidate_snapshots.search_generation::text
+          )
+"""
+
+
+def _finish_stale_generation_sql() -> str:
+    return (
+        _active_album_context_sql()
+        + """
+        update library.local_album_cover_candidate_snapshots
+        set status = 'failed', updated_at = now(), finished_at = now()
+        from active_album
+        where library.local_album_cover_candidate_snapshots.album_id = active_album.album_id
+          and """
+        + _STALE_GENERATION_CONDITION_SQL
+        + """
+        returning """
+        + _returning_snapshot_sql()
+        + ";"
+    )
+
+
+def _stale_running_album_ids_sql() -> str:
+    return """
+        select album_id from library.local_album_cover_candidate_snapshots
+        where """ + _STALE_GENERATION_CONDITION_SQL + """
+        order by album_id;
+    """
 
 
 def _publish_generation_sql() -> str:

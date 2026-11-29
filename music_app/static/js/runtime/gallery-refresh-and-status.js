@@ -266,7 +266,9 @@ async function loadNextRootGalleryPage() {
       preserveGalleryBrowseLocationState: true,
       rootGalleryContinuation: true,
     });
-    if (restarted) renderView(renderOptions);
+    // A recovered window replaces the loaded artists above it, as a window refresh does: their height stays
+    // as space, holding the scroll, so the albums on screen do not move (FTC-TAGS-050).
+    if (restarted) renderView({ ...renderOptions, holdGalleryScrollTop: true });
     else renderArtistGroups(renderOptions);
     // Fill only the visible buffer, including a short initial page. Rechecking
     // geometry after rendering prevents an idle timer from draining the library.
@@ -1613,12 +1615,21 @@ async function fetchAndRender(url, push = true, options = {}) {
         state.ui.pendingInventoryMutationViewRefresh = false;
       }
     }
-    if (responseProjectionIsCurrent) {
+    // Cards whose stored duplicate results wait for the background pass (a large rescan's marks).
+    const responseDuplicateStateSettled = ![
+      payloadToApply?.primary_artist_groups,
+      payloadToApply?.family_artist_groups,
+      payloadToApply?.artist_groups,
+    ].some((groups) => Array.isArray(groups) && groups.some(
+      (group) => Array.isArray(group?.albums) && group.albums.some((album) => album?.duplicate_state_pending === true),
+    ));
+    if (responseProjectionIsCurrent && responseDuplicateStateSettled) {
       state.ui.staleProjectionViewRefreshCount = 0;
       state.ui.staleProjectionViewRefreshDueAt = null;
     } else {
-      // The library change is not published in the gallery yet, and the status revision has
-      // already moved for it, so nothing else would ask again: an idle poll refetches, backing off.
+      // The library change is not published in the gallery (or the cards' duplicate state) yet, and the
+      // status revision has already moved for it, so nothing else would ask again: an idle poll refetches,
+      // backing off.
       const staleProjectionViewRefreshCount = Number(state.ui.staleProjectionViewRefreshCount || 0);
       if (staleProjectionViewRefreshCount < STALE_PROJECTION_VIEW_REFRESH_LIMIT) {
         state.ui.staleProjectionViewRefreshCount = staleProjectionViewRefreshCount + 1;
@@ -2313,6 +2324,8 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
+  // A list read while the index pass runs answers from the index as it was (FTC-UTIL-PROBLEMS-014).
+  const knownProblematicIndexBusy = knownStatus.problematic_index_in_progress === true;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -2380,7 +2393,9 @@ async function pollStatus() {
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
-    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged)) {
+    const problematicIndexSettled = knownProblematicIndexBusy
+      && normalizedStatus.problematic_index_in_progress !== true;
+    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
     const requestedRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0);

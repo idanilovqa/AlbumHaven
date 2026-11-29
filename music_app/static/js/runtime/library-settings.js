@@ -511,11 +511,9 @@ function buildLibrarySettingsRootSection(category, title, description) {
 
   return `
     <section class="library-settings-section">
+      ${buildUtilitySubsectionLabel(title)}
       <div class="library-settings-section-heading">
-        <div>
-          <h4>${escapeHtml(title)}</h4>
-          <p>${escapeHtml(description)}</p>
-        </div>
+        ${description ? `<p>${escapeHtml(description)}</p>` : ''}
         ${window.ButtonComponent.renderButton({label: 'Add path', disabled: !canManage, attributes: {'data-add-library-root': category}})}
       </div>
       <div class="library-settings-root-list">${rows}</div>
@@ -538,12 +536,8 @@ function buildLibraryDataCorrectionsSection(draft) {
         ${draft.metadata_corrections === mode.value ? 'checked' : ''} ${(mode.value === 'write_tags' ? writeDisabled : disabled) ? 'disabled' : ''}><span>${mode.label}</span>
     </label>`).join('');
   return `<section class="library-settings-section" aria-labelledby="library-data-corrections-heading">
-    <div class="library-settings-section-heading">
-      <div>
-        <h4 id="library-data-corrections-heading">Library Data Corrections</h4>
-        <p>Corrects text metadata across your whole library.</p>
-      </div>
-    </div>
+    ${buildUtilitySubsectionLabel('Library data corrections', 'library-data-corrections-heading')}
+    <p class="library-settings-section-description">Corrects text metadata across your whole library.</p>
     <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-data-corrections-heading">${options}</div>
   </section>`;
 }
@@ -556,7 +550,7 @@ function buildUtilityLibrarySettingsDetail() {
   if (!librarySettingsState.loaded && librarySettingsState.error) {
     return `
       <div class="utility-rule-detail">
-        <h3 class="utility-rule-title">Library</h3>
+        ${buildUtilitySectionHeading('Library')}
         ${buildOnPageAlertHtml({ severity: 'error', title: 'Library settings unavailable', message: librarySettingsState.error,
           actionsHtml: ButtonComponent.renderButton({ label: 'Retry', attributes: { 'data-reload-library-settings': '1' } }) })}
       </div>
@@ -568,18 +562,14 @@ function buildUtilityLibrarySettingsDetail() {
   const importResult = librarySettingsState.albumRatingImportResult;
   return `
     <div class="utility-rule-detail">
-      <h3 class="utility-rule-title">Library</h3>
+      ${buildUtilitySectionHeading('Library')}
       ${librarySettingsState.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Library settings could not be updated', message: librarySettingsState.error }) : ''}
       ${buildLibrarySettingsRootSection('main_library_roots', 'Main Library', '')}
-      ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Unlistened music.')}
-      ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'Folders watched for new music.')}
+      ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Folders for the music you will never listen to. Probably.')}
+      ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'New Releases folders.')}
       <section class="library-settings-section">
-        <div class="library-settings-section-heading">
-          <div>
-            <h4>Move policy</h4>
-            <p>Choose where albums are moved into your libraries.</p>
-          </div>
-        </div>
+        ${buildUtilitySubsectionLabel('Move policy')}
+        <p class="library-settings-section-description">Choose where albums are moved into your libraries.</p>
         <div class="library-settings-policy-grid">
           ${buildLibraryMovePolicyRow('preferred_main_write_root', draft.main_library_roots, movePolicy.preferred_main_write_root, 'Auto Move rated albums to Main library', 'Library destination', 'main')}
           ${buildLibraryMovePolicyRow('move_new_arrivals_to', draft.hoarding_library_roots, movePolicy.move_new_arrivals_to, 'Move New Arrivals to Hoard', 'Move to Hoard', 'hoard')}
@@ -587,11 +577,9 @@ function buildUtilityLibrarySettingsDetail() {
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
       <section class="library-settings-section">
+        ${buildUtilitySubsectionLabel('Album ratings')}
         <div class="library-settings-section-heading">
-          <div>
-            <h4>Album ratings</h4>
-            <p>Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
-          </div>
+          <p>Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
           <button class="button button-secondary" type="button" data-import-album-ratings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.albumRatingImportBusy ? 'disabled' : ''}>${librarySettingsState.albumRatingImportBusy ? 'Importing ratings...' : 'Import ratings'}</button>
         </div>
         ${importResult ? `<div class="library-settings-import-result" data-album-rating-import-result="1">Created: ${escapeHtml(importResult.created)} \u00b7 Authority skipped: ${escapeHtml(importResult.authority_skipped)} \u00b7 Failed: ${escapeHtml(importResult.failed)}</div>` : ''}

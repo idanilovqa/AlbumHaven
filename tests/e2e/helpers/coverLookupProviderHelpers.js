@@ -114,6 +114,16 @@ export async function setProblematicCompleteListHeld(testInfo, held) {
   return readJsonResponse(response, `Problematic Files complete list ${held ? 'hold' : 'release'}`);
 }
 
+// Holds the real Cover Look Up gallery answer, so a test can prove the lookup is on screen before it.
+export async function setCoverLookupGalleryHeld(testInfo, held) {
+  const response = await fetch(coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/control'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: held ? 'hold-cover-lookup-gallery' : 'release-cover-lookup-gallery' }),
+  });
+  return readJsonResponse(response, `Cover Look Up gallery ${held ? 'hold' : 'release'}`);
+}
+
 export async function readCoverLookupProviderEvidence(testInfo) {
   const endpoint = coverLookupFixtureEndpoint(testInfo, '/cover-lookup-fixture/evidence');
   const response = await fetch(endpoint, { headers: { Accept: 'application/json' } });

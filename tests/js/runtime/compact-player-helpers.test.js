@@ -662,3 +662,51 @@ test('bounded interaction: docked compact player resizes and shell class changes
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });
+
+test('an overlay opening never makes the docked compact player read layout inside the click (owner, 11-29)', () => {
+  // Opening Cover Look Up adds body.modal-open; the docked player's class observer re-synced its geometry
+  // at once, forcing a whole-page style and layout pass inside the click (257 ms on a large library).
+  const classes = () => ({
+    values: new Set(),
+    toggle(name, enabled) { if (enabled) this.values.add(name); else this.values.delete(name); },
+    add(name) { this.values.add(name); },
+    remove(name) { this.values.delete(name); },
+    contains(name) { return this.values.has(name); },
+  });
+  const element = () => ({
+    hidden: false, inert: false, classList: classes(), dataset: {},
+    style: { setProperty() {} }, setAttribute() {}, querySelector() { return null; },
+  });
+  const player = element(), root = element(), shell = element(), tree = element();
+  const properties = new Map();
+  player.style.setProperty = (key, value) => properties.set(key, value);
+  let geometryReads = 0;
+  tree.getBoundingClientRect = () => { geometryReads += 1; return { left: 8, width: 264 }; };
+  root.getAttribute = name => name === 'data-compact-player-style' ? 'docked' : null;
+  const frames = [];
+  const context = loadHelper();
+  Object.assign(context, {
+    state: { player: { current: null, playbackQueue: null } },
+    getPlayerPlaybackSnapshot: () => ({ paused: true, src: '' }),
+    document: {
+      documentElement: root, activeElement: null, body: { classList: classes() },
+      getElementById: id => id === 'app-shell' ? shell : id === 'shell-navigation-rail' ? tree : null,
+    },
+    window: {
+      setTimeout, clearTimeout, innerWidth: 1200, innerHeight: 800, localStorage: {}, addEventListener() {},
+      requestAnimationFrame: (callback) => frames.push(callback),
+    },
+    requestAnimationFrame: (callback) => frames.push(callback),
+  });
+  vm.runInContext(fs.readFileSync(controllerPath, 'utf8'), context, { filename: controllerPath });
+  context.compactPlayerElements = () => ({ player });
+
+  context.document.body.classList.add('modal-open');
+  context.syncDockedCompactPresentation();
+  context.syncDockedCompactPresentation();
+  assert.equal(geometryReads, 0, 'no layout read while the click that opened the overlay still runs');
+
+  frames.splice(0).forEach((callback) => callback());
+  assert.equal(geometryReads, 1, 'one read per frame however many class changes came before it');
+  assert.equal(properties.get('--compact-docked-left'), '8px');
+});

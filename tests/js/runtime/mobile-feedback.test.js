@@ -863,23 +863,22 @@ test('canonical mobile parent route distinguishes root Gallery, Home and explici
     { mobilePages: [{ kind: 'album', albumKey: 'other', parentViewUrl: '/?q=wrong' }] }, '/'), '/');
 });
 
-test('single-page gallery return retires only the requested topmost mobile page', () => {
+test('gallery return retires every retained mobile page topmost first and is a no-op without pages', () => {
   const calls = [];
   const context = load('mobile-navigation.js');
   context.cleanupMobilePage = descriptor => calls.push(`cleanup:${descriptor.kind}`);
   context.syncMobilePageShell = () => calls.push('sync-shell');
   context.writeMobilePageHistory = mode => calls.push(`history:${mode}`);
   context.syncMobileHome = () => calls.push('sync-home');
-  vm.runInContext("mobilePageState.pages.push({ kind: 'utilities' }, { kind: 'non-album' })", context);
+  vm.runInContext("mobilePageState.pages.push({ kind: 'utilities' }, { kind: 'album', albumKey: 'a::b' })", context);
 
-  assert.equal(context.returnMobilePageToGallery('non-album'), true);
-  assert.deepEqual(calls, ['cleanup:non-album', 'sync-shell', 'history:replace', 'sync-home']);
-  assert.equal(vm.runInContext("mobilePageState.pages.at(-1).kind", context), 'utilities');
+  assert.equal(context.returnMobilePagesToGallery(), true);
+  assert.deepEqual(calls, ['cleanup:album', 'cleanup:utilities', 'sync-shell', 'history:replace', 'sync-home']);
+  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
 
   calls.length = 0;
-  assert.equal(context.returnMobilePageToGallery('non-album'), false);
+  assert.equal(context.returnMobilePagesToGallery(), false);
   assert.deepEqual(calls, []);
-  assert.equal(vm.runInContext("mobilePageState.pages.at(-1).kind", context), 'utilities');
 });
 
 test('desktop Loose Tracks owns a reloadable URL with Back and Forward history', () => {
@@ -1250,7 +1249,9 @@ test('anchored parent restoration reloads the same root window without exposing 
   assert.equal(calls[1][3], options);
 });
 
-for (const width of [390, 1180]) test(`mobile duplicate Folder action is unavailable at ${width}px while Files browsing stays intact`, () => {
+// Owner decision (2026-11-28): file mutations are blocked only while the phone layout is shown; a wide mobile
+// client (a tablet at 1180 px) shows the desktop layout and keeps them.
+for (const [width, blocked] of [[390, true], [1180, false]]) test(`mobile duplicate Folder action is ${blocked ? 'unavailable' : 'available'} at ${width}px while Files browsing stays intact`, () => {
   const captures = [];
   const context = load('mobile-navigation.js', {
     URL,
@@ -1271,11 +1272,14 @@ for (const width of [390, 1180]) test(`mobile duplicate Folder action is unavail
     captures.forEach(handler => handler(event));
     return { prevented, stopped };
   };
-  assert.deepEqual(click('[data-open-track-modal-duplicate-folder]'), { prevented: true, stopped: true });
+  assert.deepEqual(click('[data-open-track-modal-duplicate-folder]'), { prevented: blocked, stopped: blocked });
   assert.deepEqual(click('[data-track-duplicate-source-index]'), { prevented: false, stopped: false });
   const css = fs.readFileSync(path.join(runtime, '../../css/mobile-layout.css'), 'utf8');
-  const hidden = css.match(/html\[data-client-profile="mobile"\] :is\(([^)]+)\) \{ display: none !important; \}/)[1];
+  // Hidden by the phone layout's width, never by the device profile.
+  assert.doesNotMatch(css, /data-client-profile="mobile"\][^{]*#track-modal-edit-tags/);
+  const hidden = css.match(/@media \(max-width: 900px\) \{ :is\(([^)]+)\) \{ display: none !important; \} \}/)[1];
   assert.ok(hidden.includes('[data-open-track-modal-duplicate-folder]'));
+  assert.ok(hidden.includes('#track-modal-edit-tags') && hidden.includes('#track-modal-folder'));
   assert.equal(hidden.includes('[data-track-duplicate-source-index]'), false);
 });
 

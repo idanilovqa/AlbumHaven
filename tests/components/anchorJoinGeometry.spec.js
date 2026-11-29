@@ -332,3 +332,24 @@ for (const width of [1440, 375]) {
     });
   }
 }
+
+// The pointer is still on the trigger after the click that opens its panel: hover
+// (and focus) must not recolour the open ring or loosen any of its joins.
+for (const width of [1440, 375]) {
+  for (const dropdown of dropdowns) {
+    test(`${dropdown.name} keeps its open ring while the trigger is hovered and focused at ${width} px`, async ({ page }) => {
+      await mountApp(page, width);
+      // A hover/interaction colour unlike the open accent, as in the owner's theme.
+      await page.evaluate(() => document.documentElement.style.setProperty('--appearance-interaction-outline', '#9ca3af'));
+      await dropdown.open(page);
+      const surface = page.locator(dropdown.surface);
+      await expect(surface).toBeVisible();
+      await surface.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+      const anchor = page.locator(dropdown.anchor);
+      // The click that opened it also left the trigger's control focused.
+      await anchor.evaluate(element => (element.matches('input, button') ? element : element.querySelector('input, button')).focus());
+      const result = await measureAnchorCorners(page, anchor, surface, { hover: anchor });
+      expectSquareCorners(expect, result, { label: `${dropdown.name} hovered @${width}`, scale: 2 });
+    });
+  }
+}

@@ -741,6 +741,27 @@ test('a successful deletion cannot restore the deleted cover as unknown other ar
   assert.ok(!h.context.state.coverLookup.modal.otherArt.some(card => card.candidate_cover_ref === a.cover_ref));
 });
 
+// COVER-DELETE-STAYS-GONE: the first remaining LOCAL card becomes the selection and cover.jpg holds its picture,
+// so the album's new cover is the canonical copy, not a card; the card it came from stays selected.
+test('deleting the selected cover selects the first remaining card, not the cover.jpg copy of it', async () => {
+  const h = harness(), a = album('A');
+  h.server.set('A', { ok: true, active_cover_ref: a.cover_ref, selected_source_cover_ref: a.cover_ref,
+    local_covers: [{ candidate_cover_ref: a.cover_ref, is_active: true }, { candidate_cover_ref: '/A/first.jpg' },
+      { candidate_cover_ref: '/A/second.jpg' }] });
+  await h.open(a);
+  const pending = h.context.deleteLocalCoverFromLookup(a.cover_ref);
+  assert.equal(h.requests[0].body.next_cover_ref, '/A/first.jpg');
+  h.requests[0].resolve({ ok: true, json: async () => ({
+    ok: true,
+    updated_albums: [{ ...a, cover_ref: '/A/canonical.jpg', cover_revision: 'A-first' }],
+    gallery: { ok: true, active_cover_ref: '/A/canonical.jpg', selected_source_cover_ref: '/A/first.jpg',
+      local_covers: [{ candidate_cover_ref: '/A/first.jpg', is_active: true }, { candidate_cover_ref: '/A/second.jpg' }] },
+  }) });
+  await pending;
+  assert.equal(h.context.state.coverLookup.modal.pendingLocalRef, '/A/first.jpg');
+  assert.equal(h.shown.get('A'), '/A/canonical.jpg');
+});
+
 test('immediate notification reopen does not restore deleted selected art from lagging inventory', async () => {
   const h = harness(), a = album('A');
   await h.open(a);
@@ -1361,4 +1382,36 @@ test('a deleted selected cover never reappears while its delete is in flight', a
   assert.ok(renders.length >= 3, JSON.stringify(renders));
   assert.deepEqual(renders.filter(render => render.deletedShown), [], JSON.stringify(renders));
   assert.deepEqual([...new Set(renders.map(render => render.selected))], ['/A/second.jpg'], JSON.stringify(renders));
+});
+
+// FTC-COVERS-048 Case 6 / FTC-COVERS-037: a selected local file is saved as the album's cover.jpg copy, and the
+// lookup shows the selected file itself as the selected card (one card per picture). Deleting that card deleted
+// the selection, but the lookup compared it with the album's cover.jpg reference, so nothing was selected after.
+test('deleting the card the lookup shows selected selects the fallback when the cover is its cover.jpg copy', async () => {
+  const h = harness();
+  const a = { ...album('A'), cover_ref: '/A/cover.jpg' };
+  const listing = { ok: true, active_cover_ref: '/A/owned.jpg', selected_source_cover_ref: '/A/owned.jpg',
+    local_covers: [{ candidate_cover_ref: '/A/owned.jpg', is_active: true, is_squareish: true },
+      { candidate_cover_ref: '/A/back.jpg', is_squareish: true }] };
+  h.server.set('A', listing);
+  await h.open(a);
+  const deleting = h.context.deleteLocalCoverFromLookup('/A/owned.jpg');
+  await nextTurn();
+  const deleteRequest = h.requests.find(request => request.url === '/utilities/cover-lookup/local-delete');
+  assert.equal(deleteRequest.body.next_cover_ref, '/A/back.jpg', 'the server selects the fallback the lookup shows');
+  assert.equal(h.context.state.coverLookup.modal.pendingLocalRef, '/A/back.jpg', 'the fallback is selected at once');
+  const afterDelete = { ok: true, active_cover_ref: '/A/back.jpg', selected_source_cover_ref: '/A/back.jpg',
+    local_covers: [{ candidate_cover_ref: '/A/back.jpg', is_active: true, is_squareish: true }] };
+  h.server.set('A', afterDelete);
+  // The server copies the fallback into cover.jpg again: the album's cover is the copy, and the gallery shows the
+  // fallback file itself as the selected card.
+  deleteRequest.resolve({ ok: true, json: async () => ({ ok: true,
+    updated_albums: [{ ...a, cover_ref: '/A/cover.jpg' }], gallery: afterDelete }) });
+  await deleting;
+  const modal = h.context.state.coverLookup.modal;
+  assert.equal(modal.pendingLocalRef, '/A/back.jpg', 'the selection is the card the lookup shows');
+  const shownSelected = (modal.localCovers || []).filter(cover => (
+    h.context.coverLookupLocalPathMatches(cover.candidate_cover_ref, modal.pendingLocalRef)
+  ));
+  assert.equal(shownSelected.length, 1, JSON.stringify(modal.localCovers));
 });

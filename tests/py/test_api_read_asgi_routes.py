@@ -80,6 +80,7 @@ def test_asgi_status_route_preserves_current_payload_shape(app):
     assert payload["log_history_revision"] == ""
     # Without the library database there is no Problematic Files index to fill.
     assert payload["problematic_index_in_progress"] is False
+    assert payload["loose_tracks_preparation"] is None, "no library database: no Loose Tracks note"
 
 
 def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
@@ -6296,8 +6297,8 @@ def _problematic_detail_with_copies():
 
 @pytest.mark.parametrize("can_read_paths", [False, True])
 def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_app, monkeypatch, can_read_paths):
-    """Owner (2026-11-25): an open entry shows its album folder(s) and, with a duplicate problem, the unique
-    folders its duplicates live in; the server sends no path to anyone without library.paths.read."""
+    """Owner (2026-11-25, round 12): an open entry shows one Paths list, every unique folder of the entry and
+    its duplicates once each; the server sends no path to anyone without library.paths.read."""
     from pathlib import Path
     from types import SimpleNamespace
 
@@ -6324,9 +6325,10 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
             assert "album_folders" not in detail and "duplicate_folders" not in detail
             assert "Real Album" not in json.dumps(detail.get("duplicate_sources"))
             continue
-        assert detail["album_folders"] == [str(Path("D:/Music/Real Album"))]
-        assert detail["duplicate_folders"] == [str(Path(folder)) for folder in (
-            "D:/Music/Complete copy", "D:/Music/Orphan", "D:/Music/Random songs")]
+        # Owner (round 12): one Paths list holds every unique folder of the entry and its duplicates, once.
+        assert detail["album_folders"] == [str(Path(folder)) for folder in (
+            "D:/Music/Complete copy", "D:/Music/Orphan", "D:/Music/Random songs", "D:/Music/Real Album")]
+        assert "duplicate_folders" not in detail
 
 
 def test_problematic_detail_folders_name_no_duplicate_folder_without_a_duplicate_problem():

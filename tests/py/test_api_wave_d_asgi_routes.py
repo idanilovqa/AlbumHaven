@@ -128,7 +128,7 @@ def postgres_runtime_fakes(app, monkeypatch):
         def resolve_album_id_for_track_paths(self, *, track_paths):
             return 41 if track_paths else None
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 41
             return None
 
@@ -1340,7 +1340,7 @@ def test_asgi_cover_lookup_gallery_labels_a_renamed_notification_with_its_curren
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             return None
 
     class LineageRepository:
@@ -1404,7 +1404,7 @@ def test_asgi_cover_lookup_gallery_rehydrates_compact_notification_album(app, mo
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             snapshot_reads.append(album_id)
             return None
 
@@ -1512,7 +1512,7 @@ def test_asgi_cover_lookup_gallery_uses_only_matching_snapshot_for_exact_notific
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 41
             return {
                 "album_id": 41,
@@ -1625,7 +1625,7 @@ def test_asgi_cover_lookup_gallery_checks_a_notification_split_while_resolving_i
         def resolve_album_id_for_track_paths(self, *, track_paths):
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             return None
 
     class LineageRepository:
@@ -1711,7 +1711,7 @@ def test_asgi_cover_lookup_gallery_keeps_persisted_task_scope_out_of_any_superse
                 "track_paths": [str(track_path), str(unrelated_path)],
             }
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             raise AssertionError(
                 "A task-scoped lookup must not read a superset album snapshot"
             )
@@ -1977,7 +1977,7 @@ def test_asgi_cover_lookup_gallery_reads_saved_snapshot_without_task_or_provider
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert get_ident() != event_loop_thread, "saved candidates must not block the ASGI event loop"
             repository_calls.append({"album_id": album_id})
             return {
@@ -2067,7 +2067,7 @@ def test_asgi_cover_snapshot_routes_reject_client_album_id_from_another_album(
             assert track_paths == {str(track_path)}
             return resolved_album_id
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             calls.append(f"read:{album_id}")
             pytest.fail("mismatched client album ID must not read either snapshot")
 
@@ -2147,7 +2147,7 @@ def test_asgi_cover_routes_reject_lookup_task_from_another_album(
         def resolve_album_id_for_track_paths(self, *, track_paths):
             return 41 if track_paths == {str(track_a)} else 42
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             snapshot_calls.append(album_id)
             return None
 
@@ -2570,7 +2570,7 @@ def test_asgi_cover_lookup_gallery_fails_closed_without_searching_on_snapshot_er
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 41
             if repository_error is not None:
                 raise repository_error
@@ -2670,7 +2670,7 @@ def test_asgi_cover_lookup_mark_seen_failure_keeps_unseen_improvement_active(
             assert album_id == 41
             raise RuntimeError("database unavailable")
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 41
             return {
                 "album_id": album_id,
@@ -4682,7 +4682,7 @@ def test_asgi_cover_lookup_save_remote_rejects_obsolete_snapshot_generation_befo
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             repository_reads.append(album_id)
             return {
                 "album_id": album_id,
@@ -4757,7 +4757,7 @@ def test_asgi_cover_lookup_save_remote_accepts_equivalent_snapshot_uuid_after_re
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 41
             return {
                 "album_id": album_id,
@@ -4842,7 +4842,7 @@ def test_asgi_cover_lookup_save_remote_accepts_canonical_snapshot_uuid_for_live_
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 41
             return {
                 "album_id": album_id,
@@ -4940,7 +4940,7 @@ def test_asgi_cover_lookup_save_remote_queues_candidate_from_persisted_snapshot(
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             repository_calls.append(album_id)
             return {
                 "album_id": album_id,
@@ -5031,7 +5031,7 @@ def test_asgi_cover_lookup_save_remote_uses_requested_snapshot_candidate_when_ta
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 41
             return {
                 "album_id": album_id,
@@ -5118,7 +5118,7 @@ def test_asgi_cover_lookup_save_remote_recovers_task_from_snapshot_generation(
             assert track_paths == {str(track_path)}
             return 41
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             return {
                 "album_id": album_id,
                 "search_generation": snapshot_generation,
@@ -5557,7 +5557,7 @@ def test_asgi_cover_lookup_gallery_rebinds_persisted_notification_after_album_id
                 "track_paths": [str(track_path)],
             }
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             assert album_id == 641037
             return None
 
@@ -6355,7 +6355,7 @@ def test_asgi_second_artbox_accepts_only_new_album_art(app, monkeypatch):
         def __init__(self, _config):
             pass
 
-        def get_for_album_context(self, *, album_id):
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
             return {"candidates": [
                 {"url": "https://img.example/front.jpg"},
                 {"url": "https://img.example/back.jpg", "thumbnail_url": "https://img.example/back-thumb.jpg"},
@@ -6774,3 +6774,54 @@ def test_asgi_saving_a_kept_pasted_image_as_the_cover_reads_it_by_key_and_forget
     assert status == 200
     assert (track_path.parent / "cover.jpg").read_bytes() == image
     assert _FakePastedImages.rows == {}, "a pasted image saved as the cover leaves PASTED IMAGES"
+
+
+def test_asgi_a_pasted_cover_save_forgets_the_kept_copy_before_notifications_and_reports_a_failed_forget(app, monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_pasted_images_postgres as pasted_images
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Kept Paste Forget" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _with_signed_in_actor(_make_wave_d_app(app))
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    monkeypatch.setattr(asgi_routes, "apply_cover_path_for_tracks", lambda *_args, **_kwargs: ([], None))
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **_kwargs: None)
+    image = base64.b64decode(_jpeg_data_url((200, 20, 40)).split(",", 1)[1])
+    image_id = hashlib.sha256(image).hexdigest()
+    seen_when_notifying: list[dict] = []
+
+    def notify(*_args, **_kwargs):
+        seen_when_notifying.append(dict(_FakePastedImages.rows))
+        return []
+
+    monkeypatch.setattr(asgi_routes, "mark_cover_lookup_notifications_action_taken_for_track_paths", notify)
+    monkeypatch.setattr(_FakePastedImages, "rows", {(1, 41, image_id): (image, "image/jpeg")})
+    monkeypatch.setattr(pasted_images, "CoverLookupPastedImageRepository", _FakePastedImages)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
+        json_body={"album": {**_album_payload(track_path), "album_id": 41}, "pasted_image_id": image_id},
+    )
+    assert status == 200
+    assert seen_when_notifying == [{}], "the kept copy is gone before the save finishes its follow-up work"
+    assert "pasted_image_kept" not in _decode_json(body)
+
+    # A delete that keeps failing is retried, and the answer says the image is still kept.
+    attempts: list[str] = []
+
+    class FailingDelete(_FakePastedImages):
+        def delete(self, *, account_id, album_id, image_id):
+            attempts.append(image_id)
+            raise RuntimeError("permission denied for table cover_lookup_pasted_images")
+
+    monkeypatch.setattr(_FakePastedImages, "rows", {(1, 41, image_id): (image, "image/jpeg")})
+    monkeypatch.setattr(pasted_images, "CoverLookupPastedImageRepository", FailingDelete)
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
+        json_body={"album": {**_album_payload(track_path), "album_id": 41}, "pasted_image_id": image_id},
+    )
+    assert status == 200
+    assert attempts == [image_id, image_id]
+    assert _decode_json(body)["pasted_image_kept"] is True

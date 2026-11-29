@@ -451,6 +451,37 @@ function syncLooseTracksPartialNote() {
   else if (!wanted) note?.remove();
 }
 
+// While the one-time Loose Tracks build runs, the page says how far it has come (owner, 2026-11-25). The percent
+// arrives with each status poll; no request of its own asks for it.
+function looseTracksPreparationPercent() {
+  const percent = Number(state.status?.loose_tracks_preparation?.percent);
+  return Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.floor(percent))) : null;
+}
+
+function buildLooseTracksPreparationNoteHtml() {
+  const percent = looseTracksPreparationPercent();
+  return percent === null ? '' : '<div class="utility-empty-state compact" data-loose-tracks-preparation-note>'
+    + `Preparing Loose Tracks… ${percent}%</div>`;
+}
+
+// Each status update moves the note; when the build is done the note goes and an unfinished page asks once.
+function syncLooseTracksPreparationNote() {
+  const { overlay, table } = getNonAlbumModalElements();
+  if (!overlay || overlay.hidden || !table) return;
+  const note = table.querySelector('[data-loose-tracks-preparation-note]');
+  const html = buildLooseTracksPreparationNoteHtml();
+  if (html && note) note.outerHTML = html;
+  else if (html) table.insertAdjacentHTML('afterbegin', html);
+  else if (note) {
+    note.remove();
+    const libraryWide = state.ui?.nonAlbumLibraryWide === true;
+    const unfinished = libraryWide ? !hasHydratedLibraryNonAlbumTracks() : Boolean(state.view?.non_album_tracks_deferred);
+    if (!unfinished) return;
+    settleDeferredNonAlbumRetry(libraryWide ? 'library' : 'artist');
+    openNonAlbumModal({ libraryWide, syncNavigation: false });
+  }
+}
+
 // The bounded wait ran out with no stored row (owner-approved wording, 2026-11-22).
 const LOOSE_TRACKS_STILL_PREPARING = 'Loose tracks are still being prepared. Open Loose Tracks again in a moment.';
 
@@ -464,6 +495,24 @@ function rerenderOpenLibraryNonAlbumModal() {
   if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {
     openNonAlbumModal({ libraryWide: true, syncNavigation: false });
   }
+}
+
+// Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
+// which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
+let looseOnlySearchOpenedScope = '';
+function openLooseTracksForLooseOnlySearch(scopeKey) {
+  const view = state.view || {};
+  if (!String(view.query || '').trim() || looseOnlySearchOpenedScope === scopeKey) return;
+  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) return;
+  looseOnlySearchOpenedScope = scopeKey;
+  openNonAlbumModal({ libraryWide: true });
+  // After the page's own two-frame enhancement, which lays out its sections.
+  scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => {
+    const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
+    const section = match?.closest('.album-track-table__disc');
+    if (section) revealAlbumTrackTableDisc(section);
+    else match?.scrollIntoView({ block: 'center' });
+  })));
 }
 
 function hasNonAlbumSearchMatches(options = {}) {
@@ -568,7 +617,12 @@ function hydrateArtistNonAlbumAvailability() {
   const request = { key: scopeKey, promise: null };
   request.promise = fetchNonAlbumPayload(url).then((payload) => {
     if (getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) !== scopeKey) {
-      return Number(state.view?.non_album_track_count) || 0;
+      // The scope moved while this answer was on its way (the status poll raised the inventory revision):
+      // ask again for the current scope rather than drop the answer with nothing asking again.
+      return artistNonAlbumAvailabilityRequest === request
+        && String(state.view?.selected_artist || '').trim() === selectedArtist
+        ? hydrateArtistNonAlbumAvailability()
+        : Number(state.view?.non_album_track_count) || 0;
     }
     state.view.non_album_track_count = Number(payload?.non_album_track_count) || 0;
     if (payload?.non_album_tracks_deferred) {
@@ -660,6 +714,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
+    if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
     return tracks;
   })().finally(() => {
     if (libraryNonAlbumHydrationRequest !== request) return;
@@ -704,9 +759,14 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
       : new URL(buildApiUrl(currentView, { omitSidebar: true }), 'http://localhost');
     if (!currentFamilyOnly) currentScopeUrl.searchParams.set('include_non_album', '1');
     const currentScopeKey = getDeferredNonAlbumScopeKey(currentScopeUrl);
-    if (String(currentView.selected_artist || '') !== requestedArtist
-        || currentScopeKey !== requestScopeKey) {
+    if (String(currentView.selected_artist || '') !== requestedArtist) {
       return state.view?.non_album_tracks || [];
+    }
+    if (currentScopeKey !== requestScopeKey) {
+      // Same artist, newer scope (the status poll raised the inventory revision): ask again for it.
+      return deferredNonAlbumHydrationRequest === request
+        ? hydrateDeferredNonAlbumTracks(options)
+        : state.view?.non_album_tracks || [];
     }
     state.view.non_album_tracks = Array.isArray(payload.non_album_tracks)
       ? payload.non_album_tracks
@@ -1054,13 +1114,13 @@ function openNonAlbumModal(options = {}) {
       { syncNavigation: options.syncNavigation !== false });
   }
   const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
-  els.table.innerHTML = waitExhausted
+  els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (waitExhausted
     ? `<div class="utility-empty-state">${escapeHtml(LOOSE_TRACKS_STILL_PREPARING)}</div>`
     : hydrationPending
     ? buildNonAlbumTrackLoadingMarkup()
     : looseTracks.length
       ? `${buildNonAlbumTrackSectionsMarkup(looseTracks)}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
-      : '<div class="utility-empty-state">No non-album tracks found in this view.</div>';
+      : '<div class="utility-empty-state">No non-album tracks found in this view.</div>');
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
@@ -1092,7 +1152,7 @@ function openNonAlbumModal(options = {}) {
 }
 
 function openNonAlbumTagEditor() {
-  if (typeof isMobileClient === 'function' && isMobileClient()) return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
   const tracks = getVisibleNonAlbumTracks({
     libraryWide: state.ui?.nonAlbumLibraryWide === true,
   });
@@ -1526,7 +1586,8 @@ function handleAlbumDisplayCoverImageError(imageElement) {
     : '';
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
-    imageElement.src = remoteFallbackUrl;
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'

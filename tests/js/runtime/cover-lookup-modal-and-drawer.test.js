@@ -5097,6 +5097,9 @@ for (const status of ['pending', 'running']) {
   context.ensureCoverLookupPolling();
   assert.equal(intervalCalls.length, 1);
   assert.equal(intervalCalls[0].delay, 100);
+  // A running snapshot without a running task polls at the drawer cadence: its 25th tick polls.
+  for (let tick = 0; tick < 24; tick += 1) await intervalCalls[0].callback();
+  assert.equal(requestUrls.filter((url) => url.startsWith('/utilities/cover-lookup/tasks?')).length, 0);
   const firstTick = intervalCalls[0].callback();
   const overlappingTick = intervalCalls[0].callback();
   resolveTaskPoll({ ok: true, json: async () => ({ ok: true, tasks: [] }) });
@@ -7979,12 +7982,15 @@ require('node:test')('accepted remote save seeds and selects its new LOCAL card 
     [downloadedPath, true],
     [originalPath, false],
   ]);
-  assert.equal(cached.local_covers[0].preview_url, 'https://images.example/fleet-foxes-small.jpg');
+  // The new LOCAL card shows the remote card's own proxied preview; the page never requests the provider's host.
+  const proxiedPreview = '/utilities/cover-lookup/remote-image?url=https%3A%2F%2Fimages.example%2Ffleet-foxes-small.jpg&key=candidate-1&size=480';
+  assert.equal(cached.local_covers[0].preview_url, proxiedPreview);
   assert.equal(cached.local_covers[0].resolution, '599x543');
   assert.match(
     context.buildCoverLookupCard(cached.local_covers[0], 'local'),
-    /src="https:\/\/images\.example\/fleet-foxes-small\.jpg"/,
+    /src="\/utilities\/cover-lookup\/remote-image\?url=https%3A%2F%2Fimages\.example%2Ffleet-foxes-small\.jpg/,
   );
+  assert.doesNotMatch(context.buildCoverLookupCard(cached.local_covers[0], 'local'), /src="https?:\/\/images\.example/);
   assert.match(
     context.buildCoverLookupCard(cached.local_covers[0], 'local'),
     /599x543/,
@@ -9807,4 +9813,47 @@ require('node:test')('Cover Look Up and its notification card read one suggestio
     const suggestion = context.getCoverLookupSuggestion([match], match.id, { awaitsDecision: true, currentCoverEdge: 3000 });
     assert.equal(context.state.coverLookup.modal.suggestedRemoteId, suggestion?.id || '');
   }
+});
+
+require('node:test')('the first render of an opening measures nothing: it opens at the top (owner, 11-29)', () => {
+  // A traced hosted run showed this render, inside the opening click, measuring the previous opening's cards
+  // (captureCoverLookupModalScrollAnchor) and so forcing a page layout there.
+  const bodyElement = {
+    innerHTML: '',
+    scrollTop: 400,
+    clientHeight: 500,
+    getBoundingClientRect: () => ({ top: 80 }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const context = loadHelper({
+    escapeHtml: (value) => String(value || ''),
+    usesMobilePageLayout: () => false,
+    document: {
+      activeElement: null,
+      getElementById: (id) => ({
+        'cover-lookup-modal': { hidden: false },
+        'cover-lookup-modal-body': bodyElement,
+        'cover-lookup-modal-subtitle': { innerHTML: '' },
+        'cover-lookup-modal-status': { textContent: '', classList: { toggle() {} } },
+      }[id] || null),
+    },
+  });
+  let anchorCaptures = 0;
+  context.captureCoverLookupModalScrollAnchor = () => { anchorCaptures += 1; return null; };
+  context.restoreCoverLookupModalScrollAnchor = () => {};
+  context.state.coverLookup.modal = {
+    album: { album_artist: 'Artist', name: 'Album' },
+    loading: false, initialScrollPending: true, initialScrollTop: null,
+    localCovers: [], pastedImages: [], otherArt: [], possibleMatches: [],
+  };
+
+  context.renderCoverLookupModal();
+  assert.equal(anchorCaptures, 0);
+  assert.equal(bodyElement.scrollTop, 0);
+
+  // Once the opening has rendered, later renders keep the user's place as before.
+  bodyElement.scrollTop = 120;
+  context.renderCoverLookupModal();
+  assert.equal(anchorCaptures, 1);
 });

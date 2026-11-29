@@ -247,7 +247,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     return '.utility-list-item-issues';
   }
 
-  async waitForMutationRemovalAndPreviousSelection(expected, options = {}) {
+  async waitForMutationRemovalWithoutSelection(expected, options = {}) {
     await this.waitForPageCondition((value) => {
       const list = document.querySelector(value.listSelector);
       if (!list || typeof list.querySelectorAll !== 'function') return false;
@@ -255,15 +255,23 @@ export class UtilityProblematicFilesTab extends BasePage {
       const removed = items.find((item) => (
         item.getAttribute('data-problematic-album-key') === value.removedKey
       ));
-      const active = list.querySelector(value.activeSelector);
+      const previous = items.find((item) => (
+        item.getAttribute('data-problematic-album-key') === value.previousKey
+      ));
+      const previousTop = previous
+        ? previous.getBoundingClientRect().top - list.getBoundingClientRect().top : Number.NaN;
+      const emptyDetail = document.querySelector(value.detailEmptyStateSelector);
       return !removed
-        && active?.getAttribute('data-problematic-album-key') === value.previousKey
+        && !list.querySelector(value.activeSelector)
+        && Boolean(emptyDetail?.offsetParent)
+        && Math.abs(previousTop - Number(value.previousTop || 0)) <= 1
         && Math.abs(Number(list.scrollTop || 0) - Number(value.scrollTop || 0)) <= 1;
     }, { timeout: options.timeout || 90000 }, {
       ...expected,
       listSelector: this.sidebarListSelector,
       itemSelector: this.listItemSelector,
       activeSelector: this.activeListItemSelector,
+      detailEmptyStateSelector: this.detailEmptyStateSelector,
     });
   }
 
@@ -285,11 +293,18 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   async readDetailFolders() {
     // parity-check: allow-read-only-measurement-evaluate -- one atomic snapshot of the rendered folder rows
-    const rendered = await this.detailFolderRows.evaluateAll(rows => Object.fromEntries(rows.map(row => [
-      row.getAttribute('data-problematic-detail-folders'),
-      { label: String(row.firstChild?.textContent || '').trim(),
-        folders: Array.from(row.querySelectorAll('[data-problematic-detail-folder]'), folder => String(folder.textContent || '')) },
-    ])));
+    const rendered = await this.detailFolderRows.evaluateAll(rows => Object.fromEntries(rows.map(row => {
+      const label = row.firstElementChild;
+      const values = Array.from(row.querySelectorAll('[data-problematic-detail-folder]'));
+      const labelLeft = label?.getBoundingClientRect().left ?? 0;
+      return [row.getAttribute('data-problematic-detail-folders'), {
+        label: String(label?.textContent || '').trim(),
+        folders: values.map(folder => String(folder.textContent || '')),
+        valuesIndented: values.length > 0 && values.every(folder => (
+          folder.getBoundingClientRect().left > labelLeft
+          && folder.getBoundingClientRect().top >= (label?.getBoundingClientRect().bottom ?? 0) - 1)),
+      }];
+    })));
     // parity-check: allow-read-only-measurement-evaluate -- the selected entry's payload as the server sent it
     const payload = await this.page.evaluate(() => {
       const album = typeof getSelectedProblematicAlbum === 'function' ? getSelectedProblematicAlbum() : null;

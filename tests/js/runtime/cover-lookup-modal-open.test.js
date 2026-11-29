@@ -2651,3 +2651,29 @@ test('a running lookup task keeps the fast poll while Cover Look Up is open and 
   assert.equal(harness.polls.length, 10);
   assert.equal(harness.intervals.filter(interval => !interval.cleared).length, 0);
 });
+
+// FTC-COVERS-019 (hosted run 46228813754): after Save on a downloadable provider, the optimistic LOCAL card showed the
+// provider's own image URL, so the page fetched a third-party host. It shows the same proxied preview as the card.
+test('the optimistic local card of a remote save shows the proxied preview, never the provider URL', () => {
+  const context = {
+    window: {},
+    state: { coverLookup: { tasks: [], modal: { pastedImages: [] }, galleryCache: {} } },
+    URLSearchParams,
+    console,
+    getAlbumPathSignature: () => 'album-signature',
+    document: { getElementById: () => null },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  const album = { key: 'artist::album', name: 'Album', album_artist: 'Artist', tracks: [{ path: 'N:/A/01.flac' }] };
+  const providerUrl = 'http://cover-fixture.example:4413/apple/artwork/cover/100x100bb.jpg?provider=apple';
+
+  context.cacheOptimisticRemoteCoverGallery(
+    album, { id: 'apple-1', source: 'apple', thumbnail_url: providerUrl, url: providerUrl }, 'cover-ref-1', 'task-1',
+  );
+  const card = context.cachedCoverLookupGalleryPayload(album).local_covers[0];
+
+  assert.equal(card.candidate_cover_ref, 'cover-ref-1');
+  assert.match(card.preview_url, /^\/utilities\/cover-lookup\/remote-image\?/);
+  assert.equal(new URLSearchParams(card.preview_url.split('?')[1]).get('url'), providerUrl);
+});

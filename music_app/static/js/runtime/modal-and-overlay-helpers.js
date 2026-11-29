@@ -1567,7 +1567,8 @@ function handleAlbumDisplayCoverImageError(imageElement) {
     : '';
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
-    imageElement.src = remoteFallbackUrl;
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'

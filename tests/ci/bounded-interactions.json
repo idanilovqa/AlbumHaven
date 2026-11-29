@@ -15827,6 +15827,46 @@
       "proof": "static"
     },
     {
+      "id": "py:services/state.py#_run_poor_art_cover_lookup",
+      "action": "After a quick or full rescan, search covers for the albums with missing or poor art, read a page at a time through the min-edge index and refreshed one album at a time",
+      "entrypoints": [
+        "py:music_app/services/state.py#_run_poor_art_cover_lookup:background:executor",
+        "py:music_app/services/state.py#_refresh_covers_for_track_paths:refresh:name",
+        "py:music_app/services/state.py#_refresh_poor_art_album:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/state.py",
+        "music_app/services/library_browse_postgres.py",
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "selected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 14000
+      },
+      "budgets": {
+        "candidate_rows": 0,
+        "returned_rows": 6,
+        "queue_claims": 2
+      },
+      "growth": {
+        "metric": "candidate_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_batch_bounded_contracts.py::test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_production_album_count",
+      "testIdentity": "test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_production_album_count",
+      "rollback": "Revert the rescan cover pass commit; migration 0311's index is additive and may stay.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh",
+        "py:music_app/services/state.py#invalidate_targeted_library_projections"
+      ]
+    },
+    {
       "id": "py:services/state.py#_drain_watcher_cover_refresh_queue",
       "action": "Refresh covers for albums the watcher added, reading only the queued albums",
       "entrypoints": [

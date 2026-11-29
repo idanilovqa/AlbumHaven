@@ -58,6 +58,7 @@ from music_app.services.cover_lookup_runtime import (
     remote_cover_card_preview,
 )
 from music_app.services.cover_lookup_tasks import (
+    STALE_COVER_LOOKUP_TIMEOUT,
     cancel_cover_lookup_task_payload,
     count_cover_lookup_task_notifications,
     cover_lookup_result,
@@ -69,6 +70,7 @@ from music_app.services.cover_lookup_tasks import (
     update_cover_lookup_task,
 )
 from music_app.services.cover_lookup_notifications import load_cover_lookup_notification
+from music_app.services.cover_provider_cache import cover_cache_writable
 from music_app.services.cover_manual_links import add_manual_cover_candidates_from_urls
 from music_app.services.client_surfaces import client_surface_from_request
 from music_app.services.cover_provider_candidates import (
@@ -1068,7 +1070,14 @@ async def utilities_cover_lookup_gallery(request: Request) -> JSONResponse:
     candidate_snapshot = None
     if not album.get("_cover_lookup_task_scoped_context"):
         try:
-            candidate_snapshot = await run_in_threadpool(repository.get_for_album_context, album_id=int(album_id))
+            candidate_snapshot = await run_in_threadpool(
+                repository.get_for_album_context,
+                album_id=int(album_id),
+                # A writing app ends a generation its search left running (a restart), so it never reads "running" forever.
+                finish_stale_before=(
+                    datetime.now(timezone.utc) - STALE_COVER_LOOKUP_TIMEOUT if cover_cache_writable(config) else None
+                ),
+            )
         except Exception:
             candidate_snapshot = _candidate_snapshot_read_failure(
                 "candidate_snapshot_read_failed"

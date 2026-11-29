@@ -3680,6 +3680,26 @@ class PostgresLibraryBrowseRepository:
         _annotate_album_payload_problematic_tracks(affected_albums, rows)
         return affected_albums
 
+    def albums_with_poor_art_page(
+        self, *, minimum_edge: int, after: tuple[int, int], limit: int,
+    ) -> list[tuple[tuple[int, int], str, set[str]]]:
+        """One page of albums whose cover is missing or shorter than [minimum_edge] on a side, worst art first:
+        each album's (shorter edge, id) position, key and current track files. The pages are keyset reads of
+        the 0311 index, never a whole-library pass."""
+        page: dict[tuple[int, int], tuple[str, set[str]]] = {}
+        with self._browse_connection_context() as connection:
+            for row in connection.execute(_albums_with_poor_art_page_sql(), {
+                "minimum_edge": int(minimum_edge), "after_edge": int(after[0]), "after_id": int(after[1]),
+                "limit": int(limit),
+            }):
+                row = _row_mapping(row)
+                _key, paths = page.setdefault(
+                    (int(row["min_edge"]), int(row["album_id"])), (str(row["album_key"]), set()),
+                )
+                if row["private_path"]:
+                    paths.add(str(row["private_path"]))
+        return [(position, key, paths) for position, (key, paths) in page.items()]
+
     def build_track_file_entries_by_paths(
         self,
         track_paths: set[str],
@@ -12885,6 +12905,42 @@ def _cover_state_rows_by_track_paths_sql() -> str:
     """
 
 
+def _albums_with_poor_art_page_sql() -> str:
+    return """
+        with page as (
+          select library.local_albums.id as album_id, library.local_albums.album_key,
+                 library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata)
+                   as min_edge
+          from library.local_albums
+          -- One library id, so the index scan walks (library, edge, id) in order and stops after the page.
+          where library.local_albums.library_id = (
+              select library.libraries.id
+              from app.bootstrap_owners
+              join library.libraries
+                on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+               and library.libraries.name = 'Local Library'
+               and library.libraries.library_kind = 'local'
+              where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+              limit 1
+            )
+            and library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata)
+                < %(minimum_edge)s
+            and (library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata),
+                 library.local_albums.id) > (%(after_edge)s, %(after_id)s)
+          order by 3, 1
+          limit %(limit)s
+        )
+        select page.album_id, page.album_key, page.min_edge, library.local_track_files.private_path
+        from page
+        left join library.local_tracks
+          on library.local_tracks.album_id = page.album_id
+        left join library.local_track_files
+          on library.local_track_files.track_id = library.local_tracks.id
+         and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
+        order by page.min_edge, page.album_id
+    """
+
+
 def _album_rows_by_track_paths_sql() -> str:
     return """
         with bootstrap_context as (
@@ -12907,7 +12963,7 @@ def _album_rows_by_track_paths_sql() -> str:
            and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
           where library.local_track_files.private_path = any(%(track_paths)s::text[])
         ),
-        ignored_repair_rollup as (
+        ignored_repair_rollup as materialized (
           select
             library.local_track_files.private_path as file_private_path,
             array_agg(

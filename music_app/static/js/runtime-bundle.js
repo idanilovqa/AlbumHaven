@@ -21374,7 +21374,9 @@ async function loadNextRootGalleryPage() {
       preserveGalleryBrowseLocationState: true,
       rootGalleryContinuation: true,
     });
-    if (restarted) renderView(renderOptions);
+    // A recovered window replaces the loaded artists above it, as a window refresh does: their height stays
+    // as space, holding the scroll, so the albums on screen do not move (FTC-TAGS-050).
+    if (restarted) renderView({ ...renderOptions, holdGalleryScrollTop: true });
     else renderArtistGroups(renderOptions);
     // Fill only the visible buffer, including a short initial page. Rechecking
     // geometry after rendering prevents an idle timer from draining the library.

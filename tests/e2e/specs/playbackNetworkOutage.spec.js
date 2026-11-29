@@ -152,6 +152,28 @@ test('FTC-PLAYBACK-OFFLINE-001 a seek past the received audio offline stays play
   const player = globalPlayerActions.globalPlayer;
   let track;
   let durationSeconds = 0;
+  const DIAG = [];
+  const diagStarted = Date.now();
+  let socketCount = 0;
+  page.on('websocket', (ws) => {
+    socketCount += 1;
+    const socket = socketCount;
+    let binary = 0;
+    DIAG.push([Date.now() - diagStarted, socket, 'open']);
+    ws.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') {
+        binary += 1;
+        if (binary % 25 === 1) DIAG.push([Date.now() - diagStarted, socket, `bin#${binary}:${payload.length}:${Buffer.from(payload).subarray(0, 12).toString('hex')}`]);
+        return;
+      }
+      if (payload.includes('heartbeat')) return;
+      DIAG.push([Date.now() - diagStarted, socket, payload.replace(/"path":"[^"]*"/u, '').replace(/"offsets":\[[^\]]*\]/u, '').slice(0, 200)]);
+    });
+    ws.on('framesent', ({ payload }) => {
+      if (typeof payload === 'string' && !payload.includes('"credit"')) DIAG.push([Date.now() - diagStarted, socket, `>${payload.replace(/"path":"[^"]*"/u, '').slice(0, 200)}`]);
+    });
+    ws.on('close', () => DIAG.push([Date.now() - diagStarted, socket, 'close']));
+  });
 
   // Wi-Fi off: the browser reports itself offline (no requests leave it, the
   // `offline` event fires), and the open sockets go silent without closing. Wi-Fi on reverses both.
@@ -231,8 +253,20 @@ test('FTC-PLAYBACK-OFFLINE-001 a seek past the received audio offline stays play
     await stepLogger.step('Paused: the network goes, a seek past the received audio waits, and one Play continues it', async () => {
       // The song still plays on from step 1: back near its start online, so only that part has arrived.
       const startBounds = await player.timeline.boundingBox();
+      DIAG.push([Date.now() - diagStarted, 0, 'SEEK TO 2%']);
+      // parity-check: allow-read-only-measurement-evaluate -- temporary diagnosis of the engine state
+      const readEngine = () => page.evaluate(() => {
+        const e = state.player?.streaming;
+        const roles = Object.fromEntries(Object.entries(e?.roles || {}).map(([k, v]) => [k, v && { streamId: v.streamId, local: v.local, metadataAccepted: v.metadataAccepted, startFrame: v.startFrame, eosReceived: v.eosReceived, kind: v.continuityOptions?.kind, title: v.track?.title, nextSequence: v.nextSequence }]));
+        return { mode: e?.mode, generation: e?.generation, detached: e?.detached, pendingSeek: e?.pendingSeek && { ...e.pendingSeek, resolve: undefined, reject: undefined }, pendingPromotion: e?.pendingPromotion, roles, pendingContinuity: e?.pendingContinuityTrack?.title, diagnostics: { ...e?.diagnostics, seekCapture: undefined, boundaryCapture: undefined } };
+      });
       await player.timeline.click({ position: { x: startBounds.width * 0.02, y: startBounds.height / 2 } });
-      await expectPlayingOnFrom(0);
+      try {
+        await expectPlayingOnFrom(0);
+      } finally {
+        const after = JSON.stringify(await readEngine()).slice(0, 12000);
+        await stepLogger.step(`DIAG engine=${after} frames=${JSON.stringify(DIAG.slice(-250)).slice(0, 30000)}`, async () => {});
+      }
       expect(displayedSeconds(await player.time.textContent())).toBeLessThan(durationSeconds * 0.5);
       await wifiOff();
       await page.waitForTimeout(1500);

@@ -140,7 +140,7 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
   });
   await listen();
 
-  return {
+  const relay = {
     get origin() { return `http://127.0.0.1:${port}`; },
     /**
      * Refuses new connections and freezes the open ones without closing them, as a laptop's Wi-Fi
@@ -169,8 +169,15 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     gateway: async (status) => {
       if (!tunnelPages[status]) throw new Error(`no tunnel page for status ${status}`);
       tunnelStatus = status;
-      for (const socket of sockets) reset(socket);
+      relay.dropConnections();
       if (!server) await listen();
+    },
+    /**
+     * Resets every open connection, as the end of a server process does: what it had sent but the
+     * relay had not yet delivered (a throttled song, say) is lost, as it would be on the wire.
+     */
+    dropConnections() {
+      for (const socket of [...sockets]) reset(socket);
     },
     /**
      * Accepts connections again on the same port. Stalled ones carry on where they stopped (one whose
@@ -219,4 +226,5 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
       held.clear();
     },
   };
+  return relay;
 }

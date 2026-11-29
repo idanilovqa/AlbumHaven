@@ -97,6 +97,7 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
           async () => (await galleryActions.readRelationProjectionReadiness()).ready,
           { timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [500] },
         ).toBe(true);
+        timings.relationsReadyObservedMs = performance.now() - startedAt;
       });
     } finally {
       await status.stop();
@@ -106,7 +107,11 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       });
     }
 
-    const relationsReadyAtMs = status.samples.find((sample) => sample.relationsReady)?.atMs;
+    // The earlier of the sampler and the readiness poll: either may see it first.
+    const relationsReadyAtMs = Math.min(
+      status.samples.find((sample) => sample.relationsReady)?.atMs ?? Infinity,
+      timings.relationsReadyObservedMs,
+    );
     const progressSamples = status.samples.filter((sample) => sample.relationsInProgress);
     await stepLogger.step('The first page did not wait for the one-time build, which showed its progress', async () => {
       expect(

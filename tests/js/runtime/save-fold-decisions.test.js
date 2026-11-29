@@ -128,3 +128,40 @@ test('a save in this page outlasts another save committing before it', () => {
 
   assert.equal(view.applied.length, 1);
 });
+
+// Owner (2026-11-29, "Fold immediately"): FTC-TAGS-039 kept the copy's card after its save completed until the
+// duplicate index's background pass (hosted run 46234264853: the completion refresh still listed it).
+test('FTC-TAGS-039 a save whose fold decision failed folds its copy at once from its committed folds', async () => {
+  const twin = card('Twin', ['t1']);
+  const copy = card('Copy', ['c1']);
+  const view = page({ cards: [], overrides: {
+    fetch: () => Promise.resolve({ ok: false, json: async () => ({ ok: false, code: 'timed_out' }) }),
+  } });
+  const groups = () => [{ artist: 'Artist', albums: [twin, copy] }];
+  view.state.view = { artist_groups: groups() };
+  view.context.mergeViewPayload = (patch) => Object.assign(view.state.view, patch);
+  const shownAlbums = () => view.state.view.artist_groups.flatMap((group) => group.albums.map((item) => item.name));
+  const save = view.start(album('Copy', ['c1']), { c1: { album: 'Twin Copy' } });
+  save.follow();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(save.checksFold, true, 'without a decision the save asks for its committed folds');
+  assert.deepEqual(shownAlbums(), ['Twin', 'Copy'], 'a failed decision keeps the copy while the save runs');
+
+  const folded = save.finish({ albums: [{
+    album_key: copy.key, track_paths: ['c1'], folds_into_key: twin.key, folds_into: ['t1'],
+  }] });
+
+  assert.equal(folded, true);
+  assert.deepEqual(shownAlbums(), ['Twin'], 'the copy folds into its original at once');
+  view.state.view = { artist_groups: groups() };
+  view.show();
+  assert.deepEqual(shownAlbums(), ['Twin'], 'the completion refresh does not bring the folded copy back');
+});
+
+test('an edit that cannot fold never asks for committed folds', () => {
+  const view = page({ cards: [] });
+  view.state.view = { artist_groups: [] };
+  const plain = view.start(album('Copy', ['c1']), { c1: { genre: 'Rock' } });
+  assert.equal(plain.checksFold, false);
+  assert.equal(plain.finish({ albums: [] }), false);
+});

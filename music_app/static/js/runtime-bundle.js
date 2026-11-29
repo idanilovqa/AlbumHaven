@@ -18551,16 +18551,20 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
 function invalidateHydratedTrackModalAlbumDetails(albums) {
   const candidates = Array.isArray(albums) ? albums.filter(Boolean) : [];
   if (!candidates.length) return 0;
+  // A cached copy is dropped by itself: following its key would also drop a newer copy of the same album
+  // cached under that key since (FTC-TAGS-009, hosted run 46274284252). Any other album is matched by key.
+  const cachedCandidates = candidates.filter((album) => trackModalHydratedAlbumDetailsLru.has(album));
   const targetAliases = new Set();
   candidates.forEach((album) => {
+    if (trackModalHydratedAlbumDetailsLru.has(album)) return;
     getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album).forEach((alias) => {
       targetAliases.add(alias);
     });
   });
-  const invalidatedAlbums = new Set(
-    Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias))
-      .filter(Boolean),
-  );
+  const invalidatedAlbums = new Set([
+    ...cachedCandidates,
+    ...Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias)).filter(Boolean),
+  ]);
   invalidatedAlbums.forEach((cachedAlbum) => {
     const cachedEntry = trackModalHydratedAlbumDetailsLru.get(cachedAlbum);
     trackModalHydratedAlbumDetails.forEach((mappedAlbum, alias) => {
@@ -26735,7 +26739,14 @@ function appendMigratedAlbumsToSemanticGroups(groups, migrations, allowArtist) {
         artist_display: artist,
         albums: [],
       };
-      nextGroups.push(group);
+      // The gallery lists artists by name: the new artist's section takes its place among them, as the artist
+      // tree's does, so the edited card is drawn where the server will put it (FTC-TAGS-050). An artist page
+      // keeps its own section order.
+      const at = String(state.view?.selected_artist || '').trim() ? -1 : nextGroups.findIndex((candidate) => (
+        String(candidate?.artist_display || candidate?.artist || '')
+          .localeCompare(artist, undefined, { sensitivity: 'base', numeric: true }) > 0
+      ));
+      nextGroups.splice(at < 0 ? nextGroups.length : at, 0, group);
     }
     group.albums.push(album);
     group.albums.sort(compareAlbumsWithinGalleryGroup);

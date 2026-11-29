@@ -6291,7 +6291,7 @@ test('Featured On subheading renders singular and plural album counts', () => {
     );
     assert.doesNotMatch(html, /artist-subsection-separator|>•</);
   }
-  const subsectionRule = galleryCssSource.match(/\.artist-subsection-label\s*\{([^}]*)\}/)?.[1] || '';
+  const subsectionRule = galleryCssSource.match(/\.artist-subsection-label,\s*\.subsection-label\s*\{([^}]*)\}/)?.[1] || '';
   assert.match(subsectionRule, /display\s*:\s*grid/);
   assert.match(
     subsectionRule,

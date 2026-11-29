@@ -13771,7 +13771,7 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
 
         def execute(self, sql, params=None):
             reads.append(" ".join(str(sql).split()))
-            return type("Rows", (), {"fetchall": lambda _self: [{"album_key": "one", "result": stored}]})()
+            return type("Row", (), {"fetchone": lambda _self: {"results": {"one": stored}, "marks_waiting": False}})()
 
     monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository: index_readable)
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
@@ -13794,6 +13794,41 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
         assert reads == []
         assert album.get("has_duplicate_files") is None
         assert album["preview_only"] is True
+
+
+@pytest.mark.parametrize("readable, index_in_use, marks_waiting, pending", [
+    (True, True, False, False),
+    (True, True, True, True),  # a large rescan's marks wait for the background pass
+    (False, True, False, True),  # the results' backfill runs
+    (False, False, False, False),  # a repository that keeps no index: nothing will settle
+])
+def test_cards_say_their_duplicate_state_is_settling_until_the_background_pass_runs(
+    monkeypatch, readable, index_in_use, marks_waiting, pending,
+):
+    """RESCAN-DUPLICATE-MARKER: the client asks again for cards whose stored results may still change."""
+    import music_app.services.library_browse_postgres as browse
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "settling-duplicate-test"})
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": marks_waiting}})()
+
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository: readable)
+    monkeypatch.setattr(browse.problematic_index, "indexing_progress",
+                        lambda _repository: {"done": 0, "total": 0} if index_in_use else None)
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
+    album = {"key": "one", "tracks": []}
+
+    repository._attach_duplicate_sources([album], indexed=True)
+
+    assert bool(album.get("duplicate_state_pending")) is pending
 
 
 @pytest.mark.parametrize("state", ["building", None, "no table"])

@@ -454,3 +454,41 @@ def test_live_a_five_file_edit_inside_a_pair_costs_its_albums_tracks_not_the_lib
         further = (high["plan_rows"] - mid["plan_rows"]) / (2 * (247 - 80))
         assert further <= per_track * 1.1, "The reads grow linearly with the affected albums' tracks."
         assert max(per_track, further) <= ROWS_PER_AFFECTED_TRACK, (per_track, further)
+
+
+def test_live_a_full_rescan_of_over_fifty_albums_gives_the_new_pair_its_markers_without_a_reload(
+    library, watcher_repair_inventory,
+):
+    """RESCAN-DUPLICATE-MARKER: a Full Rescan that changes more than 50 albums leaves their marks to the
+    background pass (a read evaluates at most 50 inline), so the view read that the end of the scan
+    triggers serves the stored results, which do not know the new pair yet. Its cards must say their
+    duplicate state is still settling, so the client asks again until the pass has run; that later read
+    shows both markers."""
+    from music_app.services import problematic_index
+
+    others = [library.album(f"Album {number:03d}", f"Release {number:03d}") for number in range(55)]
+    first = library.album("One", "Same Release")
+    library.seed(first, *others)
+    second = library.album("Two", "Same Réléase")
+    # The rescan: every other album's year changed (marked), and a new album forms a pair with "One".
+    watcher_repair_inventory.seed(first, second, *({**entry, "year": 2002} for entry in others))
+    assert len(library.sql("select album_id from library.problematic_index_dirty_albums")) > problematic_index.INLINE_ALBUM_LIMIT
+
+    def card():
+        """The pair's card in the artist view, as the client refetches it when the scan ends (the new album
+        shows inside it: the two are one release)."""
+        payload = library.repository.build_selected_artist_payload(query_params={"artist": "Pair"})
+        albums = {album["key"]: album for group in payload["artist_groups"] for album in group["albums"]}
+        return albums[library.key(first)]
+
+    after_scan = card()
+    assert library.marked(first, second) == [False, False], "the background pass has not evaluated the rescan yet"
+    assert after_scan.get("has_duplicate_files") is False
+    assert after_scan.get("duplicate_state_pending") is True, (
+        "without a reload nothing asks again: the card must say its duplicate state is settling")
+
+    problematic_index.prepare_for_serving(library.repository)  # the background pass the read queued
+
+    settled = card()
+    assert settled.get("has_duplicate_files") is True
+    assert not settled.get("duplicate_state_pending")

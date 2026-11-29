@@ -73,6 +73,47 @@ test('FTC-SEARCH-NAV-031: a stale gallery is fetched again by an idle poll thoug
   assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
 });
 
+test('RESCAN-DUPLICATE-MARKER: cards whose duplicate state is settling are fetched again by an idle poll', async () => {
+  const { context, pendingRequests } = createContext();
+  let now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  // The rescan's completion refresh: its revision is current, but the background pass has not evaluated the
+  // new pair yet, so nothing else would ask again.
+  context.state.status = { ...idle, inventory_mutation_revision: 5 };
+
+  const load = context.fetchAndRender('/view-data?surface=albums', false, { preserveScroll: true });
+  pendingRequests[0].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: false, duplicate_state_pending: true },
+      { key: 'two', has_duplicate_files: false, duplicate_state_pending: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await load;
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, now + 3000);
+
+  now += 3000;
+  const due = context.pollStatus();
+  pendingRequests[1].resolveWith({ ...idle, inventory_mutation_revision: 5 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 3; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 3, 'the due idle poll asks for the cards again');
+  pendingRequests[2].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: true },
+      { key: 'two', has_duplicate_files: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await due;
+
+  assert.deepEqual(context.state.view.artist_groups[0].albums.map(album => album.has_duplicate_files), [true, true]);
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
+});
+
 test('a gallery that stays stale is refetched six times, each wait twice as long', async () => {
   const { context, pendingRequests } = createContext();
   const now = 1_000_000;

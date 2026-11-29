@@ -22620,12 +22620,21 @@ async function fetchAndRender(url, push = true, options = {}) {
         state.ui.pendingInventoryMutationViewRefresh = false;
       }
     }
-    if (responseProjectionIsCurrent) {
+    // Cards whose stored duplicate results wait for the background pass (a large rescan's marks).
+    const responseDuplicateStateSettled = ![
+      payloadToApply?.primary_artist_groups,
+      payloadToApply?.family_artist_groups,
+      payloadToApply?.artist_groups,
+    ].some((groups) => Array.isArray(groups) && groups.some(
+      (group) => Array.isArray(group?.albums) && group.albums.some((album) => album?.duplicate_state_pending === true),
+    ));
+    if (responseProjectionIsCurrent && responseDuplicateStateSettled) {
       state.ui.staleProjectionViewRefreshCount = 0;
       state.ui.staleProjectionViewRefreshDueAt = null;
     } else {
-      // The library change is not published in the gallery yet, and the status revision has
-      // already moved for it, so nothing else would ask again: an idle poll refetches, backing off.
+      // The library change is not published in the gallery (or the cards' duplicate state) yet, and the
+      // status revision has already moved for it, so nothing else would ask again: an idle poll refetches,
+      // backing off.
       const staleProjectionViewRefreshCount = Number(state.ui.staleProjectionViewRefreshCount || 0);
       if (staleProjectionViewRefreshCount < STALE_PROJECTION_VIEW_REFRESH_LIMIT) {
         state.ui.staleProjectionViewRefreshCount = staleProjectionViewRefreshCount + 1;

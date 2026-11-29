@@ -584,13 +584,20 @@ class PostgresLibraryBrowseRepository:
                 _cache_compact_inventory_payload(active_connection, self, kind, fingerprint, {"albums": absent}, generation)
             return {**duplicates, **known}
 
+        settled = True
         if indexed:
-            duplicates = self._indexed_duplicate_results(keys)
+            duplicates, settled = self._indexed_duplicate_results(keys)
         elif connection is None:
             with self._connect_to_database() as owned_connection:
                 duplicates = load(owned_connection)
         else:
             duplicates = load(connection)
+        if indexed and not settled:
+            # The stored results may predate marked albums the background pass has not evaluated yet (more
+            # than a read evaluates inline, as after a large rescan, or the first backfill): the client asks
+            # again for these cards instead of keeping their duplicate state until a reload.
+            for album in albums:
+                album["duplicate_state_pending"] = True
         if duplicates is None:
             from music_app.services.library import _track_album_container
 
@@ -652,28 +659,38 @@ class PostgresLibraryBrowseRepository:
                     album["total_duration_display"] = source["total_duration_display"]
         return True
 
-    def _indexed_duplicate_results(self, album_keys: list[str]) -> dict[str, dict[str, object]] | None:
-        """The persisted duplicate results of ``album_keys``; None while no index is readable.
+    def _indexed_duplicate_results(
+        self, album_keys: list[str],
+    ) -> tuple[dict[str, dict[str, object]] | None, bool]:
+        """The persisted duplicate results of ``album_keys`` (None while no index is readable), and whether
+        they are settled: no marked album waits for the background pass, whose evaluation may change them.
 
         Refreshing first evaluates the few albums a save just marked, so a pair it formed or
         broke shows on both cards at once. The read uses its own connection: a caller's
         repeatable-read snapshot may predate that evaluation.
         """
         if not problematic_index.duplicate_results_readable(self):
-            return None
+            # Unsettled while their backfill runs; settled for a repository that keeps no index at all.
+            return None, problematic_index.indexing_progress(self) is None
         with self._browse_connection_context() as connection:
-            rows = connection.execute(
-                f"""select results.album_key, results.result
-                    from library.album_duplicate_results results
-                    where results.library_id = ({_LOCAL_LIBRARY_ID_SQL})
-                      and results.album_key = any(%(album_keys)s::text[])
-                      and results.result <> '{{}}'::jsonb""",
+            row = _row_mapping(connection.execute(
+                f"""with library_scope as materialized (select ({_LOCAL_LIBRARY_ID_SQL}) as library_id)
+                    select coalesce((
+                             select jsonb_object_agg(results.album_key, results.result)
+                             from library.album_duplicate_results results
+                             where results.library_id = library_scope.library_id
+                               and results.album_key = any(%(album_keys)s::text[])
+                               and results.result <> '{{}}'::jsonb), '{{}}'::jsonb) as results,
+                           exists (select 1 from library.problematic_index_dirty_albums dirty
+                                   where dirty.library_id = library_scope.library_id
+                                     and dirty.album_id <> 0) as marks_waiting
+                    from library_scope""",
                 {"album_keys": sorted(album_keys)},
-            ).fetchall()
-        return {
-            str(payload["album_key"]): _decode_duplicate_result(payload["result"])
-            for payload in map(_row_mapping, rows)
-        }
+            ).fetchone())
+        return (
+            {str(key): _decode_duplicate_result(result) for key, result in _row_json_mapping(row.get("results")).items()},
+            not row.get("marks_waiting"),
+        )
 
     def compute_duplicate_results_for_album_keys(
         self,

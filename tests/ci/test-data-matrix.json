@@ -15882,5 +15882,27 @@
       "retry-hidden-without-library-relations-retry"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editTagsLayoutVisibility.spec.js",
+    "case": "FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "desktop-edit-tags-visible-and-opens-editor",
+      "edit-tags-follows-live-viewport-after-widening",
+      "phone-layout-hides-edit-tags-and-folder"
+    ],
+    "ownerApproval": "approved"
   }
 ]

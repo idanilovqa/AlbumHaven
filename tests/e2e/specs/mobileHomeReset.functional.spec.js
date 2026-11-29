@@ -4,8 +4,10 @@ import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 
 // Read-only sidebar fixtures at the top of the fixture's alphabetical Problematic Files list.
 const PROBLEMATIC_ALBUMS = ['Comfortably Numb Sidebar Fixture 01', 'Comfortably Numb Sidebar Fixture 02'];
-// Library-wide pollers that run on every page; everything else after the Home tap must be Home's own data.
-const GLOBAL_POLL_PATHS = new Set(['/status', '/playback/state']);
+// Library-wide background work that runs on every page whatever was tapped: the status and playback
+// pollers, and the Sources totals prefetch's bounded startup retry. Everything else after Home is Home's own.
+const isLibraryBackgroundRequest = ({ path, url }) => path === '/status' || path === '/playback/state'
+  || url === '/home-data?source_totals=1';
 const HOME_SETTLE_MS = 3000;
 // Main-thread task time from the Home tap until Home settles: target plus grace is the hard ceiling.
 const HOME_MAIN_THREAD = { targetMs: 1000, graceMs: 400 };
@@ -126,13 +128,14 @@ test.describe('mobile Home reset', () => {
         await expect(mobileLayout.albumDetails).toBeHidden();
         await expect(mobileLayout.utilities).toBeHidden();
         await expect(mobileLayout.pageTitle).toBeHidden();
-        await expect.poll(() => trace.requests.filter(request => request.path === '/home-data').length).toBe(1);
+        await expect.poll(() => trace.requests.filter(request => !isLibraryBackgroundRequest(request)
+          && request.path === '/home-data').length).toBe(1);
         // Nothing Problematic Files or Album Details started may reload or reopen after Home renders.
         await page.waitForTimeout(HOME_SETTLE_MS);
         await expect(mobileLayout.home).toBeVisible();
         await expect(mobileLayout.albumDetails).toBeHidden();
         const work = await trace.finish();
-        const ownRequests = work.requests.filter(request => !GLOBAL_POLL_PATHS.has(request.path));
+        const ownRequests = work.requests.filter(request => !isLibraryBackgroundRequest(request));
         expect(ownRequests.map(request => `${request.method} ${request.path}`), JSON.stringify(work.requests))
           .toEqual(['GET /home-data']);
         const verdict = work.mainThreadMs <= HOME_MAIN_THREAD.targetMs ? 'target-met'

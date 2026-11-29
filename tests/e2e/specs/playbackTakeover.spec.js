@@ -113,19 +113,31 @@ test('FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues 
       const firstPlayer = first.globalPlayerActions.globalPlayer;
       const secondPlayer = second.globalPlayerActions.globalPlayer;
       const mark = await second.playbackEvidence.playbackMark();
+      const heardReadAt = Date.now();
       heardAt = displayedSeconds(await firstPlayer.time.textContent());
       await secondPlayer.playButton.click();
 
       const evidence = await second.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path });
+      await expect(secondPlayer.elsewhereOverlay).toBeHidden();
+      let startedAt = Number.NaN;
+      await expect.poll(async () => {
+        startedAt = displayedSeconds(await secondPlayer.time.textContent());
+        return Number.isFinite(startedAt);
+      }, { message: 'the player shows its time' }).toBe(true);
+      const elapsedSeconds = (Date.now() - heardReadAt) / 1000;
       expect(evidence.nonZeroSamples).toBeGreaterThan(0);
       expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
-      await expect(secondPlayer.elsewhereOverlay).toBeHidden();
+      // "Within a second or two" of the place, read as whole seconds on both players. Neither song can move
+      // faster than the clock, so a faithful continuation shows at most the time between the two reads more,
+      // plus 2 s for each time display flooring and lagging its song; and never earlier than 1 s before the
+      // place the first device showed when Play was pressed (the place it answered is at or after that).
+      stepLogger.note(`first device showed ${heardAt} s, this one ${startedAt} s, ${elapsedSeconds.toFixed(1)} s later`, 1);
+      expect(startedAt, 'continues where the first device was, not from the start').toBeGreaterThanOrEqual(heardAt - 1);
+      expect(startedAt, 'never ahead of where the song can be').toBeLessThanOrEqual(heardAt + elapsedSeconds + 2);
+      expect(startedAt).toBeLessThanOrEqual(heardAt + 15);
       await expect(secondPlayer.playButton).toHaveAttribute('aria-label', 'Pause');
       await expect(secondPlayer.playButton).toHaveAttribute('title', '');
       await expect(secondPlayer.title).toContainText(TITLE);
-      const startedAt = displayedSeconds(await secondPlayer.time.textContent());
-      expect(startedAt, 'continues where the first device was, not from the start').toBeGreaterThanOrEqual(heardAt - 3);
-      expect(startedAt).toBeLessThanOrEqual(heardAt + 15);
 
       // The first device hears nothing more and shows the second device's song as playing elsewhere.
       await first.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: TITLE });

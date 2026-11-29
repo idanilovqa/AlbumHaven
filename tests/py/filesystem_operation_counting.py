@@ -33,7 +33,8 @@ class _Depth(threading.local):
 
 
 # Module-level executors that keep running after the request that queued their
-# work: cover preview renders, and the admission step that queues them. The
+# work: cover preview renders, the admission step that queues them, and cache
+# writes such as a queued gallery projection refresh. The
 # patches below are process-wide, so work an earlier test left on them would be
 # counted against the interaction being measured.
 _BACKGROUND_EXECUTORS = (
@@ -43,6 +44,7 @@ _BACKGROUND_EXECUTORS = (
         "_COVER_VARIANT_INTERACTIVE_EXECUTOR",
         "_COVER_VARIANT_FOREGROUND_EXECUTOR",
     )),
+    ("music_app.services.cache", ("_CACHE_WRITE_EXECUTOR",)),
 )
 
 

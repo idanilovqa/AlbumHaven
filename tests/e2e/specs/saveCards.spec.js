@@ -197,7 +197,7 @@ test.describe('Cards change at Save', () => {
       galleryActions.galleryPage.albumCard.titleButtonSelector,
     ).allTextContents()).map(name => name.trim()).sort();
     for (const [album, renamed, holdDecision, outdated, afterSave] of [
-      // Never answered: the decision's own time limit fails it. Once saved, the copy folds into TWIN.
+      // Never answered: the decision's own time limit fails it. Once indexed, the saved copy folds into TWIN.
       [OTHER, COPY, holdFoldDecision, false, [TWIN, 'Third Release']],
       ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true, null],
     ]) {
@@ -218,8 +218,12 @@ test.describe('Cards change at Save', () => {
       decisionGate = null;
       await finishSave(page);
       await frames.stop();
-      // The next save's cards are judged against the gallery this save leaves, not one it is still changing.
-      if (afterSave) await expect.poll(cardTitles).toEqual([...afterSave].sort());
+      // The next save's cards are judged against the library this save leaves: its pair's fold follows the
+      // duplicate index's background pass (as for a scanned pair), so wait for it rather than have it land mid-save.
+      if (afterSave) {
+        await waitForSeededPair(galleryActions);
+        expect(await cardTitles()).toEqual([...afterSave].sort());
+      }
     }
   });
 

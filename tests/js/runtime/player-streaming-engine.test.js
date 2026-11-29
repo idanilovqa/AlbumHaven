@@ -7112,7 +7112,11 @@ test('a tab asked by Play here answers only when its output is silent, at the la
   assert.equal(answer().position.ms, Math.round((103 * 128) / 48), 'nothing repeated, nothing skipped');
 });
 
-test('a tab asked by Play here answers as soon as its audio context stops, not after a held timer', async (t) => {
+// A tab asked by Play here suspended its context right after its fade, and the stopped context ended the
+// output wait at once: it answered while the output still held the fade, which a suspend cuts off (a click)
+// or the other tab already overlapped (hosted TAKEOVER-010: both sounded for 14 ms). It suspends only once
+// the audio thread has counted the output latency out, and answers then, never after a timer a hidden tab holds.
+test('a tab asked by Play here suspends its audio only after the fade has left the output, then answers without a held timer', async (t) => {
   const timers = [];
   const harness = createEngineHarness({
     realProcessor: true,
@@ -7134,11 +7138,10 @@ test('a tab asked by Play here answers as soon as its audio context stops, not a
   harness.context.state.player.current = track;
   harness.context.getPlayerPlaybackSnapshot = () => harness.api.snapshot();
   await harness.api.start(track);
-  let releaseSuspend;
-  const suspending = new Promise((resolve) => { releaseSuspend = resolve; });
+  let suspends = 0;
   const audio = harness.contexts[0];
   Object.assign(audio, { baseLatency: 0.02, outputLatency: 0.3,
-    suspend: async () => { await suspending; audio.state = 'suspended'; audio.changedState(); } });
+    suspend: async () => { suspends += 1; audio.state = 'suspended'; audio.changedState(); } });
   const open = harness.sent('open')[0];
   acceptMetadata(harness, open);
   receivePcmAndAssertEnqueue(harness, {
@@ -7154,11 +7157,21 @@ test('a tab asked by Play here answers as soon as its audio context stops, not a
   node.deliverEvents();
   await harness.settle();
   const answer = () => harness.sockets[0].sent.find(({ type }) => type === 'handover-answer');
-  assert.equal(answer(), undefined, 'it waits while the context still plays its output out');
-  // A suspended context has nothing left to play out: no frame more is rendered and no timer fires.
-  releaseSuspend();
+  assert.equal(harness.api.snapshot().paused, true, 'paused at once');
+  assert.equal(suspends, 0, 'the context runs on while its output plays the fade out');
+  assert.equal(answer(), undefined, 'no answer while the fade is still in the output');
+  // 340 ms (latency and margin) at 48 kHz is 127.5 quanta, counted by the audio thread.
+  for (let quantum = 0; quantum < 127; quantum += 1) node.render();
+  node.deliverEvents();
+  await harness.settle();
+  assert.equal(suspends, 0);
+  assert.equal(answer(), undefined);
+  node.render();
+  node.deliverEvents();
   await answered;
-  assert.ok(answer(), 'answered without waiting for the timer');
+  await harness.settle();
+  assert.ok(answer(), 'answered once the output played it out');
+  assert.equal(suspends, 1, 'and only then suspended');
   assert.equal(timers.filter(({ delay }) => delay >= 320 && delay < 1000).length, 1, 'the timer was only the fallback');
 });
 

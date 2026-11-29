@@ -207,7 +207,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/settingsNavigationFirstTap.functional.spec.js",
-    "case": "FTC-SETTINGS-NAV-001 one tap after app refocus opens the Users, Server and My account navigation",
+    "case": "FTC-SETTINGS-NAV-001 one tap after app refocus opens Settings navigation on every Admin and account page",
     "profile": "functional-core",
     "setupScope": "suite",
     "stateMode": "read-only",

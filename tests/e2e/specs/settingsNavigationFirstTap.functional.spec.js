@@ -22,7 +22,7 @@ const PAGES = [
 test.describe('in-library Settings navigation', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test('FTC-SETTINGS-NAV-001 one tap after app refocus opens the Users, Server and My account navigation', { tag: '@area:settings' }, async ({
+  test('FTC-SETTINGS-NAV-001 one tap after app refocus opens Settings navigation on every Admin and account page', { tag: '@area:settings' }, async ({
     galleryActions,
     page,
     stepLogger,

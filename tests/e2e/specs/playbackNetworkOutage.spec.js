@@ -973,43 +973,10 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
     await stepLogger.step('The server starts again: the song plays on from the head by itself within 3 s', async () => {
       // The slow link only kept the song from arriving whole; the server's return is timed on a good one.
       relay.fullSpeed();
-      const DIAG_SOCKETS = [];
-      const diagStarted = Date.now();
-      page.on('websocket', (ws) => {
-        const entry = { at: Date.now() - diagStarted, frames: [], closedAt: null };
-        DIAG_SOCKETS.push(entry);
-        ws.on('framereceived', ({ payload }) => {
-          if (entry.frames.length < 60) entry.frames.push([Date.now() - diagStarted, typeof payload === 'string' ? payload.slice(0, 220) : `bin:${payload.length}`]);
-        });
-        ws.on('framesent', ({ payload }) => {
-          if (entry.frames.length < 60 && typeof payload === 'string') entry.frames.push([Date.now() - diagStarted, `>${payload.slice(0, 220)}`]);
-        });
-        ws.on('close', () => { entry.closedAt = Date.now() - diagStarted; });
-      });
       await managedAppLifecycle.restart();
       serverStopped = false;
-      const restartedAt = Date.now() - diagStarted;
       const mark = await playbackEvidence.playbackMark();
-      // parity-check: allow-read-only-measurement-evaluate -- diagnosis of the engine state
-      const readEngine = () => page.evaluate(() => {
-          const e = state.player?.streaming;
-          return {
-            mode: e?.mode, detached: e?.detached && { kind: e.detached.kind, spliceFrame: e.detached.spliceFrame, failures: e.detached.failures, connected: e.detached.connected },
-            lastSocketError: e?.diagnostics?.lastSocketError, pendingSeek: e?.pendingSeek && { streamId: e.pendingSeek.streamId, startFrame: e.pendingSeek.startFrame },
-            roles: Object.fromEntries(Object.entries(e?.roles || {}).map(([k, v]) => [k, v && { streamId: v.streamId, local: v.local, metadataAccepted: v.metadataAccepted, startFrame: v.startFrame, spliceFrame: v.spliceFrame }])),
-            error: e?.error, snapshot: e?.snapshot && { currentTime: e.snapshot.currentTime, paused: e.snapshot.paused, renderedFrame: e.snapshot.renderedFrame },
-            transport: e?.diagnostics && { detaches: e.diagnostics.transportDetaches, resumes: e.diagnostics.transportResumes, localSeeks: e.diagnostics.localSeeks, splice: e.diagnostics.lastSpliceFrame },
-            reject: e?.diagnostics?.lastProcessorReject, rejectCounts: e?.diagnostics?.processorRejectCounts,
-            failure: e?.diagnostics?.lastFailure || e?.diagnostics?.failure || null,
-          };
-        });
-      const atRestart = await readEngine();
-      try {
-        await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], AUDIBLE_WITHIN_MS);
-      } finally {
-        const after = await readEngine();
-        await stepLogger.step(`DIAG restartedAt=${restartedAt} atRestart=${JSON.stringify(atRestart)} after=${JSON.stringify(after)} sockets=${JSON.stringify(DIAG_SOCKETS)}`, async () => {});
-      }
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], AUDIBLE_WITHIN_MS);
       await expect.poll(shownSeconds, { timeout: 5000 }).toBeGreaterThan(heldAt);
       expect(await shownSeconds()).toBeLessThan(heldAt + 20);
       await page.waitForTimeout(2000);

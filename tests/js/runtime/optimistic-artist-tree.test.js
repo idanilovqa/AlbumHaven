@@ -136,7 +136,8 @@ test('FTC-TAGS-051 a track artist credit puts the new artist in the tree at Save
 test('FTC-TAGS-051 restoring the last track credit takes the artist out of the tree at Save', () => {
   const view = tree([entry('Dark Moor', 2), entry('Dark Moor2', 1)]);
 
-  view.apply(shadowland(index => (index === 1 || index === 2 ? 'Dark Moor2' : 'Dark Moor')), [shadowland(() => 'Dark Moor')]);
+  // The card keeps the files the save does not edit; the save's album lists them all.
+  view.apply(shadowland(index => (index === 1 || index === 2 ? 'Dark Moor2' : 'Dark Moor')), [shadowland(() => 'Dark Moor')], true);
 
   assert.deepEqual(view.read(), [['Dark Moor', 2]]);
 });

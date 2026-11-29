@@ -43945,7 +43945,10 @@ function artistTreeDeltas(original, updatedAlbums, kept) {
     albums.set(key, artists);
   };
   credit(before, originalKey || 'edited album', original);
-  if (kept) credit(after, originalKey || 'edited album', original);
+  // The save's own albums hold every file of the edited album: the card it keeps is one they already list.
+  if (kept && !updatedAlbums.some((album) => originalKey && optimisticAlbumKey(album) === originalKey)) {
+    credit(after, originalKey || 'edited album', original);
+  }
   updatedAlbums.forEach((album, index) => {
     const key = optimisticAlbumKey(album);
     const joined = key && key !== originalKey ? knownAlbum(key) : null;
@@ -44013,8 +44016,6 @@ function applyTagEditToArtistTree(original, updatedAlbums, kept) {
   const id = ++nextArtistTreeEditId;
   pendingArtistTreeEdits.set(id, changes);
   changeArtistTreeLists(changes, 1);
-  // In the click itself, so the tree changes in the frame the cards do, not the one after.
-  if (typeof renderSidebar === 'function') renderSidebar();
   return id;
 }
 

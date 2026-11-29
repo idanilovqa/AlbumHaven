@@ -1318,13 +1318,19 @@ function createAlbumCard(viewport, options = {}) {
     'data-remote-cover-url': 'https://images.example/primary-1-thumb.jpg',
   };
   imageElement.getAttribute = (name) => imageElement.attributes[name] || '';
+  context.buildRemoteCoverLookupImageUrl = (url) => `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}`;
   context.handleAlbumDisplayCoverImageError(imageElement);
   assert.equal(
     context.state.coverFailures.localDisplayPaths['C:/covers/local-primary-1.jpg'],
     true,
   );
   assert.equal(imageElement.dataset.remoteCoverTried, '1');
-  assert.equal(imageElement.src, 'https://images.example/primary-1-thumb.jpg');
+  // FTC-COVERS-019 (hosted 46228813754): the fallback asked the provider directly from the browser. It goes
+  // through the app's own remote-image proxy; the page never requests a third-party host.
+  assert.equal(
+    imageElement.src,
+    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent('https://images.example/primary-1-thumb.jpg')}`,
+  );
 }
 
 {

@@ -3997,7 +3997,8 @@ test('FTC-COVERS-048 every Cover Look Up opening shows all of its cards at once'
       await coverLookupActions.selectLocalCoverBySourcePathAndSave(ownedPath);
       const samples = await observeOpening(() => trackModalActions.openCoverLookup());
       const { first } = expectLocalCardsAtOnce(samples, 'reopening after a cover change');
-      expect(first).toMatchObject({ activeLocal: ownedPath, selectedImageComplete: true });
+      // A card names its image by its opaque cover reference, never its path.
+      expect(first).toMatchObject({ activeLocal: await coverReferenceForPath(ownedPath), selectedImageComplete: true });
       expect(samples.filter(sample => sample.loadingLines), 'no placeholder cards after a change').toEqual([]);
     });
 

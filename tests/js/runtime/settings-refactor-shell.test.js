@@ -433,10 +433,13 @@ test('S05 exhausted local artwork replaces the entire enlargement trigger with m
 test('S05 local artwork tries the full remote fallback once then removes enlargement on failure', () => {
   const { context } = harness();
   const original = 'https://example.test/original.jpg';
+  const proxied = `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(original)}`;
+  context.buildRemoteCoverLookupImageUrl = (url) => `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}`;
   const { image, trigger } = failedArtwork({ remote: original });
   context.handleUtilityAlbumArtboxError(image);
-  assert.equal(image.src, original);
-  assert.equal(trigger.getAttribute('data-cover-src'), original);
+  // The fallback goes through the app's remote-image proxy; the page never requests a third-party host.
+  assert.equal(image.src, proxied);
+  assert.equal(trigger.getAttribute('data-cover-src'), proxied);
   assert.equal(trigger.outerHTML, undefined, 'first failure leaves the fallback eligible to load');
   context.handleUtilityAlbumArtboxError(image);
   assert.match(trigger.outerHTML, /data-album-artbox-state="missing"/);

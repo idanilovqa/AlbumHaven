@@ -4223,7 +4223,13 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
     candidate_cover_ref: normalizedPath,
     filename,
     is_active: true,
-    preview_url: String(selectedMatch?.thumbnail_url || selectedMatch?.url || '').trim(),
+    // Through the app's remote-image proxy, as the remote card showed it: the page never requests a provider's host.
+    preview_url: buildRemoteCoverLookupDisplayUrl(
+      selectedMatch,
+      selectedMatch?.thumbnail_url || selectedMatch?.url || '',
+      String(selectedMatch?.id || selectedMatch?.url || '').trim(),
+      { preview: true },
+    ),
     resolution: String(selectedMatch?.resolution || '').trim(),
     width: Number(selectedMatch?.width || 0) || null,
     height: Number(selectedMatch?.height || 0) || null,

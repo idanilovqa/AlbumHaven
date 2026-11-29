@@ -7982,12 +7982,15 @@ require('node:test')('accepted remote save seeds and selects its new LOCAL card 
     [downloadedPath, true],
     [originalPath, false],
   ]);
-  assert.equal(cached.local_covers[0].preview_url, 'https://images.example/fleet-foxes-small.jpg');
+  // The new LOCAL card shows the remote card's own proxied preview; the page never requests the provider's host.
+  const proxiedPreview = '/utilities/cover-lookup/remote-image?url=https%3A%2F%2Fimages.example%2Ffleet-foxes-small.jpg&key=candidate-1&size=480';
+  assert.equal(cached.local_covers[0].preview_url, proxiedPreview);
   assert.equal(cached.local_covers[0].resolution, '599x543');
   assert.match(
     context.buildCoverLookupCard(cached.local_covers[0], 'local'),
-    /src="https:\/\/images\.example\/fleet-foxes-small\.jpg"/,
+    /src="\/utilities\/cover-lookup\/remote-image\?url=https%3A%2F%2Fimages\.example%2Ffleet-foxes-small\.jpg/,
   );
+  assert.doesNotMatch(context.buildCoverLookupCard(cached.local_covers[0], 'local'), /src="https?:\/\/images\.example/);
   assert.match(
     context.buildCoverLookupCard(cached.local_covers[0], 'local'),
     /599x543/,

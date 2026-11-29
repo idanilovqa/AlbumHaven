@@ -14565,8 +14565,8 @@
         "metric": "sql_statements",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_loose_track_store_bounded_contracts.py::test_the_loose_tracks_prewarm_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
-      "testIdentity": "test_the_loose_tracks_prewarm_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
+      "command": "python -m pytest tests/py/test_loose_track_store_bounded_contracts.py::test_the_loose_tracks_prewarm_never_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
+      "testIdentity": "test_the_loose_tracks_prewarm_never_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
       "rollback": "Dropping the store batch's connection argument makes the candidate loader lease a connection per batch: the _load_candidates guard and pool_leases fail. A per-item statement makes sql_statements grow."
     },
     {

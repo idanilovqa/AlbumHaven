@@ -695,11 +695,11 @@ def test_live_selected_artist_reads_only_its_own_loose_track_rows_by_scope_key(w
         assert "non_album_track_rows_scope_keys" in plan, plan
 
 
-def test_live_selected_artist_keyed_store_read_matches_the_loader_track_for_track(watcher_repair_inventory, monkeypatch):
+def test_live_selected_artist_keyed_store_read_matches_the_loader_track_for_track(watcher_repair_inventory):
     """FTC-GALLERY-STARTUP-005Q (0300): for each selected artist, the keyed Loose Tracks store read and the
     loader return the same loose tracks: own tracks, a featured credit, a compilation (album artist
     "Various Artists"), an alias of a family artist and a folder-only match."""
-    from music_app.services import library_browse_postgres as browse, loose_track_store
+    from music_app.services import library_browse_postgres as browse
 
     fixture = watcher_repair_inventory
 
@@ -734,13 +734,21 @@ def test_live_selected_artist_keyed_store_read_matches_the_loader_track_for_trac
     repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
 
     def tracks(selected, *, keyed):
-        monkeypatch.setattr(loose_track_store, "is_ready", (lambda state: bool(state)) if keyed else (lambda state: False))
         family = browse._expanded_artist_name_list(families[selected], alias_to_canonical, canonical_to_aliases)
         with isolatedPostgres._connect(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
-            found = repository._load_non_album_entries(
-                view_state={}, alias_to_canonical=alias_to_canonical, canonical_to_aliases=canonical_to_aliases,
-                visible_artist_names=family, query="", connection=connection,
-            )
+            if keyed:  # what a request reads
+                found = repository._load_non_album_entries(
+                    view_state={}, alias_to_canonical=alias_to_canonical, canonical_to_aliases=canonical_to_aliases,
+                    visible_artist_names=family, query="", connection=connection,
+                )
+            else:  # the loader's whole-library path scan, which no request runs any more
+                found = browse._non_album_entries_from_inventory_candidates(
+                    repository._inventory_repository.load_non_album_candidates(
+                        artist_names=family, limit=browse.MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection,
+                    ),
+                    visible_library_categories=[], alias_to_canonical=alias_to_canonical,
+                    canonical_to_aliases=canonical_to_aliases, visible_artist_names=family, query="",
+                )
         return sorted(Path(str(entry.get("path") or "")).name for entry in found)
 
     for selected in families:

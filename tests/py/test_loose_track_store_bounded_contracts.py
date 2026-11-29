@@ -77,8 +77,10 @@ def _counted_store(fixture, monkeypatch):
     return repository, counted
 
 
-def _measure_store(fixture, monkeypatch, interaction_id, prepare_once):
-    """Runs the entrypoint twice per library size: the start-up build, then a drain of a mark on every track."""
+def _measure_store(fixture, monkeypatch, interaction_id, prepare_once, *, builds=True):
+    """Runs the entrypoint twice per library size: the start-up build, then a drain of a mark on every track.
+    An entrypoint that never ``builds`` finds no store first: it must leave it unbuilt (the start-up owner
+    builds it here, uncounted), then drains."""
     from music_app.services import loose_track_store
 
     def run(tracks):
@@ -95,6 +97,14 @@ def _measure_store(fixture, monkeypatch, interaction_id, prepare_once):
             counted.opened, counted.loads, counted.drains = 0, [], []
             counted.counts.sql_statements = counted.counts.pool_leases = 0
             prepare_once(repository)
+            if setup is None and not builds:
+                with isolatedPostgres._connect(fixture.setup_url) as connection:
+                    assert connection.execute(
+                        "select 1 from library.non_album_track_store_state").fetchone() is None, (
+                        "a queued drain built the store")
+                assert counted.opened == 1 and counted.loads == [], "it read the state and loaded nothing"
+                loose_track_store.prepare(repository._inventory_repository, repository._owned_connection_context)
+                continue
             with isolatedPostgres._connect(fixture.setup_url) as connection:
                 state = connection.execute("select status from library.non_album_track_store_state").fetchone()
                 marks = connection.execute("select count(*) as marks from library.non_album_track_marks").fetchone()
@@ -138,9 +148,10 @@ def test_the_store_owner_builds_and_drains_on_connections_of_its_own_and_its_bat
     _measure_store(watcher_repair_inventory, monkeypatch, OWNER, prepare_once)
 
 
-def test_the_loose_tracks_prewarm_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat(
+def test_the_loose_tracks_prewarm_never_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat(
     watcher_repair_inventory, monkeypatch,
 ):
+    """A read or a write queues this drain: it never builds the store (no request starts a whole-library build)."""
     from music_app.services import library_browse_postgres as browse
 
     requeued = []
@@ -154,4 +165,4 @@ def test_the_loose_tracks_prewarm_builds_and_drains_on_connections_of_its_own_an
         )
         assert requeued == [], "the prewarm ran once, with no replay"
 
-    _measure_store(watcher_repair_inventory, monkeypatch, PREWARM, prepare_once)
+    _measure_store(watcher_repair_inventory, monkeypatch, PREWARM, prepare_once, builds=False)

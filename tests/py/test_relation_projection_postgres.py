@@ -1902,3 +1902,72 @@ def test_valid_legacy_projection_requires_normalized_index():
     }
     assert projection.relation_projection_stale_reason(scan_cache) == ''
     assert projection.relation_projection_readiness_stale_reason(scan_cache) == 'normalized_relation_index_not_initialized'
+
+
+@pytest.mark.parametrize("metadata", [
+    None,  # the published readiness is gone
+    {"status": "ready", "builder_version": "local-relation-builder-v10", "source_fingerprint": "old",
+     "built_from_fingerprint": "old"},  # published by an older builder
+])
+def test_startup_owner_rebuilds_an_initialized_library_whose_published_readiness_is_gone(monkeypatch, metadata):
+    """FTC-GALLERY-STARTUP-005Q: no journal replay or stored row stands in for it; requests keep serving the
+    stored rows, and only the start-up owner runs the one-time build, reporting each step."""
+    from music_app.services import scoped_relation_projection as scoped
+
+    monkeypatch.setattr(projection, "Jsonb", None)
+    scan_cache = {"relation_views": _complete_relation_views()}
+    if metadata is not None:
+        scan_cache[projection.RELATION_PROJECTION_METADATA_KEY] = metadata
+    database = _ProjectionDatabase(scan_cache=scan_cache, source_rows=_morse_rows())
+    snapshot = projection._relation_projection_scan_cache_from_row
+    monkeypatch.setattr(projection, "_relation_projection_scan_cache_from_row", lambda row: {
+        **snapshot(row), "normalized_relation_initialized": True, "normalized_relation_dirty": True})
+
+    def refuse(*_args, **_kwargs):
+        raise projection.RelationReconciliationRequired("Legacy publication is not ready.")
+
+    monkeypatch.setattr(scoped, "ensure_pending_relation_projection_ready", refuse)
+    monkeypatch.setattr(scoped, "load_current_relation_state",
+                        lambda _config, connect=None: {"relation_views": _complete_relation_views()})
+
+    served = projection.ensure_relation_projection_ready(_config(), connect=database.connect)
+    assert served["rebuild_reason"] == "reconciliation_required"
+    assert "source_load" not in database.events
+
+    updates = []
+    result = projection.ensure_relation_projection_ready(
+        _config(), connect=database.connect, rebuild_unpublished=True, progress=updates.append)
+
+    assert result["startup_rebuilt"] is True
+    assert database.scan_cache[projection.RELATION_PROJECTION_METADATA_KEY]["status"] == "ready"
+    assert database.scan_cache[projection.RELATION_PROJECTION_METADATA_KEY]["builder_version"] == (
+        projection.RELATION_PROJECTION_BUILDER_VERSION)
+    assert [update["step"] for update in updates if update["state"] == "running"] == [1, 2, 3, 4]
+    assert updates[-1]["state"] == "completed"
+    assert all(update["steps"] == projection.FULL_BUILD_STEPS for update in updates)
+
+
+def test_startup_owner_still_serves_stored_rows_for_a_journaled_staleness(monkeypatch):
+    """A readiness only marked stale (status, fingerprint) belongs to the journal replay, never a full build."""
+    from music_app.services import scoped_relation_projection as scoped
+
+    fingerprint = projection.relation_source_fingerprint(_morse_rows())
+    database = _ProjectionDatabase(scan_cache={
+        "relation_views": _complete_relation_views(),
+        projection.RELATION_PROJECTION_METADATA_KEY: {
+            "status": "stale", "builder_version": projection.RELATION_PROJECTION_BUILDER_VERSION,
+            "source_fingerprint": fingerprint, "built_from_fingerprint": fingerprint},
+    }, source_rows=_morse_rows())
+    snapshot = projection._relation_projection_scan_cache_from_row
+    monkeypatch.setattr(projection, "_relation_projection_scan_cache_from_row", lambda row: {
+        **snapshot(row), "normalized_relation_initialized": True})
+    monkeypatch.setattr(scoped, "load_current_relation_state",
+                        lambda _config, connect=None: {"relation_views": _complete_relation_views()})
+    updates = []
+
+    result = projection.ensure_relation_projection_ready(
+        _config(), connect=database.connect, rebuild_unpublished=True, progress=updates.append)
+
+    assert result["rebuild_reason"] == "reconciliation_required"
+    assert "source_load" not in database.events
+    assert updates == []

@@ -2714,8 +2714,8 @@ function loadPendingSourceTotalsPage({ pending = ['hoard|new_arrivals'], albums 
     return nextTimer;
   };
   context.clearBrowserTimeout = id => { live.delete(id); };
-  const chromeUpdates = [];
-  context.updateGalleryMainChrome = () => chromeUpdates.push(plain(context.state.gallery.sourceTotalsByScope));
+  const summaryUpdates = [];
+  context.applyGallerySourceTotalsSummary = () => summaryUpdates.push(plain(context.state.gallery.sourceTotalsByScope));
   context.state.gallery.mainState = context.createGalleryMainState();
   const fireAll = async () => {
     for (let fired = 0; live.size && fired < 100; fired += 1) {
@@ -2725,7 +2725,7 @@ function loadPendingSourceTotalsPage({ pending = ['hoard|new_arrivals'], albums 
     }
   };
   return {
-    context, renders, requests, live, chromeUpdates, fireAll, publish: () => { published = true; }, maxLive: () => maxLive,
+    context, renders, requests, live, summaryUpdates, fireAll, publish: () => { published = true; }, maxLive: () => maxLive,
   };
 }
 
@@ -2749,13 +2749,90 @@ test('a source switch to a scope whose totals are still pending happens at once 
   await page.fireAll();
 
   assert.deepEqual(plain(context.state.gallery.sourceTotalsByScope['hoard|new_arrivals']), { artistCount: 7, albumCount: 11 });
-  assert.deepEqual(page.chromeUpdates.at(-1)['hoard|new_arrivals'], { artistCount: 7, albumCount: 11 },
-    'the gallery bar is redrawn with the real totals');
+  assert.deepEqual(page.summaryUpdates.at(-1)['hoard|new_arrivals'], { artistCount: 7, albumCount: 11 },
+    'the gallery bar summary is updated with the real totals');
   assert.deepEqual(plain(context.resolveGallerySummaryTotals(
     context.state.view, { artistCount: 80, albumCount: 200 }, context.state.gallery.mainState, null,
     context.state.gallery.sourceTotalsByScope,
   )), { artistCount: 7, albumCount: 11 }, 'the real totals replace them once published');
   assert.equal(page.live.size, 0, 'no retry stays armed');
+});
+
+// FTC-GALLERY-STARTUP-005R: a pending-totals retry that lands as the first search is submitted
+// re-filtered and redrew the whole gallery chrome, holding the search's requests and tree selection.
+function loadSourceTotalsRetryRace() {
+  const summary = { textContent: '' };
+  const name = { textContent: '' };
+  const bar = { offsetHeight: 54, dataset: {},
+    querySelector: selector => selector === '[data-gallery-context-name]' ? name
+      : selector === '[data-gallery-context-summary]' ? summary : null };
+  const scroll = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }), getClientRects: () => [{}] };
+  const work = { fullChromeUpdates: 0, galleryFilterPasses: 0, controlUpdates: 0, galleryRenders: 0, sidebarRenders: 0 };
+  const context = loadRuntime({
+    state: { status: { inventory_mutation_revision: 42 }, gallery: {}, view: {
+      loaded_library_categories: ['main_library', 'new_arrivals', 'hoard'],
+      artist_count: 120,
+      album_count: 900,
+      artist_groups: [
+        { artist: 'Root Artist A', albums: [{ key: 'a1', source: 'hoard' }, { key: 'a2', source: 'new_arrivals' }] },
+        { artist: 'Root Artist B', albums: [{ key: 'b1', source: 'hoard' }] },
+      ],
+    } },
+    document: {
+      querySelectorAll: () => [],
+      querySelector: selector => selector === '[data-gallery-bar-instance="gallery"]' ? bar : null,
+      getElementById: id => id === 'albums-scroll' ? scroll : null,
+    },
+    renderArtistGroups: () => { work.galleryRenders += 1; },
+    renderSidebar: () => { work.sidebarRenders += 1; },
+    fetch: async () => ({ ok: true, json: async () => ({
+      inventory_mutation_revision: 42,
+      pending_source_scopes: [],
+      source_totals_by_scope: Object.fromEntries(SOURCE_SCOPE_KEYS.map((key, index) => [key, {
+        artist_count: key === 'hoard|new_arrivals' ? 7 : index,
+        album_count: key === 'hoard|new_arrivals' ? 11 : index + 10,
+      }])),
+    }) }),
+  });
+  context.updateGalleryMainControls = () => { work.controlUpdates += 1; };
+  context.state.gallery.mainState = context.createGalleryMainState({
+    sources: { main_library: false, new_arrivals: true, hoard: true },
+  });
+  // The bar is drawn once while the hoard + new arrivals totals are still pending.
+  context.updateGalleryMainChrome();
+  const updateGalleryMainChrome = context.updateGalleryMainChrome;
+  context.updateGalleryMainChrome = () => { work.fullChromeUpdates += 1; updateGalleryMainChrome(); };
+  const getFilteredGalleryMainModel = context.getFilteredGalleryMainModel;
+  context.getFilteredGalleryMainModel = () => { work.galleryFilterPasses += 1; return getFilteredGalleryMainModel(); };
+  work.controlUpdates = 0;
+  return { context, summary, work, updateGalleryMainChrome };
+}
+
+test('a pending source totals retry landing during a search submit leaves the search its main thread', async () => {
+  const { context, summary, work, updateGalleryMainChrome } = loadSourceTotalsRetryRace();
+  assert.equal(summary.textContent, '2 artists · 3 albums', 'the loaded counts show while the scope is pending');
+  // The search has been submitted and its view request is in flight.
+  context.state.busy = true;
+
+  assert.equal(await context.prefetchGallerySourceTotalsForAllScopes(), true);
+
+  assert.deepEqual(plain(context.state.gallery.sourceTotalsByScope['hoard|new_arrivals']), { artistCount: 7, albumCount: 11 });
+  assert.deepEqual(work, { fullChromeUpdates: 0, galleryFilterPasses: 0, controlUpdates: 0, galleryRenders: 0, sidebarRenders: 0 },
+    'the retry neither re-filters nor redraws the gallery, its controls, or the tree while the search runs');
+  assert.equal(summary.textContent, '2 artists · 3 albums', 'the bar is left to the search');
+
+  context.state.busy = false;
+  updateGalleryMainChrome();
+  assert.equal(summary.textContent, '7 artists · 11 albums', 'the next chrome update shows the published totals');
+});
+
+test('published source totals change only the gallery bar summary', async () => {
+  const { context, summary, work } = loadSourceTotalsRetryRace();
+
+  assert.equal(await context.prefetchGallerySourceTotalsForAllScopes(), true);
+
+  assert.equal(summary.textContent, '7 artists · 11 albums');
+  assert.deepEqual(work, { fullChromeUpdates: 0, galleryFilterPasses: 0, controlUpdates: 0, galleryRenders: 0, sidebarRenders: 0 });
 });
 
 test('bounded interaction: pending source totals keep one retry and stop at the same bound at any library size', async () => {

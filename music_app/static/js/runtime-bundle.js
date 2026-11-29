@@ -8291,7 +8291,7 @@ async function prefetchGallerySourceTotalsForAllScopes() {
           albumCount: Number(received[key].album_count),
         }]));
       state.gallery.sourceTotalsRevision = responseRevision;
-      updateGalleryMainChrome();
+      applyGallerySourceTotalsSummary();
       if (pending.length) schedulePendingSourceTotalsRetry(responseRevision);
       else settlePendingSourceTotalsRetry();
       return true;
@@ -8865,6 +8865,22 @@ function resolveGalleryLoadedSummaryTotals(loadedTotals) {
     artistCount: loadedTotals.artistCount,
     albumCount: loadedTotals.albumKeys.size + loadedTotals.unkeyedCount,
   }, state.gallery.mainState, undefined, state.gallery.sourceTotalsByScope);
+}
+
+// Background source totals change only the bar's summary numbers, so they never re-filter,
+// re-count or redraw the gallery chrome. While a foreground view request (a search) is in
+// flight they leave the bar alone: its response's chrome update reads the cached totals.
+function applyGallerySourceTotalsSummary() {
+  const inputs = galleryMainChromeInputs;
+  if (!inputs?.loadedTotals || !isGalleryMainChromeCurrent()) return;
+  if (state.busy) {
+    galleryMainChromeInputs = null;
+    return;
+  }
+  const { artistCount, albumCount } = resolveGalleryLoadedSummaryTotals(inputs.loadedTotals);
+  if (artistCount === inputs.context.artistCount && albumCount === inputs.context.albumCount) return;
+  inputs.context = { ...inputs.context, artistCount, albumCount };
+  updateGalleryMainScrollContext();
 }
 
 function isGalleryMainChromeCurrent() {

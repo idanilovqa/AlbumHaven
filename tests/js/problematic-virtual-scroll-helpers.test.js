@@ -398,7 +398,7 @@ async function navigationObserverHarness() {
       captured = vm.runInNewContext(`(${callback.toString()})(selectors)`, { selectors,
         state: { utility: { selectedProblematicKey: 'chosen' } },
         getSelectedProblematicAlbum: () => ({ key: 'chosen' }),
-        document: { querySelector: selector => selector === '.detail' ? detail : selector === '.active' ? active : list },
+        document: { querySelector: selector => selector === '.detail' ? detail : selector === '.active' ? active : selector === '.list' ? list : null },
         MutationObserver: class {
           constructor(callback) { deliver = callback; }
           observe(target, config) { assert.ok([detail, list].includes(target)); assert.equal(config.subtree, true); }

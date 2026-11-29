@@ -277,6 +277,8 @@ align-items: start;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+/* Without a count, the divider runs to the edge. */
+.subsection-label { grid-template-columns: max-content minmax(0, 1fr); }
 
 .artist-subsection-count {
     color: var(--muted);

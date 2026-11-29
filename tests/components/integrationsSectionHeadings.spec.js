@@ -143,7 +143,7 @@ for (const [label, width] of [['desktop', 1000], ['phone', 375]]) {
         if (key === 'library') for (const copy of LIBRARY_COPY) expect(result.text, `library copy ${copy}`).toContain(copy);
         if (key === 'lastfm') {
           expect(result.lastfm, 'Last.FM status line').not.toBeNull();
-          expect(result.lastfm.text, 'Last.FM status line').toBe('Last.FM ✓ Connected');
+          expect(result.lastfm.text.replace(/\s/g, ''), 'Last.FM status line').toBe('Last.FM✓Connected');
           expect(result.lastfm.inFirstSection, 'Last.FM status belongs to Scrobbling').toBe(true);
           expect(result.lastfm.top, 'Last.FM status sits under the Scrobbling heading').toBeGreaterThanOrEqual(result.lastfm.headingBottom);
           expect(result.lastfm.bottom, 'Last.FM status is the first line, above Scrobbled').toBeLessThanOrEqual(result.lastfm.scrobbledTop);

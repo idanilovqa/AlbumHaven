@@ -52,6 +52,9 @@ class _FakePool:
         self.min_size = min_size
         self.max_size = max_size
 
+    def close(self):
+        pass
+
 
 def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_workload(monkeypatch):
     _FakePool.created = []

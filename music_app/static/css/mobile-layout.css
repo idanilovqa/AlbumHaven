@@ -239,7 +239,8 @@
   .settings-host.settings-shell, body.settings-shell { grid-template-columns: minmax(0, 1fr); }
   .settings-outlet .form-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-shell .settings-nav { display: block; position: fixed; top: var(--app-bar-height); bottom: var(--player-height); left: 0; width: min(320px, 75vw); box-sizing: border-box; padding: 0 12px 16px; z-index: 4500; overflow-y: auto; transform: translateX(-102%); visibility: hidden; transition: transform 200ms ease, visibility 200ms; border-radius: 0 14px 14px 0; }
-  .settings-shell .settings-nav.is-settings-navigation-open { transform: none; visibility: visible; }
+  /* Visible at once when opening so its first control takes focus; closing keeps the 200ms slide visible. */
+  .settings-shell .settings-nav.is-settings-navigation-open { transform: none; visibility: visible; transition: transform 200ms ease, visibility 0s; }
   .settings-nav-backdrop:not([hidden]) { display: block; position: fixed; inset: var(--app-bar-height) 0 var(--player-height); border: 0; background: rgb(0 0 0 / .22); z-index: 4400; }
   .image-lightbox { display: flex; flex-direction: column; justify-content: center; gap: 18px; padding: 60px 12px calc(24px + env(safe-area-inset-bottom, 0px)); }
   .image-lightbox[hidden] { display: none; }

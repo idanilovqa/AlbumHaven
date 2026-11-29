@@ -12,7 +12,7 @@ const EXPECTED_CONFIGS = Object.freeze([
 ]);
 const EXPECTED_SHARDS = Object.freeze([
   ['gallery-search-visual-1', 38],
-  ['gallery-search-visual-2', 59],
+  ['gallery-search-visual-2', 60],
   ['cover-providers-1', 28],
   ['cover-providers-2', 19],
   ['metadata-mutations', 33],

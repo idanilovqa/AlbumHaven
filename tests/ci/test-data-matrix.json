@@ -206,6 +206,27 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/settingsNavigationFirstTap.functional.spec.js",
+    "case": "FTC-SETTINGS-NAV-001 one tap opens Settings navigation with its first control focused on every Admin and account page",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "gallery:artist-family-search"
+    ],
+    "filesystemScenarios": [
+      "media:artist-family-search"
+    ],
+    "expectedContracts": [
+      "settings-nav-opens-on-one-tap",
+      "settings-nav-first-control-focused-on-open",
+      "settings-nav-sections-navigable-users-server-account"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from base artist",
     "profile": "functional-core",

@@ -7,6 +7,20 @@ export class LibraryHomeFromSettings {
     this.searchInput = page.locator('#search-input');
     this.galleryTitle = page.locator('[data-gallery-bar-instance="gallery"] .gallery-bar__title');
     this.albumCards = page.locator('#artist-groups .album-card');
+    this.pageTitle = this.settingsHost.locator('[data-settings-outlet] .gallery-bar__title');
+    this.navToggle = this.settingsHost.locator('[data-settings-outlet] [data-settings-nav-toggle]');
+    this.nav = this.settingsHost.locator('[data-settings-nav]');
+    // The drawer's first control: focus lands here when it opens.
+    this.navBackButton = this.nav.locator('[data-settings-nav-close]');
+  }
+
+  navSection(section) {
+    return this.nav.locator(`[data-settings-section="${section}"]`);
+  }
+
+  readVisibilityState() {
+    // parity-check: allow-read-only-measurement-evaluate -- the refocus must keep the page visible.
+    return this.page.evaluate(() => document.visibilityState);
   }
 
   viewParameters() {

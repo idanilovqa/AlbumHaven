@@ -425,6 +425,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/settingsNavigationFirstTap.functional.spec.js",
+              "case": "FTC-SETTINGS-NAV-001 one tap after app refocus opens the Users, Server and My account navigation",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
               "case": "FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from base artist",
               "area": "gallery-search"

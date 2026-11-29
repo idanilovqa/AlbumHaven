@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import { expect, test as base } from '@playwright/test';
 import {
@@ -60,6 +61,38 @@ import { createWorkerAuthentication } from '../../../scripts/playwright-worker-a
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
 import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
+
+// What a playback ownership case drives and observes on one page.
+function playbackPageActions(page, testInfo) {
+  return {
+    galleryActions: new GalleryActions(new GalleryPage(page, testInfo)),
+    trackModalActions: new TrackModalActions(new TrackModal(page, testInfo)),
+    navigationPanelActions: new NavigationPanelActions(new NavigationPanel(page, testInfo)),
+    globalPlayerActions: new GlobalPlayerActions(new GlobalPlayer(page, testInfo)),
+    settingsModalAppBarActions: new SettingsModalAppBarActions(new SettingsModalAppBar(page, testInfo)),
+    utilityTabBarActions: new UtilityTabBarActions(new UtilityTabBar(page, testInfo)),
+    utilityIntegrationsActions: new UtilityIntegrationsActions(new UtilityIntegrationsTab(page, testInfo)),
+    utilityAppearanceActions: new UtilityAppearanceActions(new UtilityAppearanceTab(page, testInfo)),
+    playbackEvidence: observePlaybackPcmTraffic(page),
+    listenJourney: observeLastfmJourneyRequests(page),
+  };
+}
+
+// The browser and every process it started end at once, as in a crash or a killed task.
+function killProcessTree(pid) {
+  return new Promise((resolve, reject) => {
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch (_error) {
+        process.kill(pid, 'SIGKILL');
+      }
+      resolve();
+      return;
+    }
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], (error) => (error ? reject(error) : resolve()));
+  });
+}
 
 const ANSI = {
   cyan: '\u001b[36m',
@@ -523,26 +556,58 @@ export const test = base.extend({
   },
   playbackOwnershipSessions: async ({ freshBrowserSession }, use, testInfo) => {
     const sessions = [];
+    const observed = [];
+    const withPlaybackActions = (session) => {
+      const decorated = { ...session, ...playbackPageActions(session.page, testInfo),
+        // Another tab of the same browser: its context, its own page.
+        openTab: async () => withPlaybackActions({ context: session.context, page: await session.context.newPage() }),
+      };
+      observed.push(decorated);
+      return decorated;
+    };
     try {
       for (let index = 0; index < 2; index += 1) {
-        const session = await freshBrowserSession.create();
-        sessions.push({ ...session,
-          navigationPanelActions: new NavigationPanelActions(new NavigationPanel(session.page, testInfo)),
-          globalPlayerActions: new GlobalPlayerActions(new GlobalPlayer(session.page, testInfo)),
-          settingsModalAppBarActions: new SettingsModalAppBarActions(new SettingsModalAppBar(session.page, testInfo)),
-          utilityTabBarActions: new UtilityTabBarActions(new UtilityTabBar(session.page, testInfo)),
-          utilityIntegrationsActions: new UtilityIntegrationsActions(new UtilityIntegrationsTab(session.page, testInfo)),
-          utilityAppearanceActions: new UtilityAppearanceActions(new UtilityAppearanceTab(session.page, testInfo)),
-          playbackEvidence: observePlaybackPcmTraffic(session.page),
-          listenJourney: observeLastfmJourneyRequests(session.page),
-        });
+        sessions.push(withPlaybackActions(await freshBrowserSession.create()));
       }
       await use(sessions);
     } finally {
-      for (const session of sessions) {
+      for (const session of observed) {
         session.playbackEvidence.stop();
         await session.listenJourney.stop();
       }
+    }
+  },
+
+  // A browser in a process of its own, signed in as the other sessions are, which a case kills as a crash
+  // does: no page lifecycle event, no beacon, its sockets closed by the operating system.
+  crashablePlaybackSession: async ({ playwright, browserName, channel, launchOptions, headless, serviceWorkers, storageState }, use, testInfo) => {
+    const browserType = playwright[browserName];
+    const server = await browserType.launchServer({ ...launchOptions, channel, headless });
+    let session = null;
+    let crashed = false;
+    try {
+      const browser = await browserType.connect(server.wsEndpoint());
+      const context = await browser.newContext({
+        baseURL: String(testInfo.project.use?.baseURL || ''),
+        viewport: testInfo.project.use?.viewport || { width: 1440, height: 960 },
+        serviceWorkers,
+        storageState,
+      });
+      installContextRequestInterceptionGuard(context);
+      const page = await context.newPage();
+      session = { context, page, ...playbackPageActions(page, testInfo) };
+      await use({
+        ...session,
+        async crash() {
+          crashed = true;
+          await killProcessTree(server.process().pid);
+        },
+      });
+      if (!crashed) await browser.close();
+    } finally {
+      session?.playbackEvidence.stop();
+      await session?.listenJourney.stop();
+      await server.kill();
     }
   },
 

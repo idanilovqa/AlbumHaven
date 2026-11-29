@@ -3098,6 +3098,38 @@ test('library Loose Tracks asks again when its scope changes during the request,
   assert.equal(page.live.size, 0, 'no retry left armed');
 });
 
+// FTC-SEARCH-NAV-034 (hosted runs 46200524770, 46215531337): the artist's loose tracks were asked for with the
+// page's stale inventory revision 0; the status poll raised it to 1 during the request, so the answer was dropped
+// with nothing asking again and the artist stayed deferred.
+test('artist loose tracks and their availability ask again when the inventory revision changes during the request', async () => {
+  const { context } = loadHelper();
+  const requests = [];
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.state.status = { inventory_mutation_revision: 0 };
+  context.state.view = { selected_artist: 'Watcher Artist', non_album_tracks: [], non_album_tracks_deferred: true };
+  context.fetch = async (url) => {
+    requests.push(new URL(url, 'http://localhost'));
+    // The status poll lands while the request is in flight.
+    context.state.status = { inventory_mutation_revision: 1 };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ non_album_tracks: [], non_album_tracks_deferred: false, non_album_track_count: 0 }),
+    };
+  };
+
+  assert.deepEqual(Array.from(await context.hydrateDeferredNonAlbumTracks()), []);
+  assert.deepEqual(requests.map(url => url.searchParams.get('inventory_revision')), ['0', '1']);
+  assert.equal(context.state.view.non_album_tracks_deferred, false);
+
+  requests.length = 0;
+  context.state.status = { inventory_mutation_revision: 0 };
+  assert.equal(await context.hydrateArtistNonAlbumAvailability(), 0);
+  assert.deepEqual(requests.map(url => url.searchParams.get('inventory_revision')), ['0', '1']);
+  assert.equal(context.hasHydratedArtistNonAlbumAvailability(), true);
+});
+
 // Owner approved (2026-11-22): when the bounded wait runs out with no stored row, the page says so.
 test('a Loose Tracks page with no stored row says it is still being prepared once the bounded wait runs out', async () => {
   const { context } = loadHelper();

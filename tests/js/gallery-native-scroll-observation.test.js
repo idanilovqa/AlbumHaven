@@ -245,6 +245,28 @@ test('response-overlap wheel ownership times out while a browser input step is s
   );
 });
 
+test('response-overlap wheel input is sent together with its frame wait, not after it', async () => {
+  const { keepWheelActiveUntilResponseBoundary } = await import(
+    '../e2e/poms/galleryRegressions.js'
+  );
+  const never = new Promise(() => {});
+  let frameWaits = 0;
+  let wheelCount = 0;
+  const activeInput = keepWheelActiveUntilResponseBoundary(
+    { waitForAnimationFrame: () => { frameWaits += 1; return never; } },
+    { mouse: { wheel: () => { wheelCount += 1; return never; } } },
+    never,
+    () => {},
+    { timeoutMs: 1000 },
+  );
+
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(wheelCount, 1);
+  assert.equal(frameWaits, 1, 'a busy page must already hold the wheel while its frame is pending');
+  activeInput.stop();
+  assert.equal(await activeInput.completion, undefined);
+});
+
 test('response-overlap wheel ownership stops idempotently during a stalled animation frame', async () => {
   const { keepWheelActiveUntilResponseBoundary } = await import(
     '../e2e/poms/galleryRegressions.js'

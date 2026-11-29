@@ -1041,11 +1041,13 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
         assert projection_started.wait(timeout=2)
         assert shutdown_requested.wait(timeout=2)
         assert lifespan_finished.wait(timeout=2)
-        assert calls == [
+        # The warm-up thread orders prewarm before relations; lifespan starts the Last.fm
+        # worker on its own thread, so its place among the warm-up calls is unordered.
+        assert [call for call in calls if call != "lastfm"] == [
             ("prewarm", "postgresql://album_haven_app@localhost/app"),
             "relations",
-            "lastfm",
         ]
+        assert calls.count("lastfm") == 1
         assert asgi_app.state.library_warmup_thread is not None
         assert asgi_app.state.library_warmup_thread.daemon is True
         assert projection_finished.is_set()

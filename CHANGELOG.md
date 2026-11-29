@@ -1,13 +1,20 @@
 # Changelog
 
+## 0.11.55 - 2026-11-29
+
+- The unused library cache and library roots file settings (`MUSIC_CACHE_PATH`, `MUSIC_LIBRARY_ROOTS_PATH`) are removed; the app has kept that data in the database for several releases. `MUSIC_COVER_CACHE_PATH` stays for the one-time cover cache import.
+- The legacy JSON-to-Postgres import script (`scripts/migrate_app_data_to_postgres.py`) is retired. Upgrade through an earlier release first if you still have pre-Postgres JSON data.
+- Test and CI only: resetting an isolated test database first waits for background work the test queued, so a queued gallery refresh can no longer deadlock the cleanup.
+
 ## 0.11.54 - 2026-11-29
 
+- Saving a cover no longer does work across the whole library: the gallery, Problematic Files and the rules list update only the saved album, the gallery skips its rebuild check when it is already current, and the in-memory library state changes only the saved album's entries. A cover save on a large library no longer stalls the next Cover Look Up or Problematic Files open.
 - After a restart, an MP3's first play no longer reads the whole file again to find its frames: frame maps are kept in the database, one row per file, valid while the file's size and modified time are unchanged. Preparing a queue reads the whole batch's maps at once. Nothing is filled at start-up; any database failure falls back to scanning the file, so playback never depends on the table.
 - Start-up logs the time each stage took, from imports to the background warm-up steps.
 - Scrolling the gallery right after a restart no longer gets stuck when an album was deleted since the gallery was last published: until the startup rebuild finishes, pages skip albums that no longer exist instead of failing in a loop.
 - A gallery scroll that was still in progress while the page was busy merging new results now keeps its position: the gesture is treated as settled only after queued input has been handled.
-- The unused library cache and library roots file settings (`MUSIC_CACHE_PATH`, `MUSIC_LIBRARY_ROOTS_PATH`) are removed; the app has kept that data in the database for several releases. `MUSIC_COVER_CACHE_PATH` stays for the one-time cover cache import.
-- The legacy JSON-to-Postgres import script (`scripts/migrate_app_data_to_postgres.py`) is retired. Upgrade through an earlier release first if you still have pre-Postgres JSON data.
+- The playing song's waveform builds first, at the same priority as playback, even when the computer is busy: it stops any build for the next queued song, splits a long song into parallel parts, and is shared by repeated requests for the same song. Seeking no longer makes the waveform disappear.
+- Test and CI only: the freeze guard lets an entry name work it must never reach (`forbiddenWork`), and cover saves are measured at two library sizes.
 
 ## 0.11.53 - 2026-11-25
 

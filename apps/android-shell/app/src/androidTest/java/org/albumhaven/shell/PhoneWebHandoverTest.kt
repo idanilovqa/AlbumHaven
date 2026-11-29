@@ -87,7 +87,12 @@ class PhoneWebHandoverTest {
         while (takenOverAt == 0L || SystemClock.elapsedRealtime() - takenOverAt < AFTER_TAKEOVER_MS) {
             val snapshot = phone.playback()
             assertTrue("the phone played again: ${snapshot.state}", snapshot.state != NativePlaybackState.PLAYING)
-            assertEquals("the phone's output moved", heldAt, snapshot.positionMs)
+            // Held where it paused until the web takes over; the yielded player then lets its output
+            // go and reports 0. Neither is heard.
+            assertTrue(
+                "the phone's output moved from $heldAt to ${snapshot.positionMs} (${snapshot.state})",
+                snapshot.positionMs == heldAt || snapshot.positionMs == 0L,
+            )
             if (takenOverAt == 0L && phone.player(app).elsewhere == PLAYING_ELSEWHERE) takenOverAt = SystemClock.elapsedRealtime()
             assertTrue("the web did not take over", takenOverAt != 0L || SystemClock.elapsedRealtime() - pausedAt < TAKEOVER_WAIT_MS)
             Thread.sleep(100)

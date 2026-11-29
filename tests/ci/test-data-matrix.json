@@ -15882,5 +15882,65 @@
       "retry-hidden-without-library-relations-retry"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (desktop, steelblue)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (desktop, paper)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (phone, steelblue)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Integrations sections use PF-style titles with a gallery divider to the body edge (phone, paper)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
   }
 ]

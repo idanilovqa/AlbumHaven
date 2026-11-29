@@ -16745,28 +16745,6 @@
       }
     },
     {
-      "id": "js:runtime/cover-lookup-modal-and-drawer.js#removePastedImageFromCoverLookup",
-      "action": "Forget a deleted pasted image card",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#removePastedImageFromCoverLookup:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/utilities/cover-lookup/pasted-images/delete"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/utility-log-history-ui.js#retryRelationCatchUp",
       "action": "The owner's Retry on a failing relation catch-up entry: one request while one is pending",
       "entrypoints": [
@@ -16928,7 +16906,7 @@
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#forgetCoverLookupKeptImage",
-      "action": "Forget a kept pasted image that is already one of the album's LOCAL images",
+      "action": "Forget a kept pasted image: a removed card, or one already among the album's LOCAL images",
       "entrypoints": [
         "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#forgetCoverLookupKeptImage:request:fetch"
       ],

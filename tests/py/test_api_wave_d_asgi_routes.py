@@ -1161,7 +1161,7 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
             revision_loads.append(0)
             return 0
 
-        def load_snapshot(self, _cache_path, _root_identity):
+        def load_snapshot(self, _root_identity):
             return (
                 {
                     path: dict(entry)
@@ -1175,7 +1175,6 @@ def test_asgi_cover_lookup_local_cover_actions_update_asgi_state_without_flask_b
 
         def save_snapshot(
             self,
-            _cache_path,
             _file_cache,
             _root_identity,
             _last_scan,
@@ -4262,7 +4261,8 @@ class _RemotePreviewRows:
                 if sql.lstrip().startswith("select"):
                     row = rows.rows.get(params[0])
                     return SimpleNamespace(fetchone=lambda: None if row is None else {"payload": row[0], "mime_type": row[1]})
-                rows.rows[params[0]] = (params[1], params[2])
+                if sql.lstrip().startswith("insert"):
+                    rows.rows[params[0]] = (params[1], params[2])
                 return SimpleNamespace(fetchone=lambda: None)
 
         return _Connection()
@@ -4308,7 +4308,9 @@ def test_remote_card_preview_after_an_app_restart_is_read_from_its_stored_row_no
     assert restarted_headers["content-type"] == "image/jpeg"
     assert fetches == [url], "the restarted app asked the provider again"
     assert len(rows.rows) == 1
-    assert all("where cache_key = %s" in sql or "on conflict (cache_key)" in sql for sql in rows.statements)
+    # Rows are read and written by key; the only other statement is the writer's bounded, indexed expiry.
+    assert all("where cache_key = %s" in sql or "on conflict (cache_key)" in sql
+               or "order by updated_at limit %s" in sql for sql in rows.statements)
 
 
 def test_remote_card_preview_in_a_browse_only_app_reads_rows_but_never_writes(app, monkeypatch):
@@ -6680,11 +6682,13 @@ class _FakePastedImages:
     def list_for_album(self, *, account_id, album_id):
         return [{"id": key[2]} for key in self.rows if key[:2] == (account_id, album_id)]
 
-    def add(self, *, account_id, album_id, image, mime_type, filename, width, height):
+    def add(self, *, account_id, album_id, image, filename, width, height):
         import hashlib
 
+        from music_app.services.cover_lookup_pasted_images_postgres import pasted_image_mime_type
+
         image_id = hashlib.sha256(image).hexdigest()
-        self.rows[(account_id, album_id, image_id)] = (image, mime_type)
+        self.rows[(account_id, album_id, image_id)] = (image, pasted_image_mime_type(image))
         return {"item": {"id": image_id, "filename": filename}, "evicted_ids": []}
 
     def read_image(self, *, account_id, album_id, image_id):
@@ -6719,6 +6723,7 @@ def test_asgi_pasted_images_are_kept_per_signed_in_user_and_read_back_by_key(app
     status, headers, body = _run_asgi_request(asgi_app, "GET", f"/utilities/cover-lookup/pasted-images/41/{image_id}")
     assert status == 200 and body == image
     assert dict(headers).get("content-type", "").startswith("image/jpeg")
+    assert dict(headers).get("x-content-type-options") == "nosniff"
 
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/utilities/cover-lookup/pasted-images/delete", json_body={"album_id": 41, "image_id": image_id},
@@ -6732,6 +6737,58 @@ def test_asgi_pasted_images_are_kept_per_signed_in_user_and_read_back_by_key(app
         json_body={"album_id": 41, "data_url": "data:text/plain;base64,aGVsbG8="},
     )
     assert status == 400
+
+
+def test_asgi_pasted_images_keep_only_decoded_raster_images_typed_by_their_bytes(app, monkeypatch):
+    """L2: a declared image/* type is not trusted; SVG and non-images are refused, a PNG is kept as PNG."""
+    import io
+
+    from PIL import Image
+
+    from music_app.services import cover_lookup_pasted_images_postgres as pasted_images
+
+    monkeypatch.setattr(_FakePastedImages, "rows", {})
+    monkeypatch.setattr(pasted_images, "CoverLookupPastedImageRepository", _FakePastedImages)
+    asgi_app = _with_signed_in_actor(_make_wave_d_app(app))
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    png = io.BytesIO()
+    Image.new("RGB", (2, 2), (200, 10, 10)).save(png, "PNG")
+
+    for declared, data in (("image/svg+xml", svg), ("image/png", b"plain text, not pixels")):
+        status, _headers, body = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/pasted-images",
+            json_body={"album_id": 41, "data_url": f"data:{declared};base64," + base64.b64encode(data).decode()},
+        )
+        assert status == 400 and _decode_json(body)["ok"] is False, declared
+    assert _FakePastedImages.rows == {}
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-images",
+        json_body={"album_id": 41, "data_url": "data:image/jpeg;base64," + base64.b64encode(png.getvalue()).decode()},
+    )
+    image_id = _decode_json(body)["item"]["id"]
+    assert status == 200
+    status, headers, body = _run_asgi_request(asgi_app, "GET", f"/utilities/cover-lookup/pasted-images/41/{image_id}")
+    assert status == 200 and body == png.getvalue()
+    assert dict(headers).get("content-type", "").startswith("image/png")
+    assert dict(headers).get("x-content-type-options") == "nosniff"
+
+
+def test_asgi_a_stored_pasted_image_of_a_non_raster_type_is_never_served(app, monkeypatch):
+    """L2: a row kept before bytes were checked (an SVG) is refused, not sent from the app origin."""
+    from music_app.services import cover_lookup_pasted_images_postgres as pasted_images
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    image_id = hashlib.sha256(svg).hexdigest()
+    monkeypatch.setattr(_FakePastedImages, "rows", {(1, 41, image_id): (svg, "image/svg+xml")})
+    monkeypatch.setattr(pasted_images, "CoverLookupPastedImageRepository", _FakePastedImages)
+    asgi_app = _with_signed_in_actor(_make_wave_d_app(app))
+
+    status, headers, body = _run_asgi_request(asgi_app, "GET", f"/utilities/cover-lookup/pasted-images/41/{image_id}")
+
+    assert status == 404
+    assert svg not in body
+    assert not dict(headers).get("content-type", "").startswith("image/")
 
 
 def test_asgi_pasted_image_routes_require_cover_upload_permission():

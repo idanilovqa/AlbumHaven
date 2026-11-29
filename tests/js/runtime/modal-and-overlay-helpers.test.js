@@ -2583,7 +2583,7 @@ function loadVersionPicker({ details, view = {}, visible = [], releaseSet }) {
       Object.entries(links).forEach(([child, parent]) => { if (child === key || parent === key) { family.add(child); family.add(parent); } });
       return family;
     },
-    markAlbumVersion: async (...args) => { calls.push(['mark', ...args]); },
+    markAlbumVersion: async (key, parentKey) => { calls.push(['mark', key, parentKey]); },
     unmarkAlbumVersion: async (key) => { calls.push(['unmark', key]); },
     ignoreAlbumVersion: async (key) => { calls.push(['separate', key]); },
     scheduleVersionGalleryRefresh: () => calls.push(['refresh']),
@@ -2921,6 +2921,59 @@ test('INT-007: an album already marked as a version is selected in Mark As A Ver
   assert.match(items[1], /data-version-picker-target="helloween::live"/);
   const template = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../music_app/templates/partials/app-form-modal.html'), 'utf8');
   assert.match(template, /action_button\('Close', class_name='app-form-close', id='app-form-close'/);
+});
+
+// Review fix (release 0.12.0): Save in Mark As A Version applies every change quietly, then refreshes the gallery
+// once and shows one toast; a failed change is still reported.
+function loadVersionPickerSave(failing = new Set()) {
+  const { context } = loadHelper();
+  const calls = { requests: [], toasts: [], refreshes: 0 };
+  const change = (name, message) => async (key, ...rest) => {
+    const options = rest.find((value) => value && typeof value === 'object') || {};
+    calls.requests.push([name, key]);
+    if (failing.has(key)) {
+      if (!options.quiet) calls.toasts.push([`${name} failed`, 'error']);
+      throw new Error(`${name} failed for ${key}`);
+    }
+    if (options.quiet) return message;
+    calls.toasts.push([message, 'success']);
+    calls.refreshes += 1;
+    return message;
+  };
+  context.markAlbumVersion = change('mark', 'Album marked as a version.');
+  context.unmarkAlbumVersion = change('unmark', 'Album is no longer manually marked as a version.');
+  context.ignoreAlbumVersion = change('ignore', 'Release separated. The rule is listed in Settings › Rules.');
+  context.scheduleVersionGalleryRefresh = () => { calls.refreshes += 1; };
+  context.showToast = (message, tone) => calls.toasts.push([message, tone]);
+  return { context, calls };
+}
+
+test('Mark As A Version Save refreshes the gallery once and shows one toast for all its changes', async () => {
+  const { context, calls } = loadVersionPickerSave();
+  const album = { key: 'artist::original' };
+  const current = new Set(['artist::linked', 'artist::auto']);
+  const links = { 'artist::linked': 'artist::original' };
+  context.applyVersionPickerChanges(album, { current, links }, new Set(['artist::new-a', 'artist::new-b']));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls.requests, [
+    ['mark', 'artist::new-a'], ['mark', 'artist::new-b'], ['unmark', 'artist::linked'], ['ignore', 'artist::auto'],
+  ]);
+  assert.equal(calls.refreshes, 1);
+  assert.deepEqual(calls.toasts, [['4 version changes saved.', 'success']]);
+});
+
+test('Mark As A Version Save keeps the single-change message and reports a failed change', async () => {
+  const single = loadVersionPickerSave();
+  single.context.applyVersionPickerChanges({ key: 'a' }, { current: new Set(['b']), links: { b: 'a' } }, new Set());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(single.calls.toasts, [['Album is no longer manually marked as a version.', 'success']]);
+
+  const failing = loadVersionPickerSave(new Set(['x']));
+  failing.context.applyVersionPickerChanges({ key: 'a' }, { current: new Set(), links: {} }, new Set(['x', 'y']));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(failing.calls.requests, [['mark', 'x'], ['mark', 'y']], 'a failed change does not drop the rest');
+  assert.equal(failing.calls.refreshes, 1);
+  assert.deepEqual(failing.calls.toasts, [['1 of 2 version changes failed: mark failed for x', 'error']]);
 });
 
 // Request-capture contract (tests/ci/bounded-interactions.json): loose-track hydration builds its

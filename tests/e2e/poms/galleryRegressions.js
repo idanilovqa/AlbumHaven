@@ -202,6 +202,10 @@ export class GalleryRegressions {
     this.cardsView=page.getByRole('button',{name:'Cards',exact:true});
     this.info=page.locator('[data-artist-info-trigger]').first();
     this.galleryBar=page.locator('[data-gallery-bar-instance="gallery"]');
+    this.singleArtistContextName=page.locator('[data-gallery-bar-instance="gallery"][data-gallery-context-kind="single-artist"] [data-gallery-context-name]');
+    this.versionPickerDialog=page.locator('#app-form-modal');
+    this.versionPickerTargets=this.versionPickerDialog.locator('[data-version-picker-target]');
+    this.versionPickerSave=this.versionPickerDialog.locator('#app-form-submit');
     this.toolbarInfo=page.locator('[data-gallery-bar-instance="gallery"] [data-artist-info-trigger]').first();
     this.headingInfo=page.locator('#artist-groups .family-artist-header [data-artist-info-trigger]').first();
     this.infoPanel=page.locator('[data-artist-info-overlay]');
@@ -1097,6 +1101,58 @@ export class GalleryRegressions {
       record();
       return { finish() { observer.disconnect(); record(); return evidence.seen; } };
     });
+  }
+  async startLoaderFrameRecording() {
+    // parity-check: allow-read-only-measurement-evaluate -- record whether the Loading page shows on any frame
+    return this.page.evaluateHandle(() => {
+      const recording = { frames: [], stopped: false };
+      const read = () => {
+        const loader = document.getElementById('library-loader');
+        recording.frames.push(Boolean(loader && !loader.hidden));
+        if (!recording.stopped) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { finish() { recording.stopped = true; return recording.frames; } };
+    });
+  }
+  async finishLoaderFrameRecording(recording) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop the owned frame recorder and read its frames
+      return await recording.evaluate(value => value.finish());
+    } finally {
+      await recording.dispose();
+    }
+  }
+  async readGalleryScrollTop() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the gallery scroll owner's position
+    return this.galleryScroll.evaluate(node => node.scrollTop);
+  }
+  async readArtistInfoGeometry(artist) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the open artist info panel, its trigger and connector
+    return this.infoPanel.evaluate((panel, targetArtist) => {
+      const trigger = [...document.querySelectorAll('[data-artist-info-trigger][aria-expanded="true"]')]
+        .find(item => item.getAttribute('data-artist') === targetArtist);
+      const player = document.querySelector('[data-shell-slot="bottom_player"]');
+      const panelBounds = panel.getBoundingClientRect();
+      const triggerBounds = trigger?.getBoundingClientRect();
+      const playerBounds = player?.getBoundingClientRect();
+      // The connector is the shared trigger-anchor join drawn by the open trigger (eea310882), not a panel ::before.
+      const connector = trigger ? getComputedStyle(trigger, '::after') : null;
+      return {
+        connectorHeight: parseFloat(connector?.height) || 0,
+        connectorVisible: Boolean(trigger?.classList.contains('trigger-anchor-open') && connector.display !== 'none' && connector.visibility !== 'hidden'),
+        connectorWidth: parseFloat(connector?.width) || 0,
+        panelClipPath: getComputedStyle(panel).clipPath,
+        panelBottom: panelBounds.bottom,
+        panelTop: panelBounds.top,
+        playerTop: playerBounds?.top ?? window.innerHeight,
+        triggerOwner: trigger?.closest('.family-artist-header') ? 'divider' : (trigger?.closest('[data-gallery-bar-instance="gallery"]') ? 'header' : 'unknown'),
+        triggerTop: triggerBounds?.top ?? null,
+        triggerBottom: triggerBounds?.bottom ?? null,
+        triggerExpanded: trigger?.getAttribute('aria-expanded') === 'true',
+        viewportHeight: window.innerHeight,
+      };
+    }, artist);
   }
   async finishLoaderVisibility(observation) {
     try {

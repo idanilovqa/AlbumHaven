@@ -1131,6 +1131,30 @@ export class GalleryActions {
     return scrollState;
   }
 
+  // Owner option 2 (FTC-TAGS-015): a budgeted card time is the page's own time from the next click to the first
+  // frame that shows the card's artist section on screen with the card rendered in it. Start it before the click; finish it after the untimed
+  // readiness check, which still proves the card is the server's.
+  async startAlbumCardShownTiming(artistName, albumName) {
+    const timing = await this.galleryPage.startAlbumCardShownTiming({ artist: artistName, album: albumName });
+    return {
+      finish: async (options = {}) => {
+        const deadline = Date.now() + Number(options.timeout || 5000);
+        let record = null;
+        while (Date.now() <= deadline) {
+          record = await timing.peek();
+          if (record.clickedAt === null || record.shownAt !== null) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        record = await timing.finish();
+        if (record.clickedAt === null) throw new Error(`No click started the timing of "${albumName}".`);
+        if (record.shownAt === null) {
+          throw new Error(`"${albumName}" under "${artistName}" was never rendered in its artist's section on screen after the click.`);
+        }
+        return record.shownAt - record.clickedAt;
+      },
+    };
+  }
+
   async waitForAlbumVisibleUnderHeading(artistName, albumName, options = {}) {
     const timeout = Number(options.timeout || 30000);
     const deadline = options.deadline ?? Date.now() + timeout;
@@ -1483,9 +1507,12 @@ export class GalleryActions {
     const responsePromise = this.galleryPage.page.waitForResponse((response) => {
       if (response.request().method() !== 'GET' || !response.ok()) return false;
       const url = new URL(response.url());
+      // The search starts its library-wide Loose Tracks request alongside the gallery
+      // request (same q, no payload tier); only the gallery request answers the search.
       return url.pathname === '/view-data'
         && String(url.searchParams.get('q') || '').trim() === expectedQuery
-        && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full';
+        && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full'
+        && !url.searchParams.has('include_library_wide_non_album');
     }, { timeout });
     let submittedAtMs = 0;
     await searchToolbarActions.submitPreparedQueryWithEnter(expectedQuery, {

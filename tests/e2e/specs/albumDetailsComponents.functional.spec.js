@@ -142,25 +142,10 @@ test('FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Al
         .toHaveCSS('object-fit', 'fill');
       // INT-040 (owner, 11-09): the album shows the chosen layout from its first frame, including while its
       // details load (a fresh document has none cached), never the previous layout.
-      // parity-check: allow-read-only-measurement-evaluate -- record the open dialog's header layout on every frame
-      await page.evaluate(() => {
-        const frames = [];
-        window.__albumLayoutFrames = frames;
-        const read = () => {
-          const dialog = document.querySelector('#track-modal:not([hidden]) .track-modal-dialog');
-          const header = dialog?.querySelector(':scope > .track-modal-header > .album-details-header');
-          const subtitle = document.getElementById('track-modal-subtitle')?.textContent?.trim() || '';
-          if (dialog) {
-            const entry = `${header?.getAttribute('data-album-details-layout') || 'none'}|${subtitle === 'Loading album details...' ? 'loading' : 'loaded'}`;
-            if (frames.at(-1) !== entry) frames.push(entry);
-          }
-          if (!(dialog && frames.at(-1)?.endsWith('|loaded')) && frames.length < 50) requestAnimationFrame(read);
-        };
-        requestAnimationFrame(read);
-      });
+      const layoutFrameObservation = await trackModalActions.trackModal.startAlbumDetailsLayoutFrameObservation();
       await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
       await trackModalActions.waitForReady();
-      const layoutFrames = await page.evaluate(() => window.__albumLayoutFrames);
+      const layoutFrames = await layoutFrameObservation.finish();
       expect(layoutFrames.length, JSON.stringify(layoutFrames)).toBeGreaterThan(0);
       expect(layoutFrames.every((frame) => frame.startsWith(`${layout}|`)), JSON.stringify(layoutFrames)).toBe(true);
       await expect(trackModalActions.trackModal.coverImage).toHaveCSS('object-fit', 'fill');
@@ -384,12 +369,7 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     const playback = await playbackEvidence.waitForTrackPlaybackEvidence({ after: playbackMark, path: selected.path });
     expect(playback.nonZeroSamples).toBeGreaterThan(0);
     expect(playback.renderedFrameDelta).toBeGreaterThan(0);
-    // parity-check: allow-read-only-measurement-evaluate -- inspect the rendered playing outline and pseudo-element animation
-    const visualState = await playingRow.evaluate((row) => ({
-      outlineColor: getComputedStyle(row).outlineColor,
-      beforeAnimation: getComputedStyle(row.querySelector('.album-track-table__spectrum'), '::before').animationName,
-      afterAnimation: getComputedStyle(row.querySelector('.album-track-table__spectrum'), '::after').animationName,
-    }));
+    const visualState = await trackModalActions.trackModal.readPlayingRowVisualState(playingRow);
     expect(visualState.outlineColor).not.toBe('rgb(128, 128, 128)');
     expect(visualState.beforeAnimation).toContain('album-track-perimeter-spectrum');
     expect(visualState.afterAnimation).toContain('album-track-perimeter-spectrum');

@@ -16,6 +16,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PostgresPort -eq 0) {
+    throw 'Set ALBUM_HAVEN_TEST_POSTGRES_PORT (or pass -PostgresPort) to the isolated test PostgreSQL port. Port 5432 is the default only on GitHub Actions.'
+}
 $env:PGCLIENTENCODING = 'UTF8'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $windowsPowerShellModules = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\Modules'

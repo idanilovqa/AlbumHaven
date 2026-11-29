@@ -369,6 +369,12 @@ tracks through indexes (0045, 0294 and this one) and reads only those, never eve
 It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
 the index and columns can stay unused.
 
+Migration `0313_index_remote_cover_previews_by_age.sql` adds an index on
+`library.remote_cover_previews (updated_at)`. Before storing a Cover Look Up card preview, the application
+deletes at most 100 previews written more than 30 days earlier, found through this index; a deleted preview
+is fetched again from its provider on the next open. Previews are derived provider data with no user choice.
+It changes no rows itself. For rollback, roll back the application first; the index can stay unused.
+
 Migration `0086_create_root_gallery_projection.sql` adds the derived,
 library-scoped Gallery projection and its transactional invalidation boundary.
 Rollback first disables projection readers and writers, then removes its triggers,
@@ -527,3 +533,26 @@ Restarting a refusing app is safe during a fill: it takes none of the fill's
 locks, writes nothing to the database, and refuses again until the fill is
 ready. An empty library serves; a browse-only instance cannot fill, so it
 refuses on a later restart once its library has albums without results.
+
+## 0312: relation views live only in their indexed rows
+
+Migration `0312_retire_library_relation_views_copy.sql` retires the whole-library
+copy of the relation views in `library.libraries.metadata -> 'scan_cache' ->
+'relation_views'`. Readers use the per-entry rows in
+`library.local_relation_projection_entries` (current relations, through
+`library.local_relation_views`) and `library.local_relation_compatibility_entries`
+(the legacy contract). Saves no longer patch, hash or rewrite that copy, and full
+publications and scan snapshots write `scan_cache` without it. The
+`capture_gallery_metadata_changes` trigger recognises a relation publication by
+the marker its transaction recorded in `library.local_relation_projection_state`
+and no longer compares a stored views copy.
+
+The migration changes no rows. An existing `relation_views` key stays until the
+next full publication or scan snapshot rewrites `scan_cache`. Until then it is
+read only as the last legacy publication of a library without compatibility
+entries (the one-time compatibility preparation), and by
+`library.local_relation_views` for a library that has no relation projection.
+
+Rollback: application builds that read or write `scan_cache.relation_views`
+directly are not supported against a database with `0312` (owner decision,
+2026-11-29); they would read a frozen or missing copy.

@@ -30,6 +30,19 @@ export class AlbumCard extends BasePage {
     });
   }
 
+  // "Mark as a version" asks for the other release in the shared app-form dialog.
+  get versionPickerDialog() {
+    return this.page.locator('#app-form-modal');
+  }
+
+  get versionPickerTargets() {
+    return this.versionPickerDialog.locator('[data-version-picker-target]');
+  }
+
+  get versionPickerSave() {
+    return this.versionPickerDialog.locator('#app-form-submit');
+  }
+
   get cardSelector() {
     return '#artist-groups .album-card';
   }
@@ -52,6 +65,10 @@ export class AlbumCard extends BasePage {
 
   get trackModalSelector() {
     return '#track-modal';
+  }
+
+  get trackModal() {
+    return this.page.locator(this.trackModalSelector);
   }
 
   get trackModalTitleSelector() {
@@ -251,8 +268,16 @@ export class AlbumCard extends BasePage {
     return this.cardByAlbumName(albumName).locator('.album-artbox').first();
   }
 
+  focusVisibleWithinCard(card) {
+    return card.locator(':focus-visible');
+  }
+
   emptyArtboxMarkByAlbumName(albumName) {
     return this.artboxByAlbumName(albumName).locator('.album-artbox__missing-mark svg');
+  }
+
+  get duplicateMarkers() {
+    return this.cards.locator('.gallery-source-action--duplicate');
   }
 
   duplicateMarkerByAlbumName(albumName) {

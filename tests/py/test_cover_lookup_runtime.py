@@ -27,9 +27,7 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "CACHE_PATH": paths["cache_path"],
         "COVER_CACHE_PATH": paths["cover_cache_path"],
-        "LIBRARY_ROOTS_PATH": paths["library_roots_path"],
         "TESTING": True,
         "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0",
         "PERSISTENCE_BACKENDS": {
@@ -4716,6 +4714,46 @@ def test_a_remote_preview_that_cannot_be_shrunk_is_served_but_never_stored(monke
     assert writes == []
 
 
+def test_storing_a_remote_card_preview_first_deletes_a_bounded_batch_of_expired_previews(monkeypatch):
+    """M8: the writer keeps the table bounded, deleting rows older than the retention through its age index."""
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            statements.append((sql, params))
+            return SimpleNamespace(fetchone=lambda: None)
+
+    original = io.BytesIO()
+    from PIL import Image
+
+    Image.new("RGB", (64, 64), (1, 2, 3)).save(original, "JPEG")
+    runtime.remote_cover_card_preview(
+        "https://images.example/front.jpg",
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"},
+        connect=lambda _url: Connection(),
+        fetch=lambda _url, **_kwargs: (original.getvalue(), "image/jpeg"),
+    )
+
+    assert [sql for sql, _params in statements] == [
+        runtime._SELECT_REMOTE_PREVIEW_SQL, runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL,
+        runtime._UPSERT_REMOTE_PREVIEW_SQL,
+    ]
+    assert statements[1][1] == (runtime.REMOTE_PREVIEW_TTL, runtime._EXPIRED_REMOTE_PREVIEWS_PER_WRITE)
+    assert runtime.REMOTE_PREVIEW_TTL == "30 days"
+
+
 def test_postgres_remote_card_preview_survives_a_restart_as_one_row_read_by_its_key(monkeypatch):
     from collections import OrderedDict
 
@@ -4753,8 +4791,30 @@ def test_postgres_remote_card_preview_survives_a_restart_as_one_row_read_by_its_
             indexes = [row["indexdef"] for row in connection.execute(
                 "select indexdef from pg_indexes where schemaname = 'library' and tablename = 'remote_cover_previews'"
             ).fetchall()]
+            connection.execute("set enable_seqscan = off")
+            plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
+                "explain " + runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL,
+                (runtime.REMOTE_PREVIEW_TTL, runtime._EXPIRED_REMOTE_PREVIEWS_PER_WRITE),
+            ).fetchall())
         assert any(definition.startswith("CREATE UNIQUE INDEX") and definition.endswith("(cache_key)")
                    for definition in indexes), indexes
+        assert "remote_cover_previews_updated_at_idx" in plan, plan
+
+        # A preview older than the retention leaves when the next preview is stored; a recent one stays.
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "update library.remote_cover_previews set updated_at = now() - %s::interval - interval '1 minute'",
+                (runtime.REMOTE_PREVIEW_TTL,),
+            )
+            connection.commit()
+        newer = "https://coverartarchive.org/release/row/back-500.jpg"
+        monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+        runtime.remote_cover_card_preview(newer, config=config, connect=isolatedPostgres._connect, fetch=fetch)
+        with isolatedPostgres._connect(runtime_url) as connection:
+            kept = [row["cache_key"] for row in connection.execute(
+                "select cache_key from library.remote_cover_previews"
+            ).fetchall()]
+        assert kept == [runtime._remote_preview_row_key(newer)]
     finally:
         isolatedPostgres.reset_application_tables(setup_url)
 

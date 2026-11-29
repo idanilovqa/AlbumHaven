@@ -12,10 +12,6 @@ const HOME_SETTLE_MS = 3000;
 // Main-thread task time from the Home tap until Home settles: target plus grace is the hard ceiling.
 const HOME_MAIN_THREAD = { targetMs: 1000, graceMs: 400 };
 
-const treeArtists = (mobileLayout) => mobileLayout.artistTreeEntries.evaluateAll(
-  (nodes) => nodes.map((node) => node.getAttribute('data-sidebar-artist')),
-);
-
 test.describe('mobile Home reset', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
@@ -37,20 +33,20 @@ test.describe('mobile Home reset', () => {
       await galleryActions.waitForGalleryReady();
       await mobileLayout.libraryButton.click();
       await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'false');
-      fullTree = await treeArtists(mobileLayout);
+      fullTree = await mobileLayout.readTreeArtistNames();
       expect(fullTree.length).toBeGreaterThan(3);
       target = fullTree.at(-1);
       await mobileLayout.artist(target).scrollIntoViewIfNeeded();
       await mobileLayout.artist(target).click();
       await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'true');
-      await expect(mobileLayout.artistTreeEntries.and(page.locator('[aria-current="true"]'))).toHaveAttribute('data-sidebar-artist', target);
+      await expect(mobileLayout.currentTreeEntries).toHaveAttribute('data-sidebar-artist', target);
     });
 
     await stepLogger.step('Search filters the tree and marks Artists with the results dot', async () => {
       await mobileLayout.search(target);
       await searchToolbarActions.waitForQuery(target);
       await expect(mobileLayout.libraryButton).toHaveAttribute('data-search-results', 'true');
-      await expect.poll(() => treeArtists(mobileLayout)).not.toContain(fullTree[0]);
+      await expect.poll(() => mobileLayout.readTreeArtistNames()).not.toContain(fullTree[0]);
     });
 
     await stepLogger.step('Home clears the search and resets the tree', async () => {
@@ -59,14 +55,14 @@ test.describe('mobile Home reset', () => {
       await expect(mobileLayout.searchInput).toHaveValue('');
       await expect(mobileLayout.searchButton).toHaveAttribute('data-has-query', 'false');
       await expect(mobileLayout.libraryButton).not.toHaveAttribute('data-search-results', /.*/);
-      await expect(page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]')).toBeHidden();
-      await expect(page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]')).toBeEmpty();
+      await expect(mobileLayout.galleryContextMetadata).toBeHidden();
+      await expect(mobileLayout.galleryContextMetadata).toBeEmpty();
       await expect.poll(() => new URL(page.url()).searchParams.get('q') || '').toBe('');
-      await expect.poll(() => treeArtists(mobileLayout)).toEqual(fullTree);
+      await expect.poll(() => mobileLayout.readTreeArtistNames()).toEqual(fullTree);
 
       await mobileLayout.libraryButton.click();
       await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'false');
-      await expect(mobileLayout.artistTreeEntries.and(page.locator('[aria-current="true"]'))).toHaveCount(0);
+      await expect(mobileLayout.currentTreeEntries).toHaveCount(0);
       const first = mobileLayout.artist(fullTree[0]);
       await expect(first).toBeVisible();
       await expect(first).toBeInViewport();
@@ -81,14 +77,14 @@ test.describe('mobile Home reset', () => {
     stepLogger,
   }) => {
     const mobileLayout = new MobileLayoutPage(page);
-    const nonAlbumPage = page.locator('#non-album-modal');
+    const nonAlbumPage = mobileLayout.nonAlbumPage;
 
     await stepLogger.step('Open library-wide Loose Tracks as a retained mobile page', async () => {
       await galleryActions.goto('/');
       await mobileLayout.openLooseTracksFromDrawer();
       await expect(page).toHaveURL(/\/loose-tracks(?:\?|$)/);
       await expect(nonAlbumPage).toBeVisible();
-      await expect(page.locator('#mobile-page-title')).toHaveText('Loose Tracks');
+      await expect(mobileLayout.pageTitle).toHaveText('Loose Tracks');
     });
 
     await stepLogger.step('The app brand synchronously retires Loose Tracks and owns Home', async () => {
@@ -96,7 +92,7 @@ test.describe('mobile Home reset', () => {
       await expect.poll(() => new URL(page.url()).pathname).toBe('/');
       await expect(mobileLayout.home).toBeVisible();
       await expect(nonAlbumPage).toBeHidden();
-      await expect(page.locator('#mobile-page-outlet > #non-album-modal')).toHaveCount(0);
+      await expect(mobileLayout.outletNonAlbumPage).toHaveCount(0);
       await expect(page.getByRole('heading', { name: 'Loose Tracks', exact: true })).toBeHidden();
     });
   });

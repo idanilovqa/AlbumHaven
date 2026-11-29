@@ -1042,6 +1042,8 @@ def test_relation_alias_cache_identity_tracks_only_relation_projection_state():
     assert "{scan_cache,relation_projection}" in sql
     assert "md5(jsonb_build_array(" not in sql
     assert "md5(coalesce( library.libraries.metadata #> '{scan_cache,relation_projection}'" in sql
+    # 0312: a scoped publication leaves the marker as it was; its publication xid changes the identity.
+    assert "state.last_publication_xid::text from library.local_relation_projection_state state" in sql
 
 
 def test_relation_alias_query_distinguishes_missing_snapshot_from_malformed_projection():
@@ -1813,7 +1815,9 @@ def _ready_loose_track_store(monkeypatch, browse, tracks, *, state=None):
     ready = {"status": "ready", "builder_version": loose_track_store.BUILDER_VERSION}
     monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: ready if state is None else state)
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
+    monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
     monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [])
+    monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_kwargs: [])
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda _entries, **_kwargs: [dict(track) for track in tracks])
 
 
@@ -1924,8 +1928,14 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
     reads = []
     monkeypatch.setattr(
         loose_track_store, "read_candidates",
-        lambda _connection, *, limit: reads.append(limit) or [{"track_id": 1}],
+        lambda _connection, *, limit: reads.append(("library", limit)) or [{"track_id": 1}],
     )
+    monkeypatch.setattr(
+        loose_track_store, "read_scoped_candidates",
+        lambda _connection, _keys, *, limit: reads.append(("artist", limit)) or [{"track_id": 1}],
+    )
+    monkeypatch.setattr(loose_track_store, "marked_track_ids",
+                        lambda *_args, **_kwargs: pytest.fail("no mark is read while the store is not ready"))
     monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(repository, "_load_relation_alias_maps",
                         lambda **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
@@ -1952,8 +1962,63 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         "non_album_track_count": 1, "non_album_tracks_partial": True,
         **({"non_album_tracks_failed": True} if status == "failed" else {}),
     }
-    assert reads == [browse.MAX_NON_ALBUM_CANDIDATE_LIMIT] * 2, "bounded reads of the stored rows"
+    assert reads == [("library", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
+        "bounded reads of the stored rows: the artist's own, by its scope keys")
     assert queued == [], "a read never queues the build"
+
+
+def test_an_artist_past_the_library_wide_cap_reads_its_own_loose_tracks_by_scope_key(
+    monkeypatch,
+    committed_inventory_queries_for_legacy_browse_fakes,
+):
+    """Review H1: the library-wide stored list is capped at MAX_NON_ALBUM_CANDIDATE_LIMIT rows in artist order,
+    so an artist after the cap found none of its loose tracks there (count 0). An artist reads its own rows by
+    their scope keys (0300's index) instead, and that GET never drains or commits."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+
+    repository = browse.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(
+            committed_inventory_queries_for_legacy_browse_fakes
+        ),
+    )
+
+    def loose(title, artist):
+        return {"title": title, "artist": artist, "album_artist": artist,
+                "path": f"/music/{artist}/Loose/{title}.flac", "display_path": f"{artist}/Loose/{title}.flac",
+                "library_root_category": "main_library"}
+
+    capped = [loose(f"Other {index}", "Aardvark") for index in range(browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)]
+    mine = loose("Zz loose", "Zz Top")
+    scoped = []
+    monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: {
+        "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
+    })
+    monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
+    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, *, limit: capped[:limit])
+    monkeypatch.setattr(loose_track_store, "read_scoped_candidates",
+                        lambda _connection, keys, *, limit: scoped.append(list(keys)) or [mine])
+    monkeypatch.setattr(loose_track_store, "waiting_marks",
+                        lambda *_args, **_kwargs: pytest.fail("an artist read never drains inline"))
+    monkeypatch.setattr(loose_track_store, "drain", lambda *_args, **_kwargs: pytest.fail("no drain on a GET"))
+    monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates",
+                        lambda candidates, **_kwargs: [dict(candidate) for candidate in candidates])
+    monkeypatch.setattr(browse, "configured_library_root_paths_snapshot", lambda *_args, **_kwargs: ())
+    monkeypatch.setattr(browse, "build_non_album_track_list", lambda entries, **_kwargs: [dict(e) for e in entries])
+    monkeypatch.setattr(repository, "_load_relation_alias_maps",
+                        lambda **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
+    monkeypatch.setattr(
+        browse,
+        "_selected_artist_family_context_from_state",
+        lambda *_args, **_kwargs: {"family_artists": [], "alias_to_canonical": {}, "canonical_to_aliases": {}},
+    )
+
+    count = repository.build_library_loose_tracks_payload(query_params={"artist": "Zz Top", "availability": "1"})
+    payload = repository.build_library_loose_tracks_payload(query_params={"artist": "Zz Top"})
+
+    assert count == {"non_album_track_count": 1}
+    assert [track["title"] for track in payload["non_album_tracks"]] == ["Zz loose"]
+    assert len(scoped) == 2 and all(scoped), "each artist read is keyed by the artist's scope keys"
 
 
 def test_loose_tracks_with_no_stored_row_keep_the_preparing_answer_while_the_store_builds(
@@ -8928,7 +8993,6 @@ def test_postgres_search_payload_does_not_fall_back_to_runtime_cache_relation_vi
     repository = PostgresLibraryBrowseRepository(
         {
             "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
-            "CACHE_PATH": r"C:\cache\library_cache.json",
         },
         connect=lambda _database_url: FakeConnection(),
         album_ratings_service=_EmptyAlbumRatingsService(),
@@ -13484,7 +13548,9 @@ def test_tag_save_keeps_duplicate_absence_except_albums_the_edit_can_change(monk
     browse.invalidate_postgres_utility_projection_cache()
 
 
-def test_tag_save_retention_leaves_a_newer_duplicate_projection_in_place(monkeypatch):
+def test_tag_save_retention_drops_a_duplicate_projection_replaced_meanwhile(monkeypatch):
+    """Review L1: a projection replaced while this save read its scope (an interleaved save's retention, say)
+    was derived without this save's edits, so it may still hold the edited albums: it is dropped, not kept."""
     import music_app.services.library_browse_postgres as browse
 
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "tag-save-retention-test"})
@@ -13493,13 +13559,15 @@ def test_tag_save_retention_leaves_a_newer_duplicate_projection_in_place(monkeyp
         "fingerprint": (1, "7", "roots", 1, None, 0), "observed_at": 1,
         "albums": {"untouched": {"duplicate_sources": [], "_identities": []}},
     })
-    newer = {"fingerprint": (1, "8", "roots", 1, None, 0), "observed_at": 3, "albums": {}}
+    # Another save's retention, from the same cached projection: it still lists this save's edited album.
+    interleaved = {"fingerprint": (1, "8", "roots", 1, None, 0), "observed_at": 3,
+                   "albums": {"edited": {"duplicate_sources": [], "_identities": []}}}
 
-    def scope_while_another_reader_publishes(_connection, paths):
-        repository._set_cached_utility_projection("duplicate-absence", newer)
-        return set(), set(), set()
+    def scope_while_another_save_retains(_connection, paths):
+        repository._set_cached_utility_projection("duplicate-absence", interleaved)
+        return {11}, {"edited"}, set()
 
-    monkeypatch.setattr(browse, "_edited_duplicate_scope", scope_while_another_reader_publishes)
+    monkeypatch.setattr(browse, "_edited_duplicate_scope", scope_while_another_save_retains)
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint",
                         lambda _connection: {"fingerprint": (1, "8", "roots", 1, None, 0), "observed_at": 2})
     monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "_connect_to_database",
@@ -13507,7 +13575,7 @@ def test_tag_save_retention_leaves_a_newer_duplicate_projection_in_place(monkeyp
     browse.retain_duplicate_projections_after_tag_save(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "tag-save-retention-test"}, track_paths=["/x.flac"], previous_entries=[],
     )
-    assert repository._get_cached_utility_projection("duplicate-absence") == newer
+    assert repository._get_cached_utility_projection("duplicate-absence") is None
     browse.invalidate_postgres_utility_projection_cache()
 
 
@@ -16463,6 +16531,72 @@ def test_problematic_search_hydrates_selected_albums_with_index_scans():
     assert connection.commands[0] == ("SET LOCAL enable_seqscan = off", None)
 
 
+@pytest.mark.parametrize("scope", ["album ids", "loose group key"])
+def test_problematic_album_reads_end_their_seqscan_setting_with_the_read(scope):
+    """Review M3: sequential scans are off for the selected albums' reads only. The SET LOCAL otherwise held
+    to the end of the transaction, so the detail request's later reads (missing albums, aliases, mixed
+    folders) were planned without sequential scans too."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    class Connection:
+        def __init__(self):
+            self.commands = []
+
+        def execute(self, sql, params=None):
+            self.commands.append(" ".join(str(sql).split()))
+            return self
+
+        def fetchall(self):
+            return []
+
+        def fetchone(self):
+            return None
+
+    repository = PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
+    })
+    repository._load_problematic_loose_file_rows = lambda **_options: []
+    connection = Connection()
+
+    from music_app.services.library_browse_postgres import _problematic_loose_group_key
+
+    repository._load_problematic_file_rows(connection=connection, **(
+        {"album_ids": [101, 102]} if scope == "album ids" else {"album_key": _problematic_loose_group_key("group")}
+    ))
+
+    assert connection.commands[0] == "SET LOCAL enable_seqscan = off"
+    assert connection.commands[-1] == "SET LOCAL enable_seqscan TO DEFAULT"
+    assert connection.commands.count("SET LOCAL enable_seqscan TO DEFAULT") == 1
+
+    # The Problematic Files page overlay's approved statement budget has no room for the reset.
+    connection.commands.clear()
+    repository._load_problematic_file_rows(connection=connection, album_ids=[101], leave_seqscan_off=True)
+    assert connection.commands[0] == "SET LOCAL enable_seqscan = off"
+    assert "SET LOCAL enable_seqscan TO DEFAULT" not in connection.commands
+
+
+def test_a_loose_group_the_index_does_not_list_never_reads_the_whole_library(monkeypatch):
+    """Review M4: while the problematic index can be read, it alone answers a loose-track group's detail. A
+    group it does not list (resolved since the page was shown) has no detail; it never falls back to reading
+    every loose group's header in the library."""
+    from music_app.services import library_browse_postgres as browse, problematic_index
+
+    repository = browse.PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
+    })
+    key = browse._problematic_loose_group_key("root-1\x01Artist/Loose")
+    indexed = {}
+    monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "indexed_loose_group_detail",
+                        lambda _repository, item_key: indexed.get(item_key), raising=False)
+    monkeypatch.setattr(repository, "_browse_connection_context",
+                        lambda: pytest.fail("a resolved loose group read beyond the index"))
+
+    assert repository.build_problematic_file_detail_payload(key) is None
+    indexed[key] = {"key": key, "detail_loaded": True}
+    assert repository.build_problematic_file_detail_payload(key) == indexed[key]
+
+
 def test_problematic_search_does_not_match_problem_reason_text():
     from music_app.services.library_browse_postgres import (
         _problematic_summary_matches_query,
@@ -16704,7 +16838,7 @@ def test_postgres_library_browse_ignores_e2e_seed_env_and_queries_product_tables
     pending_reads = [sql for sql, _params in executed if "library.ignored_repair_intents" in sql]
     assert len(pending_reads) == 2
     executed[:] = [entry for entry in executed if "library.ignored_repair_intents" not in entry[0]]
-    assert len(executed) == 7
+    assert len(executed) == 8
     assert all(
         "library.local_track_files" in sql
         for sql, _params in executed
@@ -16715,8 +16849,9 @@ def test_postgres_library_browse_ignores_e2e_seed_env_and_queries_product_tables
     assert executed[1][0] == "SET LOCAL work_mem = '16MB'"
     assert executed[2][0] == "SET LOCAL jit = off"
     assert executed[3][1]["mojibake_candidate_pattern"]
-    # The album-scoped detail reads keep the planner on their indexes (754510f36).
+    # The album-scoped detail reads keep the planner on their indexes (754510f36), and only those reads.
     assert executed[4][0] == "SET LOCAL enable_seqscan = off"
+    assert executed[-1][0] == "SET LOCAL enable_seqscan TO DEFAULT"
     assert any(
         "requested_albums as materialized" in sql
         and "candidate_album_ids" in sql
@@ -19569,6 +19704,8 @@ def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
         original = persistence._commit_structural_relation_projection(connection, fixture.config)
         if search_state != 'ready':
             _damage_current_artist_search_projection(connection, search_state)
+        published = projections._relation_projection_scan_cache_from_row(
+            connection.execute(projections._load_relation_projection_sql()).fetchone())
 
     revision_before = fixture.adapter.load_inventory_mutation_revision()
 
@@ -19594,7 +19731,8 @@ def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
             connection.execute(projections._load_relation_projection_sql()).fetchone()
         )
     assert not projections.relation_projection_stale_reason(patched)
-    assert patched['relation_projection']['targeted_patch_reason'] == 'targeted_reconciliation'
+    # 0312: the scoped patch leaves the full publication's marker as it was; the library row is not rewritten.
+    assert patched['relation_projection'] == published['relation_projection']
     # A later readiness check finds nothing to rebuild; a damaged search projection
     # still needs explicit startup reconciliation instead of a background rebuild: readiness
     # serves the stored relation rows meanwhile (FTC-GALLERY-STARTUP-005Q) and rebuilds nothing.
@@ -19642,8 +19780,8 @@ def test_live_targeted_watcher_rebuilds_families_when_artist_changes(watcher_rep
         )
     assert not projections.relation_projection_stale_reason(after)
     assert not projections.artist_search_projection_stale_reason(after)
-    # A scoped patch keeps the full publication's fingerprint and records the patch instead.
-    assert after['relation_projection']['targeted_patch_reason'] == 'targeted_reconciliation'
+    # A scoped patch keeps the full publication's marker (0312: it does not rewrite the library row).
+    assert after['relation_projection'] == before['relation_projection']
     assert 'Guest' in json.dumps(after['relation_views'])
 
 

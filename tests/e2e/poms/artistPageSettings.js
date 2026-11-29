@@ -24,6 +24,9 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumTrackSectionTitles = this.nonAlbumTracksModal.locator('.album-track-table__disc-title');
     this.nonAlbumTrackTable = this.nonAlbumTracksModal.locator('.album-track-table');
     this.nonAlbumTrackTotal = this.nonAlbumTracksModal.locator('.album-track-table__total');
+    this.nonAlbumTracksTableHost = page.locator('#non-album-modal-table');
+    this.nonAlbumTracksHostTrackTable = this.nonAlbumTracksTableHost.locator('.album-track-table');
+    this.looseTracksPartialNote = this.nonAlbumTracksTableHost.locator('[data-loose-tracks-partial-note]');
     this.nonAlbumCompactTables = this.nonAlbumTracksModal.getByRole('table');
     this.nonAlbumColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader');
     this.nonAlbumPlayCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="number"] .album-track-table__play');

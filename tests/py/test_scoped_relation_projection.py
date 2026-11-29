@@ -104,7 +104,7 @@ def test_scoped_publication_rejects_concurrent_legacy_generation_changes(
             'affected_relation_album_keys': ['one', 'support'], 'affected_relation_aliases': {},
             'first_gallery_generation': 3,
             'relations_last_built': 123.0,
-        }, reason='test', config={}, copy_legacy_views=False)
+        }, reason='test', config={})
 
     if accepted:
         publish()
@@ -470,10 +470,34 @@ def test_publication_clears_only_locked_journal_rows_not_support_albums():
         'processed_relation_album_ids': [1],
         'affected_relation_album_ids': [1, 9],
         'relations_last_built': 123.0,
-    }, reason='test', config=None, copy_legacy_views=False)
+    }, reason='test', config=None)
     deletions = [(sql, params) for sql, params in calls if sql.startswith('delete')]
     assert len(deletions) == 1
     assert deletions[0][1] == (1, [1])
+
+
+@pytest.mark.parametrize('stored,rewritten', [
+    ({'status': 'ready', 'source_fingerprint': 'version'}, False),
+    ({'status': 'stale', 'source_fingerprint': 'version'}, True),
+])
+def test_publication_rewrites_the_library_row_only_when_its_marker_changes(stored, rewritten):
+    """0312: the relation views live only in their indexed rows. A save whose projection marker is already
+    current never rewrites library.libraries; a replay that changes the marker writes only the marker."""
+    calls = []
+
+    class Connection:
+        def execute(self, sql, params):
+            calls.append(sql)
+            return type('Cursor', (), {'fetchall': lambda self: []})()
+
+    scoped._finish_publication(Connection(), {'library_id': 1, 'metadata': stored}, dict(stored), {
+        'processed_relation_album_ids': [1], 'affected_relation_album_ids': [1], 'relations_last_built': 123.0,
+    }, reason='structural_tag_edit', config=None)
+    library_writes = [sql for sql in calls if 'library.libraries' in sql]
+    assert len(library_writes) == int(rewritten)
+    assert all('relation_views' not in sql for sql in calls)
+    if rewritten:
+        assert "'{scan_cache,relation_projection}'" in library_writes[0]
 
 
 def test_support_gallery_artist_keeps_existing_canonical_alias_without_source_expansion():
@@ -562,7 +586,7 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_realigns_one_
         'processed_relation_album_ids': [1], 'affected_relation_album_ids': [1],
         'affected_relation_album_keys': ['one'], 'affected_relation_aliases': {},
         'first_gallery_generation': 3, 'relations_last_built': 123.0,
-    }, reason=reason, config={}, copy_legacy_views=False)
+    }, reason=reason, config={})
 
     owner = reason == 'pending_source_changes'
     acknowledged = any('delete from library.local_relation_dirty_albums' in sql for sql in statements)

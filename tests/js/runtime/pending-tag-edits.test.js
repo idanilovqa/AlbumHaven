@@ -208,7 +208,7 @@ function loadWithOverlay({ answers = [], stored = null, scope = 'scope-a', now =
     buildOptimisticUpdatedAlbumsFromEdits: (album, updates) => [{ ...album, edited: updates }],
     applyUpdatedAlbumsToCurrentView: (albums, options) => { calls.overlays.push([albums, options]); return albums; },
     applyTagEditsToNonAlbumView: (album, updates) => calls.nonAlbum.push([album, updates]),
-    renderView: () => { calls.renders += 1; },
+    renderView: (options) => { calls.renders += 1; calls.renderOptions = options; },
     fetch: async (url, options = {}) => {
       requests.push([options.method || 'GET', String(url)]);
       const ids = JSON.parse(options.body || '{"ids":[]}').ids || [];
@@ -380,4 +380,72 @@ test('a save the server holds but has not finished is checked less and less ofte
   for (let pass = 0; pass < 8; pass += 1) delays.push(await runNext());
   assert.deepEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
   assert.equal(api.list()[0].state, 'waiting', 'it is still kept');
+});
+
+// Review fix (release 0.12.0): a save discarded while a retry pass waits on the server is never sent again.
+test('a save discarded while the pass waits for its status is not resent', async () => {
+  let page = null;
+  page = loadPendingTagEdits({
+    answers: (body) => {
+      if (body.ids) page.api.discard(SAVE_ID);
+      return body.ids ? known(false, null) : { status: 200, body: { ok: true } };
+    },
+  });
+  page.api.add({ id: SAVE_ID, payload });
+  await page.runNext();
+  assert.deepEqual(page.requests.map(([method, url]) => [method, url]), [['POST', STATUS_URL]], 'no resend');
+  assert.deepEqual(page.api.list(), []);
+  assert.deepEqual(JSON.parse(page.storage.get('albumHaven.pendingTagEdits')), []);
+});
+
+test('a pass that changes nothing writes nothing, so other tabs are not woken', async () => {
+  const page = loadWithOverlay();
+  page.api.addFinishing({ id: SAVE_ID, payload: finishingPayload, album: finishingAlbum });
+  await page.runNext();
+  let writes = 0;
+  const set = page.storage.set.bind(page.storage);
+  page.storage.set = (key, value) => { writes += 1; return set(key, value); };
+  await page.runNext();
+  await page.runNext();
+  assert.equal(writes, 0, 'an unchanged finishing save is not written again');
+  assert.equal(page.api.list()[0].state, 'finishing');
+});
+
+test("another tab's unchanged write neither renders nor moves the next check; a change renders in place", () => {
+  const page = loadWithOverlay();
+  page.api.addFinishing({ id: SAVE_ID, payload: finishingPayload, album: finishingAlbum });
+  const timersBefore = page.timers.length;
+  page.fireStorage();
+  assert.equal(page.calls.renders, 0, 'the same saves are not drawn again');
+  assert.equal(page.timers.length, timersBefore, 'the next check keeps its time');
+
+  page.storage.set('albumHaven.pendingTagEdits', JSON.stringify([
+    ...JSON.parse(page.storage.get('albumHaven.pendingTagEdits')),
+    { id: 'other-tab', payload: { updates: { 'b.mp3': { title: 'Other' } } }, display_album: { key: 'x::y', tracks: [] },
+      state: 'finishing', scope: 'scope-a', created_at: Date.now() },
+  ]));
+  page.fireStorage();
+  assert.equal(page.calls.renders, 1);
+  assert.equal(page.calls.renderOptions?.preserveScroll, true, 'the gallery keeps its scroll');
+});
+
+test('a save settled after another tab rewrote the entries leaves storage and is not written back', async () => {
+  let page = null;
+  const otherTab = { id: 'other-tab', payload: finishingPayload, state: 'finishing', scope: 'scope-a', created_at: Date.now() };
+  const answers = {
+    shift() {
+      // Another tab writes while this pass waits: this tab's entries are re-read as new objects.
+      page.storage.set('albumHaven.pendingTagEdits', JSON.stringify([
+        ...JSON.parse(page.storage.get('albumHaven.pendingTagEdits')), otherTab,
+      ]));
+      page.fireStorage();
+      return known(true, 'completed');
+    },
+  };
+  page = loadWithOverlay({ answers });
+  page.api.addFinishing({ id: SAVE_ID, payload: finishingPayload, album: finishingAlbum });
+  await page.runNext();
+  const stored = JSON.parse(page.storage.get('albumHaven.pendingTagEdits')).map((entry) => entry.id);
+  assert.deepEqual(stored, ['other-tab'], 'the settled save is gone from storage');
+  assert.deepEqual(page.api.list().map((entry) => entry.id), ['other-tab']);
 });

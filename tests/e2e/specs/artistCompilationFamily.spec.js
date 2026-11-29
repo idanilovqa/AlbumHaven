@@ -20,7 +20,7 @@ const SOUNDTRACK_GUEST = 'Soundtrack Signal Guest';
 const SOUNDTRACK_OWNER = 'Sia / Soundtrack Signal Guest';
 const SOUNDTRACK_LEAD_SOLO = 'Sia Soundtrack Solo';
 
-test('FTC-TAGS-027 loads every disc when expanding an indexed album folder', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-027 opens an indexed two-disc album with both discs loaded and no folder action', { tag: '@area:tag-edit' }, async ({
   galleryActions,
   page,
   searchToolbarActions,
@@ -46,11 +46,11 @@ test('FTC-TAGS-027 loads every disc when expanding an indexed album folder', { t
     expect(secondDiscPath).toBeTruthy();
     // REC-005 (owner, 11-08): each row prints the disc number from its tags. This fixture tags both disc folders
     // as disc 1, so the Disc 2 file is proven by its own row, and every row reads "CD 1".
-    const secondDiscRow = tagEditorActions.tagEditor.trackList.locator(`[data-tag-editor-track="${secondDiscPath.replace(/["\\]/gu, '\\$&')}"]`);
+    const secondDiscRow = tagEditorActions.tagEditor.trackListRowByPath(secondDiscPath);
     await secondDiscRow.scrollIntoViewIfNeeded();
     await expect(secondDiscRow).toBeVisible();
-    await expect(secondDiscRow.locator('.tag-editor-track-folder')).toHaveText('CD 1');
-    const labels = await tagEditorActions.tagEditor.trackList.locator('.tag-editor-track-folder').allTextContents();
+    await expect(tagEditorActions.tagEditor.trackFolderLabel(secondDiscRow)).toHaveText('CD 1');
+    const labels = await tagEditorActions.tagEditor.trackListFolderLabels.allTextContents();
     expect(labels).toHaveLength(paths.length);
     expect([...new Set(labels.map((label) => label.trim()))]).toEqual(['CD 1']);
   });

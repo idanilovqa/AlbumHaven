@@ -86,6 +86,7 @@ export class TagEditor extends BasePage {
     this.trackList = this.overlay.locator('#tag-editor-track-list');
     this.trackButtons = this.overlay.locator('[data-tag-editor-track]');
     this.trackTitles = this.overlay.locator('[data-tag-editor-track] .tag-editor-track-title');
+    this.trackListFolderLabels = this.trackList.locator(this.trackFolderLabelSelector);
     this.artwork = this.overlay.locator('#tag-editor-artwork');
     this.artworkVisual = this.artwork.locator('img, .tag-editor-artwork-placeholder').first();
     this.folderPath = this.overlay.locator('.tag-editor-folder-path');
@@ -111,6 +112,7 @@ export class TagEditor extends BasePage {
     this.discNumberInput = this.overlay.locator('input[data-tag-field="disc_number"]');
     this.exceptionSelect = this.overlay.locator('input[data-tag-field="exception_type"]');
     this.exceptionMenu = this.page.locator('#tag-editor-exception-menu');
+    this.exceptionOptions = this.exceptionMenu.locator('[data-tag-editor-exception-option]');
     this.exceptionNoneOption = page.locator(
       '#tag-editor-exception-menu [data-tag-editor-exception-option=""]',
     );
@@ -238,6 +240,18 @@ export class TagEditor extends BasePage {
 
   get applyButtonSelector() {
     return '[data-open-tag-edit-confirm="1"]';
+  }
+
+  get trackFolderLabelSelector() {
+    return '.tag-editor-track-folder';
+  }
+
+  trackListRowByPath(path) {
+    return this.trackList.locator(`[data-tag-editor-track="${String(path).replace(/["\\]/gu, '\\$&')}"]`);
+  }
+
+  trackFolderLabel(row) {
+    return row.locator(this.trackFolderLabelSelector);
   }
 
   trackButtonByFilename(filename) {

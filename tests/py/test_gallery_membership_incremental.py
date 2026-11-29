@@ -137,47 +137,186 @@ def test_gallery_patch_does_not_promote_a_stale_baseline(monkeypatch):
         )
 
 
+class _MembershipTables:
+    """One revision's membership tables, answering the page's keyset reads in Python; every statement is kept."""
+
+    def __init__(self, snapshot):
+        self.revision = snapshot["revision"]
+        self.entries = sorted(gallery.membership_rows(snapshot), key=self._order)
+        self.artists = []
+        for entry in self.entries:
+            if not self.artists or self.artists[-1]["artist_id"] != entry["artist_id"]:
+                self.artists.append({"artist_id": entry["artist_id"], "artist_name": entry["payload"]["artist_name"],
+                                     "occurrence_count": 0})
+            self.artists[-1]["occurrence_count"] += 1
+        self.statements = []
+
+    @staticmethod
+    def _order(entry):
+        return (entry["artist_sort"], entry["artist_id"], entry["album_year"], entry["album_sort"], entry["album_key"])
+
+    def execute(self, sql, params=None):
+        self.statements.append(sql)
+        params = params or {}
+        if "local_artist_search_projection" in sql:
+            return _Rows([])
+        if "first_ordinal" in sql:
+            index = next((i for i, artist in enumerate(self.artists)
+                          if artist["artist_name"] == params["artist_name"]), None)
+            if index is None:
+                return _Rows([])
+            artist = self.artists[index]
+            return _Rows([{"artist_id": artist["artist_id"], "group_count": artist["occurrence_count"],
+                           "first_ordinal": sum(a["occurrence_count"] for a in self.artists[:index])}])
+        if "as preceding" in sql:
+            target = next(entry for entry in self.entries
+                          if (entry["artist_id"], entry["album_key"]) == (params["artist_id"], params["album_key"]))
+            return _Rows([{"found": True, "preceding": sum(
+                1 for entry in self.entries
+                if entry["artist_id"] == target["artist_id"] and self._order(entry) < self._order(target))}])
+        if "select artist_id, occurrence_count from library.gallery_membership_artists" in sql:
+            ids = [artist["artist_id"] for artist in self.artists]
+            if params["artist_id"] is None:
+                rows = self.artists
+            elif " desc" in sql:
+                rows = list(reversed(self.artists[:ids.index(params["artist_id"])]))
+            else:
+                rows = self.artists[ids.index(params["artist_id"]):]
+            return _Rows([dict(row) for row in rows[:params["limit"]]])
+        if "select artist_id, album_key, payload from library.gallery_membership_entries" in sql:
+            start = 0 if params["artist_id"] is None else next(
+                index for index, entry in enumerate(self.entries)
+                if entry["artist_id"] == params["artist_id"] and params["album_key"] in (None, entry["album_key"]))
+            return _Rows([{"artist_id": entry["artist_id"], "album_key": entry["album_key"], "payload": entry["payload"]}
+                          for entry in self.entries[start:start + params["limit"]]])
+        if "gallery_membership_headers" in sql:
+            return _Rows([{"revision": self.revision}])
+        raise AssertionError(sql)
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+def _gallery_snapshot(state):
+    rows = [{"artist_name": artist, "album_id": index, "album_key": f"{artist}-{index}",
+             "album_title": f"Album {index}", "album_release_year": 2000}
+            for artist, count in [("Alpha", 4), ("Beta", 3), ("Gamma", 2), ("Delta", 1), ("Epsilon", 3)]
+            for index in range(count)]
+    return browse._prepare_root_gallery_snapshot(rows, [], {}, state)
+
+
+def _cursor_position(cursor):
+    """A cursor's revision and offset: the incremental membership's also carries its entry's key."""
+    return None if cursor is None else browse._root_gallery_cursor_token(cursor)[1:3]
+
+
+def _comparable(page):
+    rows, sidebar, album_count, metadata = page
+    return rows, sidebar, album_count, {
+        key: _cursor_position(value) if key in {"next_cursor", "previous_cursor"} else value
+        for key, value in metadata.items()
+    }
+
+
 @pytest.mark.parametrize("params", [
     {"gallery_page_size": "3"},
     {"gallery_page_size": "3", "gallery_anchor_artist": "Beta"},
-    {"gallery_page_size": "3", "gallery_page_direction": "previous", "gallery_anchor_artist": "Gamma"},
+    {"gallery_page_size": "3", "gallery_anchor_artist": "Epsilon"},
+    {"gallery_page_size": "2", "gallery_page_direction": "previous", "gallery_anchor_artist": "Gamma"},
 ])
 def test_incremental_pages_match_existing_anchor_and_cursor_contract(params):
+    """Every page the incremental membership serves, following its own cursors both ways, is the computed
+    snapshot's page: same rows, sidebar and counts, and cursors at the same revision and offset."""
     state = {"gallery_scope": "all", "visible_library_categories": []}
-    rows = [{"artist_name": artist, "album_id": index, "album_key": f"{artist}-{index}",
-             "album_title": f"Album {index}", "album_release_year": 2000}
-            for artist, count in [("Alpha", 4), ("Beta", 3), ("Gamma", 2)]
-            for index in range(count)]
-    snapshot = browse._prepare_root_gallery_snapshot(rows, [], {}, state)
+    snapshot = _gallery_snapshot(state)
     header = {**snapshot, "source_generation": 7}
-    ordered = snapshot["ordered"]
+    tables = _MembershipTables(snapshot)
 
-    class Cursor:
-        def __init__(self, result):
-            self.result = result
+    def pages(request, direction):
+        # As the client asks: a previous page names its direction, a next page does not.
+        follow = {key: value for key, value in params.items() if key != "gallery_page_direction"}
+        if direction == "previous_cursor":
+            follow["gallery_page_direction"] = "previous"
+        while request is not None:
+            actual = gallery._load_membership_page(tables, {"library_id": 1}, state, request, header)
+            expected_request = dict(request)
+            if request.get("gallery_cursor"):
+                position = browse._root_gallery_cursor_token(request["gallery_cursor"])[1:3]
+                expected_request["gallery_cursor"] = browse._root_gallery_cursor(*position)
+            expected = browse._select_root_gallery_snapshot_page(snapshot, expected_request)
+            assert _comparable(actual) == _comparable(expected)
+            yield actual
+            cursor = actual[3].get(direction)
+            request = {**follow, "gallery_cursor": cursor} if cursor else None
 
-        def fetchall(self):
-            return self.result
+    forward = list(pages(dict(params), "next_cursor"))
+    backward = list(pages(dict(params), "previous_cursor"))
+    assert len(backward) > 1 or backward[0][3].get("previous_cursor") is None
+    seen = [row["album_key"] for page in forward for row in page[0]]
+    assert seen == [row["album_key"] for row in snapshot["ordered"]][-len(seen):], "next pages walk to the end once"
 
-        def fetchone(self):
-            return self.result[0] if self.result else None
+
+def test_a_group_bounded_page_from_a_mid_artist_cursor_starts_at_that_artist():
+    """A plain page's cursor can name an entry inside an artist; a group-bounded request with it starts at that
+    artist's first entry, as the computed snapshot does, counting back within that one artist only."""
+    state = {"gallery_scope": "all", "visible_library_categories": []}
+    snapshot = _gallery_snapshot(state)
+    header = {**snapshot, "source_generation": 7}
+    tables = _MembershipTables(snapshot)
+    cursor = gallery._load_membership_page(
+        tables, {"library_id": 1}, state, {"gallery_page_size": "2"}, header)[3]["next_cursor"]
+    assert browse._root_gallery_cursor_token(cursor)[3] == ["name:alpha", "Alpha-2"], "a mid-artist entry"
+    request = {"gallery_page_size": "2", "gallery_page_direction": "previous", "gallery_cursor": cursor}
+    actual = gallery._load_membership_page(tables, {"library_id": 1}, state, request, header)
+    expected = browse._select_root_gallery_snapshot_page(
+        snapshot, {**request, "gallery_cursor": browse._root_gallery_cursor(snapshot["revision"], 2)})
+    assert _comparable(actual) == _comparable(expected)
+    assert actual[0][0]["album_key"] == "Alpha-0"
+
+
+def test_deep_incremental_pages_read_by_key_never_by_offset():
+    """Review M7: a page deep in the gallery starts at its cursor's key (a keyset read of the order index), so
+    no statement skips rows with an OFFSET, and each page runs the same statements however deep it is."""
+    state = {"gallery_scope": "all", "visible_library_categories": []}
+    snapshot = _gallery_snapshot(state)
+    header = {**snapshot, "source_generation": 7}
+    tables = _MembershipTables(snapshot)
+    request, statements = {"gallery_page_size": "2"}, []
+    while request is not None:
+        before = len(tables.statements)
+        metadata = gallery._load_membership_page(tables, {"library_id": 1}, state, request, header)[3]
+        statements.append(len(tables.statements) - before)
+        cursor = metadata["next_cursor"]
+        request = {"gallery_page_size": "2", "gallery_cursor": cursor} if cursor else None
+    assert len(statements) == 7
+    assert all(" offset " not in " ".join(sql.split()).lower() + " " for sql in tables.statements)
+    assert set(statements) == {2}, "one keyed entry read and the revision check per page"
+
+
+def test_a_page_without_its_sidebar_never_aggregates_the_artists():
+    """Review M7: the sidebar aggregates every artist of the scope; a page sent without it (omit_sidebar, as
+    every cursor page is) never reads it."""
+    statements = []
 
     class Connection:
-        def execute(self, sql, query):
-            if "local_artist_search_projection" in sql:
-                return Cursor([])
-            if "with target as" in sql:
-                artist = query["artist_name"] or ordered[query["ordinal"]]["artist_name"]
-                positions = [i for i, row in enumerate(ordered) if row["artist_name"] == artist]
-                return Cursor([{"first_ordinal": min(positions), "group_count": len(positions)}])
-            if "gallery_membership_headers" in sql:
-                return Cursor([{"revision": snapshot["revision"]}])
-            assert "gallery_membership_entries" in sql
-            return Cursor([{"payload": row} for row in ordered[query["offset"]:query["offset"] + query["length"]]])
+        def execute(self, sql, params=None):
+            statements.append(sql)
+            return _Rows([{"source_generation": 1, "revision": "a" * 64, "album_count": 0,
+                           "occurrence_count": 0, "sidebar": None}])
 
-    actual = gallery._load_membership_page(Connection(), {"library_id": 1}, state, params, header)
-    expected = browse._select_root_gallery_snapshot_page(snapshot, params)
-    assert actual == expected
+    header = gallery._membership_header(Connection(), {"library_id": 1, "generation": 1}, {}, include_sidebar=False)
+    assert header["sidebar"] is None
+    assert all("gallery_membership_artists" not in sql for sql in statements)
+    gallery._membership_header(Connection(), {"library_id": 1, "generation": 1}, {})
+    assert "gallery_membership_artists" in statements[-1], "a page that shows the sidebar still reads it"
 
 
 def test_incremental_page_rejects_a_concurrent_membership_change():

@@ -301,3 +301,22 @@ test('CI differs from local only for owner-approved environment-specific metrics
     'playback-start.maximumStartMs',
   ].sort());
 });
+
+// Rule 69: a target below 1000 ms gets 200 ms grace, so its hard ceiling is the target plus 200 ms.
+test('sub-second Edit Tags and search jump-scroll budgets use the 200 ms grace band in both contracts', () => {
+  const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'performance-times.json'), 'utf8'));
+  for (const [metricId, targetMs] of [
+    ['edit-tags-split-merge.tagEditorOpenMs', 800],
+    ['edit-tags-split-merge.albumSearchVisibleMs', 800],
+    ['edit-tags-api-consecutive.statusProbeMs', 800],
+    ['search-all-artists-local-managed-chrome.jumpScrollSettledMs', 550],
+  ]) {
+    for (const contractName of ['local', 'ci']) {
+      assert.deepEqual(
+        contract[metricId][contractName],
+        { targetMs, graceMs: 200, hardCeilingMs: targetMs + 200 },
+        `${metricId}.${contractName}`,
+      );
+    }
+  }
+});

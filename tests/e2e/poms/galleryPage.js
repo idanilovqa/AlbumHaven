@@ -378,6 +378,10 @@ export class GalleryPage extends BasePage {
     return '[data-sidebar-artist]';
   }
 
+  sidebarArtistEntriesNamed(artist) {
+    return this.page.locator(`${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(artist)}]`);
+  }
+
   get coverReadyStateSelector() {
     return '.cover img, .cover-placeholder';
   }
@@ -611,6 +615,94 @@ export class GalleryPage extends BasePage {
         finished ??= observation.evaluate((owned) => owned.finish())
           .finally(() => observation.dispose());
         return finished;
+      },
+    };
+  }
+
+  // In-page timing (owner option 2, FTC-TAGS-015): page time from the next click to the first frame that shows
+  // the expected artist's section in the gallery viewport with the expected card rendered in it. Read from the page's own clock, so the
+  // test's probes and the trace's work never add to it.
+  async startAlbumCardShownTiming({ artist, album }) {
+    // parity-check: allow-read-only-measurement-evaluate -- observe the gallery for the first frame that shows the expected card
+    const observation = await this.page.evaluateHandle((settings) => {
+      let clickedAt = null;
+      let shownAt = null;
+      let scheduled = false;
+      const scroll = () => document.querySelector(settings.galleryScrollSelector);
+      const shows = () => {
+        const viewport = scroll()?.getBoundingClientRect();
+        if (!viewport) return false;
+        const sections = [...document.querySelectorAll(settings.artistSectionSelector)];
+        return sections.some((section) => {
+          const heading = section.querySelector(settings.artistHeadingSelector);
+          const contextName = sections.length === 1 && !heading
+            ? document.querySelector(settings.singleArtistContextSelector)
+              ?.querySelector('[data-gallery-context-name]')?.textContent
+            : '';
+          if (String(heading?.textContent || contextName || '').trim() !== settings.artist) return false;
+          // The artist's section is on screen, and the card in it is rendered (the album may sit below the fold,
+          // as the readiness check allows: FTC-TAGS-015's album is further down the Neal Morse gallery).
+          const sectionBox = section.getBoundingClientRect();
+          if (!(sectionBox.bottom > viewport.top && sectionBox.top < viewport.bottom)) return false;
+          return [...section.querySelectorAll(settings.albumCardSelector)].some((card) => {
+            if (String(card.querySelector(settings.albumTitleSelector)?.textContent || '').trim() !== settings.album) {
+              return false;
+            }
+            const box = card.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && getComputedStyle(card).visibility !== 'hidden';
+          });
+        });
+      };
+      // Checked once per frame after any change: the frame a change lands in is when it is first shown.
+      const check = () => {
+        if (scheduled || shownAt !== null || clickedAt === null) return;
+        scheduled = true;
+        requestAnimationFrame((frameTime) => {
+          scheduled = false;
+          if (shownAt === null && shows()) shownAt = frameTime;
+        });
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+      const onClick = (event) => {
+        if (clickedAt !== null) return;
+        clickedAt = event.timeStamp;
+        check();
+      };
+      const onScroll = () => check();
+      document.addEventListener('click', onClick, { capture: true });
+      document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+      return {
+        read: () => ({ clickedAt, shownAt }),
+        finish() {
+          observer.disconnect();
+          document.removeEventListener('click', onClick, { capture: true });
+          document.removeEventListener('scroll', onScroll, { capture: true });
+          return { clickedAt, shownAt };
+        },
+      };
+    }, {
+      artist: String(artist || '').trim(),
+      album: String(album || '').trim(),
+      albumCardSelector: this.albumCardWithinSectionSelector,
+      albumTitleSelector: this.albumTitleButtonWithinSectionSelector,
+      artistHeadingSelector: this.artistHeadingWithinSectionSelector,
+      artistSectionSelector: this.artistSectionSelector,
+      galleryScrollSelector: this.galleryScrollSelector,
+      singleArtistContextSelector: this.albumCard.singleArtistContextSelector,
+    });
+    return {
+      async peek() {
+        // parity-check: allow-read-only-measurement-evaluate -- read the card timing observer's page-clock record
+        return observation.evaluate((owned) => owned.read());
+      },
+      async finish() {
+        // parity-check: allow-read-only-measurement-evaluate -- stop the card timing observer and return its page-clock record
+        try {
+          return await observation.evaluate((owned) => owned.finish());
+        } finally {
+          await observation.dispose();
+        }
       },
     };
   }

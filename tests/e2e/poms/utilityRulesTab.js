@@ -23,6 +23,7 @@ export class UtilityRulesTab extends BasePage {
     this.albumExclusionsTable = this.ruleDetail.getByRole('table', { name: 'Album exclusions', exact: true });
     this.fileExclusionsTable = this.ruleDetail.getByRole('table', { name: 'File exclusions', exact: true });
     this.exclusionRows = this.ruleDetail.locator(this.keyedTableRowSelector);
+    this.versionExceptionsTable = this.ruleDetail.getByRole('table', { name: 'Version exceptions', exact: true });
     this.revertButtons = page.getByRole('button', { name: 'Revert rule', exact: true });
     // Deadlock part 3 (owner, 11-24): changes the library could not apply, and rules whose target is gone.
     this.notAppliedAlerts = this.ruleDetail.locator('[data-on-page-alert="error"]');
@@ -30,6 +31,14 @@ export class UtilityRulesTab extends BasePage {
     this.revertConfirmation = page.getByRole('dialog', { name: 'Revert rule?', exact: true });
     this.revertYes = this.revertConfirmation.getByRole('button', { name: 'Yes', exact: true });
     this.revertNo = this.revertConfirmation.getByRole('button', { name: 'No', exact: true });
+  }
+
+  versionExceptionRow(album) {
+    return this.versionExceptionsTable.locator('[role="row"]').filter({ hasText: album });
+  }
+
+  versionExceptionAlbumTitle(row) {
+    return row.locator('.utility-rule-album-title');
   }
 
   notAppliedAlertTitle(index) {

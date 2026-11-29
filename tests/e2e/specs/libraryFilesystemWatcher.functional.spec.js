@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import {
@@ -106,30 +107,31 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
   managedAppLifecycle,
   page,
   stepLogger,
+  trackModalActions,
 }) => {
   test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
   test.setTimeout(240000);
   const lookup = coverLookupActions.coverLookup;
-  const mainShell = page.locator('#track-modal-cover .track-modal-cover-shell:not(.track-modal-additional-artbox)');
-  const secondShell = page.locator('#track-modal-cover .track-modal-additional-artbox');
-  const artboxMenu = page.locator('#album-card-context-menu');
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  const artboxMenu = galleryActions.galleryPage.albumCard.contextMenu;
   // Every LOCAL card, including the dimmed ones another artbox holds (those lose their select attribute).
-  const localCard = (name) => lookup.modalBody.locator('.cover-lookup-art-card')
-    .filter({ has: page.getByText(name, { exact: true }) });
+  const localCard = (name) => lookup.localArtCardByName(name);
   const openMainLookup = async () => {
-    await mainShell.locator('.album-artbox').hover();
-    await mainShell.locator('[data-open-track-modal-cover-lookup="1"]').click();
+    await albumDetails.coverShellArtbox(mainShell).hover();
+    await albumDetails.coverShellLookupButton(mainShell).click();
     await coverLookupActions.waitForModalResultsReady();
   };
   const openSecondLookup = async () => {
-    await secondShell.locator('.album-artbox').hover();
-    await secondShell.locator('[data-open-additional-artbox="1"]').click();
+    await albumDetails.coverShellArtbox(secondShell).hover();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
     await coverLookupActions.waitForModalResultsReady();
   };
   const addSecondArtbox = async () => {
     await mainShell.click({ button: 'right' });
     await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
-    await secondShell.locator('[data-open-additional-artbox="1"]').click();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
     await coverLookupActions.waitForModalResultsReady();
   };
   const saveLookup = async (pathname) => {
@@ -204,14 +206,14 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await localCard('front-scan.jpg').click();
       await expect(localCard('front-scan.jpg')).toHaveClass(/\bis-active\b/);
       await saveLookup('/utilities/cover-lookup/additional-artwork');
-      await expect(secondShell.locator('.track-modal-cover-button')).toBeVisible();
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
     });
 
     await stepLogger.step('UI-14: the second artbox lookup frames its saved art; deselect and Save empties the box', async () => {
       await openSecondLookup();
       const saved = localCard('front-scan.jpg');
       await expect(saved).toHaveClass(/\bis-active\b/);
-      await expect(saved.locator('.cover-lookup-art-check')).toBeVisible();
+      await expect(lookup.artCardCheck(saved)).toBeVisible();
       await saved.click();
       await expect(saved).not.toHaveClass(/\bis-active\b/);
       await expect(lookup.saveRemoteButton).toBeEnabled();
@@ -228,7 +230,8 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await expect(held).toHaveClass(/\bis-disabled\b/);
       await expect(held).toHaveAttribute('aria-disabled', 'true');
       await expect(held).toHaveAttribute('title', 'Deselect cover in the second artbox first');
-      await held.click({ force: true });
+      // The held card is disabled, so a pick is a no-op: it stays unselected and the album cover keeps its art.
+      await expect(held).toBeDisabled();
       await expect(held).not.toHaveClass(/\bis-active\b/);
       await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
       await coverLookupActions.closeModal();
@@ -249,19 +252,10 @@ test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox 
       await localCard('booklet-page.jpg').click();
       await saveLookup('/utilities/cover-lookup/local-select');
       await expect(page.getByText(/outside the album folder/i)).toHaveCount(0);
-      const detailsCover = mainShell.locator('img').first();
+      const detailsCover = albumDetails.coverShellImage(mainShell);
       await expect(detailsCover).toBeVisible();
       // booklet-page.jpg is solid red and front-scan.jpg solid navy: the decoded Album Details art must be the red one.
-      // parity-check: allow-read-only-measurement-evaluate -- sample the decoded Album Details artwork's color
-      await expect.poll(() => detailsCover.evaluate((image) => {
-        if (!image.complete || !image.naturalWidth) return 'loading';
-        const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = 4;
-        const context = canvas.getContext('2d');
-        context.drawImage(image, 0, 0, 4, 4);
-        const [red, green, blue] = context.getImageData(1, 1, 1, 1).data;
-        return red > 180 && green < 80 && blue < 80 ? 'booklet' : `other:${red},${green},${blue}`;
-      }), { timeout: 15000 }).toBe('booklet');
+      await expect.poll(() => albumDetails.readCoverImageTone(detailsCover), { timeout: 15000 }).toBe('booklet');
       await openMainLookup();
       await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
       await coverLookupActions.closeModal();
@@ -344,21 +338,11 @@ test('FTC-COVERS-046 a split notification asks during the running search and kee
     await stepLogger.step('UI-5: the notification opens the split chooser while the search is still running', async () => {
       await coverLookupActions.openDrawer();
       // Owner (11-09): Cover Look Up must not show for a moment before the chooser.
-      // parity-check: allow-read-only-measurement-evaluate -- record, on every frame, whether the lookup is visible
-      await lookup.page.evaluate(() => {
-        window.__lookupFlashFrames = [];
-        const read = () => {
-          const modal = document.getElementById('cover-lookup-modal');
-          const chooser = [...document.querySelectorAll('[role="dialog"]')].some((node) => /Choose the current release/.test(node.textContent || '') && node.checkVisibility());
-          window.__lookupFlashFrames.push({ lookup: Boolean(modal?.checkVisibility?.({ visibilityProperty: true })), chooser });
-          if (!chooser) requestAnimationFrame(read);
-        };
-        requestAnimationFrame(read);
-      });
+      await lookup.startLookupBeforeChooserObservation();
       await coverLookupActions.openTask(SPLIT_CHOOSER_TARGET.album);
       await expect(lookup.splitReleaseChooser).toBeVisible({ timeout: 10_000 });
       await expect(lookup.splitReleaseChoices).toHaveCount(2);
-      const frames = await lookup.page.evaluate(() => window.__lookupFlashFrames);
+      const frames = await lookup.finishLookupBeforeChooserObservation();
       expect(frames.filter((frame) => frame.lookup), JSON.stringify(frames.slice(-20))).toEqual([]);
       const evidence = await coverLookupActions.readProviderFixtureEvidence();
       expect(evidence.later_provider_completed, 'the chooser came before the search finished').toBe(0);
@@ -370,14 +354,15 @@ test('FTC-COVERS-046 a split notification asks during the running search and kee
       await lookup.splitReleaseOpenButton.click();
       await expect(lookup.modal).toBeVisible();
       await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
+      // Every rendered frame of the window shows Cover Look Up on the chosen release and never the chooser.
       const stays = async (milliseconds) => {
-        const until = Date.now() + milliseconds;
-        while (Date.now() < until) {
-          await expect(lookup.splitReleaseChooser).toHaveCount(0);
-          await expect(lookup.modal).toBeVisible();
-          await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
-          await lookup.page.waitForTimeout(500);
-        }
+        const frames = await lookup.recordSplitReleaseFrames(milliseconds);
+        expect(frames.length).toBeGreaterThan(0);
+        expect(frames.filter((frame) => frame.chooserCount !== 0 || !frame.lookupVisible
+          || !frame.subtitle.includes(SPLIT_CHOOSER_TARGET.splitAlbum)), JSON.stringify(frames.slice(-20))).toEqual([]);
+        await expect(lookup.splitReleaseChooser).toHaveCount(0);
+        await expect(lookup.modal).toBeVisible();
+        await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
       };
       await stays(6000);
       await coverLookupActions.releaseLaterProviderFixture();
@@ -437,8 +422,7 @@ test('FTC-ALBUM-DETAILS-030 marking a separated release as a version again remov
   test.setTimeout(240000);
   const rules = utilityRulesActions.utilityRulesTab;
   const menu = galleryActions.galleryPage.albumCard.contextMenu;
-  const exceptionsTable = rules.ruleDetail.getByRole('table', { name: 'Version exceptions', exact: true });
-  const exceptionRow = exceptionsTable.locator('[role="row"]').filter({ hasText: VERSION_RULE_TARGET.album });
+  const exceptionRow = rules.versionExceptionRow(VERSION_RULE_TARGET.album);
   const openVersionExceptions = async () => {
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('rules');
@@ -490,7 +474,7 @@ test('FTC-ALBUM-DETAILS-030 marking a separated release as a version again remov
       await openVersionExceptions();
       await expect(exceptionRow).toHaveCount(1);
       // Owner (11-09): a long name is cut with an ellipsis inside its column instead of running under the Rule text.
-      const title = exceptionRow.locator('.utility-rule-album-title');
+      const title = rules.versionExceptionAlbumTitle(exceptionRow);
       const ruleCell = exceptionRow.getByText('Excluded from album version tabs', { exact: true });
       const [titleBox, ruleBox] = await Promise.all([title.boundingBox(), ruleCell.boundingBox()]);
       expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(ruleBox.x);
@@ -506,12 +490,13 @@ test('FTC-ALBUM-DETAILS-030 marking a separated release as a version again remov
       await showAlbum();
       await galleryActions.openAlbumContextMenu(VERSION_RULE_TARGET.album);
       await menu.getByRole('button', { name: 'Mark as a version', exact: true }).click();
-      const dialog = page.locator('#app-form-modal');
+      const albumCard = galleryActions.galleryPage.albumCard;
+      const dialog = albumCard.versionPickerDialog;
       await expect(dialog).toBeVisible();
-      const other = dialog.locator('[data-version-picker-target]').first();
+      const other = albumCard.versionPickerTargets.first();
       await expect(other).toBeVisible();
       await other.click();
-      await dialog.locator('#app-form-submit').click();
+      await albumCard.versionPickerSave.click();
       await expect(dialog).toBeHidden();
       await expect(page.getByText('Album marked as a version.')).toBeVisible();
       await openVersionExceptions();
@@ -2006,8 +1991,9 @@ test('FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Pr
       await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
       expect((await utilityProblematicFilesActions.readCompleteListItems()).map((item) => item.title))
         .not.toContain(WATCHER_PROBLEM_ALBUM);
+      // A reload starts a new document, and every document has its own time origin.
       // parity-check: allow-read-only-measurement-evaluate -- proves the document is never reloaded
-      documentMarker = await page.evaluate(() => (window.__problematicLiveMarker = `${Date.now()}-${Math.random()}`));
+      documentMarker = await page.evaluate(() => performance.timeOrigin);
       status = await libraryFilesystemWatcherActions.readStatus();
       expect(status.scan_in_progress).toBe(false);
     });
@@ -2041,7 +2027,7 @@ test('FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Pr
       expect(detail.artist).toContain('Watcher Problem Artist');
       expect(detail.problemReasons.length).toBeGreaterThan(0);
       // parity-check: allow-read-only-measurement-evaluate -- same document, no reload
-      expect(await page.evaluate(() => window.__problematicLiveMarker)).toBe(documentMarker);
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentMarker);
     });
   } catch (error) {
     originalFailure = error;

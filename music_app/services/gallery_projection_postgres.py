@@ -68,17 +68,20 @@ def _membership_installed(connection):
     return isinstance(row, dict) and row.get("installed") is True
 
 
-def _membership_header(connection, context, view_state, *, allow_stale=False):
+def _membership_header(connection, context, view_state, *, allow_stale=False, include_sidebar=True):
     generation = "" if allow_stale else "and source_generation = %(generation)s"
     params = {**context, "scope_key": gallery_projection_scope_key(view_state),
               "builder_version": BUILDER_VERSION}
-    header = _first(connection.execute(f"""
-        select source_generation, revision, album_count, occurrence_count,
-          coalesce((select jsonb_agg(jsonb_build_object(
+    # The sidebar aggregates every artist of the scope: only a request that shows it reads it.
+    sidebar = "null::jsonb"
+    if include_sidebar:
+        sidebar = """coalesce((select jsonb_agg(jsonb_build_object(
             'artist',artist_name,'artist_display',artist_display,'count',artist.occurrence_count)
             order by artist_sort, artist_id collate "C")
             from library.gallery_membership_artists artist
-            where artist.library_id = header.library_id and artist.scope_key = header.scope_key), '[]'::jsonb) as sidebar
+            where artist.library_id = header.library_id and artist.scope_key = header.scope_key), '[]'::jsonb)"""
+    header = _first(connection.execute(f"""
+        select source_generation, revision, album_count, occurrence_count, {sidebar} as sidebar
         from library.gallery_membership_headers header
         where library_id = %(library_id)s and scope_key = %(scope_key)s
           and builder_version = %(builder_version)s {generation}
@@ -333,9 +336,9 @@ def gallery_projection_context(connection):
     """))
 
 
-def _ready_header(connection, context, view_state):
+def _ready_header(connection, context, view_state, *, include_sidebar=True):
     if context.get("incremental_membership"):
-        return _membership_header(connection, context, view_state)
+        return _membership_header(connection, context, view_state, include_sidebar=include_sidebar)
     return _first(connection.execute("""
         select revision, sidebar, album_count, occurrence_count
         from library.gallery_projection_snapshots
@@ -344,9 +347,9 @@ def _ready_header(connection, context, view_state):
     """, {**context, "scope_key": gallery_projection_scope_key(view_state), "builder_version": BUILDER_VERSION}))
 
 
-def _latest_compatible_header(connection, context, view_state):
+def _latest_compatible_header(connection, context, view_state, *, include_sidebar=True):
     if context.get("incremental_membership"):
-        return _membership_header(connection, context, view_state, allow_stale=True)
+        return _membership_header(connection, context, view_state, allow_stale=True, include_sidebar=include_sidebar)
     return _first(connection.execute("""
         select source_generation, revision, sidebar, album_count, occurrence_count
         from library.gallery_projection_snapshots
@@ -389,6 +392,79 @@ def _load_membership_page(connection, context, view_state, params, header, *, st
         raise
 
 
+_MEMBERSHIP_ORDER = 'artist_sort, artist_id collate "C", album_year, album_sort, album_key collate "C"'
+
+
+def _membership_entries_from(connection, base, key, *, limit):
+    """Up to ``limit`` entries in gallery order from ``key`` on: an entry (artist id, album key), an artist's
+    first entry (artist id, None), or with no key the first entry. A keyset read of gallery_membership_order_idx,
+    never an OFFSET: the key's columns are InitPlans, so the scan starts at the key and stops at the limit."""
+    target = start = ""
+    if key is not None and key[1] is None:
+        target = """with target as materialized (
+            select artist_sort, artist_id from library.gallery_membership_artists
+            where library_id = %(library_id)s and scope_key = %(scope_key)s and artist_id = %(artist_id)s)"""
+        start = """and (artist_sort, artist_id collate "C") >=
+            ((select artist_sort from target), (select artist_id from target) collate "C")"""
+    elif key is not None:
+        target = """with target as materialized (
+            select artist_sort, artist_id, album_year, album_sort, album_key from library.gallery_membership_entries
+            where library_id = %(library_id)s and scope_key = %(scope_key)s
+              and artist_id = %(artist_id)s and album_key = %(album_key)s)"""
+        start = f"""and ({_MEMBERSHIP_ORDER}) >= (
+            (select artist_sort from target), (select artist_id from target) collate "C",
+            (select album_year from target), (select album_sort from target),
+            (select album_key from target) collate "C")"""
+    return [dict(row) for row in connection.execute(f"""
+        {target}
+        select artist_id, album_key, payload from library.gallery_membership_entries
+        where library_id = %(library_id)s and scope_key = %(scope_key)s
+          {start}
+        order by {_MEMBERSHIP_ORDER}
+        limit %(limit)s
+    """, {**base, "artist_id": key and key[0], "album_key": key and key[1], "limit": limit}).fetchall()]
+
+
+def _membership_artists_from(connection, base, artist_id, *, before, limit):
+    """Up to ``limit`` artists (id, entry count) in gallery order: ``artist_id`` and those after it, or with
+    ``before`` those before it, nearest first; with no ``artist_id`` from the first. Read from the per-artist
+    counts (gallery_membership_artist_order_idx), never the entries."""
+    start = ""
+    if artist_id is not None:
+        start = f"""and (artist_sort, artist_id collate "C") {"<" if before else ">="} (
+            (select artist_sort from target), (select artist_id from target) collate "C")"""
+    direction = " desc" if before else ""
+    return [dict(row) for row in connection.execute(f"""
+        with target as materialized (
+          select artist_sort, artist_id from library.gallery_membership_artists
+          where library_id = %(library_id)s and scope_key = %(scope_key)s and artist_id = %(artist_id)s)
+        select artist_id, occurrence_count from library.gallery_membership_artists
+        where library_id = %(library_id)s and scope_key = %(scope_key)s
+          {start}
+        order by artist_sort{direction}, artist_id collate "C"{direction}
+        limit %(limit)s
+    """, {**base, "artist_id": artist_id, "limit": limit}).fetchall()]
+
+
+def _membership_entries_before_in_artist(connection, base, key):
+    """How many of the entry ``key``'s artist's entries precede it (one artist's albums at most)."""
+    row = _first(connection.execute("""
+        with target as materialized (
+          select artist_id, album_year, album_sort, album_key from library.gallery_membership_entries
+          where library_id = %(library_id)s and scope_key = %(scope_key)s
+            and artist_id = %(artist_id)s and album_key = %(album_key)s)
+        select count(entry.album_key) as preceding, count(distinct target.artist_id) > 0 as found
+        from target left join library.gallery_membership_entries entry
+          on entry.library_id = %(library_id)s and entry.scope_key = %(scope_key)s
+         and entry.artist_id = target.artist_id
+         and (entry.album_year, entry.album_sort, entry.album_key collate "C")
+           < (target.album_year, target.album_sort, target.album_key collate "C")
+    """, {**base, "artist_id": key[0], "album_key": key[1]}))
+    if not row or not row.get("found"):
+        raise ValueError("Gallery membership page is incomplete.")
+    return int(row["preceding"])
+
+
 def _read_membership_page(connection, context, view_state, params, header, *, stale=False):
     from music_app.services import library_browse_postgres as browse
     from music_app.services.library_inventory_postgres import local_inventory_identity_key
@@ -407,20 +483,14 @@ def _read_membership_page(connection, context, view_state, params, header, *, st
             aliases = browse._root_browse_alias_to_canonical({anchor: alias["canonical_artist_name"]})
             anchor = browse._canonical_artist_name(anchor, aliases)
 
-    def bounds(*, artist_name=None, ordinal=None):
-        if artist_name is not None:
-            target = """select artist_id, artist_sort from library.gallery_membership_artists
-                where library_id = %(library_id)s and scope_key = %(scope_key)s
-                  and artist_name = %(artist_name)s"""
-        else:
-            target = """select artist_id, artist_sort from library.gallery_membership_entries
-                where library_id = %(library_id)s and scope_key = %(scope_key)s
-                order by artist_sort, artist_id collate "C", album_year, album_sort, album_key collate "C"
-                offset %(ordinal)s limit 1"""
+    def anchor_start(artist_name):
+        """The anchor artist's first ordinal and id, summed from the per-artist counts before it."""
         # Defensive: evaluate the target once, whatever the statistics say.
-        row = _first(connection.execute(f"""
-            with target as materialized ({target})
-            select coalesce(sum(artist.occurrence_count) filter (
+        row = _first(connection.execute("""
+            with target as materialized (
+              select artist_id, artist_sort from library.gallery_membership_artists
+              where library_id = %(library_id)s and scope_key = %(scope_key)s and artist_name = %(artist_name)s)
+            select target.artist_id, coalesce(sum(artist.occurrence_count) filter (
                 where (artist.artist_sort, artist.artist_id collate "C") <
                       (target.artist_sort, target.artist_id collate "C")), 0) as first_ordinal,
                 max(artist.occurrence_count) filter (where artist.artist_id = target.artist_id) as group_count
@@ -429,39 +499,71 @@ def _read_membership_page(connection, context, view_state, params, header, *, st
              and (artist.artist_sort, artist.artist_id collate "C") <=
                  (target.artist_sort, target.artist_id collate "C")
             group by target.artist_sort, target.artist_id
-        """, {**base, "artist_name": artist_name, "ordinal": ordinal}))
+        """, {**base, "artist_name": artist_name}))
         if not row or row.get("group_count") is None:
-            raise ValueError("Gallery artist anchor is unavailable." if artist_name else "Gallery artist boundary is unavailable.")
-        start = int(row["first_ordinal"])
-        return start, start + int(row["group_count"])
+            raise ValueError("Gallery artist anchor is unavailable.")
+        return int(row["first_ordinal"]), row["artist_id"]
 
-    anchor_offset = bounds(artist_name=anchor)[0] if anchor and not params.get("gallery_cursor") else None
-    size, nominal_offset = browse._root_gallery_page_bounds(
+    def group_start(artist_id, ordinal, nominal):
+        """The first ordinal and id of the artist holding ``nominal``, found by walking back from ``artist_id``,
+        whose first entry is at ``ordinal``, over the artists' counts (each holds at least one entry)."""
+        if ordinal <= nominal:
+            return ordinal, artist_id
+        for artist in _membership_artists_from(connection, base, artist_id, before=True, limit=ordinal - nominal):
+            ordinal, artist_id = ordinal - int(artist["occurrence_count"]), artist["artist_id"]
+            if ordinal <= nominal:
+                return ordinal, artist_id
+        raise ValueError("Gallery artist boundary is unavailable.")
+
+    anchor_offset, anchor_artist_id = (
+        anchor_start(anchor) if anchor and not params.get("gallery_cursor") else (None, None)
+    )
+    size, offset = browse._root_gallery_page_bounds(
         params, header["revision"], count, anchor_offset=anchor_offset,
     )
     group_bounded = bool(anchor or params.get("gallery_page_direction") == "previous")
-    if count and group_bounded:
-        offset = bounds(ordinal=nominal_offset)[0]
-        required_end = max(offset + size, (anchor_offset + 1) if anchor_offset is not None else 0)
-        end = bounds(ordinal=min(count - 1, required_end - 1))[1]
-    else:
-        offset, end = (nominal_offset, min(count, nominal_offset + size)) if count else (0, 0)
-    rows = connection.execute("""
-        select payload from library.gallery_membership_entries
-        where library_id = %(library_id)s and scope_key = %(scope_key)s
-        order by artist_sort, artist_id collate "C", album_year, album_sort, album_key collate "C"
-        offset %(offset)s limit %(length)s
-    """, {**base, "offset": offset, "length": end - offset}).fetchall()
-    page = [dict(row["payload"]) for row in rows]
-    if len(page) != end - offset:
+    start_key = browse._root_gallery_cursor_key(params)
+    if params.get("gallery_cursor"):
+        if start_key is None and offset > 0:
+            # A cursor without its entry's key (the computed snapshot's) cannot be resumed without counting.
+            raise ValueError("Gallery changed; restart required.")
+        if group_bounded and start_key is not None and start_key[1] is not None:
+            # A group-bounded page starts at its artist's first entry: count back within that one artist.
+            offset -= _membership_entries_before_in_artist(connection, base, start_key)
+            start_key = (start_key[0], None)
+    elif anchor_offset is not None:
+        offset, artist_id = group_start(anchor_artist_id, anchor_offset, offset)
+        start_key = (artist_id, None)
+    end = min(count, offset + size)
+    if group_bounded and end > offset:
+        # The page ends with the last artist it reaches, and reaches the anchor, by the artists' counts.
+        required = min(count, max(end, (anchor_offset + 1) if anchor_offset is not None else 0))
+        end = offset
+        for artist in _membership_artists_from(
+            connection, base, start_key and start_key[0], before=False, limit=required - offset,
+        ):
+            end += int(artist["occurrence_count"])
+            if end >= required:
+                break
+        if end < required:
+            raise ValueError("Gallery artist boundary is unavailable.")
+    # One more entry than the page holds: the next page's key.
+    rows = _membership_entries_from(connection, base, start_key, limit=end - offset + 1) if end > offset else []
+    if len(rows) < end - offset or (end < count and len(rows) == end - offset):
         raise ValueError("Gallery membership page is incomplete.")
-    metadata = browse._root_gallery_page_metadata(header["revision"], count, size, offset, len(page))
+    page = [dict(row["payload"]) for row in rows[:end - offset]]
+    # A group-bounded page ends with its last artist, so the next page starts at an artist's first entry.
+    following = rows[end - offset] if end < count else None
+    next_key = None if following is None else (
+        following["artist_id"], None if group_bounded else following["album_key"])
+    metadata = browse._root_gallery_page_metadata(
+        header["revision"], count, size, offset, len(page), next_key=next_key,
+    )
     if group_bounded:
         previous_cursor = None
         if offset > 0:
-            previous_offset = bounds(ordinal=max(0, offset - size))[0]
-            if previous_offset < offset:
-                previous_cursor = browse._root_gallery_cursor(header["revision"], previous_offset)
+            previous_offset, previous_artist = group_start(start_key[0], offset, max(0, offset - size))
+            previous_cursor = browse._root_gallery_cursor(header["revision"], previous_offset, (previous_artist, None))
         metadata.update(previous_cursor=previous_cursor, has_previous=previous_cursor is not None)
     metadata.update(browse._root_gallery_anchor_metadata(page, anchor, anchor_offset, requested_artist=requested))
     if stale:
@@ -473,6 +575,8 @@ def _read_membership_page(connection, context, view_state, params, header, *, st
     if not current or current.get("revision") != header["revision"]:
         raise ValueError("Gallery projection changed while loading page.")
     return page, header["sidebar"], int(header["album_count"]), metadata
+
+
 # Statistics predate a just-published revision, so the planner expects 1 row for it. The scalar
 # subquery runs once as an InitPlan, so the artist range stays one index scan instead of a
 # nested loop that repeats the target lookup for every occurrence in the revision.
@@ -490,7 +594,10 @@ _ARTIST_BOUNDS_SQL = """
 """
 
 
-def load_gallery_projection_page(connection, view_state, params, *, context=None, allow_stale=False):
+def load_gallery_projection_page(connection, view_state, params, *, context=None, allow_stale=False,
+                                 include_sidebar=True):
+    """One page of the root gallery. Without ``include_sidebar`` the incremental membership's sidebar is not
+    read (the page's sidebar is None): the stored snapshot holds its sidebar, so it is returned either way."""
     from music_app.services.library_browse_postgres import (
         _root_gallery_anchor_metadata, _root_gallery_cursor, _root_gallery_page_bounds,
         _root_gallery_page_metadata,
@@ -499,10 +606,10 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
-    header = _ready_header(connection, context, view_state)
+    header = _ready_header(connection, context, view_state, include_sidebar=include_sidebar)
     stale = False
     if not header and allow_stale:
-        header = _latest_compatible_header(connection, context, view_state)
+        header = _latest_compatible_header(connection, context, view_state, include_sidebar=include_sidebar)
         stale = header is not None
     if not header:
         return None

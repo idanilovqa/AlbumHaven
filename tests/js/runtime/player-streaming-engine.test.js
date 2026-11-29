@@ -7072,6 +7072,10 @@ test('a tab asked by Play here answers only when its output is silent, at the la
   const answered = harness.context.answerPlaybackHandover('request-1');
   await harness.settle();
   const answer = () => harness.sockets[0].sent.find(({ type }) => type === 'handover-answer');
+  // It fades out over three quanta instead of cutting the waveform, which clicks.
+  const faded = [0, 1, 2].flatMap(() => [...node.render()[0]]);
+  assert.ok(faded[0] > 0.24 && faded.at(-1) === 0, 'the fade starts at the music and ends silent');
+  assert.ok(faded.every((sample, index) => index === 0 || sample <= faded[index - 1]), 'it only gets quieter');
   assert.ok(node.render()[0].every((sample) => sample === 0), 'nothing more is rendered');
   assert.equal(answer(), undefined, 'no answer before the audio thread says it is silent');
   node.deliverEvents();
@@ -7080,10 +7084,17 @@ test('a tab asked by Play here answers only when its output is silent, at the la
   assert.equal(harness.api.snapshot().paused, true);
   const drain = timers.filter(({ cleared, delay }) => !cleared && delay >= 320 && delay < 1000);
   assert.equal(drain.length, 1, 'it waits out the base and output latency');
-  drain[0].callback();
+  // The audio thread counts the latency out in rendered frames, so a hidden tab's held timer is not waited for.
+  // 340 ms (latency and margin) at 48 kHz is 127.5 quanta.
+  for (let quantum = 0; quantum < 127; quantum += 1) node.render();
+  node.deliverEvents();
+  await harness.settle();
+  assert.equal(answer(), undefined, 'not before the whole latency was rendered');
+  node.render();
+  node.deliverEvents();
   await answered;
 
-  assert.equal(answer().position.ms, Math.round((100 * 128) / 48), 'nothing repeated, nothing skipped');
+  assert.equal(answer().position.ms, Math.round((103 * 128) / 48), 'nothing repeated, nothing skipped');
 });
 
 // Play here starts in tab 2 without a glitch.

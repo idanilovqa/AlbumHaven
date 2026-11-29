@@ -11,6 +11,9 @@
   const BOUNDARY_CONTENT_SECONDS = 0.010;
   const BOUNDARY_ABSOLUTE_MAX_DBFS = -40;
   const BOUNDARY_MIN_CONTENT_DELTA_DB = 20;
+  // Told to fall silent, it fades out over three render quanta (about 8 ms) instead of cutting the
+  // waveform, which clicks.
+  const SILENCE_FADE_FRAMES = 384;
 
   function isIntegerBetween(value, minimum, maximum = MAX_GENERATION) {
     return Number.isInteger(value) && value >= minimum && value <= maximum;
@@ -162,6 +165,11 @@
       this.awaitsPermission = options?.processorOptions?.awaitsPermission === true;
       this.soundUntilWallMs = 0;
       this.soundFramesLeft = 0;
+      // A fade to silence in progress: the frames it has left, and how many asked to hear when it ends.
+      this.silenceFadeFrames = 0;
+      this.silenceAnswers = 0;
+      // Asked to say when this many more frames were rendered: what sounded before has left the output.
+      this.drains = [];
       this.port.onmessage = ({ data }) => this.handleCommand(data);
     }
 
@@ -228,20 +236,27 @@
       if (message.type === 'silence-port') {
         // A Worker's port: it reaches the audio thread while the page's own thread is busy.
         this.silencePort = message.port;
-        this.silencePort.onmessage = () => { this.playing = false; };
+        this.silencePort.onmessage = () => this.fadeToSilence(false);
         return;
       }
       if (message.type === 'silence') {
-        // Whatever the generation: zeros from the next quantum on. Every position rendered before this
-        // was posted before the answer, so the page then knows the last frame it sent out.
-        this.playing = false;
-        this.port.postMessage({ type: 'silenced' });
+        // Whatever the generation: it fades out, then renders zeros. Every position rendered before the
+        // answer was posted before it, so the page then knows the last frame it sent out.
+        this.fadeToSilence(true);
+        return;
+      }
+      if (message.type === 'drain') {
+        if (isIntegerBetween(message.frames, 0)) this.drains.push({ requestId: message.requestId, frames: message.frames });
         return;
       }
       if (!this.configured || message.generation !== this.generation) return;
       if (message.type === 'enqueue') this.enqueue(message);
       else if (message.type === 'eos') this.markEos(message);
-      else if (message.type === 'play') this.playing = true;
+      else if (message.type === 'play') {
+        // A start after a silence it still fades into: the silence was answered, and this plays.
+        if (this.silenceFadeFrames) this.endSilenceFade();
+        this.playing = true;
+      }
       else if (message.type === 'pause') {
         this.playing = false;
         if (this.pendingBufferedSeek) {
@@ -803,7 +818,48 @@
       this.outgoingCaptureWrite = 0;
     }
 
-    process(_inputs, outputs) {
+    fadeToSilence(answer) {
+      if (answer) this.silenceAnswers += 1;
+      if (!this.playing) this.endSilenceFade();
+      else if (!this.silenceFadeFrames) this.silenceFadeFrames = SILENCE_FADE_FRAMES;
+    }
+
+    endSilenceFade() {
+      this.playing = false;
+      this.silenceFadeFrames = 0;
+      for (; this.silenceAnswers > 0; this.silenceAnswers -= 1) this.port.postMessage({ type: 'silenced' });
+    }
+
+    process(inputs, outputs) {
+      const keepAlive = this.renderQuantum(inputs, outputs);
+      const output = outputs[0];
+      if (!output || output.length < 2) return keepAlive;
+      const [left, right] = output;
+      if (this.silenceFadeFrames > 0) {
+        // Paused or stopped meanwhile, it already rendered zeros.
+        if (!this.playing) this.endSilenceFade();
+        else {
+          for (let frame = 0; frame < left.length; frame += 1) {
+            const gain = Math.max(0, this.silenceFadeFrames - frame - 1) / SILENCE_FADE_FRAMES;
+            left[frame] *= gain;
+            right[frame] *= gain;
+          }
+          this.silenceFadeFrames -= left.length;
+          if (this.silenceFadeFrames <= 0) this.endSilenceFade();
+        }
+      }
+      if (this.drains.length) {
+        this.drains = this.drains.filter((drain) => {
+          drain.frames -= left.length;
+          if (drain.frames > 0) return true;
+          this.port.postMessage({ type: 'drained', requestId: drain.requestId });
+          return false;
+        });
+      }
+      return keepAlive;
+    }
+
+    renderQuantum(_inputs, outputs) {
       const output = outputs[0];
       if (!output || output.length < 2) return true;
       const left = output[0];

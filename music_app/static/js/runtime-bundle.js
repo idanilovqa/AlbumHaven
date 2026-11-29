@@ -10010,13 +10010,22 @@ function syncStreamingSoundPermission(node = streamingEngineState().node) {
   node.port.postMessage({ type: 'may-sound', ...playbackSoundPermission() });
 }
 
-// What was rendered is heard only after the output's latency: "I am silent" waits that long.
+// What was rendered is heard only after the output's latency: "I am silent" waits that long. The audio
+// thread counts that many more rendered frames and says so; a hidden tab's timers can wait up to a second,
+// so the timer only settles it when the thread stops rendering.
 function waitOutStreamingOutputLatency(context) {
-  const latencySeconds = (Number(context.baseLatency) || 0)
-    + (Number(context.outputLatency) || STREAMING_UNKNOWN_OUTPUT_LATENCY_SECONDS);
-  return new Promise((resolve) => {
-    setTimeout(resolve, Math.ceil(latencySeconds * 1000) + STREAMING_OUTPUT_DRAIN_MARGIN_MS);
-  });
+  const engine = streamingEngineState();
+  const latencyMs = Math.ceil(((Number(context.baseLatency) || 0)
+    + (Number(context.outputLatency) || STREAMING_UNKNOWN_OUTPUT_LATENCY_SECONDS)) * 1000)
+    + STREAMING_OUTPUT_DRAIN_MARGIN_MS;
+  const timed = new Promise((resolve) => { setTimeout(resolve, latencyMs); });
+  if (!engine.node || engine.context !== context) return timed;
+  const requestId = engine.nextDrainRequestId = (Number(engine.nextDrainRequestId) || 0) + 1;
+  engine.pendingDrains ??= new Map();
+  const rendered = new Promise((resolve) => { engine.pendingDrains.set(requestId, resolve); });
+  engine.node.port.postMessage({ type: 'drain', requestId,
+    frames: Math.ceil((latencyMs / 1000) * (Number(context.sampleRate) || 0)) });
+  return Promise.race([timed, rendered]).finally(() => engine.pendingDrains.delete(requestId));
 }
 
 // For output that already ended: a suspended context has nothing left to play out.
@@ -11243,6 +11252,10 @@ function handleStreamingWorkletMessage(message) {
   const engine = streamingEngineState();
   if (message?.type === 'silenced') {
     engine.pendingSilence?.settle(true);
+    return;
+  }
+  if (message?.type === 'drained') {
+    engine.pendingDrains?.get(message.requestId)?.();
     return;
   }
   if (!message || message.generation !== engine.generation) {

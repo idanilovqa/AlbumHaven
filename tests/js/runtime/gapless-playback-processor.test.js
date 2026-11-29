@@ -149,28 +149,90 @@ function renderQuantum(fixture) {
   return { left: [...left], right: [...right] };
 }
 
-test('a relay port silences the next quantum without the page', () => {
-  const fixture = createProcessor({ currentCapacityFrames: 1024 });
-  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(512).fill(0.25) });
+const SILENCE_FADE_QUANTA = 3;
+
+// Renders the fade to silence and returns its samples: each one no louder than the one before, ending at 0.
+function renderSilenceFade(fixture) {
+  const faded = [];
+  for (let quantum = 0; quantum < SILENCE_FADE_QUANTA; quantum += 1) faded.push(...renderQuantum(fixture).left);
+  for (let index = 1; index < faded.length; index += 1) {
+    assert.ok(Math.abs(faded[index]) <= Math.abs(faded[index - 1]), `frame ${index} is no louder than the last`);
+    assert.ok(Math.abs(faded[index] - faded[index - 1]) < 0.002, `frame ${index} steps smoothly`);
+  }
+  assert.equal(faded.at(-1), 0);
+  return faded;
+}
+
+test('a relay port fades the music out without the page, then renders zeros', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
   fixture.send({ type: 'play', generation: 7 });
   const relay = {};
   fixture.send({ type: 'silence-port', port: relay });
   assert.equal(renderQuantum(fixture).left[0], 0.25);
   relay.onmessage({ data: 'silence' });
+  assert.ok(renderSilenceFade(fixture)[0] > 0.24, 'the fade starts at the music, not at zero');
   assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0));
+  assert.equal(fixture.events('silenced').length, 0, 'a relay is not answered');
 });
 
-test('silence stops the next quantum whatever the generation and is answered after the last position', () => {
-  const fixture = createProcessor({ currentCapacityFrames: 1024 });
-  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(512).fill(0.25) });
+test('silence fades out whatever the generation and is answered after the last position', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
   fixture.send({ type: 'play', generation: 7 });
   assertRenderedNonSilentStereo(fixture);
   assertRenderedNonSilentStereo(fixture);
   fixture.send({ type: 'silence' });
+  assert.equal(fixture.events('silenced').length, 0, 'not silent before the fade has played');
+  renderSilenceFade(fixture);
   const last = fixture.port.events.at(-1);
   assert.equal(last.type, 'silenced');
-  assert.equal(fixture.events('position').at(-1).timelineFrame, 256);
+  assert.equal(fixture.events('position').at(-1).timelineFrame, 256 + SILENCE_FADE_QUANTA * QUANTUM_FRAMES);
   assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0));
+});
+
+test('a paused player is answered silent at once, and a pause during the fade ends it', () => {
+  const paused = createProcessor({ currentCapacityFrames: 1024 });
+  paused.send({ type: 'silence' });
+  assert.equal(paused.port.events.at(-1).type, 'silenced');
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
+  fixture.send({ type: 'play', generation: 7 });
+  renderQuantum(fixture);
+  fixture.send({ type: 'silence' });
+  renderQuantum(fixture);
+  fixture.send({ type: 'pause', generation: 7 });
+  assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0));
+  assert.equal(fixture.events('silenced').length, 1);
+});
+
+test('a start during the fade answers the silence and plays at full level', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 2048 });
+  enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
+  fixture.send({ type: 'play', generation: 7 });
+  renderQuantum(fixture);
+  fixture.send({ type: 'silence' });
+  renderQuantum(fixture);
+  fixture.send({ type: 'play', generation: 7 });
+  assert.equal(fixture.events('silenced').length, 1);
+  for (let quantum = 0; quantum < SILENCE_FADE_QUANTA + 1; quantum += 1) {
+    assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0.25));
+  }
+});
+
+test('a drain is answered once that many more frames were rendered, playing or not', () => {
+  const fixture = createProcessor({ currentCapacityFrames: 1024 });
+  fixture.send({ type: 'drain', requestId: 4, frames: 300 });
+  fixture.send({ type: 'drain', requestId: 5, frames: 0 });
+  renderQuantum(fixture);
+  assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5]);
+  renderQuantum(fixture);
+  assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5]);
+  renderQuantum(fixture);
+  assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5, 4]);
+  fixture.send({ type: 'drain', requestId: 6, frames: -1 });
+  renderQuantum(fixture);
+  assert.equal(fixture.events('drained').length, 2, 'an invalid drain is ignored');
 });
 
 function assertRenderedStereo(fixture, expectedLeft, expectedRight = expectedLeft.map((value) => -value)) {

@@ -233,11 +233,12 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       ...albumTracks(band, otherAlbum, ['Olden Dreams', 'Silver Lake'], { folder: `${band}/Albums/2000 - ${otherAlbum}` }),
     ]);
     const { galleryPage } = galleryActions;
-    const expectBandShadowland = async (tracks) => {
+    // The band's own Shadowland, then the new artist's one-track album the band is the track artist of.
+    const expectBandShadowlands = async (...trackCounts) => {
       await openArtist(galleryActions, band);
-      await expect(galleryPage.albumCard.cardsByArtistAndAlbum(band, album)).toHaveCount(1);
       await expect(galleryPage.albumCard.cardsByArtistAndAlbum(band, album)
-        .locator(galleryPage.albumCard.trackCountWithinCardSelector)).toHaveText(`${tracks} tracks`);
+        .locator(galleryPage.albumCard.trackCountWithinCardSelector))
+        .toHaveText(trackCounts.map(count => `${count} ${count === 1 ? 'track' : 'tracks'}`));
     };
     const editShadowland = async (filenames, expectedTrackCount, edit) => {
       await galleryActions.openAlbumTagEditorFromContextMenu(album);
@@ -258,12 +259,13 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       .toEqual([{ title: 'Featured On', albums: [album] }]);
     await expect(galleryPage.albumCard.trackCountByAlbumName(album)).toHaveText('10 tracks');
     await expect(galleryPage.familyArtistSections).toHaveCount(0);
-    await expectBandShadowland(10);
+    await expectBandShadowlands(10);
 
     // 2: the first track's Album Artist is the new artist, which now owns a one-track album in the band's folder.
     await editShadowland(firstTrack, 10, actions => actions.setAlbumArtist(renamed));
-    await saveAndExpectOneRender(page, tagEditorActions, bandBlocks, bandAlbums(9));
-    await expectBandShadowland(9);
+    await saveAndExpectOneRender(page, tagEditorActions, bandBlocks,
+      [...bandAlbums(9), { title: 'Featured On', albums: [[album, 1]] }]);
+    await expectBandShadowlands(9, 1);
     await openArtist(galleryActions, renamed);
     await expect.poll(readRenamedPage, { message: 'The new artist owns its one-track album and is featured on the band\'s.', timeout: 30000 })
       .toEqual([{ title: null, albums: [album] }, { title: 'Featured On', albums: [album] }]);
@@ -288,7 +290,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await saveAndExpectOneRender(page, tagEditorActions,
       frame => ({ page: frame.context, sections: sectionsOf(frame).map(({ blocks }) => blocks) }),
       { page: renamed, sections: [[{ title: 'Featured On', albums: [[album, 10]] }]] });
-    await expectBandShadowland(10);
+    await expectBandShadowlands(10);
 
     // 5: from the new artist's page the two tracks credit the band again: nothing credits the new artist, so
     // the app lands on the band with the whole album and the tree and search no longer hold the new artist.

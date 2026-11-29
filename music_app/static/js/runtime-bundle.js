@@ -40657,36 +40657,45 @@ function hasActiveCoverLookupWork() {
     || (state.coverLookup.tasks || []).some((task) => active(task?.status));
 }
 
+// A persisted snapshot can claim "running" after its task ended. Its gallery is refreshed once per distinct
+// snapshot, not on every tick, so a stale status cannot drive endless gallery reloads.
+function takeStalledCoverLookupSnapshotRefresh(modalOpen) {
+  const snapshot = state.coverLookup.modal.candidateSnapshot;
+  const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
+  const stalledSnapshotToken = ['pending', 'running'].includes(String(snapshot?.status || ''))
+    ? `${state.coverLookup.modal.taskId}|${snapshot?.search_generation || ''}|${snapshot?.revision || ''}|${snapshot?.updated_at || ''}`
+    : '';
+  if (
+    !modalOpen
+    || ['pending', 'running'].includes(String(modalTask?.status || ''))
+    || !stalledSnapshotToken
+    || stalledSnapshotToken === state.coverLookup.modal.refreshedStalledSnapshotToken
+  ) return false;
+  state.coverLookup.modal.refreshedStalledSnapshotToken = stalledSnapshotToken;
+  return true;
+}
+
 function ensureCoverLookupPolling() {
   if (state.coverLookup.pollingTimer) return;
   state.coverLookup.pollingTimer = window.setInterval(async () => {
     if (coverLookupPollInFlight) return;
     const modalOpen = !document.getElementById('cover-lookup-modal')?.hidden;
     // Owner (11-16): only running work needs the fast poll; back-to-back polls slowed every open lookup.
+    let pollTasks = true;
     if (!modalOpen || !hasActiveCoverLookupWork()) {
       coverLookupBackgroundPollTicks += 1;
-      if (coverLookupBackgroundPollTicks < 25) return;
-      coverLookupBackgroundPollTicks = 0;
+      pollTasks = coverLookupBackgroundPollTicks >= 25;
+      if (pollTasks) coverLookupBackgroundPollTicks = 0;
     } else {
       coverLookupBackgroundPollTicks = 0;
     }
+    // A stalled snapshot's one gallery refresh does not wait for the task poll's cadence.
+    const refreshStalledSnapshot = takeStalledCoverLookupSnapshotRefresh(modalOpen);
+    if (!pollTasks && !refreshStalledSnapshot) return;
     coverLookupPollInFlight = true;
     try {
-      await loadCoverLookupTasksForPolling({ toast: false });
-      const snapshot = state.coverLookup.modal.candidateSnapshot;
-      const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
-      // A persisted snapshot can claim "running" after its task ended. Refresh once per distinct
-      // snapshot, not on every tick, so a stale status cannot drive endless gallery reloads.
-      const stalledSnapshotToken = ['pending', 'running'].includes(String(snapshot?.status || ''))
-        ? `${state.coverLookup.modal.taskId}|${snapshot?.search_generation || ''}|${snapshot?.revision || ''}|${snapshot?.updated_at || ''}`
-        : '';
-      if (
-        modalOpen
-        && !['pending', 'running'].includes(String(modalTask?.status || ''))
-        && stalledSnapshotToken
-        && stalledSnapshotToken !== state.coverLookup.modal.refreshedStalledSnapshotToken
-      ) {
-        state.coverLookup.modal.refreshedStalledSnapshotToken = stalledSnapshotToken;
+      if (pollTasks) await loadCoverLookupTasksForPolling({ toast: false });
+      if (refreshStalledSnapshot || takeStalledCoverLookupSnapshotRefresh(modalOpen)) {
         await refreshCoverLookupGallery(false);
       }
     } finally {

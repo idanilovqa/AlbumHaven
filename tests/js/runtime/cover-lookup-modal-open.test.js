@@ -2443,20 +2443,24 @@ function loadCoverLookupPollingHarness({ tasks = [], snapshotStatus = '', active
   vm.runInContext(helperSource, context, { filename: helperPath });
   const polls = [];
   context.loadCoverLookupTasksForPolling = async () => { polls.push(polls.length); };
-  context.refreshCoverLookupGallery = async () => {};
+  const galleryRefreshes = [];
+  context.refreshCoverLookupGallery = async () => { galleryRefreshes.push(galleryRefreshes.length); };
   const tick = async (count) => {
     for (let index = 0; index < count; index += 1) {
       const live = intervals.filter(interval => !interval.cleared);
       for (const interval of live) await interval.callback();
     }
   };
-  return { context, overlay, intervals, polls, tick };
+  return { context, overlay, intervals, polls, galleryRefreshes, tick };
 }
 
 test('a stale running snapshot with no running lookup polls at the drawer cadence, then stops when closed', async () => {
   const harness = loadCoverLookupPollingHarness({ snapshotStatus: 'running' });
   harness.context.ensureCoverLookupPolling();
-  await harness.tick(50); // 5 s of 100 ms ticks with Cover Look Up open
+  await harness.tick(1);
+  assert.equal(harness.galleryRefreshes.length, 1, 'the stalled snapshot is refreshed on the first tick, not after 2.5 s');
+  await harness.tick(49); // 5 s of 100 ms ticks with Cover Look Up open
+  assert.equal(harness.galleryRefreshes.length, 1, 'once per distinct snapshot');
 
   assert.equal(harness.polls.length, 2, `${harness.polls.length} task polls in 5 s; the drawer cadence is one per 2.5 s`);
 

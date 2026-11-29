@@ -1362,3 +1362,35 @@ test('a deleted selected cover never reappears while its delete is in flight', a
   assert.deepEqual(renders.filter(render => render.deletedShown), [], JSON.stringify(renders));
   assert.deepEqual([...new Set(renders.map(render => render.selected))], ['/A/second.jpg'], JSON.stringify(renders));
 });
+
+// FTC-COVERS-048 Case 6 / FTC-COVERS-037: a selected local file is saved as the album's cover.jpg copy, and the
+// lookup shows the selected file itself as the selected card (one card per picture). Deleting that card deleted
+// the selection, but the lookup compared it with the album's cover.jpg reference, so nothing was selected after.
+test('deleting the card the lookup shows selected selects the fallback when the cover is its cover.jpg copy', async () => {
+  const h = harness();
+  const a = { ...album('A'), cover_ref: '/A/cover.jpg' };
+  const listing = { ok: true, active_cover_ref: '/A/owned.jpg', selected_source_cover_ref: '/A/owned.jpg',
+    local_covers: [{ candidate_cover_ref: '/A/owned.jpg', is_active: true, is_squareish: true },
+      { candidate_cover_ref: '/A/back.jpg', is_squareish: true }] };
+  h.server.set('A', listing);
+  await h.open(a);
+  const deleting = h.context.deleteLocalCoverFromLookup('/A/owned.jpg');
+  await nextTurn();
+  const deleteRequest = h.requests.find(request => request.url === '/utilities/cover-lookup/local-delete');
+  assert.equal(deleteRequest.body.next_cover_ref, '/A/back.jpg', 'the server selects the fallback the lookup shows');
+  assert.equal(h.context.state.coverLookup.modal.pendingLocalRef, '/A/back.jpg', 'the fallback is selected at once');
+  const afterDelete = { ok: true, active_cover_ref: '/A/back.jpg', selected_source_cover_ref: '/A/back.jpg',
+    local_covers: [{ candidate_cover_ref: '/A/back.jpg', is_active: true, is_squareish: true }] };
+  h.server.set('A', afterDelete);
+  // The server copies the fallback into cover.jpg again: the album's cover is the copy, and the gallery shows the
+  // fallback file itself as the selected card.
+  deleteRequest.resolve({ ok: true, json: async () => ({ ok: true,
+    updated_albums: [{ ...a, cover_ref: '/A/cover.jpg' }], gallery: afterDelete }) });
+  await deleting;
+  const modal = h.context.state.coverLookup.modal;
+  assert.equal(modal.pendingLocalRef, '/A/back.jpg', 'the selection is the card the lookup shows');
+  const shownSelected = (modal.localCovers || []).filter(cover => (
+    h.context.coverLookupLocalPathMatches(cover.candidate_cover_ref, modal.pendingLocalRef)
+  ));
+  assert.equal(shownSelected.length, 1, JSON.stringify(modal.localCovers));
+});

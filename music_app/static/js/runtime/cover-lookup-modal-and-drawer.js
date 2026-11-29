@@ -5663,9 +5663,13 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       throw new Error(data.error || 'Failed to delete local cover art');
     }
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
+    // The card the gallery shows selected: when the new cover is the app's cover.jpg copy of a file, that file's
+    // card (the copy has no card of its own), not the album's cover.jpg reference. A listing that still names
+    // the deleted file lags behind the delete and is not followed.
+    const shownSelectionRef = String(data.gallery?.selected_source_cover_ref || '');
     const selectedFallbackPath = String(
-      updatedAlbums[0]?.cover_ref
-      || data.gallery?.selected_source_cover_ref
+      (shownSelectionRef && !coverLookupLocalPathMatches(shownSelectionRef, sourceRef) ? shownSelectionRef : '')
+      || updatedAlbums[0]?.cover_ref
       || fallbackLocalCoverPath,
     );
     const showLater = rewindLaterCoverLookupMutations(mutation);

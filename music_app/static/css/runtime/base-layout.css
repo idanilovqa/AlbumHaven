@@ -281,7 +281,6 @@ input[type='search'] {
   .ui-spinner { animation: none; }
   .ui-spinner--lightbox { --ui-spinner-track: rgba(148, 163, 184, 0.34); }
 }
-}
 
 .toast-layer {
   position: fixed;

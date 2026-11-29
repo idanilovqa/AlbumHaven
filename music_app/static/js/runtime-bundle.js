@@ -49662,6 +49662,8 @@ const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
+// A wheel's scroll lands a frame or more after its wheel event; a render in between must not revert it.
+const VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS = 250;
 const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
@@ -49792,6 +49794,7 @@ class VirtualArtistGrid {
     this._touchScrollGestureTarget = null;
     this._scrollAnchorVisualPhase = 0;
     this._userScrollIntentGeneration = 0;
+    this._wheelIntentAt = -Infinity;
     this._deferredSetGroups = null;
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
@@ -51090,10 +51093,12 @@ class VirtualArtistGrid {
   }
 
   onScroll() {
-    const ownsPendingAbsoluteRestore = Boolean(
-      this._absoluteScrollRestore,
-    );
     const isOwnedStabilizationScroll = this.isPendingStabilizationScroll();
+    // The user's wheel scroll, even when a restoration was taken after its wheel event.
+    const isWheelScroll = !isOwnedStabilizationScroll
+      && Date.now() - this._wheelIntentAt <= VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS;
+    if (isWheelScroll) this._wheelIntentAt = -Infinity;
+    const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
       this._userScrollIntentGeneration += 1;
     }
@@ -51164,6 +51169,7 @@ class VirtualArtistGrid {
     if (event?.type === 'pointerdown' && event.target !== this.scrollEl) return;
     if (event?.type !== 'touchstart') this._userScrollIntentGeneration += 1;
     if (event?.type === 'wheel') {
+      this._wheelIntentAt = Date.now();
       if (this._measureRaf) {
         cancelBrowserAnimationFrame(this._measureRaf);
         this._measureRaf = null;

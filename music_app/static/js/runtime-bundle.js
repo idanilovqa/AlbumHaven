@@ -44013,6 +44013,8 @@ function applyTagEditToArtistTree(original, updatedAlbums, kept) {
   const id = ++nextArtistTreeEditId;
   pendingArtistTreeEdits.set(id, changes);
   changeArtistTreeLists(changes, 1);
+  // In the click itself, so the tree changes in the frame the cards do, not the one after.
+  if (typeof renderSidebar === 'function') renderSidebar();
   return id;
 }
 

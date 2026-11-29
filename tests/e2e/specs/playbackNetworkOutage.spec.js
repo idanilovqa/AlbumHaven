@@ -971,6 +971,8 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
     });
 
     await stepLogger.step('The server starts again: the song plays on from the head by itself within 3 s', async () => {
+      // The slow link only kept the song from arriving whole; the server's return is timed on a good one.
+      relay.fullSpeed();
       await managedAppLifecycle.restart();
       serverStopped = false;
       const mark = await playbackEvidence.playbackMark();

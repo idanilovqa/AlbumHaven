@@ -78,3 +78,12 @@ test('the playback rate holds for a playback request on a keep-alive connection 
     assert.ok(Date.now() - started >= 800, `the playback answer took ${Date.now() - started} ms`);
   }, { playbackBytesPerSecond: 10_000 });
 });
+
+test('at full speed the playback socket is no longer throttled', async () => {
+  await withApp(async ({ relay, get }) => {
+    relay.fullSpeed();
+    const started = Date.now();
+    assert.equal((await get('/playback/pcm?stream=1')).body, PLAYBACK_BODY);
+    assert.ok(Date.now() - started < 500, `the playback answer took ${Date.now() - started} ms`);
+  }, { playbackBytesPerSecond: 10_000 });
+});

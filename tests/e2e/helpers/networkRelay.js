@@ -63,12 +63,16 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     let last = Date.now();
     return new Transform({
       transform(chunk, _encoding, done) {
-        if (!limit.on) {
+        if (!limit.on || !playbackBytesPerSecond) {
           last = Date.now();
           done(null, chunk);
           return;
         }
         const forward = (offset) => {
+          if (!playbackBytesPerSecond) {
+            done(null, chunk.subarray(offset));
+            return;
+          }
           const now = Date.now();
           allowance = Math.min(playbackBytesPerSecond, allowance + ((now - last) / 1000) * playbackBytesPerSecond);
           last = now;
@@ -153,6 +157,10 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
 
   const relay = {
     get origin() { return `http://127.0.0.1:${port}`; },
+    /** The slow network gives way to a good one: the playback socket is no longer throttled. */
+    fullSpeed() {
+      playbackBytesPerSecond = 0;
+    },
     /**
      * Refuses new connections and freezes the open ones without closing them, as a laptop's Wi-Fi
      * going off does: the page sees no close, its sockets just stop delivering.

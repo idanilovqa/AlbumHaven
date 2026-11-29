@@ -197,9 +197,9 @@ test.describe('Cards change at Save', () => {
       galleryActions.galleryPage.albumCard.titleButtonSelector,
     ).allTextContents()).map(name => name.trim()).sort();
     for (const [album, renamed, holdDecision, outdated, afterSave] of [
-      // Never answered: the decision's own time limit fails it. Once indexed, the saved copy folds into TWIN.
+      // Never answered: the decision's own time limit fails it. Once written, the saved copy folds into TWIN.
       [OTHER, COPY, holdFoldDecision, false, [TWIN, 'Third Release']],
-      ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true, null],
+      ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true, [TWIN]],
     ]) {
       await holdSave();
       const before = await cardTitles();
@@ -217,13 +217,14 @@ test.describe('Cards change at Save', () => {
       await decisionGate?.dispose();
       decisionGate = null;
       await finishSave(page);
-      await frames.stop();
-      // The next save's cards are judged against the library this save leaves: its pair's fold follows the
-      // duplicate index's background pass (as for a scanned pair), so wait for it rather than have it land mid-save.
       if (afterSave) {
-        await waitForSeededPair(galleryActions);
+        // Owner (2026-11-29): once the save is written, its copy folds into its original at once, without a reload.
+        const savedAt = (await frames.read()).at(-1).at;
+        await expectFromTheClick(frames, afterSave, { within: savedAt + BUDGET_MS });
+        await expect(galleryActions.galleryPage.albumCard.duplicateMarkerByAlbumName(TWIN)).toBeVisible();
         expect(await cardTitles()).toEqual([...afterSave].sort());
       }
+      await frames.stop();
     }
   });
 

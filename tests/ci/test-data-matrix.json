@@ -12551,6 +12551,30 @@
   {
     "config": "playwright.synthetic-large-library.config.cjs",
     "project": "synthetic-large-library",
+    "test": "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js",
+    "case": "FTC-GALLERY-STARTUP-008P synthetic-large cold first start after a deploy › First page, populated gallery and first artist open while the first start builds",
+    "profile": "synthetic-large-library",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "databaseScenarios": [
+      "large-library:deploy-step-only-cold-first-start"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-large-library"
+    ],
+    "expectedContracts": [
+      "cold-first-page-gallery-and-first-artist-within-budget",
+      "first-start-builds-do-not-block-the-first-page",
+      "first-start-relationship-build-shows-progress"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-gallery-startup-008p"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.synthetic-large-library.config.cjs",
+    "project": "synthetic-large-library",
     "test": "tests/e2e/syntheticLargeLibrary/albumTitleSearchPerformance.spec.js",
     "case": "FTC-SEARCH-NAV-029P synthetic-large album-title search performance › correct album becomes visible within the approved budget",
     "profile": "synthetic-large-library",

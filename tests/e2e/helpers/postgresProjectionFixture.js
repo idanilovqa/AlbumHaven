@@ -117,3 +117,16 @@ export async function resetLooseTrackStoreToPre0300(options = {}) {
   if (states !== 1 || !(rows > 0)) throw new Error(`Expected one Loose Tracks store with rows; reset ${states} / ${rows}.`);
   return rows;
 }
+
+// What the app's first start still has to build after a deploy: published relationships and gallery scopes.
+const FIRST_START_WORK_SQL = `
+select (select count(*) from library.local_relation_projection_state)
+  || ' ' || (select count(*) from library.gallery_membership_headers);
+`;
+
+// Read-only: the cold-start target's precondition that nothing but the deploy step has run.
+export async function readFirstStartWork(options = {}) {
+  const [relationStates, galleryHeaders] = (await runIsolatedSetupStatement(FIRST_START_WORK_SQL, options))
+    .split(/\s+/).map((value) => Number.parseInt(value, 10));
+  return { relationStates, galleryHeaders };
+}

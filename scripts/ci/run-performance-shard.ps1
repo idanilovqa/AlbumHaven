@@ -82,7 +82,9 @@ $databaseMutatingTargets = @(
     'cover-lookup',
     'notification-history',
     'edit-tags-split-merge',
-    'edit-tags-api-consecutive'
+    'edit-tags-api-consecutive',
+    # The cold-start target restores the deploy step's state for itself.
+    'cold-start'
 )
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0

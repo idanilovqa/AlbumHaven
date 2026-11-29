@@ -1,0 +1,141 @@
+import { performance } from 'node:perf_hooks';
+
+import { expect, test } from '../support/performanceFixtures.js';
+
+import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
+import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
+import { readFirstStartWork } from '../helpers/postgresProjectionFixture.js';
+import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js';
+
+const CASE_ID = 'FTC-GALLERY-STARTUP-008P';
+const FIRST_PAGE_BUDGET = Object.freeze(performanceTimingBudget('cold-start.firstPageReadyMs'));
+const STATUS_SAMPLE_INTERVAL_MS = 200;
+const FIRST_START_BUILD_TIMEOUT_MS = 180000;
+
+// Read-only /status samples while the first start builds: whether the one-time work showed its progress.
+function sampleStatus(galleryActions) {
+  const samples = [];
+  const startedAt = performance.now();
+  let stopped = false;
+  const done = (async () => {
+    while (!stopped) {
+      try {
+        const status = await galleryActions.readStatusPayload();
+        samples.push({
+          atMs: Math.round(performance.now() - startedAt),
+          relationsReady: Boolean(status?.relation_projection?.ready),
+          relationsInProgress: Boolean(status?.relations_in_progress),
+          relationsPhase: String(status?.relations_phase || ''),
+          relationsProcessed: Number(status?.relations_processed || 0),
+          relationsTotal: Number(status?.relations_total || 0),
+        });
+      } catch (error) {
+        samples.push({ atMs: Math.round(performance.now() - startedAt), error: String(error?.message || error) });
+      }
+      await new Promise((resolve) => setTimeout(resolve, STATUS_SAMPLE_INTERVAL_MS));
+    }
+  })();
+  return { samples, async stop() { stopped = true; await done; } };
+}
+
+test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () => {
+  test('First page, populated gallery and first artist open while the first start builds', async ({
+    coldStartLocalReport,
+    galleryActions,
+    managedAppLifecycle,
+    navigationPanelActions,
+    page,
+    stepLogger,
+  }, testInfo) => {
+    requirePostgresRuntimeEnv('the cold-start benchmark');
+
+    // The runner restored the deploy state (migrations plus scripts/prepare_duplicate_results.py) and started the
+    // app. Restart it so the first page is requested the way a deploy's first start serves it.
+    await stepLogger.step('Stop the app on the deploy state and start it again', async () => {
+      await managedAppLifecycle.stop();
+      try {
+        const work = await readFirstStartWork();
+        expect(work, 'Only the deploy step ran: relationships and gallery scopes are still for the first start')
+          .toEqual({ relationStates: 0, galleryHeaders: 0 });
+      } finally {
+        await managedAppLifecycle.restart();
+      }
+    });
+
+    const status = sampleStatus(galleryActions);
+    const timings = {};
+    let firstArtist = '';
+    let startupDiagnostics = null;
+    try {
+      const startedAt = performance.now();
+      await stepLogger.step('Open the app and wait for the populated gallery', async () => {
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForInitialAllArtistsSections({
+          minimumHeadingCount: 1,
+          requireScrollable: false,
+          timeout: 120000,
+        });
+        await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 120000 });
+        timings.galleryPopulatedMs = performance.now() - startedAt;
+      });
+      startupDiagnostics = await readStartupDiagnostics(page, {
+        coverImageSelector: galleryActions.galleryPage.albumCard.coverImageSelector,
+      });
+      timings.htmlResponseMs = startupDiagnostics.navigation?.responseEnd ?? null;
+
+      await stepLogger.step('Open the first artist in the tree', async () => {
+        const clickedAt = performance.now();
+        firstArtist = await navigationPanelActions.selectSidebarArtistAt(0);
+        await navigationPanelActions.waitForSidebarSelection(firstArtist, { timeout: 120000 });
+        await galleryActions.waitForSelectedArtistGallery(firstArtist, { timeout: 120000 });
+        await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 120000 });
+        timings.firstArtistOpenMs = performance.now() - clickedAt;
+        timings.firstPageReadyMs = performance.now() - startedAt;
+      });
+
+      await stepLogger.step('Let the first start finish its one-time relationship build', async () => {
+        await expect.poll(
+          async () => (await galleryActions.readRelationProjectionReadiness()).ready,
+          { timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [500] },
+        ).toBe(true);
+      });
+    } finally {
+      await status.stop();
+      await testInfo.attach('cold-start-status-samples.json', {
+        body: Buffer.from(JSON.stringify(status.samples, null, 2)),
+        contentType: 'application/json',
+      });
+    }
+
+    const firstPageSample = status.samples.find((sample) => !sample.error);
+    const progressSamples = status.samples.filter((sample) => sample.relationsInProgress);
+    await stepLogger.step('The first page did not wait for the one-time build, which showed its progress', async () => {
+      expect(firstPageSample?.relationsReady, 'The first page was served before the relationships were built')
+        .toBe(false);
+      expect(progressSamples.length, 'The relationship build reported its progress in /status').toBeGreaterThan(0);
+      expect(progressSamples.every((sample) => sample.relationsTotal > 0 && sample.relationsPhase)).toBe(true);
+    });
+
+    await coldStartLocalReport.recordTimingCheckpoint({
+      key: 'cold-start-first-page-ready',
+      label: 'Cold first start: first page, gallery and first artist ready',
+      timingMs: timings.firstPageReadyMs,
+      details: { firstArtist, ...timings, startupPhases: startupDiagnostics?.phases },
+    });
+    coldStartLocalReport.setMetricsPayload({
+      ...timings,
+      firstArtist,
+      startupDiagnostics,
+      relationBuildProgressSamples: progressSamples.length,
+      relationBuildObservedMs: progressSamples.length
+        ? progressSamples.at(-1).atMs - progressSamples[0].atMs
+        : 0,
+    });
+    coldStartLocalReport.recordTerminalTimingOutcome(
+      FIRST_PAGE_BUDGET.metricId,
+      'firstPageReadyMs',
+      expectTimingBudget(expect.soft, timings.firstPageReadyMs, FIRST_PAGE_BUDGET, 'Cold first page ready'),
+    );
+    coldStartLocalReport.recordContractCompletion();
+  });
+});

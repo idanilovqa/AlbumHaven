@@ -376,8 +376,9 @@ test('prepared-fixture target mode validates identity but suppresses target-leve
   assert.match(source, /preparedFixture\s*:\s*false/);
   assert.match(
     source,
-    /if\s*\(\s*!\s*(?:options\.)?preparedFixture\s*\)\s*\{\s*reloadPreloadedFixtureForAttempt\(/s,
-    'standalone runs reload normally while prepared profile runs skip the target-level reload',
+    /if\s*\(\s*!\s*(?:options\.)?preparedFixture\s*\|\|\s*target\.fixtureState\s*\)\s*\{\s*reloadPreloadedFixtureForAttempt\(/s,
+    'standalone runs reload normally while prepared profile runs skip the target-level reload, '
+      + 'except a target that owns its fixture state (cold-start)',
   );
   assert.match(
     source,

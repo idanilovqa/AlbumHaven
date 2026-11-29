@@ -255,6 +255,39 @@ test('preloaded targets reload the released fixture before every Playwright atte
   );
 });
 
+test('the cold-start target restores the deploy step state before every attempt, even in a prepared shard', (t) => {
+  const python = 'C:\Python\python.exe';
+  const fixtureRoot = 'C:\runner-temp\performance-fixture';
+  const databaseUrl = 'postgresql://album_haven_migrator_attempts@127.0.0.1:5432/album_haven_ci_attempts';
+  withProcessEnv(t, {
+    PLAYWRIGHT_PYTHON: python,
+    ALBUM_HAVEN_FIXTURE_PROFILE: 'synthetic-large-library',
+    ALBUM_HAVEN_FIXTURE_ROOT: fixtureRoot,
+    ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
+    DATABASE_MIGRATOR_URL: databaseUrl,
+  });
+  const calls = [];
+  const originalSpawnSync = childProcess.spawnSync;
+  childProcess.spawnSync = (command, args, options) => {
+    calls.push({ command, args: [...args], options });
+    return { error: null, status: command === process.execPath ? 1 : 0, stdout: '', stderr: '' };
+  };
+  t.after(() => {
+    childProcess.spawnSync = originalSpawnSync;
+  });
+  const options = { browser: 'chrome', headless: true, repeatCount: 3, testTimeoutMs: 120000, preparedFixture: true };
+  const ports = { realAppPort: 5001, scanAppPort: 4174 };
+
+  _private.runTargetWithPolicy(performanceRunner.PERFORMANCE_TARGETS['cold-start'], options, ports);
+  const loaderCalls = calls.filter((call) => call.command === python);
+  assert.equal(loaderCalls.length, 3);
+  assert.equal(loaderCalls.every((call) => call.args.join(' ').endsWith('--relation-projection deploy')), true);
+
+  calls.length = 0;
+  _private.runTargetWithPolicy(performanceRunner.PERFORMANCE_TARGETS['all-artists'], options, ports);
+  assert.equal(calls.filter((call) => call.command === python).length, 0, 'a prepared shard keeps its pre-built state');
+});
+
 test('generated-isolated targets never invoke the released fixture loader', (t) => {
   const python = 'C:\\Python\\python.exe';
   withProcessEnv(t, {

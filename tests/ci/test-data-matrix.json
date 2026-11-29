@@ -5341,6 +5341,52 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/sharedSpinner.spec.js",
+    "case": "every waiting surface draws the one shared spinner with the look it had",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shared-spinner-on-every-waiting-surface",
+      "each-use-keeps-its-size-stroke-colour-and-speed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sharedSpinner.spec.js",
+    "case": "with reduced motion every shared spinner stands still",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shared-spinner-still-for-reduced-motion"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sharedSpinner.spec.js",
+    "case": "the five page-local spinner definitions are gone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "no-page-local-spinner-definitions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverLookupTaskOpening.spec.js",
     "case": "a notification card's artbox spins from the click until Cover Look Up is visible",
     "profile": null,

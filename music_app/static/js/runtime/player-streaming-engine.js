@@ -3733,6 +3733,9 @@ async function openBrowserStreamingTrack(track, {
       || (pendingPromotion.generation === engine.generation
         && pendingPromotion.streamId === current?.streamId);
     return autoplay
+      // A restart at the place a lost socket left is a fresh start: the jump already paused the old
+      // audio, so no switch from it could sound, even once the next socket opened meanwhile.
+      && !keepDetached
       && current
       && (engine.diagnostics.firstFrameAtMs > 0 || current.boundaryNotified === true)
       && engine.node

@@ -198,9 +198,9 @@ test('a paused player is answered silent at once, and a pause during the fade en
   const fixture = createProcessor({ currentCapacityFrames: 2048 });
   enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
   fixture.send({ type: 'play', generation: 7 });
-  renderQuantum(fixture);
+  assertRenderedStereo(fixture, Array(QUANTUM_FRAMES).fill(0.25));
   fixture.send({ type: 'silence' });
-  renderQuantum(fixture);
+  assertRenderedNonSilentStereo(fixture);
   fixture.send({ type: 'pause', generation: 7 });
   assert.ok(renderQuantum(fixture).left.every((sample) => sample === 0));
   assert.equal(fixture.events('silenced').length, 1);
@@ -210,9 +210,9 @@ test('a start during the fade answers the silence and plays at full level', () =
   const fixture = createProcessor({ currentCapacityFrames: 2048 });
   enqueue(fixture, { streamId: 1, role: 'current', sequence: 0, left: new Array(1024).fill(0.25) });
   fixture.send({ type: 'play', generation: 7 });
-  renderQuantum(fixture);
+  assertRenderedStereo(fixture, Array(QUANTUM_FRAMES).fill(0.25));
   fixture.send({ type: 'silence' });
-  renderQuantum(fixture);
+  assertRenderedNonSilentStereo(fixture);
   fixture.send({ type: 'play', generation: 7 });
   assert.equal(fixture.events('silenced').length, 1);
   for (let quantum = 0; quantum < SILENCE_FADE_QUANTA + 1; quantum += 1) {
@@ -224,14 +224,14 @@ test('a drain is answered once that many more frames were rendered, playing or n
   const fixture = createProcessor({ currentCapacityFrames: 1024 });
   fixture.send({ type: 'drain', requestId: 4, frames: 300 });
   fixture.send({ type: 'drain', requestId: 5, frames: 0 });
-  renderQuantum(fixture);
+  assertRenderedSilence(fixture);
   assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5]);
-  renderQuantum(fixture);
+  assertRenderedSilence(fixture);
   assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5]);
-  renderQuantum(fixture);
+  assertRenderedSilence(fixture);
   assert.deepEqual(fixture.events('drained').map((event) => event.requestId), [5, 4]);
   fixture.send({ type: 'drain', requestId: 6, frames: -1 });
-  renderQuantum(fixture);
+  assertRenderedSilence(fixture);
   assert.equal(fixture.events('drained').length, 2, 'an invalid drain is ignored');
 });
 
@@ -2018,6 +2018,31 @@ test('a spliced stream of the same track continues the timeline where the cut st
   assert.equal(boundary.incomingStreamId, 42);
   assert.equal(boundary.timelineFrame, 5_064 + 64, 'the timeline continues from the splice frame');
   assert.equal(fixture.events('position').at(-1).timelineFrame, 5_064 + 64);
+});
+
+// The received audio ran out before the server was back (FTC-PLAYBACK-OFFLINE-007): the splice joins
+// on its first chunk, while the engine, not yet told, still sends the next ones as continuity.
+test('chunks sent as continuity to a splice already joined play on as the current stream', () => {
+  const fixture = createProcessor();
+  const beforeCut = sequence(1, 64);
+  const firstAfterCut = sequence(101, 64);
+  const nextAfterCut = sequence(201, QUANTUM_FRAMES);
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: beforeCut });
+  markEos(fixture, { streamId: 41, role: 'current', emittedFrames: 64, authoritativeTotalFrames: 5_064 });
+  fixture.send({ type: 'expect-continuity', generation: fixture.generation, active: true, timelineStartFrame: 5_064 });
+  play(fixture);
+  const silence = Array(64).fill(0);
+  assertRenderedStereo(fixture, [...beforeCut, ...silence], [...beforeCut.map((value) => -value), ...silence]);
+
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 0, left: firstAfterCut });
+  assertRenderedStereo(fixture, [...firstAfterCut, ...silence], [...firstAfterCut.map((value) => -value), ...silence]);
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 1, left: nextAfterCut });
+  markEos(fixture, { streamId: 42, role: 'continuity', emittedFrames: 64 + QUANTUM_FRAMES });
+
+  assert.deepEqual(fixture.events('protocol-reject'), []);
+  assertRenderedStereo(fixture, nextAfterCut);
+  assertRenderedSilence(fixture);
+  assert.equal(fixture.events('ended').length, 1, 'the joined stream ends the track at its own end');
 });
 
 test('a later successor after a splice starts its own timeline at zero again', () => {

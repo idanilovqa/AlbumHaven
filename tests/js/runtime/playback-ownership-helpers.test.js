@@ -1994,6 +1994,35 @@ test('Play here is one confirmed request and starts exactly at the place the pla
   assert.equal(started[0].options.ownershipClaimed, true);
 });
 
+test('a Play here on a song the other device reported at its end starts it from 0:00, in one takeover request', async () => {
+  // The server hands on the song's start for a place at or past its end; the place shown here is not where it starts.
+  const requests = [];
+  const started = [];
+  const { context } = loadHelper({
+    state: playingElsewhereState(),
+    playTrackFromPayload: async (track, options) => { started.push({ track, options }); return true; },
+    fetch: async (url, init = {}) => {
+      requests.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+      return jsonResponse({ protocol: 1, claimToken: 'taker-claim', expiresAt: '2099-01-01T00:00:00Z', leaseMs: 30000,
+        confirmed: true, path: 'C:/Music/their.flac',
+        track: { playbackRef: 'their-ref', title: 'Their Song', artist: 'Them', album: 'Their Album', artworkUrl: null },
+        position: { ms: 0, durationMs: 195000 } });
+    },
+  });
+  context.syncMirroredPlaybackState({ protocol: 1, is_playing_here: false, is_playing_elsewhere: true,
+    track: { playbackRef: 'their-ref', title: 'Their Song', artist: 'Them', album: 'Their Album', artworkUrl: null },
+    position: { ms: 195000, durationMs: 195000 } });
+
+  assert.equal(await context.takeOverPlaybackHere(), true);
+
+  assert.deepEqual(requests.map(({ method, url }) => [method, url]), [['PUT', '/playback/state']]);
+  assert.equal(requests[0].body.takeover, true);
+  assert.equal(requests[0].body.confirm, true);
+  assert.equal(started.length, 1);
+  assert.equal(started[0].options.startSeconds, 0);
+  assert.equal(started[0].track.durationSeconds, 195);
+});
+
 test('two Play here presses at once send one request', async () => {
   let requests = 0;
   const { context } = loadHelper({
@@ -2322,6 +2351,33 @@ test('a resume after Pause claims with the reference it had', async () => {
 
   assert.equal(tab.requests.length, 1);
   assert.equal(tab.requests[0].body.track.playbackRef, 'issued');
+});
+
+test('a pause gives its claim back at once and once, with no 12 s hold, and Play after it asks the server', async () => {
+  const tab = claimingTab(() => null);
+  await tab.context.claimPlaybackOwnership(localTrack);
+  tab.context.getPlayerPlaybackSnapshot = () => ({ paused: true, ended: false, currentTime: 42, duration: 300 });
+  tab.requests.length = 0;
+  const timersBefore = tab.timers.length;
+
+  assert.equal(await tab.context.releasePlaybackOwnership(), true);
+
+  assert.deepEqual(tab.requests.map(({ method, body }) => [method, body.claimToken]), [['DELETE', 'granted']]);
+  assert.equal(tab.context.holdsPlaybackClaim(), false, 'nothing is held for a Play after the pause');
+  assert.deepEqual(tab.timers.slice(timersBefore).map(({ delay }) => delay), [10_000],
+    'only the give-back\'s own request deadline, no hold that lapses later');
+  // Past where a hold would have lapsed, and past the lease: the heartbeat only reads, and nothing is renewed or
+  // given back again.
+  tab.clock.monotonic += 31_000;
+  tab.heartbeat();
+  await Promise.all(tab.timers.map(({ callback }) => callback()));
+  assert.deepEqual(tab.requests.filter(({ method }) => method !== 'GET').map(({ method }) => method), ['DELETE']);
+
+  tab.requests.length = 0;
+  tab.context.getPlayerPlaybackSnapshot = () => ({ paused: false, ended: false, currentTime: 42, duration: 300 });
+  assert.equal(await tab.context.claimPlaybackOwnership(localTrack), true);
+  assert.deepEqual(tab.requests.map(({ method, url }) => [method, url]), [['PUT', '/playback/state']]);
+  assert.equal(tab.requests[0].body.claimToken, null, 'a new claim, never the given-back one renewed');
 });
 
 test('it may sound from its grant on, with no five-minute limit without the server', async () => {

@@ -469,7 +469,6 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
     assert migration_names[-80:] == [
-        "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
         "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",

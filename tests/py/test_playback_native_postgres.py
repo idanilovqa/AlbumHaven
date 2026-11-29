@@ -470,6 +470,35 @@ def test_a_handover_of_a_just_paused_claim_takes_the_answer(playback_inventory):
     service.release(fixture.actor, client_id=taker, claim_token=taken["claimToken"])
 
 
+# Play here never starts a song at or past its end, where it would start and end at once: from its start instead.
+@pytest.mark.parametrize("source", ["answered at its end", "answered past its end", "saved at its end"])
+def test_play_here_on_a_song_at_or_past_its_end_starts_it_from_its_start(playback_inventory, source):
+    fixture = playback_inventory
+    clock = [datetime(2026, 11, 29, tzinfo=timezone.utc)]
+    service = claims_service(fixture, lambda: clock[0])
+    reference = issue(reference_service(fixture, lambda: clock[0]), fixture)["tracks"][0]["playbackRef"]
+    track = {"playbackRef": reference, "title": "Track", "artist": "A", "album": "B", "artworkUrl": None}
+    end = {"ms": 195_000, "durationMs": 195_000}
+    holder, taker = str(uuid4()), str(uuid4())
+    service.acquire(fixture.actor, client_id=holder, client_surface="private_web", track=track, position=end)
+    observed = service.holder(fixture.actor)
+    if source == "saved at its end":
+        # Quiet past its lease, its saved place is where it was last heard, not projected on.
+        clock[0] += timedelta(seconds=31)
+        answer = {"track": None, "position": None}
+    else:
+        ms = end["ms"] if source == "answered at its end" else end["ms"] + 4_000
+        answer = {"track": track, "position": {"ms": ms, "durationMs": end["durationMs"]}}
+
+    taken = service.hand_over(fixture.actor, client_id=taker, client_surface="private_web", observed=observed,
+                              answer=answer)
+
+    assert taken["position"] == {"ms": 0, "durationMs": 195_000}
+    assert taken["confirmed"] is (source != "saved at its end")
+    assert service.get(fixture.actor, taker)["is_playing_here"] is True
+    service.release(fixture.actor, client_id=taker, claim_token=taken["claimToken"])
+
+
 def test_concurrent_clients_cannot_both_acquire_playback(playback_inventory):
     fixture = playback_inventory
     now = datetime(2026, 10, 23, tzinfo=timezone.utc)
@@ -773,6 +802,80 @@ def test_a_holder_that_stopped_renewing_is_never_replaced(playback_inventory, su
     assert getattr(refused.value, "status_code", None) == 409
     assert service.get(fixture.actor, press)["is_playing_elsewhere"] is True
     service.release(fixture.actor, client_id=holder, claim_token=claim["claimToken"])
+
+
+# Time frees playback only from an older installed app that promised to fall silent: 5 s after the promise, which
+# is 5 minutes after a playing renewal and 15 s after a paused one.
+@pytest.mark.parametrize("surface", ["private_web", "mobile"])
+@pytest.mark.parametrize(("paused", "gives_way_after"), [(False, 305), (True, 20)])
+def test_a_promised_silence_frees_playback_only_once_it_and_its_margin_pass(
+    playback_inventory, surface, paused, gives_way_after,
+):
+    fixture = playback_inventory
+    renewed_at = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    clock = [renewed_at]
+    service = claims_service(fixture, lambda: clock[0])
+    reference = issue(reference_service(fixture, lambda: clock[0]), fixture)["tracks"][0]["playbackRef"]
+    track = {"playbackRef": reference, "title": "Track", "artist": "Owner", "album": "Album", "artworkUrl": None}
+    holder, press = str(uuid4()), str(uuid4())
+    token = service.acquire(fixture.actor, client_id=holder, client_surface=surface, track=track,
+                            silences_itself=True)["claimToken"]
+    if paused:
+        service.acquire(fixture.actor, client_id=holder, client_surface=surface, track=track, claim_token=token,
+                        silences_itself=True, paused=True)
+
+    clock[0] = renewed_at + timedelta(seconds=gives_way_after - 1)
+    with pytest.raises(ValueError) as refused:
+        service.acquire(fixture.actor, client_id=press, client_surface="private_web", track=track)
+    assert getattr(refused.value, "status_code", None) == 409
+    # A paused holder shows nothing playing elsewhere, though its claim still stands.
+    assert service.get(fixture.actor, press)["is_playing_elsewhere"] is (not paused)
+    assert service.holder(fixture.actor)["silent"] is False
+
+    clock[0] = renewed_at + timedelta(seconds=gives_way_after)
+    assert service.holder(fixture.actor)["silent"] is True
+    started = service.acquire(fixture.actor, client_id=press, client_surface="private_web", track=track)
+    assert started["playbackState"]["is_playing_here"] is True
+    with pytest.raises(ValueError) as replaced:
+        service.require_claim(fixture.actor, client_id=holder, claim_token=token)
+    assert getattr(replaced.value, "status_code", None) == 403
+    service.release(fixture.actor, client_id=press, claim_token=started["claimToken"])
+
+
+# A holder with no socket is a dead or unreachable device once its grant is 3 s old (a client that has just
+# claimed is still opening its socket): nothing shows as playing there, and a press replaces it with no answer.
+@pytest.mark.parametrize("surface", ["private_web", "mobile"])
+def test_a_holder_with_no_socket_plays_nowhere_once_its_grant_is_three_seconds_old(playback_inventory, surface):
+    fixture = playback_inventory
+    granted_at = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    clock = [granted_at]
+    service = claims_service(fixture, lambda: clock[0])
+    reference = issue(reference_service(fixture, lambda: clock[0]), fixture)["tracks"][0]["playbackRef"]
+    track = {"playbackRef": reference, "title": "Track", "artist": "Owner", "album": "Album", "artworkUrl": None}
+    holder, press = str(uuid4()), str(uuid4())
+    token = service.acquire(fixture.actor, client_id=holder, client_surface=surface, track=track,
+                            position={"ms": 61_000, "durationMs": 195_000})["claimToken"]
+    no_socket = lambda _account, _client: False  # noqa: E731
+
+    clock[0] = granted_at + timedelta(seconds=2)
+    assert service.get(fixture.actor, press, reachable=no_socket)["is_playing_elsewhere"] is True, "just claimed"
+    assert service.holder(fixture.actor)["fresh"] is True
+
+    clock[0] = granted_at + timedelta(seconds=3)
+    seen = service.get(fixture.actor, press, reachable=no_socket)
+    assert (seen["is_playing_elsewhere"], seen["can_start_here"], seen["track"]) == (False, True, None)
+    assert service.get(fixture.actor, press, reachable=lambda _account, _client: True)["is_playing_elsewhere"] is True
+    observed = service.holder(fixture.actor)
+    assert observed["fresh"] is False
+
+    taken = service.hand_over(fixture.actor, client_id=press, client_surface="private_web", observed=observed,
+                              answer=None, gone=True)
+    # Still inside its lease, its song is taken as played on from its last renewal.
+    assert (taken["confirmed"], taken["position"]) == (False, {"ms": 64_000, "durationMs": 195_000})
+    with pytest.raises(ValueError) as gone:
+        service.acquire(fixture.actor, client_id=holder, client_surface=surface, track=track, claim_token=token)
+    assert getattr(gone.value, "status_code", None) == 409
+    service.release(fixture.actor, client_id=press, claim_token=taken["claimToken"])
 
 
 def test_live_handoff_consumes_after_predecessor_lease_expires(playback_inventory):

@@ -147,6 +147,108 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:loaded-takeover-after-seek-next-previous-switch-pause"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["takeover-continues-song-at-position", "never-both-sounding", "single-glitch-free-start", "cpu-load-tolerated"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-takeover-continuity"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes holds nothing: one press in another browser right after plays within 2 s",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:paused-tab-closed"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["closed-paused-tab-gives-way", "single-press-plays-elsewhere", "no-refused-claim"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-paused-tab-closed"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-010 in two tabs of one browser, Play here continues the other tab's song at its place, the other tab falls silent, and a reload of the playing tab continues the song",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:same-browser-two-tabs"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["takeover-continues-song-at-position", "single-audible-owner", "reload-continues-playing-tab"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-two-tabs"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a song in another browser plays it at once while the paused one stays silent, and Play after Pause asks the server before it sounds",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:pause-gives-claim-back"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["paused-holder-gives-way", "single-press-plays-elsewhere", "play-after-pause-asks-server"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-pause-gives-way"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-009 after a playing browser's process is killed, a press elsewhere while its claim was granted under 3 s ago sounds nothing and shows it playing elsewhere, and one press once that grant is 3 s old plays at once and never stops",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:killed-browser-process"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["crashed-holder-gives-way", "first-press-plays", "no-refused-claim"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-killed-browser"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:takeover-at-song-end"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["ended-song-starts-from-beginning", "past-end-continues-at-last-heard-place"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-takeover-at-end"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
     "case": "FTC-PLAYBACK-NAV-001 play, open another artist in a new page load, and one press on a song plays it at once",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -10765,6 +10867,21 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W08: with storage full, every load still shows the server's page and no copy is kept",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W08: with storage full, every load still shows the server's page and no copy is kept"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/instantReturnBrowser.spec.js",
@@ -10871,6 +10988,178 @@
     "expectedContracts": [
       "server-down-surfaces-recover-without-reload"
     ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+    "case": "FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 6,
+    "databaseScenarios": [
+      "playback:server-process-restart-mid-song"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "head-never-goes-back",
+      "pause-kept-while-server-down",
+      "never-playback-unavailable",
+      "automatic-resume-within-3-s-of-server"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-server-restart",
+      "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+    "case": "FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 6,
+    "databaseScenarios": [
+      "playback:tunnel-holds-every-connection"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "past-seek-waits-on-pause-in-hang",
+      "automatic-resume-within-3-s-of-server",
+      "press-in-hang-starts-within-3-s",
+      "never-playback-unavailable"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-tunnel-hang",
+      "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+    "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "playback:pause-offline-listen-saved"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "pause-shows-play-within-500-ms",
+      "no-listen-history-alert-offline",
+      "offline-play-continues",
+      "listen-saved-after-reconnect"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-pause-offline",
+      "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+    "case": "FTC-PLAYBACK-OFFLINE-010 a song pressed while the network is gone shows Pause and starts by itself within 2 s of the network returning, with no second press",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "playback:press-during-outage"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "press-in-outage-keeps-pause",
+      "pressed-song-starts-within-2-s-of-network"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-press-in-outage",
+      "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
+    "case": "FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-connections-seen-albums-open-from-device",
+      "held-connections-never-seen-album-says-offline-after-one-request",
+      "held-connections-album-recovers-without-reload"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/instantReturnBackForward.spec.js",
+    "case": "FTC-IAR-W27 Back or Forward to the library loads the page again and then shows the same view, scroll position and open album in the browser, also offline from the kept copy, and after signing out none of that place or library is shown",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "auth:instant-return-back-forward-w27"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "back-reloads-and-returns-to-place",
+      "offline-back-returns-to-place-from-copy",
+      "sign-out-shows-no-place"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:instant-return-back-forward-w27",
+      "filesystemCopy": "media/cases/instant-return-back-forward-w27"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/instantReturnCopyOff.spec.js",
+    "case": "FTC-IAR-W28 with ALBUM_HAVEN_APP_COPY=off the next visit still loads the library, deletes the copy on the device and its worker, and a new tab offline shows the browser's connection error, never the library",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "app-copy:switched-off-w28"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "copy-off-next-visit-loads-library",
+      "copy-off-deletes-copy-and-worker",
+      "copy-off-offline-shows-browser-error"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:instant-return-copy-off-w28",
+      "filesystemCopy": "media/cases/instant-return-copy-off-w28"
+    },
     "ownerApproval": "approved"
   }
 ]

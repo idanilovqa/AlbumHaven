@@ -12,14 +12,18 @@ const ARTIST = 'Playback Start Signals';
 const ALBUM = 'Length And Repetition';
 const TITLE = 'Long Cold Signal';
 const SAMPLES = 5;
+// From the pause press to the give-back's answer: its listen writes and one request, even at 4x slowdown, and
+// far from the 12 s a pause hold would keep the claim.
+const GIVE_BACK_WITHIN_MS = 5000;
 const CONDITIONS = [
   { label: 'normal CPU', cpuSlowdown: 1 },
   // The browser runs four times slower than the runner, as on a busy laptop.
   { label: '4x CPU slowdown', cpuSlowdown: 4 },
 ];
 
-// Report-only for now: no budget. Each sample must carry its evidence, and its claim request is answered
-// before it sounds: a pause gives the claim back, so Play asks the server first.
+// The press-to-sound time is report-only for now: no budget. Each sample must carry its evidence. There is no
+// pause hold: a pause gives the claim back once its listen writes are done, well before the 12 s an earlier
+// hold kept it, so its next Play asks the server, whose answer comes before the resumed song sounds.
 test(`${CASE_ID} Pressing Play after Pause asks the server and plays the paused song on from its place, on a normal and a 4x slower processor`, { tag: '@area:playback' }, async ({
   galleryActions,
   globalPlayerActions,
@@ -61,7 +65,16 @@ test(`${CASE_ID} Pressing Play after Pause asks the server and plays the paused 
       for (let index = 1; index <= SAMPLES; index += 1) {
         samples.push(await stepLogger.step(`${condition.label}: Play after Pause (${index})`, async () => {
           await playOnForASecond(page, globalPlayerActions);
+          const pauseMark = claimRequests.mark();
+          const pausedAtEpochMs = Date.now();
           await globalPlayerActions.pauseToReleasePlaybackClaim();
+          const giveBacks = (await claimRequests.settledSince(pauseMark, GIVE_BACK_WITHIN_MS))
+            .filter((record) => record.method === 'DELETE');
+          expect(giveBacks, `${condition.label}: the pause gives its claim back once`).toHaveLength(1);
+          expect(giveBacks[0].failure).toBe('');
+          expect(giveBacks[0].answeredAtEpochMs).not.toBeNull();
+          expect(giveBacks[0].answeredAtEpochMs - pausedAtEpochMs, `${condition.label}: no pause hold`)
+            .toBeLessThan(GIVE_BACK_WITHIN_MS);
           return measureResumeToSound(context);
         }));
       }

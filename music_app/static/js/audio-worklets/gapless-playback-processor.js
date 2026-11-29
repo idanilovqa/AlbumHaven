@@ -130,6 +130,9 @@
       // Streams this generation's current ring played and left: the engine learns of a cutover by
       // message, so their next chunks may still arrive, and are dropped.
       this.retiredStreamIds = new Set();
+      // The stream a cutover last made current: chunks the engine sent it as continuity before it
+      // learned of the cutover still arrive, and continue the current ring.
+      this.promotedStreamId = null;
       this.renderedFrames = 0;
       this.timelineFrame = 0;
       this.playing = false;
@@ -193,6 +196,7 @@
     reset(generation, timelineStartFrame = 0) {
       this.generation = generation;
       this.retiredStreamIds.clear();
+      this.promotedStreamId = null;
       clearRing(this.current);
       clearRing(this.continuity);
       this.renderedFrames = timelineStartFrame;
@@ -316,6 +320,14 @@
       this.current.streamId = message.streamId;
     }
 
+    // The ring a message for [role] fills. Continuity naming the stream a cutover already promoted
+    // belongs to the current ring.
+    ringForMessage(role, streamId) {
+      if (role === 'continuity' && streamId !== null && streamId === this.promotedStreamId
+          && streamId === this.current.streamId) return this.current;
+      return this.ringForRole(role);
+    }
+
     ringForRole(role) {
       if (role === 'current') return this.current;
       if (role === 'continuity') return this.continuity;
@@ -324,7 +336,7 @@
 
     enqueue(message) {
       if (this.retiredStreamIds.has(message.streamId)) return;
-      const ring = this.ringForRole(message.role);
+      const ring = this.ringForMessage(message.role, message.streamId);
       let rejection = '';
       if (!ring) rejection = 'unknown-role';
       else if (!isIntegerBetween(message.streamId, 1)) rejection = 'invalid-stream';
@@ -344,7 +356,7 @@
         });
         return;
       }
-      const other = message.role === 'current' ? this.continuity : this.current;
+      const other = ring === this.current ? this.continuity : this.current;
       if ((ring.streamId !== null && ring.streamId !== message.streamId)
           || (other.streamId !== null && other.streamId === message.streamId)
           || message.sequence !== ring.nextSequence) {
@@ -381,7 +393,7 @@
 
     markEos(message) {
       if (this.retiredStreamIds.has(message.streamId)) return;
-      const ring = this.ringForRole(message.role);
+      const ring = this.ringForMessage(message.role, message.streamId);
       const validEmittedFrames = isIntegerBetween(
         message.emittedFrames,
         0,
@@ -679,6 +691,7 @@
       this.current = this.continuity;
       this.continuity = oldCurrent;
       clearRing(this.continuity);
+      this.promotedStreamId = this.current.streamId;
       this.outgoingCaptureCount = 0;
       this.outgoingCaptureWrite = 0;
     }

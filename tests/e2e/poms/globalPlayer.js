@@ -70,6 +70,7 @@ export class GlobalPlayer extends BasePage {
     this.titleAndTime = page.locator('#player-title, #player-time');
     this.elsewhereOverlay = this.player.locator('[data-player-elsewhere]');
     this.blockedStartToast = page.locator('#toast-layer .toast.is-error').filter({ hasText: 'Playback is active in another tab.' });
+    this.listenHistoryAlert = page.locator('#toast-layer .toast').filter({ hasText: 'Listening history could not be saved' });
     this.readinessErrorToasts = page.locator('#toast-layer .toast.is-error.is-visible').filter({
       hasText: /readiness/i,
     });
@@ -108,6 +109,14 @@ export class GlobalPlayer extends BasePage {
 
   get titleSelector() {
     return '#player-title';
+  }
+
+  get timeSelector() {
+    return '#player-time';
+  }
+
+  get elsewhereOverlaySelector() {
+    return '.global-player [data-player-elsewhere]';
   }
 
   get coverButtonSelector() {

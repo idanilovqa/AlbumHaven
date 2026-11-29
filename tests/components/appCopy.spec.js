@@ -173,6 +173,35 @@ test.describe('app copy service worker', () => {
     await expect.poll(() => page.evaluate(async () => caches.keys())).toEqual(['album-haven-app-copy-v2.1:acct-b']);
   });
 
+  // The browser's own quota for the origin, not a failing write stood in by the test.
+  test('IAR-W08: with storage full, every load still shows the server\'s page and no copy is kept', async ({ page, context }) => {
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(String(error)));
+    await page.goto(`${server.origin}/`);
+    await adoptShell(page);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Storage.overrideQuotaForOrigin', { origin: server.origin, quotaSize: 1 });
+
+    try {
+      // The worker fetches this load as a copy request (one more server render) and cannot keep it.
+      for (const render of ['Render 2', 'Render 3']) {
+        await page.reload();
+        await expect(renderHeading(page)).toHaveText(render);
+        await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'network');
+        await expect(page.locator('#app-copy-offline-notice')).toBeHidden();
+      }
+      expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+      expect(await page.evaluate(async () => {
+        const kept = await Promise.all((await caches.keys()).map(async name => (await (await caches.open(name)).keys()).length));
+        return kept.reduce((sum, count) => sum + count, 0);
+      })).toBe(0);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await cdp.send('Storage.overrideQuotaForOrigin', { origin: server.origin });
+      await cdp.detach();
+    }
+  });
+
   test('IAR-007: a copy older than seven days is not shown', async ({ page }) => {
     await page.goto(`${server.origin}/`);
     await adoptShell(page);

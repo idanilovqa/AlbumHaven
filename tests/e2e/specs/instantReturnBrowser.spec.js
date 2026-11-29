@@ -7,8 +7,9 @@ import { GalleryActions } from '../actions/index.js';
 import { GalleryPage } from '../poms/index.js';
 import {
   albumNeverRequested, failedStaticRequests, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
-  setAppPageHold, slowConnection, visibleAlbumNames, workerReady, LIBRARY_PATH,
+  slowConnection, visibleAlbumNames, workerReady, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
+import { startNetworkRelay } from '../helpers/networkRelay.js';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -240,14 +241,16 @@ const NO_ANSWER_WAIT_MS = 10_000;
 test('FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes', {
   tag: '@area:gallery-search',
 }, async ({ page, galleryActions }, testInfo) => {
-  await primeCopy(page, galleryActions);
-  await setAppPageHold(testInfo, 'hold');
+  // The browser reaches the app through a real relay that then holds every connection, as the tunnel did.
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
   try {
+    await primeCopy(page, galleryActions, relay.origin);
+    await relay.hang();
     const tab = await page.context().newPage();
     const library = new GalleryActions(new GalleryPage(tab, testInfo));
     const { galleryPage } = library;
     const started = Date.now();
-    const navigation = tab.goto(LIBRARY_PATH);
+    const navigation = tab.goto(`${relay.origin}${LIBRARY_PATH}`);
 
     // Before the wait ends the tab is still waiting for the server: no copy, no Offline line.
     await expect.poll(() => Date.now() - started, { timeout: NO_ANSWER_WAIT_MS }).toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 1500);
@@ -267,11 +270,12 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the O
     // The held answer arrives: live again in place, with no reload.
     const navigations = [];
     tab.on('framenavigated', (frame) => { if (frame === tab.mainFrame()) navigations.push(frame.url()); });
-    await setAppPageHold(testInfo, 'release');
+    await relay.restore();
     await expect(galleryPage.appCopyOfflineNotice).toBeHidden({ timeout: 35_000 });
     expect(navigations).toEqual([]);
     expect((await visibleAlbumNames(galleryPage)).length).toBeGreaterThan(0);
   } finally {
-    await setAppPageHold(testInfo, 'release');
+    await relay.restore();
+    relay.close();
   }
 });

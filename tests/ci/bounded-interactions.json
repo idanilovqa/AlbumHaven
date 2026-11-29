@@ -16868,6 +16868,23 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/compact-player-controller.js#scheduleDockedCompactGeometry",
+      "action": "Read the docked compact player's rail position once in the next frame after a presentation change",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/compact-player-controller.js#scheduleDockedCompactGeometry:timer:requestAnimationFrame",
+        "js:music_app/static/js/runtime/compact-player-controller.js#scheduleDockedCompactGeometry:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/compact-player-controller.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     }
   ]
 }

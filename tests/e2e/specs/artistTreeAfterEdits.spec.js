@@ -280,15 +280,17 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
     await utilityProblematicFilesActions.search(album);
     await utilityProblematicFilesActions.waitForSearchResults(album);
-    // Both albums of the folder are listed, each with the reason.
+    // Both albums of the folder are listed. The strict multi-album rule (owner, 11-24) flags a folder of two
+    // albums only when both are complete, so the band's album, which lost its first track, is flagged for it.
     const listed = await utilityProblematicFilesActions.readVisibleListItems();
     const shadowlands = listed.flatMap((item, index) => (item.title === album ? [index] : []));
     expect(shadowlands).toHaveLength(2);
+    const reasons = [];
     for (const index of shadowlands) {
       await utilityProblematicFilesActions.selectListItemByIndex(index);
-      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons)
-        .toContain('Mixed album metadata in one folder');
+      reasons.push(...(await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons);
     }
+    expect(reasons).toContain('Incomplete track order: Disc 1 missing 1');
     await settingsModalAppBarActions.closeSettings();
 
     // 3-4: from the new artist's page its album goes back to the band: the page stays, with Featured On only.

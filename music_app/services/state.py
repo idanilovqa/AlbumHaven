@@ -66,6 +66,7 @@ from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     _raise_if_projection_cancelled,
+    RelationReconciliationRequired,
     ensure_relation_projection_ready,
 )
 
@@ -783,6 +784,14 @@ def ensure_runtime_relation_projection_ready(
         )
     except InterruptedError:
         raise
+    except RelationReconciliationRequired as refusal:
+        # No stored relation rows to serve: the replay owner reconciles, then readiness runs again.
+        library_state["last_error"] = str(refusal)
+        library_state["relation_projection_rebuild_reason"] = "reconciliation_required"
+        owner = getattr(app, "relation_reconciliation", None)
+        if owner is not None:
+            owner.request()
+        raise
     except Exception as exc:
         library_state["last_error"] = str(exc)
         library_state["relation_projection_rebuild_reason"] = "startup_rebuild_failed"
@@ -801,6 +810,9 @@ def ensure_runtime_relation_projection_ready(
         result["rebuild_reason"] = str(
             result.get("last_rebuild_reason") or result.get("rebuild_reason") or "healthy"
         )
+    reconciliation_due = bool(result.get("ready")) and _relation_reconciliation_due(app, result)
+    if reconciliation_due:
+        result["rebuild_reason"] = "reconciliation_required"
     library_state["relation_views"] = dict(result.get("relation_views") or {})
     library_state["relation_projection_ready"] = bool(result.get("ready"))
     library_state["relation_projection_builder_version"] = str(
@@ -815,6 +827,10 @@ def ensure_runtime_relation_projection_ready(
     library_state["relation_projection_duration_ms"] = float(
         result.get("duration_ms") or 0.0
     )
+    # Requested only after the state above is written, so the owner's own status (retrying, parked) wins.
+    owner = getattr(app, "relation_reconciliation", None)
+    if reconciliation_due and owner is not None:
+        owner.request()
     if not (result.get("ready") and str(app.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
         return result
     if app.config.get("SHARED_LIBRARY_BROWSE_ONLY"):
@@ -834,6 +850,20 @@ def ensure_runtime_relation_projection_ready(
     return result
 
 
+def _relation_reconciliation_due(app, result: Mapping[str, object]) -> bool:
+    """Start-up only: whether tag edits would wait for reconciliation (start-up then starts its owner).
+    Browsing keeps serving the stored relation rows meanwhile."""
+    from music_app.services.scoped_relation_projection import relation_reconciliation_due
+
+    if result.get("rebuild_reason") == "reconciliation_required":
+        return True
+    try:
+        return relation_reconciliation_due(app.config)
+    except Exception:
+        app.logger.exception("Relation reconciliation check failed; tag edits report their own refusal.")
+        return False
+
+
 def _run_scheduled_relation_projection_rebuild(
     config: dict[str, object],
     logger: object | None,
@@ -843,13 +873,23 @@ def _run_scheduled_relation_projection_rebuild(
     while True:
         with _RELATION_REBUILD_LOCK:
             requested_generation = _RELATION_REBUILD_REQUEST_GENERATION
+        from music_app.services.relation_reconciliation import request_relation_reconciliation
+        from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
         try:
             if logger is not None:
-                logger.info("Deferred relation projection rebuild started: %s", reason)
-            ensure_relation_projection_ready(config, logger=logger)
+                logger.info("Deferred relation replay started: %s", reason)
+            # The save's journaled albums replay by key (no whole relation snapshot). An index never initialized
+            # keeps them journaled: its initialization belongs to start-up and the owner, never to a save.
+            if not ensure_pending_relation_projection_ready(config).get("initialized") and logger is not None:
+                logger.warning(
+                    "Relation index is not initialized; the save's albums stay journaled until initialization: %s",
+                    reason,
+                )
         except Exception:
             if logger is not None:
-                logger.exception("Deferred relation projection rebuild failed: %s", reason)
+                logger.exception("Deferred relation replay failed; the reconciliation owner retries it: %s", reason)
+            request_relation_reconciliation(config)
         with _RELATION_REBUILD_LOCK:
             if requested_generation != _RELATION_REBUILD_REQUEST_GENERATION:
                 continue

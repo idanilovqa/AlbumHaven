@@ -348,6 +348,14 @@ has never been loaded, startup imports the old file once, off the request path, 
 `scripts/android_attestation_revocations.py` makes later updates through the migrator role. For rollback, roll back the application first
 (the older version reads the file again); the tables can stay.
 
+Migration `0309_create_cover_lookup_pasted_images.sql` adds
+`library.cover_lookup_pasted_images`: the images a signed-in user pasted into an album's Cover Look Up
+(PASTED IMAGES), keyed by account, album and content hash, so they are shown again on the next opening. Only
+the pasting account reads its rows. The application keeps at most 10 per account and album (an eleventh
+drops the oldest), 32 MB each, and removes a row when its card is deleted, when it is saved as the album
+cover, or after 7 days unused (found through the `last_used_at` index); deleting the album or the account
+cascades. For rollback, roll back the application first; the table can stay or be dropped.
+
 Migration `0310_key_problematic_items_by_track_path.sql` adds a GIN expression index on
 `library.problematic_index_items (item -> 'track_paths')`, so Loose Tracks reads, per track path, whether
 Problematic Files lists a track and with which reasons (never the whole list), and the nullable

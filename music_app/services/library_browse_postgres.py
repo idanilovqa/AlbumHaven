@@ -943,6 +943,38 @@ class PostgresLibraryBrowseRepository:
             }
 
 
+    def _stored_loose_candidates_in_scope(
+        self,
+        connection: Any,
+        visible_artist_names: Iterable[object],
+        alias_to_canonical: Mapping[str, object],
+        canonical_to_aliases: Mapping[str, object],
+    ) -> list[dict[str, object]] | None:
+        """The artist's own Loose Tracks store rows (case 64), read by their scope keys (0300), or None while
+        the store is not ready at its current builder version: a build or backfill has not stored every
+        track's keys yet, so the loader answers rather than show a partial list as complete.
+
+        The query keys are the matcher's keys of the family, expanded through the aliases, so a track whose
+        own name is an alias of a family artist is found as the matcher finds it by its canonical name.
+        Read on the caller's connection, which may hold a snapshot, so nothing is drained or committed here:
+        rows of marked tracks are served as stored while the background drain catches up.
+        """
+        from music_app.services import loose_track_store
+
+        if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
+            return None
+        if loose_track_store.waiting_marks(connection, at_most=1) and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+            self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
+        names = list(visible_artist_names)
+        artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
+        artist_keys |= {
+            local_inventory_identity_key(name)
+            for name in _expanded_artist_name_list(names, alias_to_canonical or {}, canonical_to_aliases or {})
+        }
+        return loose_track_store.read_scoped_candidates(
+            connection, _non_album_scope_query_keys(artist_keys, path_parts), limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+        )
+
     def _load_non_album_entries(
         self,
         *,
@@ -974,11 +1006,25 @@ class PostgresLibraryBrowseRepository:
         options = {"track_ids": cached["track_ids"]} if reuse else {}
         if scope_inventory_query:
             options["artist_names"] = scoped_artist_names
+        # An artist's loose tracks come from the case 64 store's rows read by their scope keys: the loader's
+        # artist filter matches every track file's path, a whole-library scan on each request.
+        stored = (
+            self._stored_loose_candidates_in_scope(
+                connection, scoped_artist_names, alias_to_canonical, canonical_to_aliases,
+            )
+            if scope_inventory_query and connection is not None
+            else None
+        )
         # Exact SQL text filtering can discard fuzzy and canonical-alias matches.
         # Keep bounded eligibility/artist reads; the Python matcher owns text search.
-        rows = [] if reuse and not options["track_ids"] else self._inventory_repository.load_non_album_candidates(
-            limit=MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **options,
-        )
+        if stored is not None:
+            rows = stored
+        elif reuse and not options["track_ids"]:
+            rows = []
+        else:
+            rows = self._inventory_repository.load_non_album_candidates(
+                limit=MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **options,
+            )
         if fingerprint and not scope_inventory_query and not reuse:
             _cache_compact_inventory_payload(connection, self, kind, fingerprint, {
                 "track_ids": sorted({_coerce_int(row.get("track_id")) for row in rows} - {0}),
@@ -3588,10 +3634,12 @@ class PostgresLibraryBrowseRepository:
             )
             for album in matching_albums:
                 album["_suggestion_aliases"] = aliases
-                album["_mixed_folder_fields"] = _mixed_folder_fields(connection, [
+                folder_context = _mixed_folder_context(connection, [
                     str(entry.get("path") or "") for entry in album.get("_file_entries") or ()
                     if isinstance(entry, Mapping) and entry.get("_mixed_album_folder") is True
                 ])
+                album["_mixed_folder_fields"] = folder_context["fields"]
+                album["_mixed_folder_files"] = folder_context["files"]
                 detail = _problematic_album_detail_payload(album)
                 if detail is not None:
                     return detail
@@ -5067,22 +5115,37 @@ def _non_album_artist_scope(
     return visible_artist_keys, visible_path_parts
 
 
+def non_album_scope_keys(artist_names: Iterable[object], path: object) -> set[str]:
+    """Every key the artist scope matches a loose track on: 'a:' + each tested name's identity key and
+    'p:' + each folder of its path (normalized as search text). The matcher and the Loose Tracks store's
+    stored keys (0300) both come from here."""
+    from music_app.services.view_search import normalize_search_text
+
+    keys = {"a:" + key for key in (local_inventory_identity_key(name) for name in artist_names) if key}
+    keys.update(
+        "p:" + part
+        for part in (normalize_search_text(name) for name in Path(str(path or "")).parts[:-1])
+        if part
+    )
+    return keys
+
+
+def _non_album_scope_query_keys(visible_artist_keys: Iterable[str], visible_path_parts: Iterable[str]) -> set[str]:
+    return {"a:" + key for key in visible_artist_keys if key} | {"p:" + part for part in visible_path_parts if part}
+
+
 def _non_album_entry_is_in_artist_scope(
     artist_names: Iterable[object],
     path: object,
     visible_artist_keys: set[str],
     visible_path_parts: set[str],
 ) -> bool:
-    from music_app.services.view_search import normalize_search_text
-
     if not visible_artist_keys:
         return True
-    artist_keys = {local_inventory_identity_key(artist) for artist in artist_names} - {""}
-    path_parts = {
-        normalize_search_text(part)
-        for part in Path(str(path or "")).parts[:-1]
-    } - {""}
-    return bool(artist_keys & visible_artist_keys or path_parts & visible_path_parts)
+    return bool(
+        non_album_scope_keys(artist_names, path)
+        & _non_album_scope_query_keys(visible_artist_keys, visible_path_parts)
+    )
 
 
 def _filter_non_album_snapshot_tracks(
@@ -7855,29 +7918,42 @@ _MIXED_FOLDER_PARENTS_SQL = """
     where files.private_path = any(%(paths)s::text[]) and files.scan_cache_stale is false
 """
 _MIXED_FOLDER_VALUES_SQL = """
-    select folders.library_root_id, folders.physical_parent,
+    select folders.library_root_id, folders.physical_parent, files.private_path,
       files.metadata #>> '{scan_cache,file_entry,album}' as album,
       coalesce(nullif(files.metadata #>> '{scan_cache,file_entry,album_artist}', ''),
                files.metadata #>> '{scan_cache,file_entry,artist}') as album_artist,
-      files.metadata #>> '{scan_cache,file_entry,year}' as year
+      files.metadata #>> '{scan_cache,file_entry,year}' as year,
+      files.metadata -> 'scan_cache' -> 'file_entry' as file_entry,
+      tracks.album_id, tracks.track_key, tracks.title as track_title, tracks.track_number,
+      albums.album_key, albums.title as album_title, albums.release_year as album_year,
+      array(
+        select ignored.repair_key from library.ignored_repairs ignored
+        where ignored.library_id = tracks.library_id
+          and ((ignored.repair_key ~ '::problem-album::[^:]+$'
+                and nullif(ignored.metadata ->> 'album_key', '') = albums.album_key)
+               or (ignored.repair_key !~ '::problem-album::[^:]+$'
+                   and split_part(ignored.repair_key, '::', 1) = files.private_path))
+      ) as ignored_repair_keys
     from unnest(%(roots)s::bigint[], %(parents)s::text[]) as folders(library_root_id, physical_parent)
     cross join lateral (
-      select files.metadata
+      select files.metadata, files.private_path, files.track_id
       from library.local_track_files files
       where files.library_root_id = folders.library_root_id
         and __FILE_PARENT__ = folders.physical_parent
         and files.scan_cache_stale is false
       offset 0
     ) files
+    left join library.local_tracks tracks on tracks.id = files.track_id
+    left join library.local_albums albums on albums.id = tracks.album_id
 """
 
 
-def _mixed_folder_fields(connection: Any, paths: list[str]) -> dict[str, list[str]]:
-    """The fields that differ across the folders of ``paths``: their files, read by folder (the 0088
-    physical-parent index), never the library."""
+def _mixed_folder_context(connection: Any, paths: list[str]) -> dict[str, object]:
+    """The folders of ``paths``, read by folder (the 0088 physical-parent index), never the library: the fields
+    that differ across each folder, by path, and every file of those folders with its own album and tags."""
     paths = sorted({path for path in paths if path})
     if not paths:
-        return {}
+        return {"fields": {}, "files": []}
     parents = {
         str(row["private_path"]): (int(row["library_root_id"]), str(row["physical_parent"]))
         for row in map(_row_mapping, connection.execute(
@@ -7887,7 +7963,7 @@ def _mixed_folder_fields(connection: Any, paths: list[str]) -> dict[str, list[st
     }
     folders = sorted(set(parents.values()))
     if not folders:
-        return {}
+        return {"fields": {}, "files": []}
     values_by_folder: dict[tuple[int, str], list[dict[str, object]]] = {}
     for row in map(_row_mapping, connection.execute(
         _MIXED_FOLDER_VALUES_SQL.replace("__FILE_PARENT__", _physical_parent_sql("files.private_path")),
@@ -7895,7 +7971,54 @@ def _mixed_folder_fields(connection: Any, paths: list[str]) -> dict[str, list[st
     ).fetchall()):
         values_by_folder.setdefault((int(row["library_root_id"]), str(row["physical_parent"])), []).append(dict(row))
     fields_by_folder = {folder: _differing_fields(values) for folder, values in values_by_folder.items()}
-    return {path: fields_by_folder.get(folder, []) for path, folder in parents.items()}
+    files = [value for values in values_by_folder.values() for value in values]
+    fields = {path: fields_by_folder.get(folder, []) for path, folder in parents.items()}
+    fields.update({
+        str(value["private_path"]): fields_by_folder[folder]
+        for folder, values in values_by_folder.items() for value in values if value.get("private_path")
+    })
+    return {"fields": fields, "files": files}
+
+
+def _mixed_folder_neighbor_rows(album: Mapping[str, object]) -> list[dict[str, object]]:
+    """The rows of the other albums in this entry's mixed folders (owner, 2026-11-25): each album's own
+    problems, values and suggestions, after this entry's rows, from the folder read the detail laid."""
+    own = {str(entry.get("path") or "") for entry in album.get("_file_entries") or () if isinstance(entry, Mapping)}
+    groups: dict[str, list[Mapping[str, object]]] = {}
+    for file in album.get("_mixed_folder_files") or ():
+        path = str(file.get("private_path") or "")
+        if path and path not in own:
+            groups.setdefault(str(file.get("album_key") or ""), []).append(file)
+    rows: list[dict[str, object]] = []
+    for album_key, files in sorted(groups.items(), key=lambda item: str(item[1][0].get("album_title") or "").casefold()):
+        entries = [{**_row_json_mapping(file.get("file_entry")), "path": str(file["private_path"]),
+                    "_mixed_album_folder": True} for file in files]
+        first = files[0]
+        neighbor = {
+            "key": album_key, "album_ref": album_key, "name": str(first.get("album_title") or first.get("album") or ""),
+            "album_artist": str(first.get("album_artist") or ""), "year": first.get("album_year"),
+            "tracks": [{"key": str(file.get("track_key") or ""), "path": str(file["private_path"]),
+                        "title": str(file.get("track_title") or ""), "track_number": file.get("track_number")}
+                       for file in files],
+            "_file_entries": entries,
+            "_ignored_repair_keys": {str(key) for file in files for key in file.get("ignored_repair_keys") or ()},
+            "_mixed_folder_fields": album.get("_mixed_folder_fields") or {},
+            "_text_problem_reason_cache": {},
+        }
+        from music_app.services.problem_suggestions import build_problem_suggestions
+
+        titles = {str(file["private_path"]): file for file in files}
+        entries_by_path = {entry["path"]: entry for entry in entries}
+        aliases = album.get("_suggestion_aliases")
+        for row in _problematic_track_problem_rows(neighbor):
+            path = str(row.get("path") or "")
+            file = titles.get(path, {})
+            rows.append({**row, "album_key": album_key, "album_title": neighbor["name"],
+                         "track_title": str(file.get("track_title") or ""), "track_number": file.get("track_number"),
+                         # Shown beside the row; they are applied from that album's own entry.
+                         "suggested_edits": build_problem_suggestions(path, entries_by_path.get(path) or {},
+                                                                      alias_to_canonical=aliases)})
+    return rows
 
 
 def _problematic_track_problem_rows(
@@ -8315,6 +8438,7 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
             and not _problem_reason_is_ignored(set(album.get("_ignored_repair_keys") or ()), album_problem_identity, proposal['reason'], scope="album")
         ],
         "track_problem_rows": track_problem_rows,
+        "folder_neighbor_rows": _mixed_folder_neighbor_rows(album),
         "track_order_issues": _track_order_issues(album),
         "problematic_track_paths": [
             str(row.get("path") or "")

@@ -49,6 +49,7 @@ ACTION_SELECTORS = MappingProxyType({
         "#version-picker-modal", '[data-save-version-picker="1"]',
     ),
     "library.logs.read": ("[data-open-log-history-alert]",),
+    "library.relations.retry": ("[data-retry-relation-catch-up]",),
     "library.loops.create": ("[data-playback-control-loop-actions]",),
     "library.loops.delete": ("[data-delete-saved-loop]",),
     "library.loops.reorder": ("[data-move-utility-loop]",),

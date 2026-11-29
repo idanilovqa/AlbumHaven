@@ -7,6 +7,7 @@ gallery preparation, and never drains a marker it doesn't own (6.5's four reds, 
 """
 from __future__ import annotations
 
+import re
 import shutil
 import time
 from pathlib import Path
@@ -823,3 +824,57 @@ def test_live_a_header_whose_patch_is_refused_is_left_to_the_drain_while_the_oth
     assert {header["scope_key"] for header in holding} - {behind} <= showing, (
         "A refusal of one header stopped the others from being patched.")
     assert behind not in showing, "The refused header was patched anyway."
+
+
+# Search during a scan (owner approved 11-25): a targeted publication (a scan batch or a watcher pass) reads the
+# membership context of the albums it touches. As ``id in (<candidates>)`` the planner pulled the candidates up
+# into a join and, misjudging them (16,830 estimated, 231 found on the production-calibration library),
+# hash-joined them against a parallel sequential scan of every track file: 8-12 s per batch while searches
+# waited. The plan's shape, not its timing, is the contract: the candidate ids are resolved once, and the
+# track files are read with them directly, never joined against the candidate scans.
+
+
+def _plan_nodes(node, *, init_plan=False):
+    """(node, under an InitPlan) for every node of an EXPLAIN (FORMAT JSON) plan tree."""
+    init_plan = init_plan or node.get("Parent Relationship") == "InitPlan"
+    yield node, init_plan
+    for child in node.get("Plans", ()):
+        yield from _plan_nodes(child, init_plan=init_plan)
+
+
+def test_live_a_targeted_publication_reads_its_membership_context_by_key(library):
+    from music_app.services.album_local_membership import physical_album_root
+    from music_app.services.scan_cache_persistence import _SOURCE, _targeted_membership_context_sql
+
+    fixture = library
+    entry = fixture.tracks[0]
+    identity = "\x1f".join(
+        " ".join(str(value).lower().split()) for value in (entry.get("album_artist") or entry["artist"], entry["album"]))
+    params = {
+        "source": _SOURCE, "album_identities": [identity],
+        "identity_artists": [identity.split("\x1f")[0]], "identity_albums": [identity.split("\x1f")[1]],
+        "physical_roots": [physical_album_root(entry["path"]).replace("\\", "/")],
+    }
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        with connection.transaction():
+            # Three files are always cheapest to read whole; the shape is what scales with the library.
+            connection.execute("set local enable_seqscan = off")
+            plan = connection.execute(
+                "explain (format json) " + _targeted_membership_context_sql(), params,
+            ).fetchone()
+    root = (plan["QUERY PLAN"] if isinstance(plan, dict) else plan[0])[0]["Plan"]
+    nodes = list(_plan_nodes(root))
+
+    candidate_scans = [(node, init) for node, init in nodes if str(node.get("Alias", "")).startswith("candidate")]
+    assert candidate_scans and all(init for _node, init in candidate_scans), (
+        "The candidate ids are joined into the main query instead of resolved once as an InitPlan.")
+    outer = [node for node, init in nodes if not init and node.get("Alias") == "local_track_files"]
+    assert outer, "The main query never reads library.local_track_files."
+    # The outer read applies the resolved ids itself: by primary key at production size (231 rows of 160k);
+    # on three files the planner may pick any index and filter, which is still a lookup, never a join.
+    for node in outer:
+        conditions = " ".join(
+            str(lookup.get(key, "")) for lookup in (node, *node.get("Plans", ())) for key in ("Index Cond", "Filter"))
+        assert re.search(r"(?<![\w.])(?:local_track_files\.)?id = ANY \(\(InitPlan \d+\)", conditions), (
+            "The track files are not read with the resolved candidate ids: " + str({
+                key: node.get(key) for key in ("Node Type", "Index Name", "Index Cond", "Filter")}))

@@ -15,21 +15,28 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+import threading
+from collections.abc import Iterable, Mapping
 from typing import Any
 
-BUILDER_VERSION = 1
+# 3: rows keep every artist scope key the matcher tests (0300), so a selected artist reads only its own rows.
+BUILDER_VERSION = 3
 # A read drains inline only while this few tracks wait; more wait for the background drain.
 INLINE_DRAIN_LIMIT = 50
 DRAIN_BATCH = 500
 # Tracks a build loads and commits at a time (keyed, like a drain).
 BUILD_BATCH = 500
 FAILED_BUILD_RETRY_SECONDS = 300
-# pg advisory lock (namespace, library id) held by the one running build, in any process.
-_BUILD_LOCK_NAMESPACE = 295
 
 _LOGGER = logging.getLogger("music_app")
+_PREPARE_LOCK = threading.Lock()
+_BUSY_RECHECK_SECONDS = 1.0
+# Held by a transaction that stays open for the whole build, on a connection of its own: the "building"
+# state's owner across processes. It ends with that transaction, however the build ends. Known cost: that
+# open transaction pins the database's xmin horizon (vacuum keeps dead rows) for the build's duration,
+# about 14 s at production calibration, and only on the one-time build or a builder-version change. A
+# session lock would need a session_connection lease, which the store's own-connection contract forbids.
+_BUILD_LOCK_SQL = "select pg_try_advisory_xact_lock(hashtextextended('album-haven.loose-track-store.build', 0)) as held"
 
 _LIBRARY_SQL = """(
   select libraries.id
@@ -109,6 +116,42 @@ def _load_candidates(inventory: Any, connection: Any, track_ids: Iterable[int] |
     )
 
 
+def scope_keys(candidates: Iterable[Mapping[str, object]]) -> list[str]:
+    """Every key the artist scope can match a track's files on (non_album_scope_keys, the matcher's own):
+    each file's artist and album artist, and each folder of its path. Alias-derived names are not stored;
+    the read expands the selected family through the aliases instead."""
+    from music_app.services.library_browse_postgres import (
+        _non_album_entry_from_inventory_candidate,
+        non_album_scope_keys,
+    )
+
+    keys: set[str] = set()
+    for candidate in candidates:
+        entry = _non_album_entry_from_inventory_candidate(candidate)
+        keys |= non_album_scope_keys(
+            (entry.get("artist"), entry.get("album_artist")),
+            candidate.get("relative_path") or candidate.get("private_path"),
+        )
+    return sorted(keys)
+
+
+def read_scoped_candidates(connection: Any, keys: Iterable[str], *, limit: int) -> list[dict[str, object]]:
+    """Active roots' stored candidate rows of the tracks whose scope keys meet ``keys`` (the 0300 index)."""
+    rows = connection.execute(
+        f"""select stored.value as candidate
+            from library.non_album_track_rows track_rows
+            cross join lateral jsonb_array_elements(track_rows.track -> 'files') as stored(value)
+            join library.library_roots roots
+              on roots.id = (stored.value ->> 'root_id')::bigint and roots.is_active is true
+            where track_rows.library_id = {_LIBRARY_SQL} and track_rows.scope_keys && %(keys)s::text[]
+            order by stored.value -> '_order' ->> 0, stored.value -> '_order' ->> 1,
+              stored.value -> '_order' ->> 2, (stored.value -> '_order' ->> 3)::bigint
+            limit %(limit)s""",
+        {"keys": sorted(set(keys)), "limit": int(limit)},
+    ).fetchall()
+    return [dict(dict(row)["candidate"]) for row in rows]
+
+
 def read_candidates(connection: Any, *, limit: int) -> list[dict[str, object]]:
     """Active roots' stored candidate rows, in the loader's order, capped as the loader caps them."""
     rows = connection.execute(
@@ -130,12 +173,17 @@ def _write_rows(connection: Any, rows: Mapping[int, Mapping[str, object]]) -> No
     if not rows:
         return
     connection.execute(
-        f"""insert into library.non_album_track_rows (library_id, track_id, track, updated_at)
-            select {_LIBRARY_SQL}, (item ->> 'track_id')::bigint, item -> 'track', now()
+        f"""insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
+            select {_LIBRARY_SQL}, (item ->> 'track_id')::bigint, item -> 'track',
+              array(select jsonb_array_elements_text(item -> 'scope_keys')), now()
             from jsonb_array_elements(%(rows)s::jsonb) as rows(item)
-            on conflict (library_id, track_id) do update set track = excluded.track, updated_at = now()""",
+            on conflict (library_id, track_id) do update
+              set track = excluded.track, scope_keys = excluded.scope_keys, updated_at = now()""",
         # Written in track_id order, so concurrent drains lock rows in one order.
-        {"rows": json.dumps([{"track_id": track_id, "track": rows[track_id]} for track_id in sorted(rows)])},
+        {"rows": json.dumps([
+            {"track_id": track_id, "track": rows[track_id], "scope_keys": scope_keys(rows[track_id]["files"])}
+            for track_id in sorted(rows)
+        ])},
     )
 
 
@@ -226,18 +274,6 @@ def _resumable(state: Mapping[str, object] | None) -> bool:
     )
 
 
-@contextmanager
-def _build_lock(database_url: str) -> Iterator[bool]:
-    """Whether this caller is the one builder. The lock lives on a connection of its own that the build holds
-    for its whole run and closes (never a pooled lease, which would carry the lock to its next borrower)."""
-    import psycopg
-
-    with psycopg.connect(database_url, autocommit=True) as connection:
-        yield bool(connection.execute(
-            f"select pg_try_advisory_lock(%s, coalesce({_LIBRARY_SQL}, 0)::integer)", (_BUILD_LOCK_NAMESPACE,),
-        ).fetchone()[0])
-
-
 def _seconds_until_retry(state: Mapping[str, object] | None) -> float | None:
     """How long a failed build still waits for its retry (0 once due); None when the store is not failed."""
     if not state or state.get("status") != "failed":
@@ -253,20 +289,20 @@ def needs_build(state: Mapping[str, object] | None) -> bool:
     if not state or state.get("builder_version") != BUILDER_VERSION:
         return True
     if state.get("status") == "building":
-        return True  # a build a restart stopped continues; a running one keeps the build lock
+        return True  # a build a restart stopped continues; a running one holds the build lock
     return _seconds_until_retry(state) == 0.0
 
 
-def build(inventory: Any, connect: Any, *, progress=None) -> int:
-    """Build every row once (start-up, builder change or owner rebuild); return the tracks written.
+def build(inventory: Any, connect: Any, *, progress=None) -> int | None:
+    """Build every row once (start-up, builder change or owner rebuild); return the tracks written, or None
+    while another process holds the build (its "building" state is then not an interrupted build)."""
+    with connect() as owner:
+        if not dict(owner.execute(_BUILD_LOCK_SQL).fetchone())["held"]:
+            return None
+        return _build_rows(inventory, connect, progress=progress)
 
-    Only one build runs, in any process: a caller that finds another build running returns 0 without reading
-    anything. A build a restart stopped continues after its last committed batch."""
-    with _build_lock(inventory._database_url) as locked:
-        return _build_locked(inventory, connect, progress=progress) if locked else 0
 
-
-def _build_locked(inventory: Any, connect: Any, *, progress=None) -> int:
+def _build_rows(inventory: Any, connect: Any, *, progress=None) -> int:
     import time
 
     report = progress or (lambda stage, **values: _LOGGER.info("Loose Tracks store: %s %s", stage, values))
@@ -367,11 +403,15 @@ class LooseTrackStoreOwner:
 
         return PostgresLibraryBrowseRepository(self._config)
 
+    def prepare_now(self) -> float | None:
+        """Prepare on the caller's thread and raise its failure (fixture loading publishes the store)."""
+        repository = self._repository()
+        return prepare(repository._inventory_repository, repository._owned_connection_context)
+
     def run_once(self) -> float | None:
         """One owner pass: prepare, and return how long until a failed build's retry (None: nothing failed)."""
-        repository = self._repository()
         try:
-            return prepare(repository._inventory_repository, repository._owned_connection_context)
+            return self.prepare_now()
         except Exception:
             self._logger.exception("Loose Tracks store preparation failed; its retry waits for its backoff.")
             return float(FAILED_BUILD_RETRY_SECONDS)
@@ -403,21 +443,27 @@ class LooseTrackStoreOwner:
 def prepare(inventory: Any, connect: Any, *, progress=None) -> float | None:
     """The background owner: build when start-up preparation needs it, then drain every waiting mark. Returns
     how long a failed build still waits for its retry, or None once the store is ready and drained."""
-    with connect() as connection:
-        state = load_state(connection)
-    wait = _seconds_until_retry(state)
-    if wait:
-        return wait  # a failed build whose retry time has not come
-    if needs_build(state) and not build(inventory, connect, progress=progress):
+    # The start-up owner and a queued drain both prepare. One at a time, and never waiting: the running
+    # preparation drains every mark, and the single prewarm worker's rules and duplicate-identity work must
+    # not queue behind a build. The owner checks again shortly; a queued drain just returns.
+    if not _PREPARE_LOCK.acquire(blocking=False):
+        return _BUSY_RECHECK_SECONDS
+    try:
         with connect() as connection:
-            if not is_ready(load_state(connection)):
-                return None  # another builder runs; the store's marks drain once it is ready
-    while True:
-        with connect() as connection:
-            cleared = drain(inventory, connection)
-            connection.commit()
-        if not cleared:
-            return None
+            state = load_state(connection)
+        wait = _seconds_until_retry(state)
+        if wait:
+            return wait  # a failed build whose retry time has not come
+        if needs_build(state) and build(inventory, connect, progress=progress) is None:
+            return _BUSY_RECHECK_SECONDS  # another process holds the build
+        while True:
+            with connect() as connection:
+                cleared = drain(inventory, connection)
+                connection.commit()
+            if not cleared:
+                return None
+    finally:
+        _PREPARE_LOCK.release()
 
 
 def serving_readiness(connect: Any) -> str:

@@ -10,6 +10,7 @@ import json
 import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlencode
 from collections.abc import Iterable, Mapping
 
 from fastapi import APIRouter, Query, Request
@@ -689,9 +690,16 @@ def view_data(request: Request) -> JSONResponse:
         return _transient_scan_view_response(request, browse_state)
 
     if _is_postgres_root_sidebar_request(request):
-        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_sidebar_payload(
-            query_params=request.query_params,
-        )
+        try:
+            payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_sidebar_payload(
+                query_params=request.query_params,
+            )
+        except (GalleryProjectionPending, SearchProjectionPending):
+            # A selected page's sidebar follow-up retries this (fetchRetryingPendingProjection) until it is built.
+            return JSONResponse(
+                {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
+                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
         _project_missing_album_actions_for_request(request, payload)
         return JSONResponse(payload)
@@ -707,22 +715,10 @@ def view_data(request: Request) -> JSONResponse:
                     query_params=request.query_params,
                 )
             except GalleryProjectionPending:
-                # The selected gallery never waits for the root header's rebuild: the sidebar route's own
-                # builder, which needs no header, answers instead.
-                try:
-                    root_sidebar_payload = repository.build_root_sidebar_payload(
-                        query_params=request.query_params,
-                    )
-                except (GalleryProjectionPending, SearchProjectionPending):
-                    return JSONResponse(
-                        {
-                            "ok": False,
-                            "code": "gallery_projection_pending",
-                            "error": "Gallery is being prepared.",
-                        },
-                        status_code=503,
-                        headers={"Retry-After": "1", "Cache-Control": "no-store"},
-                    )
+                # The selected gallery never waits for the root header's rebuild: the page shows it now
+                # and asks for the sidebar next, from the root sidebar route, which needs no header.
+                root_sidebar_payload = {}
+                payload["root_sidebar_followup_endpoint"] = _root_sidebar_followup_endpoint(request)
             payload.update(
                 {
                     field: root_sidebar_payload[field]
@@ -803,17 +799,19 @@ def view_data(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
+# The root view's own parameters: they choose which root sidebar a selected page sits in.
+_ROOT_SIDEBAR_VIEW_PARAMS = ("gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent", "category")
+
+
+def _root_sidebar_followup_endpoint(request: Request) -> str:
+    """The root sidebar request for this page's root view (`_is_postgres_root_sidebar_request`)."""
+    params = [("surface", "albums"), ("payload_tier", "sidebar")]
+    params += [(key, value) for key, value in request.query_params.multi_items() if key in _ROOT_SIDEBAR_VIEW_PARAMS]
+    return f"/view-data?{urlencode(params)}"
+
+
 def _is_postgres_root_sidebar_request(request: Request) -> bool:
-    allowed_root_sidebar_params = {
-        "gallery_offset",
-        "payload_tier",
-        "surface",
-        "gallery_scope",
-        "gallery_display",
-        "gallery_display_mode",
-        "gallery_scale_percent",
-        "category",
-    }
+    allowed_root_sidebar_params = {"gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
     if any(str(key) not in allowed_root_sidebar_params for key in request.query_params.keys()):
         return False
     if str(request.query_params.get("payload_tier") or "").strip().casefold() != "sidebar":
@@ -1677,7 +1675,7 @@ async def utilities_log_history(request: Request) -> JSONResponse:
     except Exception:
         logging.getLogger(__name__).warning('Operational history is unavailable')
         return JSONResponse({'ok': False, 'error': 'Operational history is unavailable'}, status_code=503)
-    actions = allowed_actions_for_request(request, ('library.logs.read', 'library.logs.export'))
+    actions = allowed_actions_for_request(request, ('library.logs.read', 'library.logs.export', 'library.relations.retry'))
     return JSONResponse({'ok': True, **snapshot, 'allowed_actions': actions.as_payload()}, headers={'Cache-Control': 'no-store'})
 
 

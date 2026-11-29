@@ -653,6 +653,113 @@ def test_live_one_changed_loose_track_rewrites_one_stored_row(watcher_repair_inv
     assert _marks(fixture) == 0
 
 
+@pytest.mark.parametrize("stored", [20, 6_000])
+def test_live_selected_artist_reads_only_its_own_loose_track_rows_by_scope_key(watcher_repair_inventory, stored):
+    """FTC-GALLERY-STARTUP-005Q (0300): a selected artist's loose tracks come from the store by its scope keys.
+    With 20 and 6,000 other artists' rows stored (past the 5,000-row cap), the read returns that artist's own
+    rows, through the scope-key index, and reads no other artist's rows."""
+    from music_app.services import library_browse_postgres as browse
+    from tests.py.bounded_interactions import CountingConnection, OperationCounts
+
+    fixture = watcher_repair_inventory
+    synthetic_base = 9_000_000_000
+    _entries, loose_entries = _loose_library(fixture, 3, loose=2)
+    _prepare_store(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # Other artists' rows, written straight into the store as copies of a real stored row.
+        connection.execute("""
+            insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
+            select seed.library_id, %(base)s + n, jsonb_build_object('files', jsonb_build_array(
+                (seed.track -> 'files' -> 0) || jsonb_build_object('track_id', %(base)s + n,
+                  'track_file_id', %(base)s + n,
+                  'private_path', (seed.track -> 'files' -> 0 ->> 'private_path') || '.stored-' || n))),
+              array['a:stored artist ' || n, 'p:stored ' || n], now()
+            from (select library_id, track from library.non_album_track_rows
+                  where track_id < %(base)s order by track_id limit 1) seed,
+              generate_series(1, %(stored)s) n
+        """, {"base": synthetic_base, "stored": stored})
+        connection.execute("analyze library.non_album_track_rows")
+    artist = "Owner"  # the fixture's album artist of every real loose track
+    counts = OperationCounts()
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
+        rows = repository._stored_loose_candidates_in_scope(CountingConnection(connection, counts), [artist], {}, {})
+        keys = sorted(browse._non_album_scope_query_keys(*browse._non_album_artist_scope([artist], {}, {})))
+        plan = " ".join(str(next(iter(dict(row).values()))) for row in connection.execute(
+            "explain select track_id from library.non_album_track_rows where scope_keys && %s::text[]", (keys,),
+        ).fetchall())
+
+    assert len(rows) == len(loose_entries) and all(int(row["track_id"]) < synthetic_base for row in rows), rows
+    assert counts.returned_rows <= len(loose_entries) + 2, f"the read returned {counts.returned_rows} rows at {stored} stored"
+    if stored > 5_000:
+        assert "non_album_track_rows_scope_keys" in plan, plan
+
+
+def test_live_selected_artist_keyed_store_read_matches_the_loader_track_for_track(watcher_repair_inventory, monkeypatch):
+    """FTC-GALLERY-STARTUP-005Q (0300): for each selected artist, the keyed Loose Tracks store read and the
+    loader return the same loose tracks: own tracks, a featured credit, a compilation (album artist
+    "Various Artists"), an alias of a family artist and a folder-only match."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+
+    fixture = watcher_repair_inventory
+
+    def loose(relative, artist, album_artist):
+        return {**fixture.entry(relative, artist=artist, album="", exception="Non-album rarity"),
+                "album_artist": album_artist}
+
+    entries = [
+        loose("Broadcast/Loose/01 own.flac", "Broadcast", "Broadcast"),
+        loose("Misc/02 feature.flac", "Broadcast feat. Guest", "Broadcast feat. Guest"),
+        loose("Compilations/VA Loose/03 compilation.flac", "Broadcast", "Various Artists"),
+        loose("Former/04 alias.flac", "Former Name", "Former Name"),
+        loose("Broadcast/Session/05 folder only.flac", "Unknown Performer", "Unknown Performer"),
+        loose("Stereolab/06 other.flac", "Stereolab", "Stereolab"),
+        loose("Various/07 various.flac", "Laetitia Sadier", "Various Artists"),
+        # The alias is this file's artist, but the matcher scopes it by its album artist: the alias-expanded
+        # keys fetch the row, and only the matcher's post-filter keeps it out of Broadcast.
+        loose("Elsewhere/08 alias credit.flac", "Former Name", "Someone Else"),
+    ]
+    fixture.seed(fixture.entry("Owner/Album/01.flac"), *entries)
+    _prepare_store(fixture)
+    alias_to_canonical = {"Former Name": "Broadcast"}
+    canonical_to_aliases = {"Broadcast": ["Former Name"]}
+    families = {
+        "Broadcast": ["Broadcast", "Broadcast feat. Guest"],
+        "Former Name": ["Former Name"],
+        "Stereolab": ["Stereolab", "Laetitia Sadier"],
+        "Various Artists": ["Various Artists"],
+        "Unknown Performer": ["Unknown Performer"],
+        "Someone Else": ["Someone Else"],
+    }
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+
+    def tracks(selected, *, keyed):
+        monkeypatch.setattr(loose_track_store, "is_ready", (lambda state: bool(state)) if keyed else (lambda state: False))
+        family = browse._expanded_artist_name_list(families[selected], alias_to_canonical, canonical_to_aliases)
+        with isolatedPostgres._connect(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
+            found = repository._load_non_album_entries(
+                view_state={}, alias_to_canonical=alias_to_canonical, canonical_to_aliases=canonical_to_aliases,
+                visible_artist_names=family, query="", connection=connection,
+            )
+        return sorted(Path(str(entry.get("path") or "")).name for entry in found)
+
+    for selected in families:
+        assert tracks(selected, keyed=True) == tracks(selected, keyed=False), selected
+    # The matcher scopes a loose track by its album artist first, so the compilation belongs to
+    # "Various Artists"; the featured credit, the alias and the folder-only track belong to Broadcast.
+    assert tracks("Broadcast", keyed=True) == ["01 own.flac", "02 feature.flac", "04 alias.flac", "05 folder only.flac"]
+    assert tracks("Various Artists", keyed=True) == ["03 compilation.flac", "07 various.flac"]
+    assert tracks("Someone Else", keyed=True) == ["08 alias credit.flac"]
+    family = browse._expanded_artist_name_list(families["Broadcast"], alias_to_canonical, canonical_to_aliases)
+    with isolatedPostgres._connect(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
+        fetched = repository._stored_loose_candidates_in_scope(
+            connection, family, alias_to_canonical, canonical_to_aliases,
+        )
+    assert "08 alias credit.flac" in {Path(str(row.get("private_path") or "")).name for row in fetched}, (
+        "the alias-expanded keys fetch the extra row the matcher must reject"
+    )
+
+
 def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_size(watcher_repair_inventory, monkeypatch):
     """Case 64 (selected-set contract, keyed by waiting marks): with INLINE_DRAIN_LIMIT marks waiting, the
     read request drains them itself in one keyed candidate load. At 20 and 20,000 stored loose rows it reads
@@ -2161,7 +2268,7 @@ def test_live_problematic_files_lists_cross_root_copies_as_duplicate_files(watch
     assert duplicate_items, payload["items"]
 
 
-def test_live_watcher_folder_deletion_removes_its_loose_tracks(watcher_repair_inventory):
+def test_live_watcher_folder_deletion_marks_its_main_library_loose_tracks_missing(watcher_repair_inventory):
     import shutil
 
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
@@ -2189,9 +2296,11 @@ def test_live_watcher_folder_deletion_removes_its_loose_tracks(watcher_repair_in
             "select private_path, scan_cache_stale from library.local_track_files order by private_path"
         ).fetchall()
     stale = {row["private_path"]: row["scan_cache_stale"] for row in rows}
-    # Owner 2026-11-08: untouched files that were truly deleted leave no trace, so these
-    # untouched loose tracks are removed outright (migration 0120), not kept as missing.
-    assert not any(entry["path"] in stale for entry in loose)
+    # Owner 2026-11-18 (d1c6423d9): only New Arrivals files are removed without confirmation.
+    # These loose tracks are in a Main Library root, so the deleted folder's tracks stay as
+    # missing until the owner confirms; the sibling outside the folder is untouched.
+    # test_missing_album_auto_removal_postgres.py covers the New Arrivals removal itself.
+    assert {entry["path"]: stale.get(entry["path"]) for entry in loose} == {entry["path"]: True for entry in loose}
     assert stale[kept["path"]] is False
 
 
@@ -8884,3 +8993,221 @@ def test_live_pool_hands_no_session_state_to_the_next_borrower(monkeypatch):
                 sleep(0.05)
     finally:
         postgres_connections.close_pools()
+
+
+def test_live_reconciliation_owner_replays_journaled_albums_so_tag_edits_resume(watcher_repair_inventory):
+    """FTC-GALLERY-STARTUP-005Q: with the compatibility evidence missing and an old writer's album change
+    journaled, readiness serves the stored relation rows and edits wait; the background owner replays the
+    journaled album, after which nothing is due and readiness is healthy again."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services.relation_reconciliation import RelationReconciliationOwner
+
+    fixture = watcher_repair_inventory
+    fixture.seed(
+        fixture.entry("Owner/Album One/01.flac", artist="Owner", album="Album One"),
+        fixture.entry("Guest/Album Two/01.flac", artist="Guest", album="Album Two"),
+    )
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.local_relation_compatibility_state")
+        connection.execute("""
+            update library.local_albums albums set artist_id = other.id
+            from library.local_artists other
+            where albums.id = (select max(id) from library.local_albums)
+              and other.library_id = albums.library_id and other.id <> albums.artist_id
+              and other.id = (select min(id) from library.local_artists where id <> albums.artist_id
+                              and library_id = albums.library_id)
+        """)
+    assert scoped.relation_reconciliation_due(fixture.config)
+
+    # Without compatibility evidence the normalized rows are not published either: readiness reports the
+    # readable refusal and start-up hands the replay to the owner.
+    with pytest.raises(relations.RelationReconciliationRequired, match="before editing tags"):
+        relations.ensure_relation_projection_ready(fixture.config)
+
+    reconciled = []
+    owner = RelationReconciliationOwner(fixture.config, reconciled=lambda: reconciled.append(True))
+    assert owner.run_once()
+
+    assert not scoped.relation_reconciliation_due(fixture.config)
+    assert relations.ensure_relation_projection_ready(fixture.config)["rebuild_reason"] == "healthy"
+
+
+def _statement_recording_connect(connect, statements):
+    """``connect`` whose connections record every statement they execute."""
+
+    class Recording:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def __enter__(self):
+            self._connection.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self._connection.__exit__(*exc_info)
+
+        def execute(self, query, *args, **kwargs):
+            statements.append(str(query))
+            return self._connection.execute(query, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+    return lambda database_url: Recording(connect(database_url))
+
+
+def test_live_relation_snapshot_decodes_stay_on_start_up_and_saves_never_rebuild_the_whole_library(
+        watcher_repair_inventory, monkeypatch):
+    """FTC-GALLERY-STARTUP-005Q / FTC-TAGS-026P: the whole relation snapshot (every stored view and artist search
+    row) is decoded at most once per start, twice when a replay runs, and never on a request, save, watcher or
+    reconciliation-job path. A structural save's queued relation work replays its albums; it never rebuilds the
+    whole library's relations."""
+    import logging
+    from types import SimpleNamespace
+
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services import state
+    from music_app.services.relation_reconciliation import RelationReconciliationOwner
+
+    fixture = watcher_repair_inventory
+    entries = [
+        fixture.entry("Owner/Album One/01.flac", artist="Owner", album="Album One"),
+        fixture.entry("Guest/Album Two/01.flac", artist="Guest", album="Album Two"),
+    ]
+    fixture.seed(*entries)
+    decodes = []
+    snapshot_sql = relations._load_relation_projection_sql
+
+    def counted_snapshot_sql():
+        decodes.append(True)
+        return snapshot_sql()
+
+    def whole_library(*_args, **_kwargs):
+        pytest.fail("a save or start-up path rebuilt the whole library's relations")
+
+    monkeypatch.setattr(relations, "_load_relation_projection_sql", counted_snapshot_sql)
+    monkeypatch.setattr(relations, "build_relation_views_from_postgres_rows", whole_library)
+    monkeypatch.setattr(relations, "load_relation_source_rows_sql", whole_library)
+    app = SimpleNamespace(config=fixture.config, library_state={}, logger=logging.getLogger("test"),
+                          relation_projection_startup_started_at=None)
+
+    def start_up():
+        decodes.clear()
+        state.ensure_runtime_relation_projection_ready(app)
+        return len(decodes)
+
+    assert start_up() <= 1, "one snapshot decode per process start"
+
+    # A structural save (an album moves to another artist) and the relation work it queues.
+    decodes.clear()
+    moved = {**entries[1], "artist": "Owner", "album_artist": "Owner", "mtime": entries[1]["mtime"] + 1}
+    fixture.adapter.persist_targeted_inventory_mutation(root_id="repair-main", active_file_entries={moved["path"]: moved})
+    state._run_scheduled_relation_projection_rebuild(fixture.config, logging.getLogger("test"), "structural_tag_edit")
+    gallery.ensure_gallery_projection_ready(fixture.config)
+    assert decodes == [], "a save and its queued relation and gallery work decode no whole snapshot"
+
+    # A start with journaled albums to replay, then the reconciliation job.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_albums set artist_id = artist_id where id = (select min(id) from library.local_albums)")
+    assert start_up() <= 2, "two snapshot decodes when a replay runs"
+    decodes.clear()
+    RelationReconciliationOwner(fixture.config, reconciled=lambda: None).run_once()
+    assert decodes == [], "with the start-up replay caught up, the reconciliation job decodes no whole snapshot"
+    assert not scoped.relation_reconciliation_due(fixture.config)
+
+    # A journaled save the job replays with the compatibility evidence current: by key, with no stored legacy
+    # views decode and no compatibility views call.
+    legacy_decodes, statements = [], []
+    stored_legacy_views = scoped._stored_legacy_views
+    monkeypatch.setattr(scoped, "_stored_legacy_views", lambda *args: legacy_decodes.append(True) or stored_legacy_views(*args))
+    recording_connect = _statement_recording_connect(relations._connect, statements)
+    monkeypatch.setattr(relations, "_connect", recording_connect)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # An old writer moves one album to the other artist: its trigger journals the album.
+        connection.execute("""
+            update library.local_albums albums set artist_id = other.id
+            from library.local_artists other
+            where albums.id = (select max(id) from library.local_albums)
+              and other.library_id = albums.library_id and other.id <> albums.artist_id
+              and other.id = (select min(id) from library.local_artists where id <> albums.artist_id
+                              and library_id = albums.library_id)
+        """)
+    assert scoped.relation_reconciliation_plan(fixture.config) == {"action": "replay"}
+    decodes.clear()
+    RelationReconciliationOwner(fixture.config, reconciled=lambda: None).run_once()
+    assert not scoped.relation_reconciliation_due(fixture.config), "the journaled album replayed"
+    assert decodes == [] and legacy_decodes == [], "the keyed replay decodes no snapshot and no stored legacy views"
+    assert not [sql for sql in statements if "local_relation_compatibility_views" in sql], (
+        "the keyed replay never builds the compatibility views")
+
+    # Missing evidence runs the backfill once for that evidence state: a failure parks it, and neither a retry
+    # nor a restarted owner runs it again; its phases show in /status.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.local_relation_compatibility_state")
+    preparations, reported = [], []
+
+    def failing_preparation(*_args, **_kwargs):
+        preparations.append(True)
+        raise RuntimeError("shadow check failed")
+
+    monkeypatch.setattr(scoped, "_prepare_compatibility_in_transaction", failing_preparation)
+    plan = scoped.relation_reconciliation_plan(fixture.config)
+    assert plan["action"] == "backfill" and plan["attempted"] is None
+    owner = RelationReconciliationOwner(fixture.config, reconciled=lambda: None, progress=reported.append)
+    with pytest.raises(relations.RelationInitializationRequired, match="shadow check failed"):
+        owner.run_once()
+    with pytest.raises(relations.RelationInitializationRequired, match="already ran.*shadow check failed"):
+        owner.run_once()
+    with pytest.raises(relations.RelationInitializationRequired, match="already ran"):
+        RelationReconciliationOwner(fixture.config, reconciled=lambda: None).run_once()
+    assert preparations == [True], "one backfill per evidence state, not one per retry or restart"
+    assert [update["state"] for update in reported][-1] == "parked"
+    assert [update.get("phase") for update in reported] == [
+        "Reading the published relations", "Reading the published relations"], "its phase, then where it parked"
+    assert scoped.relation_reconciliation_plan(fixture.config)["attempted"]["status"] == "parked"
+    # The owner's retry forgets the attempt, so the backfill may run again for the same evidence state.
+    scoped.forget_compatibility_backfill_attempt(fixture.config)
+    assert scoped.relation_reconciliation_plan(fixture.config)["attempted"] is None
+    monkeypatch.undo()
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # The explicit initialization's outcome, for the rest of this test: evidence for the published index.
+        connection.execute("update library.libraries set metadata = metadata - 'relation_compatibility_backfill'")
+    scoped.prepare_relation_compatibility(fixture.config)
+    assert not scoped.relation_reconciliation_due(fixture.config)
+    monkeypatch.setattr(relations, "_load_relation_projection_sql", counted_snapshot_sql)
+    monkeypatch.setattr(relations, "build_relation_views_from_postgres_rows", whole_library)
+    monkeypatch.setattr(relations, "load_relation_source_rows_sql", whole_library)
+
+    # The index waits for reconciliation (no compatibility evidence): a save defers its relation publication but
+    # still publishes its own albums' gallery membership, by key, with no whole snapshot decode or build.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.local_relation_compatibility_state")
+    decodes.clear()
+    regrouped = {**entries[0], "artist": "Regrouped", "album_artist": "Regrouped", "mtime": entries[0]["mtime"] + 1}
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={regrouped["path"]: regrouped})
+    assert decodes == [], "a deferred save publishes its gallery membership without a whole snapshot decode"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        members = {(row["album_key"], row["artist_id"]) for row in connection.execute(
+            "select distinct album_key, artist_id from library.gallery_membership_entries "
+            "where album_key like '%%album one'").fetchall()}
+        # Under its new artist only, in every published scope: the old album key left with its old grouping.
+        assert members == {("regrouped::album one", "name:regrouped")}, members
+        assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"], (
+            "the relation publication stays journaled for the replay")
+
+    # An index never initialized: a structural save leaves its albums journaled for the start-up owner.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.local_relation_projection_state")
+    decodes.clear()
+    moved_back = {**moved, "artist": "Guest", "album_artist": "Guest", "mtime": moved["mtime"] + 1}
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={moved_back["path"]: moved_back})
+    state._run_scheduled_relation_projection_rebuild(fixture.config, logging.getLogger("test"), "structural_tag_edit")
+    assert decodes == [], "a save on an uninitialized index decodes no whole snapshot and builds nothing"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"], (
+            "the save's albums stay journaled for initialization")

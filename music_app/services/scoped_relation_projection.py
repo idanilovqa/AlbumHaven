@@ -24,6 +24,7 @@ _CONTEXT = """
       libraries.metadata #> '{scan_cache,relation_projection}' as metadata,
       libraries.metadata #>> '{scan_cache,relations_last_built}' as relations_last_built,
       libraries.metadata ->> 'inventory_mutation_revision' as inventory_mutation_revision,
+      libraries.metadata -> 'relation_compatibility_backfill' as compatibility_backfill,
       state.builder_version as normalized_builder_version,
       state.source_fingerprint as normalized_source_fingerprint,
       state.last_publication_xid::text as normalized_publication_xid,
@@ -562,7 +563,7 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
-def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None):
+def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False):
     from music_app.services import relation_projection_postgres as relations
     context = _first_row(connection.execute(_CONTEXT))
     if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
@@ -570,12 +571,12 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     library_id = context['library_id']
     compatibility_state = _compatibility_state(connection, library_id)
     if compatibility_state is None and not prepare_compatibility:
-        raise RuntimeError('Relation compatibility preparation is required before editing tags.')
+        raise relations.RelationReconciliationRequired('Relation compatibility preparation is required before editing tags.')
     if compatibility_state is not None and not prepare_compatibility and (
         compatibility_state['source_fingerprint'] != context.get('normalized_source_fingerprint')
         or compatibility_state['publication_xid'] != context.get('normalized_publication_xid')
     ):
-        raise RuntimeError('Relation compatibility evidence changed; explicit preparation is required.')
+        raise relations.RelationReconciliationRequired('Relation compatibility evidence changed; explicit preparation is required.')
     metadata = dict(context.get('metadata') or {})
     normalized_fingerprint = context.get('normalized_source_fingerprint')
     fingerprint_changed = normalized_fingerprint is not None and (
@@ -584,9 +585,9 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     )
     replay_pending = reason == 'pending_source_changes'
     if fingerprint_changed and not replay_pending:
-        raise RuntimeError('Library source evidence changed; explicit startup reconciliation is required.')
+        raise relations.RelationReconciliationRequired('Library source evidence changed; explicit startup reconciliation is required.')
     if metadata.get('builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
-        raise RuntimeError('Library relation index requires startup reconciliation before editing tags.')
+        raise relations.RelationReconciliationRequired('Library relation index requires startup reconciliation before editing tags.')
     stamp = float(context.get('relations_last_built') or 0)
     ids = set(album_ids)
     keys = set(album_keys)
@@ -596,6 +597,10 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         ids.update(row['album_id'] for row in dirty)
         keys.update(key for row in dirty for key in row['album_keys'])
         if fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility:
+            if keyed_only:
+                # The reconciliation job replays by key only; proving the legacy contract is the backfill's.
+                raise relations.RelationReconciliationRequired(
+                    'Journaled changes need the compatibility backfill before they can be replayed.')
             # A legacy full publication is a token plus a complete canonical
             # contract, not permission to trust an arbitrary checksum. Capture
             # that contract before touching indexed facts and verify it again
@@ -777,8 +782,59 @@ def publish_affected_relation_projection_or_defer(connection, **options):
         if options.get('config'):
             from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 
+            _publish_own_gallery_membership(connection, options)
             queue_journaled_relation_drain(options['config'])
         return {'relation_publication_deferred': True}
+
+
+def _publish_own_gallery_membership(connection, options):
+    """A deferred write still shows its own albums in the gallery (FTC-TAGS-045).
+
+    The membership patch normally rides inside the relation publication the savepoint just rolled back. Here
+    it runs for the write's own albums only, keyed per album, in the write's transaction (its own savepoint),
+    with no relation views: each album shows under its own album artist, and family and alias grouping settle
+    when the journal's owner replays the albums. A refusal leaves the membership to that replay.
+    """
+    from music_app.services.gallery_projection_postgres import patch_membership_per_header_in_transaction
+
+    album_ids = {int(value) for value in options.get('album_ids') or () if value}
+    album_keys = {str(value) for value in options.get('album_keys') or () if value}
+    track_paths = sorted({str(path) for path in options.get('track_paths') or () if path})
+    try:
+        with connection.transaction():
+            context = _first_row(connection.execute(_CONTEXT))
+            if context is None:
+                return
+            library_id = context['library_id']
+            rows = connection.execute(
+                '''select albums.id, albums.album_key from library.local_albums albums
+                   where albums.library_id=%(library_id)s
+                     and (albums.id=any(%(ids)s::bigint[]) or albums.album_key=any(%(keys)s::text[])
+                          or albums.id in (select tracks.album_id from library.local_track_files files
+                                           join library.local_tracks tracks on tracks.id=files.track_id
+                                           where tracks.library_id=%(library_id)s
+                                             and files.private_path=any(%(paths)s::text[])))''',
+                {'library_id': library_id, 'ids': sorted(album_ids), 'keys': sorted(album_keys),
+                 'paths': track_paths}).fetchall()
+            album_ids.update(int(row['id']) for row in rows)
+            album_keys.update(str(row['album_key']) for row in rows if row['album_key'])
+            # The keys these albums had before the write (a vacated album is gone from local_albums): its
+            # triggers journaled them, so the patch also clears the albums' previous membership rows.
+            for row in connection.execute(
+                    'select album_keys from library.local_relation_dirty_albums '
+                    'where library_id=%s and album_id=any(%s::bigint[])', (library_id, sorted(album_ids))).fetchall():
+                album_keys.update(str(key) for key in row['album_keys'] or () if key)
+            floor = _first_row(connection.execute(
+                'select min(first_gallery_generation) as floor from library.local_relation_dirty_albums '
+                'where library_id=%s', (library_id,)))
+            patch_membership_per_header_in_transaction(
+                connection, options['config'], affected_album_ids=album_ids, affected_album_keys=album_keys,
+                alias_to_canonical={}, journal_floor_generation=(floor or {}).get('floor'),
+            )
+    except Exception as error:
+        logging.getLogger(__name__).warning(
+            'Gallery membership of a deferred write waits for the journal replay: error=%s',
+            type(error).__name__, exc_info=True)
 
 
 def _patch_entry_contract(connection, library_id, views, affected_names, *, compatibility=False):
@@ -842,22 +898,32 @@ def _store_compatibility_state(connection, library_id, metadata, relations_last_
       (library_id, LEGACY_ALIAS_POLICY, CURRENT_ALIAS_POLICY, metadata['source_fingerprint'], relations_last_built))
 
 
-def _prepare_compatibility_in_transaction(connection, context, metadata, captured_legacy_views):
+def _prepare_compatibility_in_transaction(connection, context, metadata, captured_legacy_views, *, cancel_requested=None, progress=None):
     from music_app.services.cache import serialize_relation_views
+    from music_app.services import relation_projection_postgres as relations
 
+    step = progress or (lambda _phase: None)
+    cooperate = (lambda: relations._cooperate_with_foreground(cancel_requested)) if cancel_requested is not None else None
     library_id = context['library_id']
     records = connection.execute(
         'select source_rows from library.local_relation_album_facts where library_id=%s order by album_id',
         (library_id,)).fetchall()
     rows = [source for record in records for source in record['source_rows']]
-    current = serialize_relation_views(build_postgres_relation_views(rows))
-    legacy = serialize_relation_views(build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY))
+    step('Building current relations')
+    current = serialize_relation_views(build_postgres_relation_views(rows, cooperate=cooperate))
+    step('Building legacy relations')
+    legacy = serialize_relation_views(build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY, cooperate=cooperate))
+    step('Checking both relation contracts')
     normalized = _first_row(connection.execute(
         'select library.local_relation_views(%s,true) as views', (library_id,)))
     if not normalized or not _relation_views_equal(normalized['views'], current):
         raise RuntimeError('Cached source facts differ from current normalized relations; journal retained.')
     if not _relation_views_equal(captured_legacy_views, legacy):
-        raise RuntimeError('Legacy publication differs from the frozen legacy source rebuild; journal retained.')
+        # The pending writes changed the sources since the legacy publication: only the explicit initialization
+        # can prove a new contract, so the reconciliation owner parks this instead of retrying it.
+        from music_app.services.relation_projection_postgres import RelationInitializationRequired
+        raise RelationInitializationRequired('Legacy publication differs from the frozen legacy source rebuild; journal retained.')
+    step('Writing compatibility evidence')
     connection.execute('delete from library.local_relation_compatibility_entries where library_id=%s', (library_id,))
     _upsert_entries(connection, library_id, _view_entries(legacy), compatibility=True)
     from music_app.services import relation_projection_postgres as relations
@@ -1021,10 +1087,16 @@ def tag_edit_baseline_ready(config, *, connect=None, track_paths=()):
 
 
 
-def prepare_relation_compatibility(config, *, connect=None, cancel_requested=None):
-    """Prove both contracts from cached facts before enabling mixed-version writes."""
+def prepare_relation_compatibility(config, *, connect=None, cancel_requested=None, progress=None):
+    """Prove both contracts from cached facts before enabling mixed-version writes.
+
+    Whole-library work: only the one-time compatibility backfill (run_relation_compatibility_backfill) calls it,
+    never a request, a save or the job's keyed replay."""
+    from functools import partial
     from music_app.services import relation_projection_postgres as relations
 
+    step = progress or (lambda _phase: None)
+    preparer = partial(_prepare_compatibility_in_transaction, cancel_requested=cancel_requested, progress=step)
     connector = connect or relations._connect
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
         connection.execute(relations.inventory_publication_advisory_lock_sql())
@@ -1037,21 +1109,23 @@ def prepare_relation_compatibility(config, *, connect=None, cancel_requested=Non
         pending = _first_row(connection.execute(
             'select 1 from library.local_relation_dirty_albums where library_id=%s limit 1', (library_id,)))
         if pending:
+            step('Replaying journaled albums')
             result = publish_affected_relation_projection(
                 connection, reason='pending_source_changes', config=config,
                 cancel_requested=cancel_requested, prepare_compatibility=True,
-                compatibility_preparer=_prepare_compatibility_in_transaction)
+                compatibility_preparer=preparer)
             result['compatibility_prepared'] = True
             return result
+        step('Reading the published relations')
         snapshot = relations._relation_projection_scan_cache_from_row(
             _first_row(connection.execute(relations._load_relation_projection_sql())))
         snapshot['relation_views'] = _stored_legacy_views(connection, library_id)
         if relations.relation_projection_stale_reason(snapshot):
-            raise RuntimeError('Legacy publication is not ready for compatibility preparation.')
+            raise relations.RelationInitializationRequired('Legacy publication is not ready for compatibility preparation.')
         metadata = dict(context.get('metadata') or {})
         if (metadata.get('source_fingerprint') != context.get('normalized_source_fingerprint')
                 or metadata.get('built_from_fingerprint') != context.get('normalized_source_fingerprint')):
-            raise RuntimeError('Source fingerprint changed without journal evidence; compatibility preparation refused.')
+            raise relations.RelationInitializationRequired('Source fingerprint changed without journal evidence; compatibility preparation refused.')
         legacy_views = snapshot.get('relation_views')
         if (state is not None and state['source_fingerprint'] == context.get('normalized_source_fingerprint')
                 and state['publication_xid'] == context.get('normalized_publication_xid')):
@@ -1060,14 +1134,152 @@ def prepare_relation_compatibility(config, *, connect=None, cancel_requested=Non
             if not shadow or not _relation_views_equal(shadow['views'], legacy_views):
                 raise RuntimeError('Legacy publication differs from proven compatibility entries; journal retained.')
             return {'compatibility_prepared': False}
-        _prepare_compatibility_in_transaction(connection, context, metadata, legacy_views)
+        preparer(connection, context, metadata, legacy_views)
         connection.execute(
             'update library.local_relation_projection_state set last_publication_xid=pg_current_xact_id() where library_id=%s',
             (library_id,))
         return {'compatibility_prepared': True}
 
 
-def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_requested=None):
+def relation_reconciliation_plan(config, *, connect=None):
+    """What the reconciliation job does next, from keyed reads only (no snapshot decode):
+
+    - ``none``: nothing journaled and the compatibility evidence matches the published index;
+    - ``replay``: the evidence is current and journaled albums wait: they replay by key;
+    - ``backfill``: the evidence is missing, does not match the published index, or a library-wide change
+      waits: only the one-time compatibility backfill proves it. ``evidence`` names that state, and
+      ``attempted`` is the backfill already recorded for it (it never runs twice for one state).
+    """
+    from music_app.services import relation_projection_postgres as relations
+    with (connect or relations._connect)(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection:
+        context = _first_row(connection.execute(_CONTEXT))
+        if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
+            return {'action': 'none'}
+        library_id = context['library_id']
+        journal = _first_row(connection.execute("""select
+              exists(select 1 from library.local_relation_dirty_albums where library_id=%(id)s) as pending,
+              exists(select 1 from library.local_relation_dirty_albums where library_id=%(id)s and album_id<0) as library_wide""",
+            {'id': library_id}))
+        state = _compatibility_state(connection, library_id)
+    fingerprint = context.get('normalized_source_fingerprint')
+    metadata = context.get('metadata') or {}
+    evidence_current = state is not None and (
+        state['source_fingerprint'] == fingerprint and state['publication_xid'] == context.get('normalized_publication_xid'))
+    if evidence_current and not journal['pending']:
+        return {'action': 'none'}
+    # The same conditions that make a pending replay prove the legacy contract (publish_affected_relation_projection).
+    legacy_replay = journal['library_wide'] or (fingerprint is not None and (
+        metadata.get('source_fingerprint') != fingerprint or metadata.get('built_from_fingerprint') != fingerprint))
+    if evidence_current and not legacy_replay:
+        return {'action': 'replay'}
+    evidence = {'source_fingerprint': fingerprint, 'publication_xid': context.get('normalized_publication_xid')}
+    attempt = context.get('compatibility_backfill') or {}
+    attempted = attempt if all(attempt.get(key) == value for key, value in evidence.items()) else None
+    return {'action': 'backfill', 'evidence': evidence, 'attempted': attempted}
+
+
+def relation_reconciliation_due(config, *, connect=None):
+    """Whether tag edits would refuse for want of reconciliation (keyed reads only)."""
+    return relation_reconciliation_plan(config, connect=connect)['action'] != 'none'
+
+
+_SAME_BACKFILL_STATE = """coalesce(metadata,'{}'::jsonb) ? 'relation_compatibility_backfill'
+    and metadata->'relation_compatibility_backfill'->>'source_fingerprint' is not distinct from %(fingerprint)s
+    and metadata->'relation_compatibility_backfill'->>'publication_xid' is not distinct from %(xid)s"""
+
+
+def _update_backfill_record(config, connect, evidence, assignment, guard, record=None):
+    from music_app.services import relation_projection_postgres as relations
+    with (connect or relations._connect)(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection:
+        row = _first_row(connection.execute(
+            'update library.libraries set metadata=' + assignment + ',updated_at=now()'
+            ' where id=(select context.library_id from (' + _CONTEXT + ') context) and ' + guard + ' returning id',
+            {'record': _jsonb(record), 'fingerprint': evidence.get('source_fingerprint'),
+             'xid': evidence.get('publication_xid')}))
+    return row is not None
+
+
+def _record_compatibility_backfill(config, connect, evidence, *, status, claim=False, **details):
+    """Persist the backfill's outcome for one evidence state on its own committed connection. With ``claim``
+    it records the start only when no attempt is recorded for that state, and returns whether it did."""
+    record = {**evidence, 'status': status, 'recorded_at': datetime.now(timezone.utc).isoformat(), **details}
+    return _update_backfill_record(
+        config, connect, evidence,
+        "coalesce(metadata,'{}'::jsonb)||jsonb_build_object('relation_compatibility_backfill',%(record)s::jsonb)",
+        ('not (' + _SAME_BACKFILL_STATE + ')') if claim else _SAME_BACKFILL_STATE, record)
+
+
+def _forget_compatibility_backfill(config, connect, evidence):
+    """A cancelled backfill (shutdown) rolled back: the next start may run it for the same state."""
+    _update_backfill_record(
+        config, connect, evidence, "metadata-'relation_compatibility_backfill'",
+        "metadata->'relation_compatibility_backfill'->>'status'='running' and " + _SAME_BACKFILL_STATE)
+
+
+def forget_compatibility_backfill_attempt(config, *, connect=None):
+    """The owner's retry: the recorded backfill attempt no longer stops a run for the same evidence state."""
+    _update_backfill_record(config, connect, {}, "metadata-'relation_compatibility_backfill'",
+                            "coalesce(metadata,'{}'::jsonb) ? 'relation_compatibility_backfill'")
+
+
+# Reading or replaying, both builds, the contract check and the evidence write.
+BACKFILL_STEPS = 6
+
+
+def run_relation_compatibility_backfill(config, evidence, *, attempted=None, connect=None, cancel_requested=None, progress=None):
+    """The one-time compatibility backfill: whole-library preparation and the shadow-equality check, run by the
+    reconciliation job only when the evidence is missing or does not match the published index.
+
+    At most once per evidence state: the attempt is recorded (committed) before the work, so a retry, a later
+    request or a restart for the same state parks at once. Any failure parks with
+    ``RelationInitializationRequired`` (no backoff retry); a shutdown cancels it cooperatively and forgets the
+    attempt, since nothing was written. Each phase reports through ``progress`` for /status.
+    """
+    from music_app.services import relation_projection_postgres as relations
+
+    report = progress or (lambda _update: None)
+    if attempted is not None or not _record_compatibility_backfill(
+            config, connect, evidence, status='running', claim=True, started_at=datetime.now(timezone.utc).isoformat()):
+        earlier = (attempted or {}).get('error') or (attempted or {}).get('status') or 'another process'
+        raise relations.RelationInitializationRequired(
+            f'The compatibility backfill already ran for this library state ({earlier}); journal retained.')
+    started = perf_counter()
+    phases = []
+
+    def elapsed_ms():
+        return round((perf_counter() - started) * 1000)
+
+    def step(phase):
+        relations._raise_if_projection_cancelled(cancel_requested)
+        phases.append(phase)
+        report({'state': 'running', 'phase': phase, 'step': len(phases), 'steps': BACKFILL_STEPS,
+                'elapsed_ms': elapsed_ms()})
+
+    try:
+        result = prepare_relation_compatibility(config, connect=connect, cancel_requested=cancel_requested,
+                                                progress=step)
+    except Exception as error:
+        last_phase = phases[-1] if phases else ''
+        if isinstance(error, InterruptedError) or (cancel_requested is not None and cancel_requested.is_set()):
+            _forget_compatibility_backfill(config, connect, evidence)
+            report({'state': 'cancelled', 'phase': last_phase, 'elapsed_ms': elapsed_ms()})
+            raise InterruptedError('The compatibility backfill was cancelled.') from error
+        message = str(error) or type(error).__name__
+        _record_compatibility_backfill(config, connect, evidence, status='parked', error=message,
+                                       phase=last_phase, duration_ms=elapsed_ms())
+        report({'state': 'parked', 'phase': last_phase, 'error': message, 'elapsed_ms': elapsed_ms()})
+        if isinstance(error, relations.RelationInitializationRequired):
+            raise
+        raise relations.RelationInitializationRequired(
+            f'The compatibility backfill failed ({type(error).__name__}: {message}); journal retained.') from error
+    duration_ms = elapsed_ms()
+    _record_compatibility_backfill(config, connect, evidence, status='completed', duration_ms=duration_ms)
+    report({'state': 'completed', 'phase': 'Done', 'step': BACKFILL_STEPS, 'steps': BACKFILL_STEPS,
+            'elapsed_ms': duration_ms})
+    return result
+
+
+def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_requested=None, keyed_only=False):
     """Replay journaled old-writer changes through the same atomic scoped path."""
     from music_app.services import relation_projection_postgres as relations
     connector = connect or relations._connect
@@ -1081,7 +1293,8 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
                                      (context['library_id'],)))
         if pending is None:
             return {'initialized': True, 'updated': False}
-        result = publish_affected_relation_projection(connection, config=config, reason='pending_source_changes', cancel_requested=cancel_requested)
+        result = publish_affected_relation_projection(connection, config=config, reason='pending_source_changes',
+                                                      cancel_requested=cancel_requested, keyed_only=keyed_only)
         return {'initialized': True, 'updated': True, **result}
 
 

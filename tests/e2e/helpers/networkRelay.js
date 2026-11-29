@@ -57,8 +57,6 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     }
   };
 
-  // How many playback sockets were seen and how many of their bytes the rate has taken in.
-  const playbackDelivery = { sockets: 0, bytes: 0 };
   // Passes a connection's answers on unchanged until [limit.on] is set, then at the playback rate.
   const throttle = (limit) => {
     let allowance = playbackBytesPerSecond;
@@ -70,7 +68,6 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
           done(null, chunk);
           return;
         }
-        playbackDelivery.bytes += chunk.length;
         const forward = (offset) => {
           const now = Date.now();
           allowance = Math.min(playbackBytesPerSecond, allowance + ((now - last) / 1000) * playbackBytesPerSecond);
@@ -136,10 +133,7 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     // on a keep-alive connection that served other requests first.
     const limit = { on: false };
     client.on('data', (chunk) => {
-      if (!limit.on && /^GET \S*\/playback\/pcm/u.test(chunk.toString('latin1', 0, 64))) {
-        limit.on = true;
-        playbackDelivery.sockets += 1;
-      }
+      if (/^GET \S*\/playback\/pcm/u.test(chunk.toString('latin1', 0, 64))) limit.on = true;
     });
     const limiter = throttle(limit);
     limiter.on('error', () => {});
@@ -159,7 +153,6 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
 
   const relay = {
     get origin() { return `http://127.0.0.1:${port}`; },
-    get playbackDelivery() { return { ...playbackDelivery }; },
     /**
      * Refuses new connections and freezes the open ones without closing them, as a laptop's Wi-Fi
      * going off does: the page sees no close, its sockets just stop delivering.

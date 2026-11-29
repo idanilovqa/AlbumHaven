@@ -120,6 +120,19 @@ function watchPlayer(page, player) {
   };
 }
 
+// How far the playing song had arrived when its socket went (all of it: Infinity), or null while
+// the socket is still open.
+function receivedThroughSeconds(page) {
+  // parity-check: allow-read-only-measurement-evaluate -- read how much of the song the player received before the outage
+  return page.evaluate(() => {
+    const engine = state.player?.streaming;
+    const detached = engine?.detached;
+    if (!detached) return null;
+    if (detached.kind === 'offline') return Number.POSITIVE_INFINITY;
+    return Number.isFinite(detached.spliceFrame) ? detached.spliceFrame / engine.sampleRate : 0;
+  });
+}
+
 async function seekTo(player, target, durationSeconds) {
   const bounds = await player.timeline.boundingBox();
   await player.timeline.click({ position: { x: bounds.width * (target / durationSeconds), y: bounds.height / 2 } });
@@ -929,8 +942,7 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
 
     await stepLogger.step('The server process stops: what arrived plays out, then the head waits silently on Pause', async () => {
       const stoppedAt = await shownSeconds();
-      // What the slow network had passed on of the playback socket when the server stopped.
-      const delivered = JSON.stringify({ stoppedAt, ...relay.playbackDelivery });
+      const durationSeconds = (await player.readPlaybackTiming()).duration;
       stopWatching = watchPlayer(page, player);
       serverStopped = true;
       // The process ends at once for the page: its connections die, new ones are refused, and what
@@ -940,19 +952,20 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
       await managedAppLifecycle.stop();
       // Connections reach the relay again; with no server behind it each one is reset.
       await relay.restore();
+      // A sine tone streams far ahead even on a slow link: the head is moved to a few seconds before
+      // the end of what arrived, so that end is reached while the server is away.
+      await expect.poll(() => receivedThroughSeconds(page), { timeout: 10_000 }).not.toBeNull();
+      const received = await receivedThroughSeconds(page);
+      expect(received, 'only part of the song arrived before the server stopped').toBeLessThan(durationSeconds - 30);
+      if (received - 4 > await shownSeconds()) await seekTo(player, Math.floor(received - 4), durationSeconds);
       await page.waitForTimeout(SERVER_DOWN_MS);
-      // What arrived plays to its end; from then on nothing renders.
-      await expect.poll(async () => {
-        const before = (await playbackEvidence.playbackMark()).renderedFrame;
-        await page.waitForTimeout(2000);
-        return (await playbackEvidence.playbackMark()).renderedFrame === before;
-      }, { timeout: 60_000, intervals: [0], message: `silent once what arrived has played: ${delivered}` }).toBe(true);
       const silentFrom = await playbackEvidence.playbackMark();
       heldAt = await shownSeconds();
       await page.waitForTimeout(3000);
       expect((await playbackEvidence.playbackMark()).renderedFrame, 'silent once what arrived has played').toBe(silentFrom.renderedFrame);
       expect(await shownSeconds(), 'the head waits where the audio ran out').toBe(heldAt);
-      expect(heldAt).toBeGreaterThanOrEqual(stoppedAt);
+      expect(heldAt).toBeGreaterThanOrEqual(Math.max(stoppedAt, Math.floor(received) - 1));
+      expect(heldAt).toBeLessThanOrEqual(Math.ceil(received) + 1);
       await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
       await expect(player.playButton).toBeEnabled();
     });

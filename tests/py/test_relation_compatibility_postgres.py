@@ -536,3 +536,30 @@ def test_native_scan_receipt_includes_final_commit_hook_journal(compatibility_in
         assert connection.execute('select count(*) as count from library.local_relation_dirty_albums').fetchone()['count'] == 0
         state = connection.execute('select pending_scan_receipt,pending_scan_xid from library.local_relation_compatibility_state').fetchone()
         assert state == {'pending_scan_receipt': None, 'pending_scan_xid': None}
+
+
+@pytest.mark.parametrize('first_scan', ['fresh_library', 'changed_root'])
+def test_a_root_first_native_scan_keeps_the_library_relation_publication(watcher_repair_inventory, first_scan):
+    """Relations belong to the library, not to one root's file snapshot.
+
+    Startup readiness publishes them before a fresh library's first scan, and a root change
+    starts a new file snapshot; neither scan may lose the publication its baseline proved.
+    """
+    from pathlib import Path
+    fixture = watcher_repair_inventory
+    if first_scan == 'changed_root':
+        fixture.seed(fixture.entry('Owner/Kept/one.flac', album='Kept'))
+        root_identity = 'changed-root'
+    else:
+        assert relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)['ready']
+        root_identity = 'watcher-repair'
+    first = fixture.entry('First/Album/one.flac', artist='First Artist', album='First Album')
+    first['album_artist'] = first['artist']
+    fixture.adapter.save_snapshot(Path('unused-watcher-repair.json'), {first['path']: first}, root_identity, 2.0,
+                                  observed_library_root_ids={root['id'] for root in fixture.roots})
+    assert relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)['ready']
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        actual = contracts(connection)
+        assert 'First Artist' in actual['current']['artists']
+        assert actual['shared'] == actual['legacy']
+        assert connection.execute('select pending_scan_receipt from library.local_relation_compatibility_state').fetchone()['pending_scan_receipt'] is None

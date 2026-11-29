@@ -40694,12 +40694,32 @@ async function loadCoverLookupTasksForPolling(options = {}) {
   }
 }
 
+// Only a running lookup task earns the fast poll, since the task list is all the poll reads. A stored candidate
+// snapshot can still read "running" days after its search ended (sandbox2, 11-28: a /tasks request every
+// 100 ms for as long as that album's Cover Look Up stayed open); the stalled-snapshot refresh below handles it.
 function hasActiveCoverLookupWork() {
   const active = (status) => ['pending', 'running'].includes(String(status || ''));
   // Constant answers first: this runs every 100 ms, and the loaded list can hold 1,000 tasks.
   return Number(state.coverLookup.notificationCounts?.active_count || 0) > 0
-    || active(state.coverLookup.modal?.candidateSnapshot?.status)
     || (state.coverLookup.tasks || []).some((task) => active(task?.status));
+}
+
+// A persisted snapshot can claim "running" after its task ended. Its gallery is refreshed once per distinct
+// snapshot, not on every tick, so a stale status cannot drive endless gallery reloads.
+function takeStalledCoverLookupSnapshotRefresh(modalOpen) {
+  const snapshot = state.coverLookup.modal.candidateSnapshot;
+  const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
+  const stalledSnapshotToken = ['pending', 'running'].includes(String(snapshot?.status || ''))
+    ? `${state.coverLookup.modal.taskId}|${snapshot?.search_generation || ''}|${snapshot?.revision || ''}|${snapshot?.updated_at || ''}`
+    : '';
+  if (
+    !modalOpen
+    || ['pending', 'running'].includes(String(modalTask?.status || ''))
+    || !stalledSnapshotToken
+    || stalledSnapshotToken === state.coverLookup.modal.refreshedStalledSnapshotToken
+  ) return false;
+  state.coverLookup.modal.refreshedStalledSnapshotToken = stalledSnapshotToken;
+  return true;
 }
 
 function ensureCoverLookupPolling() {
@@ -40708,30 +40728,21 @@ function ensureCoverLookupPolling() {
     if (coverLookupPollInFlight) return;
     const modalOpen = !document.getElementById('cover-lookup-modal')?.hidden;
     // Owner (11-16): only running work needs the fast poll; back-to-back polls slowed every open lookup.
+    let pollTasks = true;
     if (!modalOpen || !hasActiveCoverLookupWork()) {
       coverLookupBackgroundPollTicks += 1;
-      if (coverLookupBackgroundPollTicks < 25) return;
-      coverLookupBackgroundPollTicks = 0;
+      pollTasks = coverLookupBackgroundPollTicks >= 25;
+      if (pollTasks) coverLookupBackgroundPollTicks = 0;
     } else {
       coverLookupBackgroundPollTicks = 0;
     }
+    // A stalled snapshot's one gallery refresh does not wait for the task poll's cadence.
+    const refreshStalledSnapshot = takeStalledCoverLookupSnapshotRefresh(modalOpen);
+    if (!pollTasks && !refreshStalledSnapshot) return;
     coverLookupPollInFlight = true;
     try {
-      await loadCoverLookupTasksForPolling({ toast: false });
-      const snapshot = state.coverLookup.modal.candidateSnapshot;
-      const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
-      // A persisted snapshot can claim "running" after its task ended. Refresh once per distinct
-      // snapshot, not on every tick, so a stale status cannot drive endless gallery reloads.
-      const stalledSnapshotToken = ['pending', 'running'].includes(String(snapshot?.status || ''))
-        ? `${state.coverLookup.modal.taskId}|${snapshot?.search_generation || ''}|${snapshot?.revision || ''}|${snapshot?.updated_at || ''}`
-        : '';
-      if (
-        modalOpen
-        && !['pending', 'running'].includes(String(modalTask?.status || ''))
-        && stalledSnapshotToken
-        && stalledSnapshotToken !== state.coverLookup.modal.refreshedStalledSnapshotToken
-      ) {
-        state.coverLookup.modal.refreshedStalledSnapshotToken = stalledSnapshotToken;
+      if (pollTasks) await loadCoverLookupTasksForPolling({ toast: false });
+      if (refreshStalledSnapshot || takeStalledCoverLookupSnapshotRefresh(modalOpen)) {
         await refreshCoverLookupGallery(false);
       }
     } finally {

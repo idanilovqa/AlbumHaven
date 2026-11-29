@@ -15,6 +15,9 @@ The phone suites (`playwright.mobile-layout.config.js` and `playwright.mobile-fe
 
 Every performance target in `tests/ci/performance-targets.json` is blocking, whether or not it is calibrated, and `validate-performance-matrix.cjs` rejects a nonblocking target. A hard-fail (a timing above its target plus grace) fails the target's process, which fails its `e2e_performance_ci` shard and therefore Cloud Verification Gate.
 
+Every performance target in `tests/ci/performance-targets.json` is blocking, whether or not it is calibrated, and `validate-performance-matrix.cjs` rejects a nonblocking target. A hard-fail (a timing above its target plus grace) fails the target's process, which fails its `e2e_performance_ci` shard and therefore Cloud Verification Gate.
+
+
 Forks cannot activate repository-owner controls. Label changes trigger a new native pull-request run. Complete passing tests remain mandatory for merge and release regardless of review selection.
 
 The owner authorized PR1 to merge and publish after all required tests pass, with `skip_reviews` retained and `skip_tests` absent. This is an explicit review waiver, not evidence of zero findings or complete review coverage. Existing test assertions, isolation requirements, retries and performance limits remain unchanged.

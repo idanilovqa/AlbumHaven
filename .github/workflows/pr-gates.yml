@@ -1213,7 +1213,7 @@ jobs:
               shard = "${{ matrix.shard }}"
               fixtureProfile = "${{ steps.shard.outputs.fixture_profile }}"
               fixtureMode = "${{ steps.shard.outputs.fixture_mode }}"
-              blocking = $false
+              blocking = $true
               runAttempt = "${{ github.run_attempt }}"
               conclusion = "initialized"
             } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $targetRoot "ci-job.json") -Encoding utf8

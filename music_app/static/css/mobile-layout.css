@@ -151,17 +151,8 @@ html[data-client-profile="mobile"] :is([data-open-track-modal-duplicate-folder],
   .album-card .gallery-card__source-actions--artwork { display: none; }
   .album-card .gallery-card__source-actions--details { display: flex; }
   .album-card[data-gallery-display="covers"] .gallery-card__source-actions { display: none; }
-  .album-card .gallery-source-action {
-    min-height: 20px;
-    min-width: 20px;
-    padding: 3px;
-    border: 0;
-    background: transparent;
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .album-card .gallery-source-action svg { width: 13px; height: 13px; }
-  .album-card .gallery-source-action span { display: none; }
+  .album-card .gallery-card__source-actions { opacity: 1; }
+  .album-card .gallery-source-action { pointer-events: auto; }
   .mobile-home-grid { grid-template-columns: repeat(var(--mobile-gallery-columns, 3), minmax(0, 1fr)); gap: 12px; }
   .mobile-home-grid[data-view="list"] { grid-template-columns: 1fr; }
   .album-card .rating-row .stars { display: none; }

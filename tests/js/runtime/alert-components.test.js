@@ -67,8 +67,8 @@ test('the separator alert keeps its own column so the divider line stops at it',
   );
   assert.doesNotMatch(alertCss, /triangle-only/, 'the owner asked for the regular compact alert');
   assert.match(alertCss, /button\.small-alert\s*\{[^}]*padding:\s*0[^}]*cursor:\s*pointer/s);
-  // The longest artist label must fit when the alert expands.
-  assert.match(alertCss, /button\.small-alert:is\(:hover,\s*:focus-visible\)\s*\{[^}]*width:\s*200px/s);
+  // The longest artist label must fit when the alert expands; a Gallery source badge opens to its own label.
+  assert.match(alertCss, /button\.small-alert\[data-open-musicbrainz-artist-problem\]:is\(:hover,\s*:focus-visible\)\s*\{[^}]*width:\s*200px/s);
   assert.match(alertCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.small-alert[^}]*transition:\s*none/s);
   // Name, i, alert, line, count: the alert is a grid column of its own.
   assert.match(galleryCss, /\.family-artist-header:has\(\.artist-musicbrainz-status:not\(:empty\)\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*auto\)\s+auto\s+auto\s+minmax\(0,\s*1fr\)\s+auto/s);

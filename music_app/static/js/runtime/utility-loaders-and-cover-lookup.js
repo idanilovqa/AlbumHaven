@@ -1724,6 +1724,11 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(run));
 }
 
+// What the Problematic Files body shows: its selected album and search.
+function renderedProblematicViewKey() {
+  return `${state.utility.selectedProblematicKey || ''}${state.utility.searchQuery || ''}`;
+}
+
 function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoad = true } = {}) {
   if (typeof isMobileClient === 'function' && isMobileClient() && !mobileUtilityTabAllowed(state.utility.activeTab)) state.utility.activeTab = 'appearance';
   const els = getUtilityModalElements();
@@ -1775,6 +1780,11 @@ function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoa
   }
   if (resetSearch) {
     state.utility.searchQuery = '';
+  }
+  // Nor another album: Problematic Files opened for a new target or search keeps its body hidden too.
+  if (state.utility.activeTab === 'problematic-files'
+      && els.overlay.getAttribute?.('data-rendered-problematic-view') !== renderedProblematicViewKey()) {
+    els.overlay.toggleAttribute?.('data-utility-tab-pending', true);
   }
   if (state.utility.pendingOpenLoadTimer) {
     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);

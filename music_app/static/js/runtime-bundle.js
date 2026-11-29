@@ -16618,7 +16618,12 @@ function hydrateArtistNonAlbumAvailability() {
   const request = { key: scopeKey, promise: null };
   request.promise = fetchNonAlbumPayload(url).then((payload) => {
     if (getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) !== scopeKey) {
-      return Number(state.view?.non_album_track_count) || 0;
+      // The scope moved while this answer was on its way (the status poll raised the inventory revision):
+      // ask again for the current scope rather than drop the answer with nothing asking again.
+      return artistNonAlbumAvailabilityRequest === request
+        && String(state.view?.selected_artist || '').trim() === selectedArtist
+        ? hydrateArtistNonAlbumAvailability()
+        : Number(state.view?.non_album_track_count) || 0;
     }
     state.view.non_album_track_count = Number(payload?.non_album_track_count) || 0;
     if (payload?.non_album_tracks_deferred) {
@@ -16754,9 +16759,14 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
       : new URL(buildApiUrl(currentView, { omitSidebar: true }), 'http://localhost');
     if (!currentFamilyOnly) currentScopeUrl.searchParams.set('include_non_album', '1');
     const currentScopeKey = getDeferredNonAlbumScopeKey(currentScopeUrl);
-    if (String(currentView.selected_artist || '') !== requestedArtist
-        || currentScopeKey !== requestScopeKey) {
+    if (String(currentView.selected_artist || '') !== requestedArtist) {
       return state.view?.non_album_tracks || [];
+    }
+    if (currentScopeKey !== requestScopeKey) {
+      // Same artist, newer scope (the status poll raised the inventory revision): ask again for it.
+      return deferredNonAlbumHydrationRequest === request
+        ? hydrateDeferredNonAlbumTracks(options)
+        : state.view?.non_album_tracks || [];
     }
     state.view.non_album_tracks = Array.isArray(payload.non_album_tracks)
       ? payload.non_album_tracks
@@ -32330,6 +32340,9 @@ function renderUtilityModalShell(options) {
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
+    els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
+  }
   els.detail?.classList.remove('is-loop-detail');
   els.tabs.forEach((tab) => {
     const selected = tab.getAttribute('data-utility-tab') === activeTab;
@@ -35430,6 +35443,11 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(run));
 }
 
+// What the Problematic Files body shows: its selected album and search.
+function renderedProblematicViewKey() {
+  return `${state.utility.selectedProblematicKey || ''}${state.utility.searchQuery || ''}`;
+}
+
 function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoad = true } = {}) {
   if (typeof isMobileClient === 'function' && isMobileClient() && !mobileUtilityTabAllowed(state.utility.activeTab)) state.utility.activeTab = 'appearance';
   const els = getUtilityModalElements();
@@ -35481,6 +35499,11 @@ function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoa
   }
   if (resetSearch) {
     state.utility.searchQuery = '';
+  }
+  // Nor another album: Problematic Files opened for a new target or search keeps its body hidden too.
+  if (state.utility.activeTab === 'problematic-files'
+      && els.overlay.getAttribute?.('data-rendered-problematic-view') !== renderedProblematicViewKey()) {
+    els.overlay.toggleAttribute?.('data-utility-tab-pending', true);
   }
   if (state.utility.pendingOpenLoadTimer) {
     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);
@@ -49733,6 +49756,8 @@ const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
+// A wheel's scroll lands a frame or more after its wheel event; a render in between must not revert it.
+const VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS = 250;
 const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
@@ -49863,6 +49888,7 @@ class VirtualArtistGrid {
     this._touchScrollGestureTarget = null;
     this._scrollAnchorVisualPhase = 0;
     this._userScrollIntentGeneration = 0;
+    this._wheelIntentAt = -Infinity;
     this._deferredSetGroups = null;
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
@@ -51161,10 +51187,12 @@ class VirtualArtistGrid {
   }
 
   onScroll() {
-    const ownsPendingAbsoluteRestore = Boolean(
-      this._absoluteScrollRestore,
-    );
     const isOwnedStabilizationScroll = this.isPendingStabilizationScroll();
+    // The user's wheel scroll, even when a restoration was taken after its wheel event.
+    const isWheelScroll = !isOwnedStabilizationScroll
+      && Date.now() - this._wheelIntentAt <= VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS;
+    if (isWheelScroll) this._wheelIntentAt = -Infinity;
+    const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
       this._userScrollIntentGeneration += 1;
     }
@@ -51235,6 +51263,7 @@ class VirtualArtistGrid {
     if (event?.type === 'pointerdown' && event.target !== this.scrollEl) return;
     if (event?.type !== 'touchstart') this._userScrollIntentGeneration += 1;
     if (event?.type === 'wheel') {
+      this._wheelIntentAt = Date.now();
       if (this._measureRaf) {
         cancelBrowserAnimationFrame(this._measureRaf);
         this._measureRaf = null;

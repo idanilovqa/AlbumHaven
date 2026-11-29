@@ -961,6 +961,9 @@ function renderUtilityModalShell(options) {
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
+    els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
+  }
   els.detail?.classList.remove('is-loop-detail');
   els.tabs.forEach((tab) => {
     const selected = tab.getAttribute('data-utility-tab') === activeTab;

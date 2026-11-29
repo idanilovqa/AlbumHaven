@@ -1881,6 +1881,32 @@ test('a newer user scroll invalidates a pending absolute setGroups restoration',
   );
 });
 
+// FTC-TAGS-013 (hosted run 46210359627): a refresh rendered between a wheel event and the scroll it causes
+// captured the pre-wheel position as its absolute restore, and that restore then undid the user's scroll.
+test('an absolute setGroups restoration taken between a wheel and its scroll keeps the wheel scroll', () => {
+  const { context, scrollEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.scheduleBrowserAnimationFrame = () => 1;
+  context.cancelBrowserAnimationFrame = () => {};
+  virtualGrid.render = () => {};
+  virtualGrid.primeVisibleCoverImages = () => {};
+  scrollEl.scrollTop = 13018;
+
+  scrollEl.dispatchEvent({ type: 'wheel' });
+  virtualGrid.setGroups([], [], [], { preserveScroll: true, preserveAbsoluteScroll: true });
+  scrollEl.scrollTop = 13584;
+  scrollEl.dispatchEvent({ type: 'scroll' });
+
+  assert.equal(scrollEl.scrollTop, 13584, 'the wheel scroll must not be reverted to the pre-wheel position');
+  assert.equal(virtualGrid._absoluteScrollRestore, null, 'the wheel scroll supersedes the restoration');
+
+  // Without a wheel, a stray scroll still yields to the pending restoration.
+  virtualGrid.setGroups([], [], [], { preserveScroll: true, preserveAbsoluteScroll: true });
+  scrollEl.scrollTop = 14000;
+  scrollEl.dispatchEvent({ type: 'scroll' });
+  assert.equal(scrollEl.scrollTop, 13584);
+});
+
 test('a newer user wheel cancels a pending relative setGroups restoration', () => {
   const { context, scrollEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);

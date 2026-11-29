@@ -5549,9 +5549,10 @@ def _root_gallery_cursor_token(cursor: object) -> list:
         token = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         if not isinstance(token, list) or len(token) not in (3, 4) or token[0] != 1 or type(token[2]) is not int:
             raise ValueError
-        key = token[3] if len(token) == 4 else ["", None]
-        if not (isinstance(key, list) and len(key) == 2 and isinstance(key[0], str)
-                and (key[1] is None or isinstance(key[1], str))):
+        if len(token) == 4 and not (
+            isinstance(token[3], list) and len(token[3]) == 2 and isinstance(token[3][0], str)
+            and (token[3][1] is None or isinstance(token[3][1], str))
+        ):
             raise ValueError
     except (ValueError, TypeError, binascii.Error, UnicodeError) as error:
         raise ValueError("Invalid gallery cursor.") from error

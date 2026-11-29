@@ -152,3 +152,33 @@ for (const [label, width] of [['desktop', 1000], ['phone', 375]]) {
     });
   }
 }
+
+// Gold subsection labels (Settings and gallery release-type groups) stay readable on light surfaces.
+test('subsection label gold keeps 4.5:1 on light Settings and gallery surfaces and is unchanged in dark', async ({ page }) => {
+  const { contrastRatio } = require('../../music_app/static/js/appearance-backgrounds.js');
+  await mountIntegrations(page, 1000, 'steelblue');
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<main class="shell-main-surface" id="gallery-surface" style="background:var(--app-surface);color-scheme:inherit"><div class="artist-subsection-label" id="gallery-main-label"><span>Studio Split</span><span class="gallery-divider__line"></span><span>2 albums</span></div></main>');
+  });
+  await renderTab(page, 'library');
+  const read = () => page.evaluate(() => {
+    const hex = (rgb) => '#' + rgb.match(/\d+/g).slice(0, 3).map(v => Number(v).toString(16).padStart(2, '0')).join('');
+    return {
+      settings: hex(getComputedStyle(document.querySelector('#detail .subsection-label')).color),
+      dialog: hex(getComputedStyle(document.querySelector('.utility-modal-dialog')).backgroundColor),
+      gallery: hex(getComputedStyle(document.getElementById('gallery-main-label')).color),
+      surface: hex(getComputedStyle(document.getElementById('gallery-surface')).backgroundColor),
+    };
+  });
+  const dark = await read();
+  expect(dark.settings, 'dark Settings gold is unchanged').toBe('#d6c8ab');
+  expect(dark.gallery, 'dark gallery gold is unchanged').toBe('#d6c8ab');
+  for (const palette of ['paper', 'powderblue', 'silver', 'coollight', 'parchment-pine']) {
+    for (const panelIndex of [0, 1, 2]) {
+      await applyFixtureAppearance(page, { palette_id: palette, panel_index: panelIndex });
+      const colors = await read();
+      expect(contrastRatio(colors.settings, colors.dialog), `${palette}/${panelIndex} Settings label ${colors.settings} on ${colors.dialog}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(colors.gallery, colors.surface), `${palette}/${panelIndex} gallery label ${colors.gallery} on ${colors.surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});

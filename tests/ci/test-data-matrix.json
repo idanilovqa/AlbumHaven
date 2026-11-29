@@ -16736,5 +16736,20 @@
       "edit-tags-follows-phone-layout"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "subsection label gold keeps 4.5:1 on light Settings and gallery surfaces and is unchanged in dark",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
   }
 ]

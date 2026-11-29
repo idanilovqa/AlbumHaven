@@ -17,12 +17,13 @@ async function expectSearchOpensTheLooseTrack(session) {
   await galleryActions.waitForGalleryReady();
   await searchToolbarActions.search(TRACKS[0], { submitWithEnter: true });
   await searchToolbarActions.waitForQuery(TRACKS[0]);
-  // Library-wide Loose Tracks sits under the folded Artist Tree; opening it folds the tree when needed.
-  await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+  // Owner (11-29): with no album matching, Loose Tracks opens by itself, its matching row in view and highlighted.
+  await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTracksModal).toBeVisible();
   const row = artistPageSettingsActions.artistPageSettings.nonAlbumTrackRowByTitle(TRACKS[0]);
-  await expect(row).toBeVisible();
+  await expect(row).toBeInViewport({ ratio: 1 });
   await expect(row).toHaveAttribute('data-track-search-match', 'true');
   await artistPageSettingsActions.closeNonAlbumTracks();
+  await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
   await expect(artistPageSettingsActions.artistPageSettings.libraryWideNonAlbumTracksButton)
     .toHaveAttribute('data-search-match', 'true');
   await searchToolbarActions.clearSearch({ submitWithEnter: true });

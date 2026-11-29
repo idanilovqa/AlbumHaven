@@ -7,11 +7,12 @@ const vm = require('node:vm');
 const modulePath = path.join(__dirname, '../../../music_app/static/js/runtime/optimistic-artist-tree.js');
 const source = fs.readFileSync(modulePath, 'utf8');
 
-function tree(sidebar, visible = []) {
+function tree(sidebar, visible = [], indexed = []) {
   const context = {
     state: { view: { artists_sidebar: sidebar }, gallery: { sidebarArtistsOverride: null } },
     getAlbumTrackPaths: (album) => new Set(album?.track_paths || []),
     findVisibleAlbumByTrackPaths: (paths) => visible.find((card) => card.track_paths.some((path) => paths.has(path))),
+    getIndexedAlbum: (key) => indexed.find((album) => album.key === key) || null,
   };
   vm.createContext(context);
   vm.runInContext(source, context, { filename: modulePath });
@@ -116,4 +117,47 @@ test('a finished save leaves the trees the server sends afterwards as they are',
 
   assert.deepEqual(view.read(), [['Alpha', 1], ['Mike', 1]]);
   assert.deepEqual(view.serverTree([entry('Alpha', 1), entry('Mike', 1)]), [['Alpha', 1], ['Mike', 1]]);
+});
+
+const shadowland = (artistOf, albumArtist = 'Dark Moor', count = 10) => ({
+  key: `${albumArtist.toLowerCase()}::shadowland`,
+  album_artist: albumArtist,
+  tracks: Array.from({ length: count }, (_, index) => ({ path: String(index + 1), artist: artistOf(index) })),
+});
+
+test('FTC-TAGS-051 a track artist credit puts the new artist in the tree at Save', () => {
+  const view = tree([entry('Dark Moor', 2)]);
+
+  view.apply(shadowland(() => 'Dark Moor'), [shadowland(index => (index === 1 || index === 2 ? 'Dark Moor2' : 'Dark Moor'))]);
+
+  assert.deepEqual(view.read(), [['Dark Moor', 2], ['Dark Moor2', 1]]);
+});
+
+test('FTC-TAGS-051 restoring the last track credit takes the artist out of the tree at Save', () => {
+  const view = tree([entry('Dark Moor', 2), entry('Dark Moor2', 1)]);
+
+  // The card keeps the files the save does not edit; the save's album lists them all.
+  view.apply(shadowland(index => (index === 1 || index === 2 ? 'Dark Moor2' : 'Dark Moor')), [shadowland(() => 'Dark Moor')], true);
+
+  assert.deepEqual(view.read(), [['Dark Moor', 2]]);
+});
+
+test('FTC-TAGS-051 an album given back to an album the band already has counts once for each artist it credits', () => {
+  const featured = shadowland(index => (index < 2 ? 'Dark Moor2' : 'Dark Moor'), 'Dark Moor', 9);
+  const own = shadowland(() => 'Dark Moor', 'Dark Moor2', 1);
+  const merged = shadowland(index => (index === 1 || index === 2 ? 'Dark Moor2' : 'Dark Moor'));
+  const view = tree([entry('Dark Moor', 3), entry('Dark Moor2', 2)], [], [featured]);
+
+  view.apply(own, [merged]);
+
+  assert.deepEqual(view.read(), [['Dark Moor', 2], ['Dark Moor2', 1]]);
+});
+
+test('a credit the server splits into several artists is left to the server', () => {
+  const view = tree([entry('Alpha', 1)]);
+
+  view.apply({ key: 'alpha::x', album_artist: 'Alpha', tracks: [{ artist: 'Alpha' }] },
+    [{ key: 'alpha::x', album_artist: 'Alpha', tracks: [{ artist: 'Alpha feat. Beta' }] }]);
+
+  assert.deepEqual(view.read(), [['Alpha', 1]]);
 });

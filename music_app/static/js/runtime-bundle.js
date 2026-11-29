@@ -16566,6 +16566,24 @@ function rerenderOpenLibraryNonAlbumModal() {
   }
 }
 
+// Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
+// which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
+let looseOnlySearchOpenedScope = '';
+function openLooseTracksForLooseOnlySearch(scopeKey) {
+  const view = state.view || {};
+  if (!String(view.query || '').trim() || looseOnlySearchOpenedScope === scopeKey) return;
+  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) return;
+  looseOnlySearchOpenedScope = scopeKey;
+  openNonAlbumModal({ libraryWide: true });
+  // After the page's own two-frame enhancement, which lays out its sections.
+  scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => {
+    const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
+    const section = match?.closest('.album-track-table__disc');
+    if (section) revealAlbumTrackTableDisc(section);
+    else match?.scrollIntoView({ block: 'center' });
+  })));
+}
+
 function hasNonAlbumSearchMatches(options = {}) {
   const view = state.view || {};
   if (!String(view.query || '').trim()) return false;
@@ -16765,6 +16783,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
+    if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
     return tracks;
   })().finally(() => {
     if (libraryNonAlbumHydrationRequest !== request) return;
@@ -26803,6 +26822,48 @@ function synchronizeCurrentViewAlbumIndex() {
 // never lays them again (the overlay itself commits through here; FTC-TAGS-043's reload recursion).
 const UPDATED_ALBUMS_COMMIT_OPTIONS = Object.freeze({ trackSidebarReveal: false, overlayPendingTagEdits: false });
 
+// The selected artist's own albums: those it is not only featured on.
+function countOwnAlbums(groups) {
+  return (groups || []).flatMap((group) => group?.albums || [])
+    .filter((album) => album && album.artist_relationship !== 'featured').length;
+}
+
+function trackCreditsArtist(track, artist) {
+  // The edited value: a track's ``artists`` list is the one before the save.
+  return String(track?.artist || '').trim().toLocaleLowerCase() === String(artist || '').trim().toLocaleLowerCase();
+}
+
+// Whether a featured album still credits the artist, its tracks read with this save's edits.
+function albumStillCreditsArtist(album, artist, tagEdits) {
+  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  return album?.artist_relationship !== 'featured' || !tracks.length
+    || tracks.some((track) => trackCreditsArtist({ ...track, ...(tagEdits?.[String(track?.path || '')] || {}) }, artist));
+}
+
+function countGroupAlbums(groups) {
+  return (groups || []).reduce((sum, group) => sum + (group?.albums || []).length, 0);
+}
+
+function albumCreditsArtistThroughout(album, artist) {
+  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  return tracks.length > 0 && tracks.every((track) => trackCreditsArtist(track, artist));
+}
+
+// Removes from ``groups`` the albums with a track credited to ``artist`` and returns them; emptied groups go too.
+function takeAlbumsCreditingArtist(groups, artist) {
+  const taken = [];
+  const kept = groups.flatMap((group) => {
+    const albums = (group?.albums || []).filter((album) => {
+      const credits = (album?.tracks || []).some((track) => trackCreditsArtist(track, artist));
+      if (credits) taken.push(album);
+      return !credits;
+    });
+    return albums.length ? [{ ...group, albums }] : [];
+  });
+  groups.splice(0, groups.length, ...kept);
+  return taken;
+}
+
 function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
   const incomingCandidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
   const originalAlbum = options.originalAlbum || null;
@@ -26921,16 +26982,60 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         (artist) => artist !== selectedArtist,
         false,
       );
-    const nextFamilyArtists = allFamilyGroups
-      .map((group) => String(group.artist || '').trim())
-      .filter((artist) => artist && artist !== selectedArtist);
+    // Some of the artist's album went to another Album Artist and stays in its folder: whether the folder now
+    // makes that artist family is the server's folder rule, which the page cannot read. The page stays as it
+    // is while the save is written and draws the server's answer once (owner, 11-29).
+    const selectedKey = selectedArtist.toLocaleLowerCase();
+    const albumArtistKeys = new Set(candidates.map((album) => String(album?.album_artist || '').trim().toLocaleLowerCase()));
+    const editsAlbumArtist = Object.values(options.tagEdits || {}).some((edit) => edit && 'album_artist' in edit);
+    if (editsAlbumArtist && String(originalAlbum?.album_artist || '').trim().toLocaleLowerCase() === selectedKey
+        && albumArtistKeys.has(selectedKey) && albumArtistKeys.size > 1) {
+      return candidates;
+    }
+    // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
+    // Featured On; the family lists only the albums the page does not.
+    const featuredFromFamily = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
+    // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
+    const lostOwnAlbums = hasMountedRoleGroups && featuredFromFamily.length > 0
+      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0;
+    if (lostOwnAlbums) {
+      if (featuredFromFamily.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
+        // Still a family member through an album it is credited on throughout: only the server knows the family.
+        return candidates;
+      }
+      // As the server builds it (owner, 11-29): with no own album and none credited throughout, the artist is in
+      // no family; it keeps its page with the albums its tracks are still credited on.
+      allFamilyGroups.length = 0;
+    }
+    if (featuredFromFamily.length) {
+      const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
+      const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);
+      if (own) own.albums = [...(own.albums || []), ...featured];
+      else primaryGroups.push({ artist: selectedArtist, albums: featured });
+    }
+    // A featured album none of whose tracks credits the artist any more leaves its page.
+    primaryGroups.splice(0, primaryGroups.length, ...primaryGroups
+      .map((group) => ({ ...group, albums: (group?.albums || []).filter((album) => albumStillCreditsArtist(album, selectedArtist, options.tagEdits)) }))
+      .filter((group) => group.albums.length));
+    const destination = candidates.map((album) => String(album?.album_artist || '').trim())
+      .find((artist) => artist && artist.toLocaleLowerCase() !== selectedArtist.toLocaleLowerCase());
+    if (destination && hasMountedRoleGroups && !countGroupAlbums(primaryGroups) && !countGroupAlbums(allFamilyGroups)) {
+      // Nothing credits the artist now and its albums went to another: the page stays as it is while the save
+      // is written, and the save's end opens that artist (owner, 11-29), never an empty page.
+      options.onSelectedArtistEmptied?.(destination);
+      return candidates;
+    }
+    const nextFamilyArtists = [
+      ...allFamilyGroups.map((group) => String(group.artist || '').trim()),
+      ...featuredFromFamily.map((album) => String(album?.album_artist || '').trim()),
+    ].filter((artist) => artist && artist !== selectedArtist);
     // An artist whose mounted family group this edit emptied (an undone credit move) is no longer family.
     const emptiedFamilyArtists = new Set(
       ((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
         .map((group) => String(group.artist || '').trim())
         .filter((artist) => artist && artist !== selectedArtist && !nextFamilyArtists.includes(artist)),
     );
-    const allFamilyArtists = Array.from(new Set([
+    const allFamilyArtists = lostOwnAlbums ? [] : Array.from(new Set([
       ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : [])
         .filter((artist) => !emptiedFamilyArtists.has(String(artist || '').trim())),
       ...nextFamilyArtists,
@@ -27567,10 +27672,20 @@ async function watchSaveTask(taskId, context = {}) {
         if (!context.problematicEntryApplied) await refreshLoadedProblematicFilesAfterSaveCompletion();
         await yieldToNavigationAfterCompletion();
         let destinationViewReconciled = false;
-        if (data.destination_artist && canReconcileOriginView()) {
+        // A save that took the last credit of the page's artist: the page held its view for this moment, and
+        // opens the artist the album belongs to.
+        const emptiedArtist = context.emptiedArtistDestination
+          ? String(state.view?.selected_artist || '').trim()
+          : '';
+        const destinationPayload = emptiedArtist ? {
+          ...data,
+          destination_artist: data.destination_artist || context.emptiedArtistDestination,
+          orphaned_source_artists: [...(data.orphaned_source_artists || []), emptiedArtist],
+        } : data;
+        if (destinationPayload.destination_artist && canReconcileOriginView()) {
           try {
             destinationViewReconciled = await ownViewRequest(reconcileCommittedTagEditDestination(
-              data,
+              destinationPayload,
               {
                 renderOptions: { ...currentViewRenderOptions(), deferOpenTrackModalRefresh },
                 shouldApplyResponse: responseData => (
@@ -43960,10 +44075,6 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 // Owner (2026-11-22): a save changes the Artist Tree at the Save click, as it changes the cards, and every
 // tree drawn while it is written shows it. A failed save takes it back out.
 
-function optimisticTreeArtist(album) {
-  return String(album?.album_artist || album?.artist || '').trim();
-}
-
 function optimisticTreeKey(artist) {
   return artist.toLocaleLowerCase();
 }
@@ -43972,24 +44083,60 @@ function optimisticAlbumKey(album) {
   return String(album?.key || '').trim().toLocaleLowerCase();
 }
 
-// Each new album the save leaves counts once; the album it edited, only if it lost its card (``kept``).
+// A credit the server may split into several artists ("A feat. B", "A / B"): only the server can count it.
+const SPLIT_CREDIT = /[,;]|\s(?:\/|&|\+|x|feat\.?|ft\.?|featuring|with|vs\.?|and)\s/iu;
+
+// The artists the tree counts the album under, as the server's album credits do: its album artist and
+// every plain track artist.
+function optimisticTreeArtists(album) {
+  const artists = new Map();
+  const add = (name, { track = false } = {}) => {
+    const artist = String(name || '').trim();
+    if (!artist || (track && SPLIT_CREDIT.test(artist))) return;
+    if (!artists.has(optimisticTreeKey(artist))) artists.set(optimisticTreeKey(artist), artist);
+  };
+  add(album?.album_artist || album?.artist);
+  (Array.isArray(album?.tracks) ? album.tracks : []).forEach((track) => add(track?.artist, { track: true }));
+  return artists;
+}
+
+function knownAlbum(key) {
+  const album = key && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null;
+  return album && typeof album === 'object' ? album : null;
+}
+
+// Per artist, the albums crediting it after the save less those before. Before: the edited album and any
+// album the save joins. After: the albums the save leaves, and the edited album too when its card stays
+// (``kept``). One key is one album.
 function artistTreeDeltas(original, updatedAlbums, kept) {
-  const from = optimisticTreeArtist(original);
+  if (!Array.isArray(updatedAlbums) || !updatedAlbums.length) return [];
   const originalKey = optimisticAlbumKey(original);
-  const destinations = (updatedAlbums || [])
-    .filter((album) => !originalKey || optimisticAlbumKey(album) !== originalKey)
-    .map(optimisticTreeArtist)
-    .filter(Boolean);
+  const before = new Map();
+  const after = new Map();
+  const credit = (albums, key, album) => {
+    const artists = albums.get(key) || new Map();
+    optimisticTreeArtists(album).forEach((artist, artistKey) => artists.set(artistKey, artist));
+    albums.set(key, artists);
+  };
+  credit(before, originalKey || 'edited album', original);
+  // The save's own albums hold every file of the edited album: the card it keeps is one they already list.
+  if (kept && !updatedAlbums.some((album) => originalKey && optimisticAlbumKey(album) === originalKey)) {
+    credit(after, originalKey || 'edited album', original);
+  }
+  updatedAlbums.forEach((album, index) => {
+    const key = optimisticAlbumKey(album);
+    const joined = key && key !== originalKey ? knownAlbum(key) : null;
+    if (joined) credit(before, key, joined);
+    credit(after, key || `new album ${index}`, album);
+  });
   const deltas = new Map();
-  if (!from || !destinations.length) return [];
-  const change = (artist, delta) => {
-    const key = optimisticTreeKey(artist);
+  const count = (albums, delta) => albums.forEach((artists) => artists.forEach((artist, key) => {
     const entry = deltas.get(key) || { artist, delta: 0 };
     entry.delta += delta;
     deltas.set(key, entry);
-  };
-  destinations.forEach((artist) => change(artist, 1));
-  if (!kept) change(from, -1);
+  }));
+  count(after, 1);
+  count(before, -1);
   return Array.from(deltas.entries()).filter(([, { delta }]) => delta);
 }
 
@@ -44928,17 +45075,23 @@ async function confirmManualTagEdit() {
   closeTagEditor();
   const artistTreeKeepsAlbum = typeof artistTreeKeepsEditedAlbum === 'function'
     && artistTreeKeepsEditedAlbum(album, updates);
+  // Before the cards: the album index still holds the albums as they were, so an album the save joins is
+  // one the library already had, not the save's own new album.
+  const artistTreeEdit = typeof applyTagEditToArtistTree === 'function'
+    ? applyTagEditToArtistTree(album, optimisticUpdatedAlbums, artistTreeKeepsAlbum)
+    : 0;
+  // The artist whose page this save leaves with nothing: the save's end opens the artist its albums went to.
+  let emptiedArtistDestination = '';
+  const onSelectedArtistEmptied = (destination) => { emptiedArtistDestination = destination; };
   const reconciledOptimisticAlbums = applyUpdatedAlbumsToCurrentView(
     optimisticUpdatedAlbums,
     {
       skipRender: true,
       originalAlbum: album,
       tagEdits: updates,
+      onSelectedArtistEmptied,
     },
   );
-  const artistTreeEdit = typeof applyTagEditToArtistTree === 'function'
-    ? applyTagEditToArtistTree(album, optimisticUpdatedAlbums, artistTreeKeepsAlbum)
-    : 0;
   // Before the first render, so no frame shows both cards of a fold that is already decided.
   const saveFolds = typeof saveFoldDecisions !== 'undefined'
     ? saveFoldDecisions.start({
@@ -45065,6 +45218,7 @@ async function confirmManualTagEdit() {
           originalAlbum: album,
           preserveScroll: true,
           tagEdits: authoritativeTagEdits,
+          onSelectedArtistEmptied,
         },
       );
       updateOpenTrackModalAfterTagEdit(album, reconciledUpdatedAlbums);
@@ -45084,6 +45238,7 @@ async function confirmManualTagEdit() {
         ? { absoluteScrollOwnerGeneration }
         : {}),
       problematicMutationOriginKey,
+      emptiedArtistDestination,
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
       tagEditAlert,

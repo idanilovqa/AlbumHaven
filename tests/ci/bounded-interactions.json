@@ -4835,6 +4835,21 @@
       }
     },
     {
+      "id": "js:runtime/modal-and-overlay-helpers.js#openLooseTracksForLooseOnlySearch",
+      "action": "scheduleBrowserAnimationFrame timers installed by openLooseTracksForLooseOnlySearch",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#openLooseTracksForLooseOnlySearch:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/modal-and-overlay-helpers.js#openNonAlbumModal",
       "action": "scheduleBrowserAnimationFrame timers installed by openNonAlbumModal",
       "entrypoints": [

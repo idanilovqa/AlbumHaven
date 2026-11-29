@@ -82,17 +82,17 @@ class PhoneWebHandoverTest {
         val heldAt = phone.playback().positionMs
         assertEquals("Play", phone.player(app).playLabel)
 
-        // Silent from the pause on: through the claim given back and the web's press.
+        // Silent from the pause on: through the claim given back and the web's press. The paused place is
+        // read again once, when the web takes over: as 0 once the yielded player let its output go, or a
+        // few milliseconds on, where a real output's playback head settled on the fade's silent tail after
+        // the pause. Output that sounds would move the place on at every reading.
+        val places = linkedSetOf(heldAt)
         var takenOverAt = 0L
         while (takenOverAt == 0L || SystemClock.elapsedRealtime() - takenOverAt < AFTER_TAKEOVER_MS) {
             val snapshot = phone.playback()
             assertTrue("the phone played again: ${snapshot.state}", snapshot.state != NativePlaybackState.PLAYING)
-            // Held where it paused until the web takes over; the yielded player then lets its output
-            // go and reports 0. Neither is heard.
-            assertTrue(
-                "the phone's output moved from $heldAt to ${snapshot.positionMs} (${snapshot.state})",
-                snapshot.positionMs == heldAt || snapshot.positionMs == 0L,
-            )
+            places += snapshot.positionMs
+            assertTrue("the phone's output moved on from the pause: $places (${snapshot.state})", places.size <= 2)
             if (takenOverAt == 0L && phone.player(app).elsewhere == PLAYING_ELSEWHERE) takenOverAt = SystemClock.elapsedRealtime()
             assertTrue("the web did not take over", takenOverAt != 0L || SystemClock.elapsedRealtime() - pausedAt < TAKEOVER_WAIT_MS)
             Thread.sleep(100)

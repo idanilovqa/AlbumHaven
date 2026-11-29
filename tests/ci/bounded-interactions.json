@@ -52,6 +52,14 @@
     {
       "operation": "py:music_app/services/library_hydration.py#hydrate_library_state_from_disk",
       "reason": "Loads every cached file entry and rebuilds every album, and optionally all relation views, from persisted storage."
+    },
+    {
+      "operation": "py:music_app/services/loose_track_store.py#build",
+      "reason": "Builds a Loose Tracks store row for every track in the library (start-up preparation, a builder change or an owner rebuild only)."
+    },
+    {
+      "operation": "py:music_app/services/loose_track_store.py#prepare",
+      "reason": "The store's start-up preparation: builds the whole store when it is missing, outdated or failed."
     }
   ],
   "libraryStateCollections": [
@@ -9948,7 +9956,10 @@
       },
       "command": "python -m pytest tests/py/test_cover_worker_bounded_contracts.py::test_missing_album_removal_contract_probes_only_the_album_files_at_production_library_size",
       "testIdentity": "test_missing_album_removal_contract_probes_only_the_album_files_at_production_library_size",
-      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+      "rollback": "Revert the contract test commit; no product code changed for this interaction.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
+      ]
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#create_problem_ignores",
@@ -10475,7 +10486,10 @@
       },
       "command": "python -m pytest tests/py/test_move_executor.py::test_move_album_contract_publishes_only_the_moved_album_at_production_track_count tests/py/test_move_executor.py::test_move_cache_refresh_contract_reads_only_moved_tracks_at_production_library_size tests/py/test_move_planner.py::test_move_availability_contract_probes_one_artist_folder_at_production_artist_count",
       "testIdentity": "test_move_album_contract_publishes_only_the_moved_album_at_production_track_count",
-      "rollback": "Revert the fix(move) commits, with their contracts. Reverting the targeted move publication restores the synchronous full relation rebuild, which the guard rejects."
+      "rollback": "Revert the fix(move) commits, with their contracts. Reverting the targeted move publication restores the synchronous full relation rebuild, which the guard rejects.",
+      "forbiddenWork": [
+        "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh"
+      ]
     },
     {
       "id": "py:routes/api_wave_a_asgi_routes.py#utilities_repair_album",
@@ -14536,8 +14550,8 @@
         "metric": "sql_statements",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_loose_track_store_bounded_contracts.py::test_the_loose_tracks_prewarm_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
-      "testIdentity": "test_the_loose_tracks_prewarm_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
+      "command": "python -m pytest tests/py/test_loose_track_store_bounded_contracts.py::test_the_loose_tracks_prewarm_never_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
+      "testIdentity": "test_the_loose_tracks_prewarm_never_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat",
       "rollback": "Dropping the store batch's connection argument makes the candidate loader lease a connection per batch: the _load_candidates guard and pool_leases fail. A per-item statement makes sql_statements grow."
     },
     {

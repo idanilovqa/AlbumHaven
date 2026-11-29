@@ -480,3 +480,24 @@ def serving_readiness(connect: Any) -> str:
     if not state:
         return "missing"
     return "outdated" if state.get("builder_version") != BUILDER_VERSION else str(state.get("status"))
+
+
+def drain_waiting(inventory: Any, connect: Any) -> None:
+    """A read's or a write's queued drain: every waiting mark of a ready store, by key. It never builds: a
+    store that is not ready (none yet, a builder change, building, failed) is the start-up owner's, and a
+    request that queued this must not start the whole-library build. Skipped while a preparation runs; that
+    one drains every mark itself."""
+    if not _PREPARE_LOCK.acquire(blocking=False):
+        return
+    try:
+        with connect() as connection:
+            if not is_ready(load_state(connection)):
+                return
+        while True:
+            with connect() as connection:
+                cleared = drain(inventory, connection)
+                connection.commit()
+            if not cleared:
+                return
+    finally:
+        _PREPARE_LOCK.release()

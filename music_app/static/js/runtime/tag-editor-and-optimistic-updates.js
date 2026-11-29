@@ -860,6 +860,11 @@ async function confirmManualTagEdit() {
   closeTagEditor();
   const artistTreeKeepsAlbum = typeof artistTreeKeepsEditedAlbum === 'function'
     && artistTreeKeepsEditedAlbum(album, updates);
+  // Before the cards: the album index still holds the albums as they were, so an album the save joins is
+  // one the library already had, not the save's own new album.
+  const artistTreeEdit = typeof applyTagEditToArtistTree === 'function'
+    ? applyTagEditToArtistTree(album, optimisticUpdatedAlbums, artistTreeKeepsAlbum)
+    : 0;
   // The artist whose page this save leaves with nothing: the save's end opens the artist its albums went to.
   let emptiedArtistDestination = '';
   const onSelectedArtistEmptied = (destination) => { emptiedArtistDestination = destination; };
@@ -872,9 +877,6 @@ async function confirmManualTagEdit() {
       onSelectedArtistEmptied,
     },
   );
-  const artistTreeEdit = typeof applyTagEditToArtistTree === 'function'
-    ? applyTagEditToArtistTree(album, optimisticUpdatedAlbums, artistTreeKeepsAlbum)
-    : 0;
   // Before the first render, so no frame shows both cards of a fold that is already decided.
   const saveFolds = typeof saveFoldDecisions !== 'undefined'
     ? saveFoldDecisions.start({

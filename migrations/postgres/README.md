@@ -356,6 +356,19 @@ drops the oldest), 32 MB each, and removes a row when its card is deleted, when 
 cover, or after 7 days unused (found through the `last_used_at` index); deleting the album or the account
 cascades. For rollback, roll back the application first; the table can stay or be dropped.
 
+Migration `0310_key_problematic_items_by_track_path.sql` adds a GIN expression index on
+`library.problematic_index_items (item -> 'track_paths')`, so Loose Tracks reads, per track path, whether
+Problematic Files lists a track and with which reasons (never the whole list), and the nullable
+`progress_done`, `progress_total`, `progress_after`, `build_started_at` and `build_horizon` columns on
+`library.non_album_track_store_state`. The one-time Loose Tracks store build writes them with each committed
+batch: the page's "Preparing Loose Tracks… N%" note reads the first two, and a build a restart stopped
+continues after `progress_after` with its first start's time and horizon instead of reading the library again.
+It also adds `local_track_files_active_scanned_loose_exception_idx`, a partial index with the loader's exact
+scanned-exception predicate (0067's leaves out Custom Collection), so the one-time build finds its candidate
+tracks through indexes (0045, 0294 and this one) and reads only those, never every track.
+It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
+the index and columns can stay unused.
+
 Migration `0086_create_root_gallery_projection.sql` adds the derived,
 library-scoped Gallery projection and its transactional invalidation boundary.
 Rollback first disables projection readers and writers, then removes its triggers,

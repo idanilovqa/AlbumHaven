@@ -175,6 +175,21 @@ class PostgresLibraryInventoryRepository:
                 return fetch(owned_connection)
         return fetch(connection)
 
+    def load_non_album_candidate_track_ids(self, *, connection: Any, after: int, limit: int) -> list[int]:
+        """Case 64's one-time build: the next ``limit`` candidate track ids after ``after``, in id order."""
+        rows = connection.execute(
+            _non_album_candidate_track_ids_sql(count=False),
+            {"after": int(after), "limit": int(limit), "track_id_count": 0, "track_ids": []},
+        ).fetchall()
+        return [int(_row_mapping(row, ("track_id",))["track_id"]) for row in rows]
+
+    def count_non_album_candidate_tracks(self, *, connection: Any) -> int:
+        """Case 64's one-time build: how many tracks it reads, for the page's percent."""
+        row = connection.execute(
+            _non_album_candidate_track_ids_sql(count=True), {"track_id_count": 0, "track_ids": []},
+        ).fetchone()
+        return int(_row_mapping(row, ("candidate_tracks",))["candidate_tracks"])
+
     def load_membership_problem_group_headers(
         self,
         *,
@@ -230,6 +245,13 @@ def _row_mapping(
     return {}
 
 
+# 0310's partial index (local_track_files_active_scanned_loose_exception_idx) holds exactly this predicate.
+_NON_ALBUM_SCANNED_EXCEPTION_PREDICATE = (
+    "lower(btrim(coalesce(library.local_track_files.metadata #>> '{scan_cache,file_entry,exception_type}', '')))"
+    " in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')"
+)
+
+
 def _non_album_value_predicate_sql(value_expression: str) -> str:
     normalized_value = f"lower(btrim({value_expression}))"
     return f"""(
@@ -238,6 +260,90 @@ def _non_album_value_predicate_sql(value_expression: str) -> str:
       )
       or {normalized_value} ~ '^[!\\-\\s\\[\\(]*non[\\s\\-_]*album(?:\\y.*)?$'
     )"""
+
+
+def _non_album_eligibility_branches_sql() -> str:
+    """The loader's unkeyed eligibility branches after its membership-problem branch: files whose stored album
+    is empty or a loose value (0045's index), files scanned as an exception (0310's index), and files an
+    exception override names. Each branch is served by its own index or the small override table."""
+    stored_non_album_predicate = _non_album_value_predicate_sql(
+        "coalesce(library.local_track_files.scan_file_album, '')")
+    return f"""
+          union
+          select library.local_track_files.id as track_file_id
+          from library.local_tracks
+          join bootstrap_context
+            on bootstrap_context.library_id = library.local_tracks.library_id
+          join library.local_track_files
+            on library.local_track_files.track_id = library.local_tracks.id
+          where library.local_track_files.scan_cache_stale is false
+            and (%(track_id_count)s = 0 or library.local_tracks.id = any(%(track_ids)s::bigint[]))
+            and {stored_non_album_predicate}
+
+          union
+
+          select library.local_track_files.id as track_file_id
+          from library.local_tracks
+          join bootstrap_context
+            on bootstrap_context.library_id = library.local_tracks.library_id
+          join library.local_track_files
+            on library.local_track_files.track_id = library.local_tracks.id
+          where library.local_track_files.scan_cache_stale is false
+            and (%(track_id_count)s = 0 or library.local_tracks.id = any(%(track_ids)s::bigint[]))
+            and {_NON_ALBUM_SCANNED_EXCEPTION_PREDICATE}
+
+          union
+
+          select library.local_track_files.id as track_file_id
+          from library.exception_overrides
+          join bootstrap_context
+            on bootstrap_context.library_id = library.exception_overrides.library_id
+          join library.local_track_files
+            on library.local_track_files.private_path = library.exception_overrides.track_key
+          join library.local_tracks
+            on library.local_tracks.id = library.local_track_files.track_id
+           and library.local_tracks.library_id = library.exception_overrides.library_id
+
+          union
+
+          select library.local_track_files.id as track_file_id
+          from library.exception_overrides
+          join bootstrap_context
+            on bootstrap_context.library_id = library.exception_overrides.library_id
+          join library.local_tracks
+            on library.local_tracks.id = library.exception_overrides.track_id
+           and library.local_tracks.library_id = library.exception_overrides.library_id
+          join library.local_track_files
+            on library.local_track_files.track_id = library.local_tracks.id
+    """
+
+
+def _non_album_candidate_track_ids_sql(*, count: bool) -> str:
+    """Case 64's one-time build: the tracks that hold a possible loose-track file in any root, found through
+    the loader's own eligibility branches (each by its candidate index), never by reading every track. The
+    loader's candidate predicate then decides, per batch, which of them are loose."""
+    selected = "count(distinct files.track_id) as candidate_tracks" if count else "distinct files.track_id"
+    paging = "" if count else """
+          where files.track_id > %(after)s
+          order by files.track_id
+          limit %(limit)s"""
+    return f"""
+        with bootstrap_context as (
+          {_bootstrap_context_sql()}
+        ),
+        eligible_track_file_ids as (
+          select files.id as track_file_id
+          from library.local_track_files files
+          join library.library_roots roots on roots.id = files.library_root_id
+          join bootstrap_context on bootstrap_context.library_id = roots.library_id
+          where files.scan_cache_stale is false
+            and nullif(files.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', '') is not null
+          {_non_album_eligibility_branches_sql()}
+        )
+        select {selected}
+        from eligible_track_file_ids
+        join library.local_track_files files on files.id = eligible_track_file_ids.track_file_id{paging}
+    """
 
 
 def _bootstrap_context_sql() -> str:
@@ -412,10 +518,7 @@ def _non_album_candidates_sql(
     membership_folders: bool = False,
     keyed_tracks: bool = False,
 ) -> str:
-    stored_file_album = "coalesce(library.local_track_files.scan_file_album, '')"
-    stored_non_album_predicate = _non_album_value_predicate_sql(stored_file_album)
     active_root = "" if all_roots else " and {table}.is_active is true"
-    scanned_exception_predicate = "lower(btrim(coalesce(library.local_track_files.metadata #>> '{scan_cache,file_entry,exception_type}', ''))) in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')"
     artist_scope = """
         and (
             lower(btrim(coalesce(library.local_artists.name, ''))) = any(%(artist_names)s::text[])
@@ -672,54 +775,7 @@ def _non_album_candidates_sql(
             on active_track_files.track_id = library.local_tracks.id
         """
     limit_clause = "" if membership_groups or membership_folders or unlimited else "limit %(limit)s"
-    other_eligibility_branches = "" if membership_problems_only else f"""
-          union
-          select library.local_track_files.id as track_file_id
-          from library.local_tracks
-          join bootstrap_context
-            on bootstrap_context.library_id = library.local_tracks.library_id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-          where library.local_track_files.scan_cache_stale is false
-            and (%(track_id_count)s = 0 or library.local_tracks.id = any(%(track_ids)s::bigint[]))
-            and {stored_non_album_predicate}
-
-          union
-
-          select library.local_track_files.id as track_file_id
-          from library.local_tracks
-          join bootstrap_context
-            on bootstrap_context.library_id = library.local_tracks.library_id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-          where library.local_track_files.scan_cache_stale is false
-            and (%(track_id_count)s = 0 or library.local_tracks.id = any(%(track_ids)s::bigint[]))
-            and {scanned_exception_predicate}
-
-          union
-
-          select library.local_track_files.id as track_file_id
-          from library.exception_overrides
-          join bootstrap_context
-            on bootstrap_context.library_id = library.exception_overrides.library_id
-          join library.local_track_files
-            on library.local_track_files.private_path = library.exception_overrides.track_key
-          join library.local_tracks
-            on library.local_tracks.id = library.local_track_files.track_id
-           and library.local_tracks.library_id = library.exception_overrides.library_id
-
-          union
-
-          select library.local_track_files.id as track_file_id
-          from library.exception_overrides
-          join bootstrap_context
-            on bootstrap_context.library_id = library.exception_overrides.library_id
-          join library.local_tracks
-            on library.local_tracks.id = library.exception_overrides.track_id
-           and library.local_tracks.library_id = library.exception_overrides.library_id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-    """
+    other_eligibility_branches = "" if membership_problems_only else _non_album_eligibility_branches_sql()
     eligible_track_file_ids = """
           -- The keyed tracks' own files, one probe of local_track_files_track_id_idx per track. The unkeyed
           -- branches reach their files through the library's indexes, so a keyed drain read every track,

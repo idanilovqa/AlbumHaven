@@ -107,7 +107,8 @@ def _measure_store(fixture, monkeypatch, interaction_id, prepare_once):
             build_loads = counted.loads[: len(counted.loads) - (drain_batches - 1)]
             build_batches = [after - before for before, after in zip(build_loads, build_loads[1:])]
             if setup is None:
-                assert len(build_loads) >= tracks // BATCH, build_loads
+                # Only the loose half is read (owner, 2026-11-29): the album tracks are never candidates.
+                assert len(build_loads) >= loose // BATCH, build_loads
             measured.pool_leases += counted.counts.pool_leases
             # Per batch, not per pass: the most statements any one build or drain batch ran.
             measured.sql_statements = max(measured.sql_statements, *build_batches, *counted.drains)

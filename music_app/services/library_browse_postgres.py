@@ -6359,7 +6359,7 @@ def _duplicate_sources_from_rows(
     """Use the domain's physical-container identity for every read projection."""
     from music_app.models.library import Album, Track
     from music_app.services.library import _link_duplicate_album_sources
-    from music_app.services.album_local_membership import rejected_local_album_paths
+    from music_app.services.album_local_membership import missing_album_identity_tags, rejected_local_album_paths
 
     albums = {}
     seen_paths = set()
@@ -6401,7 +6401,12 @@ def _duplicate_sources_from_rows(
         entry["duration_seconds"] = _coerce_duration_seconds(payload.get("duration_seconds"))
         entry["library_root_id"] = payload.get("file_library_root_id") or entry.get("library_root_id")
         prepared_entries.append((payload, entry))
-    rejected_paths = rejected_local_album_paths([entry for _, entry in prepared_entries])
+    # An untagged file is a loose track, never an album member (c72277e26), but its album identity is
+    # unknown, not absent: it stays in its folder, so that folder is never claimed as a duplicate copy.
+    untagged_paths = {
+        str(entry.get("path") or "") for _, entry in prepared_entries if missing_album_identity_tags(entry)
+    }
+    rejected_paths = set(rejected_local_album_paths([entry for _, entry in prepared_entries])) - untagged_paths
     for payload, entry in prepared_entries:
         file_entry = _row_json_mapping(payload.get("file_entry"))
         key = str(payload.get("album_key") or "")

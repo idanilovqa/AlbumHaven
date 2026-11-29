@@ -6159,12 +6159,14 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
     def refresh(**kwargs):
         state = kwargs["get_state"]()
         calls.append((set(state["file_cache"]), kwargs["force_search"]))
-        revisions.append(state["inventory_mutation_revision"])
+        kwargs["run_cover_jobs"]()
         stored.revision += 1  # this album's write advances the stored revision
         return {"changed": False, "failed": 1}
 
     submissions, reads, stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
     monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(state_module, "run_cover_jobs", lambda **kwargs: revisions.append(
+        kwargs["expected_inventory_mutation_revision"]))
     library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 2}
     stored.revision = 4  # writes the published state never heard of advanced the stored revision
 
@@ -6179,7 +6181,8 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
         "each album is refreshed on its own; the scan's added album is not searched twice"
     )
     assert {forced for _paths, forced in calls} == {True}, "a rescan asks the providers again"
-    assert revisions == list(range(4, 4 + 29)), "each album starts from the stored revision the last one advanced"
+    assert revisions == list(range(4, 4 + 29)), "each album's write checks the stored revision the last one advanced"
+    assert library_state["inventory_mutation_revision"] == 2, "the published revision is left to its publications"
 
 
 def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new_scan(

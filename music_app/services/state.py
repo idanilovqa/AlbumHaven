@@ -321,9 +321,11 @@ def _refresh_covers_for_track_paths(
     affected_album_keys: tuple[str, ...],
     *,
     force_search: bool = False,
+    stored_inventory_revision: int | None = None,
 ) -> object:
     """Searches covers for the albums of [track_paths] only, reading just their rows. Raises
-    _WatcherCoverRefreshStale when a scan, cover pass or inventory change overtakes it."""
+    _WatcherCoverRefreshStale when a scan, cover pass or inventory change overtakes it. A write checks
+    [stored_inventory_revision] when given (the stored revision read just before), else the published one."""
     repository = PostgresLibraryBrowseRepository(config)
     targeted_state["albums"] = repository.build_album_payloads_by_track_paths(
         track_paths
@@ -378,6 +380,7 @@ def _refresh_covers_for_track_paths(
             **kwargs,
             expected_inventory_mutation_revision=int(
                 targeted_state["inventory_mutation_revision"]
+                if stored_inventory_revision is None else stored_inventory_revision
             ),
         ),
         log_cover_refresh_completion=log_cover_refresh_completion,
@@ -472,24 +475,21 @@ def _refresh_poor_art_album(
     track_paths: set[str],
     superseded: Callable[[], bool],
 ) -> None:
-    """One album of the rescan pass, as its own targeted refresh. Each album's write checks the inventory
-    revision it started from, and the pass's own writes advance the stored revision, so albums are not batched
-    into one refresh (a batch's first write would void every later one) and each starts from the stored
-    revision."""
+    """One album of the rescan pass, as its own targeted refresh. A cover write checks the stored inventory
+    revision, which the pass's own writes advance without changing the published one, so albums are not batched
+    into one refresh (a batch's first write would void every later one) and each write checks the stored
+    revision read just before its album; the published revision is left to the publications that own it."""
     for attempt in range(_WATCHER_COVER_REFRESH_MAX_ATTEMPTS):
         try:
             stored_revision = int(select_scan_cache_adapter(config).load_inventory_mutation_revision())
         except Exception:
-            stored_revision = 0
+            stored_revision = None
         with _CACHE_LOCK:
-            library_state["inventory_mutation_revision"] = max(
-                stored_revision, int(library_state.get("inventory_mutation_revision") or 0),
-            )
             targeted_state = _targeted_cover_state(library_state)
         try:
             _refresh_covers_for_track_paths(
                 library_state, config, logger, targeted_state, track_paths, (album_key,),
-                force_search=attempt == 0,
+                force_search=attempt == 0, stored_inventory_revision=stored_revision,
             )
             return
         except _WatcherCoverRefreshStale:

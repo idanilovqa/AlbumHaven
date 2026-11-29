@@ -202,7 +202,7 @@ outline-color: var(--appearance-interaction-outline, var(--appearance-accent, #7
 }
 .action-button--bare:not(:focus-visible),
 :root [role='dialog'] :is(.action-button, .icon-button)[aria-label^='Close']:not(:focus-visible) {
-  outline: none;
+  outline-style: none;
 }
 .action-button--bare:not(.trigger-anchor-open):not(.global-player *),
 :root [role='dialog'] :is(.action-button, .icon-button)[aria-label^='Close'],

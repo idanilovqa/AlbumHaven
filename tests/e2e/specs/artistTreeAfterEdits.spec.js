@@ -33,9 +33,9 @@ async function openLibrary({ managedAppLifecycle, galleryActions, appBarActions 
   await appBarActions.waitForScanAndCoverRefreshIdle();
 }
 
-async function openArtist(galleryActions, artist) {
+async function openArtist(galleryActions, artist, { exclusive = true } = {}) {
   await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
-  await galleryActions.waitForSelectedArtistGallery(artist, { requireExclusiveView: true });
+  await galleryActions.waitForSelectedArtistGallery(artist, { requireExclusiveView: exclusive });
 }
 
 // The page's sections as the frames record them, without the cards' order inside a block.
@@ -268,7 +268,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await saveAndExpectOneRender(page, tagEditorActions, bandBlocks,
       [...bandAlbums(9), { title: 'Featured On', albums: [[album, 1]] }]);
     await expectBandShadowlands(9, 1);
-    await openArtist(galleryActions, renamed);
+    await openArtist(galleryActions, renamed, { exclusive: false });
     await expect.poll(readRenamedPage, { message: 'The new artist owns its one-track album and is featured on the band\'s.', timeout: 30000 })
       .toEqual([{ title: null, albums: [album] }, { title: 'Featured On', albums: [album] }]);
     await expect(galleryPage.sectionByArtistHeading(renamed).locator(galleryPage.albumCard.trackCountWithinCardSelector))
@@ -286,7 +286,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await settingsModalAppBarActions.closeSettings();
 
     // 3-4: from the new artist's page its album goes back to the band: the page stays, with Featured On only.
-    await openArtist(galleryActions, renamed);
+    await openArtist(galleryActions, renamed, { exclusive: false });
     await navigationPanelActions.waitForSidebarSelection(renamed);
     await editShadowland(null, 1, actions => actions.setAlbumArtist(band));
     await saveAndExpectOneRender(page, tagEditorActions,

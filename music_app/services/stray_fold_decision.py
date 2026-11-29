@@ -359,3 +359,37 @@ def _proposed_tracks(edited, updated, album_of_path) -> list[dict[str, object]]:
             "paths": [str(updated[path].get("path") or path) for path in paths],
         })
     return tracks
+
+
+def decide_committed_folds(
+    config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
+    """The folds publication's rule gives the albums a just-saved edit's files are in, as they are stored.
+
+    Owner (2026-11-29, "Fold immediately"): a save whose fold decision failed or was outdated folds its
+    copy at once on completion. The library's own fold follows the duplicate index's background pass, so
+    the page is answered from the save's committed rows, keyed by its files, by the same read-only rule.
+    """
+    from psycopg import errors
+
+    # Only a field the rule reads can make a save fold; any other edit answers without a read.
+    paths = {str(path) for path, values in updates.items()
+             if str(path).strip() and isinstance(values, Mapping) and _DECIDING_FIELDS & set(values)}
+    if not paths:
+        return {"ok": True, "albums": []}
+    with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
+        connection.execute(f"set local statement_timeout = {DECISION_TIMEOUT_MS}")
+        stored = PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths(paths)
+        if not stored:
+            return {"ok": True, "albums": []}
+        try:
+            # Proposed rows equal to the stored ones: the rule over the committed library. A field the
+            # rule never reads, so the edited albums are laid as they are, not moved.
+            decision = decide_stray_folds(
+                connection, previous_entries=stored, updated_entries=stored, changed_fields={"title"},
+            )
+        except (errors.QueryCanceled, errors.LockNotAvailable):
+            connection.rollback()
+            return {"ok": False, "code": "timed_out"}
+    folds = [album for album in decision["albums"] if album.get("folds_into")]
+    return {"ok": True, "inventory_mutation_revision": decision["inventory_mutation_revision"], "albums": folds}

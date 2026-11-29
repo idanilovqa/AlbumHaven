@@ -970,7 +970,7 @@ async function confirmManualTagEdit() {
       window.AlbumHavenPendingTagEdits.addFinishing({ id: clientRequestId, payload: requestPayload, album });
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
-    if (responseIsTerminal) saveFolds?.finish();
+    if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
     const terminalResponseNeedsCanonicalRefresh = responseIsTerminal
       && Boolean(data.requires_view_refresh);
     const committedValues = data.committed_values

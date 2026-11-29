@@ -1,7 +1,8 @@
 // Owner (2026-11-22): cards change at the Save click, before anything is written. Whether a save folds a
 // copy into another album is the server's one rule: it is asked when the confirmation opens, shown in
 // the save's first render, or as soon as it answers after a fast click. A failed or outdated decision
-// keeps that copy's card and says so; it never waits for the save to finish.
+// keeps that copy's card and says so; it never waits for the save to finish to change the other cards,
+// and the copy folds at once when the save completes (owner, 2026-11-29).
 const SAVE_FOLD_STORAGE_KEY = 'albumHaven.savingTagEdits';
 const SAVE_FOLD_FIELDS = ['album', 'album_artist', 'artist', 'year', 'edition', 'title', 'track_number', 'disc_number'];
 const SAVE_FOLD_REQUEST_TIMEOUT_MS = 4000;
@@ -192,11 +193,21 @@ const saveFoldDecisions = (() => {
           failed = true;
           this.finish();
         },
-        finish() {
-          if (!saves.includes(save)) return;
+        // Owner (2026-11-29, "Fold immediately"): a save whose decision failed or was outdated folds its copy
+        // at once from its own answer's committed folds. True when that changed the cards.
+        finish(committedFolds = null) {
+          if (!saves.includes(save)) return false;
           saves = saves.filter((item) => item !== save);
           storeSaves();
+          let folded = false;
+          if (!failed && !save.decision && Array.isArray(committedFolds?.albums) && committedFolds.albums.length) {
+            save.decision = { albums: committedFolds.albums };
+            folded = stillOwns() && showFolds(save.decision);
+            // This page folded this view: a render of it is not the library holding the fold.
+            if (folded) save.patchedView = state.view;
+          }
           if (!failed && save.decision) settling.push(save);
+          return folded;
         },
         // The save's own answer lists a folded copy as an album: its card must not come back.
         keep() {

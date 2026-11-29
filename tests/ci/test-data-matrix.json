@@ -15882,5 +15882,33 @@
       "retry-hidden-without-library-relations-retry"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseOnlyArtistSearch.spec.js",
+    "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "loose-tracks:store-reset-to-pre-0300"
+    ],
+    "filesystemScenarios": [
+      "media-copy:loose-only-artist-search"
+    ],
+    "expectedContracts": [
+      "search-opens-loose-only-artist-track",
+      "artist-page-lists-loose-tracks",
+      "loose-tracks-after-0300-store-rebuild"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-only-artist-search",
+      "filesystemCopy": "media/cases/loose-only-artist-search"
+    },
+    "ownerApproval": "approved"
   }
 ]

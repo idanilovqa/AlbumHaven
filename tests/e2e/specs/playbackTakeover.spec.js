@@ -46,11 +46,14 @@ const displayedSeconds = (text) => {
 // Every few milliseconds for [ms]: the player's title and time as shown, whether "Playing in another tab"
 // shows, the output's underrun count, and whether non-silent audio of the current stream was rendered since
 // the last read. Times are wall-clock, so two browsers' reads compare on one clock. Start it, act, await it.
-function sampleOutput(page, ms) {
+// With [until] ('sound' or 'elsewhere') it ends [forMs] after the first read that sounded or showed
+// "Playing in another tab", so a slow press is still covered without reading on to the song's end.
+function sampleOutput(page, ms, { until = '', forMs = 0 } = {}) {
   // parity-check: allow-read-only-measurement-evaluate -- rendered output and visible player read every few milliseconds
-  return page.evaluate((duration) => new Promise((resolve) => {
+  return page.evaluate(({ duration, until: mark, forMs: after }) => new Promise((resolve) => {
     const samples = [];
     const started = performance.now();
+    let markedAt = Number.POSITIVE_INFINITY;
     let previous = null;
     const read = () => {
       const snapshot = typeof getStreamingPlaybackSnapshot === 'function' ? getStreamingPlaybackSnapshot() : null;
@@ -68,11 +71,16 @@ function sampleOutput(page, ms) {
           && (stream !== previous.stream || nonZero > previous.nonZero),
       });
       previous = { stream, nonZero };
-      if (performance.now() - started < duration) setTimeout(read, 4);
+      const latest = samples.at(-1);
+      if (markedAt === Number.POSITIVE_INFINITY && mark && (mark === 'sound' ? latest.sounded : latest.elsewhere)) {
+        markedAt = performance.now();
+      }
+      const now = performance.now();
+      if (now - started < duration && now - markedAt < after) setTimeout(read, 4);
       else resolve(samples);
     };
     read();
-  }), ms);
+  }), { duration: ms, until, forMs });
 }
 
 // The browser's own timing of each playback claim request answered within [ms], on the wall clock.
@@ -184,14 +192,15 @@ async function expectStillPlaying(session, title) {
 
 // One Play here press on [taker], right after [act] on [holder] or, [together], at the same time: the taker
 // continues the song and place the holder showed last, starting only after the holder's last audio, once,
-// with no underrun; the holder falls silent and shows the song playing elsewhere. Both read for 20 s: on a
-// loaded machine a press alone took seconds.
+// with no underrun; the holder falls silent and shows the song playing elsewhere. Each reads until a few
+// seconds after the hand-over shows on it, for up to 20 s: on a loaded machine a press alone took seconds.
 async function playHereAndExpectContinuity({ holder, taker, titles, paths, why, act = async () => {}, together = false, settle = async () => {} }) {
   const takerPlayer = taker.globalPlayerActions.globalPlayer;
   await expect(takerPlayer.playButton, `${why}: Play here is offered`).toHaveAttribute('aria-label', 'Play here');
   const mark = await taker.playbackEvidence.playbackMark();
-  const holderReads = sampleOutput(holder.page, 20_000);
-  const takerReads = sampleOutput(taker.page, 20_000);
+  // Reading on to a fixed 20 s let a 60 s song end under the checks that follow (hosted run 46245514975).
+  const holderReads = sampleOutput(holder.page, 20_000, { until: 'elsewhere', forMs: 4000 });
+  const takerReads = sampleOutput(taker.page, 20_000, { until: 'sound', forMs: 3000 });
   if (together) {
     await Promise.all([act(), takerPlayer.playButton.click()]);
   } else {

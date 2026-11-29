@@ -37200,7 +37200,12 @@ async function keepCoverLookupPastedImages(album, items) {
         }),
       ));
     } catch (error) {
+      // The picture stays on screen for this opening; say it will not come back instead of failing silently.
       console.warn('[AlbumHaven][CoverLookup] Failed to keep a pasted image.', error);
+      if (session !== coverLookupModalSession) return;
+      state.coverLookup.modal.manualStatusText = "This pasted image couldn't be kept for later openings.";
+      state.coverLookup.modal.manualStatusTone = 'error';
+      renderCoverLookupModal();
       continue;
     }
     if (session !== coverLookupModalSession) return;

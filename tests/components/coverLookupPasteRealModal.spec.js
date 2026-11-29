@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
@@ -13,7 +14,7 @@ const modalMarkup = primary
   .slice(primary.indexOf('  <div class="cover-lookup-modal" id="cover-lookup-modal"'), primary.indexOf('<div class="cover-lookup-delete-confirm-modal"'))
   .replace(/{%[^]*?%}|{{[^]*?}}/g, '');
 
-async function openRealLookup(page, { keptListStatus = 500 } = {}) {
+async function openRealLookup(page, { keptImages }) {
   await page.setViewportSize({ width: 1280, height: 720 });
   // Routes match last-registered first: the catch-all for other lookup requests goes in first.
   await page.route(`${origin}/utilities/**`, (route) => route.fulfill({ contentType: 'application/json', body: '{"ok":true}' }));
@@ -35,10 +36,7 @@ async function openRealLookup(page, { keptListStatus = 500 } = {}) {
       other_art: [], task: null, candidate_snapshot: null,
     }),
   }));
-  // Sandbox2 answered every kept-pasted-images request with a server error.
-  await page.route(`${origin}/utilities/cover-lookup/pasted-images**`, (route) => route.fulfill({
-    status: keptListStatus, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'unavailable' }),
-  }));
+  await page.route(`${origin}/utilities/cover-lookup/pasted-images**`, keptImages.handle);
   await page.goto(`${origin}/`);
   for (const file of ['runtime/base-layout.css', 'button-component.css', 'runtime/alert-components.css',
     'runtime/cover-lookup-modal.css', 'runtime/cover-lookup-drawer-and-related.css']) {
@@ -111,6 +109,26 @@ async function openRealLookup(page, { keptListStatus = 500 } = {}) {
     .toHaveJSProperty('complete', true);
 }
 
+// The kept-pasted-images API: working with full privileges, or failing as sandbox2 did while its app role could
+// not delete (every list and keep answered 500).
+function keptImagesServer(working) {
+  const kept = [];
+  return {
+    kept,
+    handle: (route) => {
+      const request = route.request();
+      const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (!working) return json(500, { ok: false, error: 'permission denied for table cover_lookup_pasted_images' });
+      const url = new URL(request.url());
+      if (url.pathname.endsWith('/list')) return json(200, { ok: true, items: [] });
+      const [, data] = /^data:[^;]+;base64,(.+)$/.exec(request.postDataJSON().data_url);
+      const id = crypto.createHash('sha256').update(Buffer.from(data, 'base64')).digest('hex');
+      if (!kept.includes(id)) kept.push(id);
+      return json(200, { ok: true, item: { id }, evicted_ids: [] });
+    },
+  };
+}
+
 // A real paste into the Extract box, then a real click on Extract.
 async function pasteAndExtract(page, kind, size) {
   await page.evaluate(async ({ kind, size }) => {
@@ -146,29 +164,44 @@ async function expectRevealedAndGlowing(page, selector) {
   await expect(card).toHaveClass(/is-suggested/);
 }
 
-test('extracting the same picture again in the real lookup keeps one PASTED card, scrolled to and glowing', async ({ page }) => {
-  await openRealLookup(page);
-  await page.addStyleTag({ content: '#cover-lookup-modal-body { max-height: 320px; overflow-y: auto; }' });
+for (const [server, working] of [['a failing', false], ['a working', true]]) {
+  test(`extracting the same picture again in the real lookup keeps one PASTED card, scrolled to and glowing, with ${server} kept-images server`, async ({ page }) => {
+    const keptImages = keptImagesServer(working);
+    await openRealLookup(page, { keptImages });
+    await page.addStyleTag({ content: '#cover-lookup-modal-body { max-height: 320px; overflow-y: auto; }' });
+    await pasteAndExtract(page, 'other-detail', 3000);
+    await expect(page.locator('[data-select-pasted-cover]')).toHaveCount(1);
+    await page.locator('[data-select-pasted-cover] img.cover-lookup-art-preview-image').evaluate((image) => image.decode());
+    await scrollToExtract(page);
+
+    await pasteAndExtract(page, 'other-detail', 3000);
+
+    await page.waitForTimeout(600);
+    await expect(page.locator('[data-select-pasted-cover]')).toHaveCount(1);
+    await expectRevealedAndGlowing(page, '[data-select-pasted-cover]');
+    expect(keptImages.kept).toHaveLength(working ? 1 : 0);
+  });
+
+  test(`extracting a copy of a LOCAL image in the real lookup adds no card and glows on the LOCAL card, with ${server} kept-images server`, async ({ page }) => {
+    const keptImages = keptImagesServer(working);
+    await openRealLookup(page, { keptImages });
+    await page.addStyleTag({ content: '#cover-lookup-modal-body { max-height: 320px; overflow-y: auto; }' });
+    await scrollToExtract(page);
+
+    await pasteAndExtract(page, 'detail', 3000);
+
+    await page.waitForTimeout(600);
+    await expect(page.locator('[data-select-pasted-cover]')).toHaveCount(0);
+    await expectRevealedAndGlowing(page, '[data-select-local-cover="x-ref"]');
+    expect(keptImages.kept).toHaveLength(0);
+  });
+}
+
+test('a pasted image the server cannot keep stays on screen and says it will not be kept', async ({ page }) => {
+  await openRealLookup(page, { keptImages: keptImagesServer(false) });
   await pasteAndExtract(page, 'other-detail', 3000);
   await expect(page.locator('[data-select-pasted-cover]')).toHaveCount(1);
-  await page.locator('[data-select-pasted-cover] img.cover-lookup-art-preview-image').evaluate((image) => image.decode());
-  await scrollToExtract(page);
-
-  await pasteAndExtract(page, 'other-detail', 3000);
-
-  await page.waitForTimeout(600);
-  await expect(page.locator('[data-select-pasted-cover]')).toHaveCount(1);
-  await expectRevealedAndGlowing(page, '[data-select-pasted-cover]');
-});
-
-test('extracting a copy of a LOCAL image in the real lookup adds no card and glows on the LOCAL card', async ({ page }) => {
-  await openRealLookup(page);
-  await page.addStyleTag({ content: '#cover-lookup-modal-body { max-height: 320px; overflow-y: auto; }' });
-  await scrollToExtract(page);
-
-  await pasteAndExtract(page, 'detail', 3000);
-
-  await page.waitForTimeout(600);
-  await expect(page.locator('[data-select-pasted-cover]')).toHaveCount(0);
-  await expectRevealedAndGlowing(page, '[data-select-local-cover="x-ref"]');
+  const status = page.locator('.cover-lookup-manual-status');
+  await expect(status).toHaveText("This pasted image couldn't be kept for later openings.");
+  await expect(status).toHaveAttribute('role', 'alert');
 });

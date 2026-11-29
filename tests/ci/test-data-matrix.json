@@ -15029,14 +15029,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupPasteRealModal.spec.js",
-    "case": "extracting the same picture again in the real lookup keeps one PASTED card, scrolled to and glowing",
+    "case": "extracting the same picture again in the real lookup keeps one PASTED card, scrolled to and glowing, with a failing kept-images server",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "real-lookup-repeated-paste-reveals-pasted-card"
+      "real-lookup-repeated-paste-reveals-pasted-card-failing-server"
     ],
     "ownerApproval": "approved"
   },
@@ -15044,14 +15044,59 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupPasteRealModal.spec.js",
-    "case": "extracting a copy of a LOCAL image in the real lookup adds no card and glows on the LOCAL card",
+    "case": "extracting a copy of a LOCAL image in the real lookup adds no card and glows on the LOCAL card, with a failing kept-images server",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "real-lookup-local-copy-reveals-local-card"
+      "real-lookup-local-copy-reveals-local-card-failing-server"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPasteRealModal.spec.js",
+    "case": "extracting the same picture again in the real lookup keeps one PASTED card, scrolled to and glowing, with a working kept-images server",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "real-lookup-repeated-paste-reveals-pasted-card-working-server"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPasteRealModal.spec.js",
+    "case": "extracting a copy of a LOCAL image in the real lookup adds no card and glows on the LOCAL card, with a working kept-images server",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "real-lookup-local-copy-reveals-local-card-working-server"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPasteRealModal.spec.js",
+    "case": "a pasted image the server cannot keep stays on screen and says it will not be kept",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "real-lookup-unkept-paste-is-announced"
     ],
     "ownerApproval": "approved"
   },

@@ -23,6 +23,7 @@ async function expectSearchOpensTheLooseTrack(session) {
   await expect(row).toBeInViewport({ ratio: 1 });
   await expect(row).toHaveAttribute('data-track-search-match', 'true');
   await artistPageSettingsActions.closeNonAlbumTracks();
+  await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
   await expect(artistPageSettingsActions.artistPageSettings.libraryWideNonAlbumTracksButton)
     .toHaveAttribute('data-search-match', 'true');
   await searchToolbarActions.clearSearch({ submitWithEnter: true });

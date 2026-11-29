@@ -612,7 +612,8 @@ html[data-client-profile="mobile"] :is([data-open-track-modal-duplicate-folder],
 }
 
 /* Main-area loading and Home each occupy one complete page. */
-.shell-main-surface.has-library-loader:not(.has-mobile-page) > :not(#library-loader):not(#library-status-gallery-bar) { display: none !important; }
+/* An open Loose Tracks page stays over the loader (a search found only loose tracks; an artist has only loose tracks). */
+.shell-main-surface.has-library-loader:not(.has-mobile-page) > :not(#library-loader):not(#library-status-gallery-bar):not(.non-album-modal--page) { display: none !important; }
 @media (max-width: 900px) {
   /* Reserve the hamburger's column on both rows: counts start at the title,
      never under the navigation button. Controls share the count row when roomy. */

@@ -15910,5 +15910,35 @@
       "filesystemCopy": "media/cases/loose-only-artist-search"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksPageOverLoader.spec.js",
+    "case": "the Loose Tracks page shows over the library loader's Nothing found",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-tracks-page-over-nothing-found"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksPageOverLoader.spec.js",
+    "case": "with Loose Tracks closed the loader still hides the rest of the main surface",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loader-hides-closed-main-surface-content"
+    ],
+    "ownerApproval": "approved"
   }
 ]

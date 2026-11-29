@@ -143,6 +143,9 @@ class PostgresLibraryInventoryRepository:
         if folders:
             params.update(membership_folder_roots=[root_id for root_id, _folder in folders],
                           membership_folder_parents=[folder for _root_id, folder in folders])
+        # Membership-problem and group loads keep their own scoped branches.
+        keyed_tracks = bool(normalized_track_ids) and not (
+            membership_problems_only or normalized_membership_group_ids or folders)
         sql = _non_album_candidates_sql(
             unassigned_only=unassigned_only,
             membership_problems_only=membership_problems_only,
@@ -152,16 +155,25 @@ class PostgresLibraryInventoryRepository:
             all_roots=all_roots,
             unlimited=unlimited,
             membership_folders=bool(folders),
-            # Membership-problem and group loads keep their own scoped branches.
-            keyed_tracks=bool(normalized_track_ids) and not (
-                membership_problems_only or normalized_membership_group_ids or folders),
+            keyed_tracks=keyed_tracks,
         )
+
+        def fetch(active_connection: Any) -> list[dict[str, object]]:
+            if not keyed_tracks:
+                return [dict(_row_mapping(row)) for row in active_connection.execute(sql, params).fetchall()]
+            # A keyed batch reaches each library table by primary key from its own rows. With a small table's
+            # statistics the planner scanned the whole table once per batch row instead (a read that grows with
+            # the library), so sequential scans are off for this one statement, as for the keyed problematic reads.
+            active_connection.execute("set local enable_seqscan = off")
+            try:
+                return [dict(_row_mapping(row)) for row in active_connection.execute(sql, params).fetchall()]
+            finally:
+                active_connection.execute("set local enable_seqscan to default")
+
         if connection is None:
             with self._connect_to_database() as owned_connection:
-                cursor = owned_connection.execute(sql, params)
-                return [dict(_row_mapping(row)) for row in cursor.fetchall()]
-        cursor = connection.execute(sql, params)
-        return [dict(_row_mapping(row)) for row in cursor.fetchall()]
+                return fetch(owned_connection)
+        return fetch(connection)
 
     def load_membership_problem_group_headers(
         self,

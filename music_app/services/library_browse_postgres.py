@@ -924,24 +924,35 @@ class PostgresLibraryBrowseRepository:
 
         The query keys are the matcher's keys of the family, expanded through the aliases, so a track whose
         own name is an alias of a family artist is found as the matcher finds it by its canonical name.
-        Read on the caller's connection, which may hold a snapshot, so nothing is drained or committed here:
-        rows of marked tracks are served as stored while the background drain catches up.
+        Read on the caller's connection, which may hold a snapshot, so nothing is drained or committed here.
+        The tracks marked for the drain are read fresh by key instead of as stored (a track that has just become
+        loose has no stored row yet); with more marked than one inline drain takes, the loader answers too.
         """
         from music_app.services import loose_track_store
 
         if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
             return None
-        if loose_track_store.waiting_marks(connection, at_most=1) and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+        marked = loose_track_store.marked_track_ids(connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1)
+        if marked and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
             self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
+        if len(marked) > loose_track_store.INLINE_DRAIN_LIMIT:
+            return None
         names = list(visible_artist_names)
         artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
         artist_keys |= {
             local_inventory_identity_key(name)
             for name in _expanded_artist_name_list(names, alias_to_canonical or {}, canonical_to_aliases or {})
         }
-        return loose_track_store.read_scoped_candidates(
+        stored = loose_track_store.read_scoped_candidates(
             connection, _non_album_scope_query_keys(artist_keys, path_parts), limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
         )
+        if not marked:
+            return stored
+        fresh = self._inventory_repository.load_non_album_candidates(
+            track_ids=marked, connection=connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+        )
+        waiting = set(marked)
+        return [row for row in stored if _coerce_int(row.get("track_id")) not in waiting] + list(fresh)
 
     def _load_non_album_entries(
         self,

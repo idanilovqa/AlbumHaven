@@ -1179,8 +1179,15 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/relationReconciliationEdit.spec.js",
-              "case": "FTC-TAGS-045 saves edits while relations await reconciliation and parks the replay for initialization",
+              "case": "FTC-TAGS-050 saves edits while relations await reconciliation and parks the replay for initialization",
               "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseOnlyArtistSearch.spec.js",
+              "case": "FTC-LOOSE-SEARCH-001 a loose-only artist's track opens from search and its page lists its loose tracks, before and after a 0300 store rebuild",
+              "area": "gallery-search"
             },
             {
               "config": "playwright.config.js",

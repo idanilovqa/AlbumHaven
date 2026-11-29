@@ -2,7 +2,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 import { removeRelationCompatibilityEvidence } from '../helpers/postgresProjectionFixture.js';
 
-// FTC-TAGS-045: an edit made while the relation index waits for reconciliation is saved at once with the normal
+// FTC-TAGS-050: an edit made while the relation index waits for reconciliation is saved at once with the normal
 // message and shows in the editor, the files and the gallery under its new artist. After a restart the
 // reconciliation owner parks the index for the explicit initialization, and saves keep working meanwhile.
 // The case owns its database and media copy, so the parked index stays with it.
@@ -35,7 +35,7 @@ async function editCredits({ galleryActions, trackModalActions, tagEditorActions
   expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
 }
 
-test('FTC-TAGS-045 saves edits while relations await reconciliation and parks the replay for initialization', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-050 saves edits while relations await reconciliation and parks the replay for initialization', { tag: '@area:tag-edit' }, async ({
   freshBrowserSession,
   galleryActions,
   managedAppLifecycle,

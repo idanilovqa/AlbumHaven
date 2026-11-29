@@ -6,6 +6,14 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
+def _start_up_loose_tracks(fixture):
+    """What the app's start-up owner does before any request: prepare the Loose Tracks store, which
+    every loose-track read serves from (3c401fc4d: a request never builds it)."""
+    from music_app.services.loose_track_store import LooseTrackStoreOwner
+
+    assert LooseTrackStoreOwner(fixture.config).prepare_now() is None
+
+
 @pytest.mark.parametrize("field,value,query,found", [
     ("year", 2001, "2001", True),
     ("artist", "Scan Artist", "Scan Artist", True),
@@ -41,6 +49,7 @@ def test_global_loose_track_search_keeps_persisted_field_matches(
                   metadata, array['scan_cache','file_entry',%s], %s::jsonb)
                 where private_path = %s
             """, (field, Jsonb(value), track["path"]))
+    _start_up_loose_tracks(fixture)
     repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
     _, entries = repository._load_non_album_entries(
         view_state={"visible_library_categories": ["main_library"]},
@@ -76,6 +85,7 @@ def test_live_album_projections_keep_exceptions_only_in_loose_tracks(watcher_rep
             connection.execute("""insert into library.exception_overrides(library_id, track_key, track_id, override_payload)
                 select library_id, %s, %s::bigint, %s::jsonb from library.local_tracks where id = %s""",
                 ("owned-track-override" if source == "track_override" else excluded["path"], track_id if source == "track_override" else None, Jsonb({"exception_type": value}), track_id))
+    _start_up_loose_tracks(fixture)
     repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
     state = {"visible_library_categories": ["main_library", "new_arrivals", "hoard"]}
     ordinary_exception = source in {"clear_null", "clear_empty"} or exception == "Unknown exception"

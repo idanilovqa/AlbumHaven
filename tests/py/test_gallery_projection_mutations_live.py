@@ -974,7 +974,8 @@ def test_stale_projection_page_drops_an_album_deleted_since_publication(gallery_
         album["key"] for group in before["artist_groups"] for album in group["albums"]
         if album.get("name") == "Second"
     )
-    fixture.seed(fixture.first)
+    # A scan removes Second after publication; no start-up runs between, so the published page is stale.
+    fixture.seed(fixture.first, startup_baseline=False)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         page = gallery.load_gallery_projection_page(connection, fixture.view_state, params, allow_stale=True)
     assert page[3].get("projection_stale") is True

@@ -31,6 +31,7 @@ def store(watcher_repair_inventory, monkeypatch):
         return load(inventory, connection, track_ids)
 
     monkeypatch.setattr(loose_track_store, "_load_candidates", counted)
+    fixture.full_load = load
     fixture.prepare = lambda: loose_track_store.prepare(
         fixture.repository._inventory_repository, fixture.repository._owned_connection_context)
     fixture.build = lambda progress=None: loose_track_store.build(
@@ -125,3 +126,45 @@ def test_live_the_deploy_step_leaves_the_store_ready_so_the_first_start_reads_no
 
     assert store.loaded == [], "the first start reads no track"
     assert len(_loose_paths(store)) == TRACKS
+
+
+def test_live_the_one_time_build_reads_only_candidate_tracks_and_stores_what_a_full_read_stores(store, monkeypatch):
+    """Owner (2026-11-29): the build reads only tracks that may be loose, never every track of the library."""
+    import json
+
+    from music_app.services import loose_track_store
+
+    store.seed(
+        *(store.entry(f"Owner/Loose/{track:02d}.flac", album="") for track in range(TRACKS)),
+        *(store.entry(f"Owner/Album {album}/{track:02d}.flac", album=f"Album {album}")
+          for album in range(8) for track in range(5)),
+        store.entry("Owner/Rarities/01.flac", album="Kept Album", exception="Non-album rarity"),
+        store.entry("Owner/Collected/01.flac", album="Kept Album", exception="Custom Collection"),
+    )
+    with store.repository._owned_connection_context() as connection:
+        all_tracks = [row["id"] for row in connection.execute("select id from library.local_tracks order by id")]
+        full_read = loose_track_store._rows_by_track(
+            store.full_load(store.repository._inventory_repository, connection, all_tracks))
+    assert len(all_tracks) == TRACKS + 40 + 2
+
+    store.build()
+
+    assert sorted(store.loaded) == sorted(full_read), "only the tracks that may be loose are read"
+    assert _state(store)["progress_total"] == len(full_read), "the percent counts candidate tracks"
+    with store.repository._owned_connection_context() as connection:
+        stored = {row["track_id"]: row["track"] for row in connection.execute(
+            "select track_id, track from library.non_album_track_rows")}
+    assert json.dumps(stored, sort_keys=True, default=str) == json.dumps(
+        loose_track_store._jsonable(full_read), sort_keys=True, default=str), "the same store as a full read"
+
+
+def test_live_candidate_tracks_are_found_through_indexes_never_a_whole_table_read(store):
+    from music_app.services.library_inventory_postgres import _non_album_candidate_track_ids_sql
+
+    with store.repository._owned_connection_context() as connection:
+        connection.execute("set local enable_seqscan = off")
+        plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
+            "explain " + _non_album_candidate_track_ids_sql(count=False),
+            {"after": 0, "limit": 500, "track_id_count": 0, "track_ids": []}))
+    for table in ("local_track_files", "local_tracks"):
+        assert f"Seq Scan on {table}" not in plan, plan

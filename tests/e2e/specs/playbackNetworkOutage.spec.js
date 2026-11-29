@@ -933,9 +933,13 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
       const delivered = JSON.stringify({ stoppedAt, ...relay.playbackDelivery });
       stopWatching = watchPlayer(page, player);
       serverStopped = true;
-      await managedAppLifecycle.stop();
-      // Its connections die with it: what the slow network had not yet delivered never arrives.
+      // The process ends at once for the page: its connections die, new ones are refused, and what
+      // the slow network had not yet delivered never arrives. Its graceful shutdown takes longer.
+      relay.stall();
       relay.dropConnections();
+      await managedAppLifecycle.stop();
+      // Connections reach the relay again; with no server behind it each one is reset.
+      await relay.restore();
       await page.waitForTimeout(SERVER_DOWN_MS);
       // What arrived plays to its end; from then on nothing renders.
       await expect.poll(async () => {

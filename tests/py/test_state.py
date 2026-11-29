@@ -6112,3 +6112,83 @@ def test_a_root_that_lists_no_files_is_marked_unreachable_and_any_drop_publishes
     # Unreachable roots and roots with an unreadable folder stay pending for the next repair.
     assert publication_state["scan_incomplete_root_ids"] == {"gone-root", "d-root"} | unreachable
     assert [fields["root_id"] for _action, fields in events] == sorted(unreachable)
+
+
+def _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh):
+    submissions, reads = [], []
+
+    class ExecutorStub:
+        @staticmethod
+        def submit(callback):
+            submissions.append(callback)
+
+    class RepositoryStub:
+        def __init__(self, _config):
+            pass
+
+        def track_paths_of_albums_with_poor_art(self, *, minimum_edge):
+            reads.append(minimum_edge)
+            return {key: set(paths) for key, paths in paths_by_album.items()}
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return [{"key": path.split("/")[0], "tracks": [{"path": path}]} for path in sorted(track_paths)]
+
+        def build_track_file_entries_by_paths(self, track_paths):
+            return {path: {"path": path} for path in track_paths}
+
+    monkeypatch.setattr(state_module, "_COVER_EXECUTOR", ExecutorStub())
+    monkeypatch.setattr(state_module, "PostgresLibraryBrowseRepository", RepositoryStub)
+    monkeypatch.setattr(state_module, "refresh_cover_artwork_request", refresh)
+    monkeypatch.setattr(state_module, "invalidate_targeted_cover_projections", lambda *_args, **_kwargs: None)
+    return submissions, reads
+
+
+def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_results(
+    config, logger, monkeypatch,
+):
+    """Owner (2026-11-29): the rescan pass searches the albums the indexed missing-or-poor-art read names,
+    reading only their rows a batch at a time, and an earlier "nothing better found" does not stop it."""
+    paths_by_album = {f"album-{index:02d}": {f"album-{index:02d}/track.flac"} for index in range(30)}
+    calls = []
+
+    def refresh(**kwargs):
+        calls.append((set(kwargs["get_state"]()["file_cache"]), kwargs["bulk_negative_cache_ttl_seconds"]))
+        return {"changed": False, "failed": 1}
+
+    submissions, reads = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
+
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, {"album-00"})
+    assert reads == [], "nothing is read until the cover worker runs"
+    submissions[0]()
+
+    assert reads == [state_module.automatic_cover_repair_minimum_edge()]
+    searched = [paths for paths, _ttl in calls]
+    assert [len(paths) for paths in searched] == [25, 4]
+    assert set().union(*searched) == set().union(*(paths_by_album[f"album-{index:02d}"] for index in range(1, 30)))
+    assert {ttl for _paths, ttl in calls} == {0.0}
+
+
+def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new_scan(
+    config, logger, monkeypatch,
+):
+    paths_by_album = {"a": {"a/track.flac"}, "b": {"b/track.flac"}}
+    monkeypatch.setattr(state_module, "_POOR_ART_COVER_LOOKUP_BATCH_ALBUMS", 1)
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
+    calls = []
+
+    def refresh(**kwargs):
+        calls.append(set(kwargs["get_state"]()["file_cache"]))
+        if len(calls) == 1:
+            library_state["inventory_mutation_revision"] += 1  # a save lands during the first search
+        elif len(calls) == 2:
+            library_state["scan_in_progress"] = True  # then the user starts a new scan
+        return {"changed": False, "failed": 0}
+
+    submissions, _reads = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+
+    assert calls == [{"a/track.flac"}, {"a/track.flac"}], "the overtaken batch runs again; the new scan ends the pass"

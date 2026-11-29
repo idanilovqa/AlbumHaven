@@ -3650,6 +3650,17 @@ class PostgresLibraryBrowseRepository:
         _annotate_album_payload_problematic_tracks(affected_albums, rows)
         return affected_albums
 
+    def track_paths_of_albums_with_poor_art(self, *, minimum_edge: int) -> dict[str, set[str]]:
+        """The current track files of every album whose cover is missing or shorter than [minimum_edge] on a
+        side, keyed by album key; read through the 0311 min-edge index, never a whole-library pass."""
+        paths_by_album: dict[str, set[str]] = {}
+        # A background pass after a rescan: its own connection, so it never holds the browse pool.
+        with self._owned_connection_context() as connection:
+            for row in connection.execute(_track_paths_of_albums_with_poor_art_sql(), {"minimum_edge": int(minimum_edge)}):
+                row = _row_mapping(row)
+                paths_by_album.setdefault(str(row["album_key"]), set()).add(str(row["private_path"]))
+        return paths_by_album
+
     def build_track_file_entries_by_paths(
         self,
         track_paths: set[str],
@@ -12852,6 +12863,27 @@ def _cover_state_rows_by_track_paths_sql() -> str:
             false
         ) is false
           and library.local_track_files.private_path = any(%(track_paths)s::text[])
+    """
+
+
+def _track_paths_of_albums_with_poor_art_sql() -> str:
+    return """
+        select library.local_albums.album_key, library.local_track_files.private_path
+        from app.bootstrap_owners
+        join library.libraries
+          on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+         and library.libraries.name = 'Local Library'
+         and library.libraries.library_kind = 'local'
+        join library.local_albums
+          on library.local_albums.library_id = library.libraries.id
+         and library.album_cover_min_edge(library.local_albums.cover_path, library.local_albums.metadata)
+             < %(minimum_edge)s
+        join library.local_tracks
+          on library.local_tracks.album_id = library.local_albums.id
+        join library.local_track_files
+          on library.local_track_files.track_id = library.local_tracks.id
+         and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
+        where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
     """
 
 

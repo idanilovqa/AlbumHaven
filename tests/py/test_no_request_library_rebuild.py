@@ -140,3 +140,17 @@ def test_a_request_queued_drain_drains_a_ready_store(monkeypatch):
     repository._run_utility_projection_prewarm("loose-tracks", repository._utility_projection_cache_key("loose-tracks"), 0)
 
     assert len(calls) == 2
+
+
+def test_the_default_gallerys_card_read_evaluates_no_marked_album(monkeypatch):
+    """The paged root gallery reads stored duplicate results only: a marked album is the background pass's,
+    never evaluated (and written) on the gallery read, which only hands the marks over."""
+    from music_app.services import problematic_index
+
+    repository = SimpleNamespace(_database_url="postgresql://no-rebuild-cards")
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
+    monkeypatch.setattr(problematic_index, "refresh", lambda *_a, **_k: pytest.fail("a gallery read evaluated marks"))
+    monkeypatch.setattr(problematic_index, "_queue_waiting_marks", lambda *_a: pytest.fail("checked marks twice"))
+
+    assert problematic_index.duplicate_results_readable(repository, evaluate=False) is True

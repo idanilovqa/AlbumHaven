@@ -13773,7 +13773,7 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
             reads.append(" ".join(str(sql).split()))
             return type("Row", (), {"fetchone": lambda _self: {"results": {"one": stored}, "marks_waiting": False}})()
 
-    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository: index_readable)
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: index_readable)
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
     for computes in ("_load_duplicate_candidate_album_ids", "_duplicate_sources_from_rows", "_duplicate_inventory_fingerprint"):
         monkeypatch.setattr(browse, computes, lambda *a, **k: (_ for _ in ()).throw(AssertionError("cards never compute duplicates")))
@@ -13820,7 +13820,7 @@ def test_cards_say_their_duplicate_state_is_settling_until_the_background_pass_r
         def execute(self, sql, params=None):
             return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": marks_waiting}})()
 
-    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository: readable)
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: readable)
     monkeypatch.setattr(browse.problematic_index, "indexing_progress",
                         lambda _repository: {"done": 0, "total": 0} if index_in_use else None)
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())

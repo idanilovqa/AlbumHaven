@@ -1037,12 +1037,15 @@ def _queue_waiting_marks(repository: Any) -> None:
         queue_maintenance(repository)
 
 
-def duplicate_results_readable(repository: Any) -> bool:
+def duplicate_results_readable(repository: Any, *, evaluate: bool = True) -> bool:
     """Whether cards may read stored duplicate results now, after evaluating the last save's
     marks unless a running pass holds them. While a library scan runs, the marks are left to
     the background pass instead (``library_scan``). Readiness comes first, and a read never waits.
     The results' own version decides it: they stay readable while the Problematic Files
-    items rebuild. False until their backfill is done; /status shows that work as pending."""
+    items rebuild. False until their backfill is done; /status shows that work as pending.
+
+    Without ``evaluate`` (the root gallery page) nothing is evaluated or checked here: the caller
+    reads whether marks wait and hands them to the background pass."""
     if not _available(repository):
         return False
     database_url = repository._database_url
@@ -1059,6 +1062,8 @@ def duplicate_results_readable(repository: Any) -> bool:
             queue_maintenance(repository)
             return False
         _DUPLICATES_READY.add(database_url)
+    if not evaluate:
+        return True
     if library_scan_running(database_url):
         _queue_waiting_marks(repository)
     else:

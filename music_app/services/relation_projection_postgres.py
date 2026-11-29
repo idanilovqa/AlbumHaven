@@ -15,7 +15,6 @@ from typing import Any
 from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
-from music_app.services.cache import serialize_relation_views
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.relation_projection_builder import (
     build_postgres_relation_views,
@@ -762,9 +761,8 @@ def _ensure_relation_projection_ready(
                             next_scan_cache = {
                                 key: value
                                 for key, value in scan_cache.items()
-                                if key not in {_ARTIST_SEARCH_PROJECTION_ROWS_KEY, 'normalized_relation_ready', 'normalized_relation_dirty', 'normalized_relation_initialized'}
+                                if key not in {_ARTIST_SEARCH_PROJECTION_ROWS_KEY, 'relation_views', 'normalized_relation_ready', 'normalized_relation_dirty', 'normalized_relation_initialized'}
                             }
-                            next_scan_cache["relation_views"] = serialize_relation_views(relation_views)
                             next_scan_cache["relations_last_built"] = relations_last_built
                             next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = metadata
                             phase_started_at = perf_counter()
@@ -788,7 +786,7 @@ def _ensure_relation_projection_ready(
                             ) * 1000
                             phase_started_at = perf_counter()
                             from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-                            next_scan_cache['relation_views'] = replace_scoped_relation_projection(
+                            replace_scoped_relation_projection(
                                 connection, rows, relation_views, metadata=metadata,
                                 relations_last_built=relations_last_built)
                             connection.execute(
@@ -1328,7 +1326,8 @@ def _save_scan_cache_sql() -> str:
           limit 1
         )
         update library.libraries
-           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb),
+           -- 0312: the relation views live only in their indexed rows; no writer keeps a copy here.
+           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb - 'relation_views'),
                updated_at = now()
         from bootstrap_context
         where library.libraries.id = bootstrap_context.library_id;

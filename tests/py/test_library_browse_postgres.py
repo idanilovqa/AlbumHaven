@@ -1042,6 +1042,8 @@ def test_relation_alias_cache_identity_tracks_only_relation_projection_state():
     assert "{scan_cache,relation_projection}" in sql
     assert "md5(jsonb_build_array(" not in sql
     assert "md5(coalesce( library.libraries.metadata #> '{scan_cache,relation_projection}'" in sql
+    # 0312: a scoped publication leaves the marker as it was; its publication xid changes the identity.
+    assert "state.last_publication_xid::text from library.local_relation_projection_state state" in sql
 
 
 def test_relation_alias_query_distinguishes_missing_snapshot_from_malformed_projection():
@@ -19569,6 +19571,8 @@ def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
         original = persistence._commit_structural_relation_projection(connection, fixture.config)
         if search_state != 'ready':
             _damage_current_artist_search_projection(connection, search_state)
+        published = projections._relation_projection_scan_cache_from_row(
+            connection.execute(projections._load_relation_projection_sql()).fetchone())
 
     revision_before = fixture.adapter.load_inventory_mutation_revision()
 
@@ -19594,7 +19598,8 @@ def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
             connection.execute(projections._load_relation_projection_sql()).fetchone()
         )
     assert not projections.relation_projection_stale_reason(patched)
-    assert patched['relation_projection']['targeted_patch_reason'] == 'targeted_reconciliation'
+    # 0312: the scoped patch leaves the full publication's marker as it was; the library row is not rewritten.
+    assert patched['relation_projection'] == published['relation_projection']
     # A later readiness check finds nothing to rebuild; a damaged search projection
     # still needs explicit startup reconciliation instead of a background rebuild: readiness
     # serves the stored relation rows meanwhile (FTC-GALLERY-STARTUP-005Q) and rebuilds nothing.
@@ -19642,8 +19647,8 @@ def test_live_targeted_watcher_rebuilds_families_when_artist_changes(watcher_rep
         )
     assert not projections.relation_projection_stale_reason(after)
     assert not projections.artist_search_projection_stale_reason(after)
-    # A scoped patch keeps the full publication's fingerprint and records the patch instead.
-    assert after['relation_projection']['targeted_patch_reason'] == 'targeted_reconciliation'
+    # A scoped patch keeps the full publication's marker (0312: it does not rewrite the library row).
+    assert after['relation_projection'] == before['relation_projection']
     assert 'Guest' in json.dumps(after['relation_views'])
 
 

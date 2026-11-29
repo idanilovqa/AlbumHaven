@@ -13146,12 +13146,16 @@ def _mojibake_candidate_signal_sql(text_expression: str) -> str:
 def _relation_alias_maps_cache_identity_sql() -> str:
     return """
         /* relation_alias_cache_identity */
+        -- 0312: a scoped publication changes the indexed relation rows, not the library row's
+        -- marker; its publication xid tells the cached maps apart.
         select
           library.libraries.id as library_id,
           md5(coalesce(
             library.libraries.metadata #> '{scan_cache,relation_projection}',
             '{}'::jsonb
-          )::text) as relation_alias_fingerprint
+          )::text || coalesce((select state.last_publication_xid::text
+            from library.local_relation_projection_state state
+            where state.library_id = library.libraries.id), '')) as relation_alias_fingerprint
         from app.bootstrap_owners
         join library.libraries
           on library.libraries.owner_account_id = app.bootstrap_owners.account_id
@@ -13184,7 +13188,9 @@ def _relation_alias_maps_sql() -> str:
       md5(coalesce(
         relation_snapshot.metadata #> '{scan_cache,relation_projection}',
         '{}'::jsonb
-      )::text) as relation_alias_fingerprint,
+      )::text || coalesce((select state.last_publication_xid::text
+        from library.local_relation_projection_state state
+        where state.library_id = relation_snapshot.id), '')) as relation_alias_fingerprint,
       coalesce(
         relation_snapshot.relation_views -> 'alias_to_canonical',
         '{}'::jsonb

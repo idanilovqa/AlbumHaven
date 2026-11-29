@@ -159,7 +159,6 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
     replace_artist_family_projection_in_transaction(
         connection, legacy_views, relations_last_built=stamp, legacy=True)
     _store_compatibility_state(connection, library_id, metadata, stamp)
-    return serialize_relation_views(legacy_views)
 
 
 def _names(records):
@@ -357,13 +356,11 @@ def pending_scan_baseline(connection):
     if (state['source_fingerprint'] != context.get('normalized_source_fingerprint')
             or state['publication_xid'] != context.get('normalized_publication_xid')):
         raise RuntimeError('Pending scan baseline is not proven.')
-    shadow = _first_row(connection.execute(
-        'select library.local_relation_compatibility_views(%s) as views', (context['library_id'],)))['views']
-    if not _relation_views_equal(shadow, _stored_legacy_views(connection, context['library_id'])):
-        raise RuntimeError('Retained legacy relations differ from the proven baseline.')
     if state.get('pending_scan_receipt') is not None:
         raise RuntimeError('Pending scan must be reconciled before publishing another scan.')
-    return {'library_id': context['library_id'], 'legacy_views': shadow,
+    return {'library_id': context['library_id'],
+            # 0312: the receipt keeps the retained legacy contract's digest instead of a copy in the library row.
+            'legacy_digest': _legacy_views_digest(connection, context['library_id']),
             'baseline_fingerprint': state['source_fingerprint'],
             'baseline_publication_xid': state['publication_xid'],
             'current_semantics': state['current_semantics'], 'legacy_semantics': state['legacy_semantics']}
@@ -379,14 +376,14 @@ def record_pending_scan_receipt(connection, baseline, metadata):
     journal = _scan_journal_receipt(connection, baseline['library_id'])
     if not journal:
         raise RuntimeError('Pending scan has no dirty journal evidence.')
-    receipt = {key: value for key, value in baseline.items() if key != 'legacy_views'}
+    receipt = dict(baseline)
     receipt.update(source_fingerprint=metadata['source_fingerprint'], journal=journal,
                    capture_xid=_first_row(connection.execute('select pg_current_xact_id()::text as xid'))['xid'])
     connection.execute('update library.local_relation_compatibility_state set pending_scan_receipt=%s,pending_scan_xid=pg_current_xact_id() where library_id=%s',
                        (_jsonb(receipt), baseline['library_id']))
 
 
-def _validate_pending_scan_receipt(connection, context, state, metadata, retained):
+def _validate_pending_scan_receipt(connection, context, state, metadata):
     receipt = state.get('pending_scan_receipt') if state else None
     expected = {
         'library_id': context['library_id'],
@@ -405,10 +402,13 @@ def _validate_pending_scan_receipt(connection, context, state, metadata, retaine
             or metadata.get('rebuild_reason') != 'scan_inventory_changed'
             or metadata.get('built_from_fingerprint') != expected['baseline_fingerprint']):
         raise RuntimeError('Pending scan receipt does not match retained publication evidence.')
-    shadow = _first_row(connection.execute(
-        'select library.local_relation_compatibility_views(%s) as views', (context['library_id'],)))['views']
-    if not _relation_views_equal(shadow, retained):
+    if receipt.get('legacy_digest') != _legacy_views_digest(connection, context['library_id']):
         raise RuntimeError('Retained legacy relations differ from the pending scan baseline.')
+
+
+def _legacy_views_digest(connection, library_id):
+    return _first_row(connection.execute(
+        'select md5(library.local_relation_compatibility_views(%s)::text) as digest', (library_id,)))['digest']
 
 
 # The stray-copy rule, over any scoped_albums and active_tracks: the stored ones at publication,
@@ -618,7 +618,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
                 key = relations.RELATION_PROJECTION_METADATA_KEY
                 legacy[key] = {**(legacy.get(key) or {}), 'status': 'ready'}
             if native_pending:
-                _validate_pending_scan_receipt(connection, context, compatibility_state, metadata, legacy['relation_views'])
+                _validate_pending_scan_receipt(connection, context, compatibility_state, metadata)
             invalid = None if native_pending else relations.relation_projection_stale_reason(legacy)
             if not invalid and not prepare_compatibility:
                 current_snapshot = dict(legacy)
@@ -714,7 +714,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             'affected_relation_aliases': aliases,
         }
         return _finish_publication(connection, context, metadata, result, reason=reason, config=config,
-                                   copy_legacy_views=False, legacy_views=legacy_views, prepare_compatibility=prepare_compatibility,
+                                   legacy_views=legacy_views, prepare_compatibility=prepare_compatibility,
                                    compatibility_preparer=compatibility_preparer)
 
     with persistence_stage('relation_publication.component_load'):
@@ -722,17 +722,15 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             connection, library_id, old, new, cancel_requested,
             include_compatibility=compatibility_state is not None)
     with persistence_stage('relation_publication.entry_contract'):
-        previous_entries, low_display_albums, _ = _patch_entry_contract(
+        previous_entries, low_display_albums = _patch_entry_contract(
             connection, library_id, views, affected_names)
-    legacy_touched_entries = None
     if compatibility_state is not None:
         with persistence_stage('relation_publication.compatibility_patch'):
             legacy_component = _restrict_component_views(build_component_relation_views(
                 [source for record in component.values() for source in record['source_rows']],
                 alias_policy=LEGACY_ALIAS_POLICY,
             ), affected_names)
-            _, _, legacy_touched_entries = _patch_entry_contract(
-                connection, library_id, legacy_component, affected_names, compatibility=True)
+            _patch_entry_contract(connection, library_id, legacy_component, affected_names, compatibility=True)
             _patch_family_links(connection, legacy_component, affected_names, stamp, legacy=True)
             _patch_search_rows(connection, legacy_component, affected_names, metadata, stamp, legacy=True)
     with persistence_stage('relation_publication.family_and_search'):
@@ -754,8 +752,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     }
     return _finish_publication(connection, context, metadata, result, reason=reason, config=config,
                                legacy_views=legacy_views, prepare_compatibility=prepare_compatibility,
-                               compatibility_preparer=compatibility_preparer,
-                               legacy_touched_entries=legacy_touched_entries)
+                               compatibility_preparer=compatibility_preparer)
 
 
 def publish_affected_relation_projection_or_defer(connection, **options):
@@ -854,24 +851,24 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
         where library_id=%s and low_value_keys && %s::text[]""", (library_id, changed_low_keys)).fetchall() if changed_low_keys else []
     entries = _view_entries(views)
     affected_names.update(name for entry in entries for name in entry['artist_names'])
-    deleted = connection.execute(f"""delete from {_entry_table(compatibility)}
-        where library_id=%s and (artist_names && %s::text[] or connection_keys && %s::text[])
-        returning section,entry_key""",
-        (library_id, sorted(affected_names), sorted(entry_connections))).fetchall()
+    connection.execute(f"""delete from {_entry_table(compatibility)}
+        where library_id=%s and (artist_names && %s::text[] or connection_keys && %s::text[])""",
+        (library_id, sorted(affected_names), sorted(entry_connections)))
     _upsert_entries(connection, library_id, entries, compatibility=compatibility)
     previous_entries.extend(_refresh_low_value_family_references(connection, library_id, views, canonical_low_names, compatibility=compatibility))
-    upserted = _view_entries(views)
-    _upsert_entries(connection, library_id, upserted, compatibility=compatibility)
-    # Every entry this patch removed or wrote, so the stored legacy copy can follow only these.
-    touched = {(row['section'], row['entry_key']) for row in [*deleted, *entries, *upserted]}
-    return previous_entries, low_display_albums, touched
+    _upsert_entries(connection, library_id, _view_entries(views), compatibility=compatibility)
+    return previous_entries, low_display_albums
 
 
 
 def _stored_legacy_views(connection, library_id):
-    row = _first_row(connection.execute(
-        "select metadata #> '{scan_cache,relation_views}' as views from library.libraries where id=%s",
-        (library_id,)))
+    """The published legacy contract. 0312: its indexed compatibility entries are the only copy once they
+    exist; the library row's frozen relation_views is read only to prepare a library that has none yet."""
+    row = _first_row(connection.execute("""select case when exists(
+          select 1 from library.local_relation_compatibility_state where library_id=%(id)s)
+        then library.local_relation_compatibility_views(%(id)s)
+        else (select metadata #> '{scan_cache,relation_views}' from library.libraries where id=%(id)s) end as views""",
+        {'id': library_id}))
     return row.get('views') if row else None
 
 
@@ -937,7 +934,7 @@ def _prepare_compatibility_in_transaction(connection, context, metadata, capture
     _store_compatibility_state(connection, library_id, metadata, stamp)
 
 
-def _finish_publication(connection, context, metadata, result, *, reason, config, copy_legacy_views=True, legacy_views=None, prepare_compatibility=False, compatibility_preparer=None, legacy_touched_entries=None):
+def _finish_publication(connection, context, metadata, result, *, reason, config, legacy_views=None, prepare_compatibility=False, compatibility_preparer=None):
     library_id = context['library_id']
     if prepare_compatibility:
         # The library-wide compatibility build runs only for the explicit preparation that hands it in, never
@@ -949,36 +946,14 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
         rebuilt = _first_row(connection.execute('select library.local_relation_compatibility_views(%s) as views', (library_id,)))
         if not rebuilt or not _relation_views_equal(rebuilt['views'], legacy_views):
             raise RuntimeError('Legacy publication differs from the scoped source rebuild; journal retained.')
-    metadata.update(status='ready', targeted_patch_reason=reason,
-                    targeted_patch_timestamp=datetime.now(timezone.utc).isoformat())
+    metadata['status'] = 'ready'
     connection.execute('update library.local_relation_projection_state set source_fingerprint=%s,last_publication_xid=pg_current_xact_id() where library_id=%s',
                        (metadata['source_fingerprint'], library_id))
     _store_compatibility_state(connection, library_id, metadata, result['relations_last_built'])
     bridge_started = perf_counter()
-    if copy_legacy_views:
-        # Older writers need the cached summary, never a rebuild of album/track sources.
-        with persistence_stage('relation_publication.legacy_views_copy'):
-            # Owner (2026-11-21): a save patches only the compatibility entries it changed; the whole
-            # copy is rebuilt only when no patch is known or the stored copy cannot be patched.
-            patched = legacy_touched_entries is not None and connection.execute("""update library.libraries set
-                metadata=jsonb_set(jsonb_set(metadata,'{scan_cache,relation_projection}',%(metadata)s::jsonb),
-                  '{scan_cache,relation_views}',patched.views),updated_at=now()
-                from (select library.patch_relation_compatibility_views(%(library_id)s,
-                  metadata #> '{scan_cache,relation_views}',%(touched)s::jsonb) as views
-                  from library.libraries where id=%(library_id)s) patched
-                where id=%(library_id)s and patched.views is not null returning id""",
-                {'library_id': library_id, 'metadata': _jsonb(metadata), 'touched': _jsonb([
-                    {'section': section, 'entry_key': entry_key}
-                    for section, entry_key in sorted(legacy_touched_entries)])}).fetchone() is not None
-            if not patched:
-                if legacy_touched_entries is not None:
-                    logging.getLogger(__name__).warning(
-                        'Stored legacy relation views could not be patched; copying the full views: library=%s', library_id)
-                connection.execute("""update library.libraries set metadata=jsonb_set(jsonb_set(metadata,
-                    '{scan_cache,relation_projection}',%(metadata)s::jsonb),
-                    '{scan_cache,relation_views}',library.local_relation_compatibility_views(id)),updated_at=now() where id=%(library_id)s""",
-                    {'library_id': library_id, 'metadata': _jsonb(metadata)})
-    else:
+    # 0312: the relation views live only in their indexed rows. The library row keeps just the projection
+    # marker, written when a replay changes it; a save that leaves it as it was never rewrites the row.
+    if metadata != (context.get('metadata') or {}):
         connection.execute("""update library.libraries set metadata=jsonb_set(metadata,
             '{scan_cache,relation_projection}',%(metadata)s::jsonb),updated_at=now() where id=%(library_id)s""",
             {'library_id': library_id, 'metadata': _jsonb(metadata)})

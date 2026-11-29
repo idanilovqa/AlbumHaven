@@ -1136,6 +1136,12 @@ export class GalleryActions {
     const deadline = options.deadline ?? Date.now() + timeout;
     let lastSnapshot = null;
     while (Date.now() <= deadline) {
+      // A target read during a view request can only report 'active request', and on a busy page it costs
+      // hundreds of milliseconds (FTC-TAGS-015, run 46219967687): wait for the request on the observer instead.
+      if (this.galleryPage.productionViewObserver?.read?.().activeRequestCount > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        continue;
+      }
       lastSnapshot = await this.galleryPage.readAlbumTargetState({
         artist: artistName,
         album: albumName,

@@ -8,7 +8,7 @@ const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-hel
 const TABS = {
   library: ['Main Library', 'Hoard', 'New Arrivals', 'Move policy', 'Library Data Corrections', 'Album ratings'],
   lastfm: ['Scrobbling', 'Playback statistics'],
-  foobar: ['Database', 'Import playback history', 'Setup'],
+  foobar: ['Foobar', 'Import playback history'],
   local_playlist_import: [],
 };
 const TYPE_PROPERTIES = ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'textTransform', 'color'];

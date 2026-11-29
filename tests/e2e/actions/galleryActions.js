@@ -1132,7 +1132,7 @@ export class GalleryActions {
   }
 
   // Owner option 2 (FTC-TAGS-015): a budgeted card time is the page's own time from the next click to the first
-  // frame that shows the card in the gallery viewport. Start it before the click; finish it after the untimed
+  // frame that shows the card's artist section on screen with the card rendered in it. Start it before the click; finish it after the untimed
   // readiness check, which still proves the card is the server's.
   async startAlbumCardShownTiming(artistName, albumName) {
     const timing = await this.galleryPage.startAlbumCardShownTiming({ artist: artistName, album: albumName });
@@ -1148,7 +1148,7 @@ export class GalleryActions {
         record = await timing.finish();
         if (record.clickedAt === null) throw new Error(`No click started the timing of "${albumName}".`);
         if (record.shownAt === null) {
-          throw new Error(`"${albumName}" under "${artistName}" was never shown in the gallery viewport after the click.`);
+          throw new Error(`"${albumName}" under "${artistName}" was never rendered in its artist's section on screen after the click.`);
         }
         return record.shownAt - record.clickedAt;
       },

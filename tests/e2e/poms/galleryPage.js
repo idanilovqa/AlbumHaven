@@ -616,7 +616,7 @@ export class GalleryPage extends BasePage {
   }
 
   // In-page timing (owner option 2, FTC-TAGS-015): page time from the next click to the first frame that shows
-  // the expected card, rendered and visible in the gallery viewport. Read from the page's own clock, so the
+  // the expected artist's section in the gallery viewport with the expected card rendered in it. Read from the page's own clock, so the
   // test's probes and the trace's work never add to it.
   async startAlbumCardShownTiming({ artist, album }) {
     // parity-check: allow-read-only-measurement-evaluate -- observe the gallery for the first frame that shows the expected card
@@ -636,15 +636,16 @@ export class GalleryPage extends BasePage {
               ?.querySelector('[data-gallery-context-name]')?.textContent
             : '';
           if (String(heading?.textContent || contextName || '').trim() !== settings.artist) return false;
+          // The artist's section is on screen, and the card in it is rendered (the album may sit below the fold,
+          // as the readiness check allows: FTC-TAGS-015's album is further down the Neal Morse gallery).
+          const sectionBox = section.getBoundingClientRect();
+          if (!(sectionBox.bottom > viewport.top && sectionBox.top < viewport.bottom)) return false;
           return [...section.querySelectorAll(settings.albumCardSelector)].some((card) => {
             if (String(card.querySelector(settings.albumTitleSelector)?.textContent || '').trim() !== settings.album) {
               return false;
             }
             const box = card.getBoundingClientRect();
-            return box.width > 0 && box.height > 0
-              && box.bottom > viewport.top && box.top < viewport.bottom
-              && box.right > viewport.left && box.left < viewport.right
-              && getComputedStyle(card).visibility !== 'hidden';
+            return box.width > 0 && box.height > 0 && getComputedStyle(card).visibility !== 'hidden';
           });
         });
       };

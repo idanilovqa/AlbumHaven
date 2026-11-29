@@ -6153,7 +6153,7 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
     calls = []
 
     def refresh(**kwargs):
-        calls.append((set(kwargs["get_state"]()["file_cache"]), kwargs["bulk_negative_cache_ttl_seconds"]))
+        calls.append((set(kwargs["get_state"]()["file_cache"]), kwargs["force_search"]))
         return {"changed": False, "failed": 1}
 
     submissions, reads = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
@@ -6169,7 +6169,7 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
     searched = [paths for paths, _ttl in calls]
     assert [len(paths) for paths in searched] == [24, 5], "the scan's added album is not searched twice"
     assert set().union(*searched) == set().union(*(paths_by_album[f"album-{index:02d}"] for index in range(1, 30)))
-    assert {ttl for _paths, ttl in calls} == {0.0}
+    assert {forced for _paths, forced in calls} == {True}, "a rescan asks the providers again"
 
 
 def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new_scan(
@@ -6182,7 +6182,7 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
 
     def refresh(**kwargs):
         calls.append(set(kwargs["get_state"]()["file_cache"]))
-        ttls.append(kwargs["bulk_negative_cache_ttl_seconds"])
+        ttls.append(kwargs["force_search"])
         if len(calls) == 1:
             library_state["inventory_mutation_revision"] += 1  # a save lands during the first search
         elif len(calls) == 2:
@@ -6195,4 +6195,4 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
     submissions[0]()
 
     assert calls == [{"a/track.flac"}, {"a/track.flac"}], "the overtaken batch runs again; the new scan ends the pass"
-    assert ttls[0] == 0.0 and ttls[1] > 0, "the rerun reuses what the first search just found"
+    assert ttls == [True, False], "the rerun reuses what the first search just found"

@@ -320,7 +320,7 @@ def _refresh_covers_for_track_paths(
     track_paths: set[str],
     affected_album_keys: tuple[str, ...],
     *,
-    negative_cache_ttl_seconds: float,
+    force_search: bool = False,
 ) -> object:
     """Searches covers for the albums of [track_paths] only, reading just their rows. Raises
     _WatcherCoverRefreshStale when a scan, cover pass or inventory change overtakes it."""
@@ -381,11 +381,14 @@ def _refresh_covers_for_track_paths(
             ),
         ),
         log_cover_refresh_completion=log_cover_refresh_completion,
-        bulk_negative_cache_ttl_seconds=negative_cache_ttl_seconds,
+        bulk_negative_cache_ttl_seconds=config.get(
+            "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", _BULK_NEGATIVE_CACHE_TTL_SECONDS,
+        ),
         job_workers=config.get(
             "BULK_COVER_JOB_WORKERS",
             _BULK_COVER_JOB_WORKERS,
         ),
+        force_search=force_search,
     )
     if targeted_state_while_current() is not targeted_state:
         raise stale()
@@ -425,8 +428,8 @@ def _run_poor_art_cover_lookup(
 ) -> None:
     """The albums come a page at a time, worst art first, from the indexed missing-or-poor-art read, never a
     library pass. The job planner still skips any whose art turns out good, a user-chosen cover only gets
-    suggestions, and an earlier "nothing better found" does not stop the first search. A batch overtaken by a
-    save runs again, reusing what its search just found; a newer scan ends the pass, since its own end starts
+    suggestions, and the providers are asked again rather than an earlier answer reused, since a user-started
+    rescan is a retry. A batch overtaken by a save runs again, reusing what its search just found; a newer scan ends the pass, since its own end starts
     the next one."""
     with _CACHE_LOCK:
         scan_generation = int(library_state.get("scan_generation") or 0)
@@ -456,9 +459,7 @@ def _run_poor_art_cover_lookup(
                 try:
                     _refresh_covers_for_track_paths(
                         library_state, config, logger, targeted_state, track_paths, batch_keys,
-                        negative_cache_ttl_seconds=0.0 if attempt == 0 else float(config.get(
-                            "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", _BULK_NEGATIVE_CACHE_TTL_SECONDS,
-                        )),
+                        force_search=attempt == 0,
                     )
                     break
                 except _WatcherCoverRefreshStale:
@@ -527,9 +528,6 @@ def _drain_watcher_cover_refresh_queue(
         try:
             result = _refresh_covers_for_track_paths(
                 library_state, config, logger, targeted_state, track_paths, affected_album_keys,
-                negative_cache_ttl_seconds=config.get(
-                    "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", _BULK_NEGATIVE_CACHE_TTL_SECONDS,
-                ),
             )
             if isinstance(result, Mapping) and int(result.get("failed") or 0) > 0:
                 raise RuntimeError("Watcher cover refresh provider work failed.")

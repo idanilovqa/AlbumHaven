@@ -7,6 +7,7 @@
 - Start-up logs the time each stage took, from imports to the background warm-up steps.
 - Scrolling the gallery right after a restart no longer gets stuck when an album was deleted since the gallery was last published: until the startup rebuild finishes, pages skip albums that no longer exist instead of failing in a loop.
 - A gallery scroll that was still in progress while the page was busy merging new results now keeps its position: the gesture is treated as settled only after queued input has been handled.
+- The playing song's waveform builds first, at the same priority as playback, even when the computer is busy: it stops any build for the next queued song, splits a long song into parallel parts, and is shared by repeated requests for the same song. Seeking no longer makes the waveform disappear.
 - Test and CI only: the freeze guard lets an entry name work it must never reach (`forbiddenWork`), and cover saves are measured at two library sizes.
 
 ## 0.11.53 - 2026-11-25

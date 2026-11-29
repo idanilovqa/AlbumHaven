@@ -383,7 +383,7 @@ def relation_projection_stale_reason(scan_cache: object) -> str:
 
 def relation_projection_metadata_stale_reason(metadata: object) -> str:
     """Why a structurally complete projection is stale, from its metadata alone."""
-    if not isinstance(metadata, Mapping):
+    if not isinstance(metadata, Mapping) or not metadata:  # browse reads a missing object as {}
         return "missing_readiness_metadata"
     if str(metadata.get("status") or "") != "ready":
         return "projection_not_ready"

@@ -1971,3 +1971,9 @@ def test_startup_owner_still_serves_stored_rows_for_a_journaled_staleness(monkey
     assert result["rebuild_reason"] == "reconciliation_required"
     assert "source_load" not in database.events
     assert updates == []
+
+
+@pytest.mark.parametrize("metadata", [None, {}])
+def test_absent_readiness_metadata_reads_as_missing_however_it_is_loaded(metadata):
+    """Browse's snapshot SQL coalesces the absent object to {}; readiness reads it as NULL (005Q)."""
+    assert projection.relation_projection_metadata_stale_reason(metadata) == "missing_readiness_metadata"

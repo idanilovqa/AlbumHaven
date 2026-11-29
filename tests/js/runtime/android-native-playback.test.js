@@ -355,6 +355,26 @@ test('inside a native shell the web builds and sends no listen write and never r
   assert.equal(api.canEmitPlaybackSessionSideEffects(), false);
 });
 
+test('a claim taken by another client is read at once and leaves the native client\'s own ownership alone', async () => {
+  const { api, bridge, context } = createHarness();
+  let reads = 0;
+  context.handlePlaybackOwnershipEvent = async () => { reads += 1; };
+  await api.start(tracks[0]);
+  bridge.event('playback.ownership', { ...state(1, 'playing'), ownership: 'owned' });
+  bridge.event('playback.ownership', { ...state(1, 'paused'), ownership: 'released' });
+  assert.equal(reads, 0);
+
+  // The server's playback-claimed, which the phone hears after it paused and gave its claim back.
+  bridge.event('playback.ownership', { ...state(1, 'paused'), ownership: 'claimed' });
+  assert.equal(reads, 1, 'what plays is read now, not at the next heartbeat');
+  assert.equal(api.native.ownership, 'none');
+
+  bridge.event('playback.ownership', { ...state(1, 'playing'), ownership: 'owned' });
+  bridge.event('playback.ownership', { ...state(1, 'playing'), ownership: 'claimed' });
+  assert.equal(reads, 2);
+  assert.equal(api.native.ownership, 'owned', 'only the native client\'s own claim events change its ownership');
+});
+
 test('each queued item carries the track number Android names its listen writes with', async () => {
   const { api, bridge } = createHarness();
   await api.start({ ...tracks[0], trackNumber: '01' });

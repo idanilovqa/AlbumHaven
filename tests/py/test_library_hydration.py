@@ -374,7 +374,7 @@ def test_hydration_repairs_never_overwrite_a_publication_made_after_their_snapsh
     ) is True
 
     assert events[:2] == ["revision read", "snapshot read"]
-    assert adapter.save_calls[0][4]["expected_inventory_mutation_revision"] == 7
+    assert adapter.save_calls[0][3]["expected_inventory_mutation_revision"] == 7
     # The superseded repair save leaves the repairs to the rebasing queued update.
     assert scheduled == [{str(track_path)}]
     assert "relation_projection_ready" not in library_state

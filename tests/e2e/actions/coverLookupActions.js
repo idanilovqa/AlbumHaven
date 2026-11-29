@@ -891,7 +891,8 @@ export class CoverLookupActions {
     await this.coverLookup.drawerButton.press('Space');
     await this.coverLookup.waitForDrawerState(true, { timeout: options.timeout || 30000 });
     await options.afterSpace?.();
-    await expect(this.coverLookup.drawerButton).toBeFocused();
+    // Owner-approved (2026-11-29): a keyboard open moves focus to the drawer's first control, its Close.
+    await expect(this.coverLookup.drawerCloseButton).toBeFocused();
   }
 
   async closeDrawer(options = {}) {

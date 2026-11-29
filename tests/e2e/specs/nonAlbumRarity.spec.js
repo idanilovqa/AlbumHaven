@@ -3,7 +3,6 @@ import {
   readGeneratedMp3AlbumTags,
   temporarilyMakeGeneratedMp3Unavailable,
 } from '../helpers/physicalTagHelpers.js';
-import { temporarilyRevokeRuntimeDeletePrivileges } from '../helpers/postgresPrivilegeHelpers.js';
 import {
   readGeneratedTrackPostgresState,
   readTagEditIntentStatus,
@@ -165,14 +164,16 @@ test('FTC-TAGS-005 keeps a failed physical tag write visible and records it in L
         filename: RARITY_TRACK_FILENAME,
       });
       try {
+        // Owner-approved (2026-11-29): a file that can't be written says "Save failed: Read-only files".
         failure = await tagEditorActions.applyAndWaitForFailure({
-          expectedErrorPattern: /^Failed to edit tags\.$/u,
+          expectedErrorPattern: /^Save failed: Read-only files$/u,
         });
       } finally {
         unavailableTrack.restore();
       }
       expect(failure.status).toBe(500);
-      expect(failure.alertText).toBe('Failed to edit tags.');
+      expect(failure.payload.failure_stage).toBe('media_write');
+      expect(failure.alertText).toBe('Save failed: Read-only files');
       expect(failure.payload.error).toContain(RARITY_TRACK_FILENAME);
       const presentation = await tagEditorActions.readFailureAlertPresentation();
       expect(presentation.alertCenterOffsetPx).toBeLessThanOrEqual(2);
@@ -239,36 +240,45 @@ test('FTC-TAGS-023 failed tag saves preserve the source modal for a successful r
     expect(initialTitles).toEqual([RARITY_TRACK_TITLE, SIBLING_TRACK_TITLE]);
   });
 
-  await stepLogger.step('Preserve the hydrated source modal after the terminal persistence failure', async () => {
-    const privilegeGuard = await temporarilyRevokeRuntimeDeletePrivileges([
-      'library.ignored_versions',
-      'library.manual_versions',
-    ]);
+  await stepLogger.step('Preserve the hydrated source modal after a failed file write', async () => {
+    // Owner-approved (2026-11-29): edits always save once their files are written, so the save fails at its
+    // file write (an unwritable MP3, as FTC-TAGS-008), before anything is kept.
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
+    await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
+    await tagEditorActions.setAlbumName(destinationAlbum);
+    const unwritableTrack = temporarilyMakeGeneratedMp3Unavailable({
+      artist: RARITY_ARTIST,
+      album: RARITY_ALBUM,
+      filename: RARITY_TRACK_FILENAME,
+    });
+    let failure;
     try {
-      await trackModalActions.openTagEditor();
-      await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
-      await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
-      await tagEditorActions.setAlbumName(destinationAlbum);
-      const failure = await tagEditorActions.applyAndWaitForAsyncFailure();
-      expect(failure.task.error).toContain('ignored_versions');
-      expect(failure.alertText).toContain('ignored_versions');
-      await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
-      await tagEditorActions.expectAlbumName(destinationAlbum);
-      await trackModalActions.waitForExactAlbumDetails({
-        title: initialSummary.title,
-        trackTitles: initialTitles,
+      failure = await tagEditorActions.applyAndWaitForFailure({
+        expectedErrorPattern: /^Save failed: Read-only files$/u,
       });
-      expect(await trackModalActions.readAlbumIdentity()).toBe(initialIdentity);
     } finally {
-      await privilegeGuard.restore();
+      unwritableTrack.restore();
     }
+    expect(failure.status).toBe(500);
+    expect(failure.payload.failure_stage).toBe('media_write');
+    expect(String(failure.payload.error || '')).toContain(RARITY_TRACK_FILENAME);
+    expect(failure.alertText).not.toContain(RARITY_TRACK_FILENAME);
+    await trackModalActions.waitForExactAlbumDetails({
+      title: initialSummary.title,
+      trackTitles: initialTitles,
+    });
+    expect(await trackModalActions.readAlbumIdentity()).toBe(initialIdentity);
   });
 
   let successfulMoveCompleted = false;
   try {
     await stepLogger.step('Retry the same edit and remove only the moved track from the source modal', async () => {
+      // The failed write closed the editor over the preserved source modal; the retry opens it there again.
+      await trackModalActions.openTagEditor();
       await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
-      await tagEditorActions.expectAlbumName(destinationAlbum);
+      await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
+      await tagEditorActions.setAlbumName(destinationAlbum);
       await tagEditorActions.applyAndWaitForSavedFiles({
         onSaveTaskCompleted: () => {
           successfulMoveCompleted = true;
@@ -375,10 +385,11 @@ test('FTC-NON-ALBUM-012 renders exception groups as the approved compact track t
         await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
       }
       await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
+      // Owner-approved (2026-11-29): an artist's Loose Tracks load from /library/loose-tracks?artist=… (case 64).
       const looseRequests = [];
       const observeLooseTracks = request => {
         const url = new URL(request.url());
-        if (url.pathname === '/view-data' && url.searchParams.get('include_non_album') === '1') {
+        if (url.pathname === '/library/loose-tracks') {
           looseRequests.push(url);
         }
       };
@@ -390,7 +401,8 @@ test('FTC-NON-ALBUM-012 renders exception groups as the approved compact track t
         await galleryActions.waitForSelectedArtistGallery(RARITY_ARTIST);
         await expect.poll(() => looseRequests.length).toBe(1);
         expect(looseRequests[0].searchParams.get('artist')).toBe(RARITY_ARTIST);
-        expect(looseRequests[0].searchParams.has('include_library_wide_non_album')).toBe(false);
+        // No library-wide Loose Tracks read (that one names no artist).
+        expect(looseRequests.every((url) => url.searchParams.get('artist') === RARITY_ARTIST)).toBe(true);
         await artistPageSettingsActions.open();
         const nonAlbumAction = artistPageSettingsActions.artistPageSettings.nonAlbumTracksButton;
         await expect(nonAlbumAction).toBeEnabled({ timeout: 1000 });
@@ -1100,6 +1112,10 @@ test('FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-
 
   await stepLogger.step('Keep one canonical album card and remove the phantom album state', async () => {
     await trackModalActions.close();
+    // Owner-approved (2026-11-29): a search's auto-picked artist hides its Non-album tracks entry, and a save
+    // keeps that search auto-picked, so the artist is chosen in the sidebar first.
+    await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
+    await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
     await artistPageSettingsActions.openNonAlbumTracks(1);
     expect(await artistPageSettingsActions.readNonAlbumTrackTitles()).toEqual([
       RARITY_TRACK_TITLE,

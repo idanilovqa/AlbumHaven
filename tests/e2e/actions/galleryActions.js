@@ -332,16 +332,18 @@ export class GalleryActions {
   }
 
   async readArtistContextLayout() {
+    // Owner-approved (2026-11-29): the two-line artist header keeps name, info and country on the title line
+    // and puts "N albums • genre" on the summary line below it.
     const {
-      artistInfoTrigger, galleryContext, galleryContextInlineTotal,
-      galleryContextMetadata, galleryContextName, page,
+      artistInfoTrigger, galleryContext, galleryContextMetadata, galleryContextName,
+      galleryContextSummaryCount, galleryContextSummaryDivider, page,
     } = this.galleryPage;
     const box = async (locator) => (await locator.isVisible() ? locator.boundingBox() : null);
-    const [context, name, info, total, metadata] = await Promise.all([
+    const [context, name, info, metadata, count] = await Promise.all([
       box(galleryContext), box(galleryContextName), box(artistInfoTrigger),
-      box(galleryContextInlineTotal), box(galleryContextMetadata),
+      box(galleryContextMetadata), box(galleryContextSummaryCount),
     ]);
-    const titleBoxes = [name, info, total];
+    const titleBoxes = [name, info, metadata];
     const viewport = page.viewportSize();
     const within = (outer, inner) => Boolean(outer && inner
       && inner.x >= outer.x - 1 && inner.y >= outer.y - 1
@@ -352,15 +354,19 @@ export class GalleryActions {
     return {
       name: String(await galleryContextName.textContent() || '').trim(),
       infoLabel: await artistInfoTrigger.getAttribute('aria-label'),
-      // parity-check: allow-read-only-measurement-evaluate -- read rendered divider content
-      divider: (await galleryContextInlineTotal.evaluate((element) => (
-        getComputedStyle(element, '::before').content
-      ))).replace(/^['"]|['"]$/gu, ''),
-      albumCount: String(await galleryContextInlineTotal.textContent() || '').trim(),
+      // An artist without a genre yet has no divider after its count.
+      divider: await galleryContextSummaryDivider.count()
+        // parity-check: allow-read-only-measurement-evaluate -- read the rendered divider between the count and genre
+        ? (await galleryContextSummaryDivider.evaluate((element) => (
+          getComputedStyle(element, '::before').content
+        ))).replace(/^['"]|['"]$/gu, '')
+        : '',
+      albumCount: String(await galleryContextSummaryCount.textContent() || '').trim(),
       titleLineAligned: titleBoxes.every(overlapsNameLine),
-      metadataBelowTitle: Boolean(metadata
-        && metadata.y >= Math.max(...titleBoxes.filter(Boolean).map((item) => item.y + item.height)) - 1),
-      unclipped: [name, info, total, metadata].every((item) => within(context, item))
+      // The summary line (the album count) sits below the whole title line.
+      metadataBelowTitle: Boolean(count
+        && count.y >= Math.max(...titleBoxes.filter(Boolean).map((item) => item.y + item.height)) - 1),
+      unclipped: [name, info, metadata, count].every((item) => within(context, item))
         && Boolean(context && viewport && context.y >= -1
           && context.y + context.height <= viewport.height + 1),
     };

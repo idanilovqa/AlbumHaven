@@ -55,7 +55,29 @@ function sampleOutput(page, ms, { until = '', forMs = 0 } = {}) {
     const started = performance.now();
     let markedAt = Number.POSITIVE_INFINITY;
     let previous = null;
+    // When the output plays what the audio thread rendered: each block of the current song it renders it
+    // reports with its audio-clock time, which the context's output timestamp turns into wall-clock time.
+    let outputFrom = Number.POSITIVE_INFINITY;
+    let outputUntil = Number.NEGATIVE_INFINITY;
+    let watched = null;
+    const hearOutput = ({ data }) => {
+      const context = state.player?.streaming?.context;
+      if (data?.type !== 'position' || !Number.isFinite(data.contextTime) || !context?.getOutputTimestamp) return;
+      const stamp = context.getOutputTimestamp();
+      const wallAt = (contextTime) => performance.timeOrigin + stamp.performanceTime
+        + (contextTime - stamp.contextTime) * 1000;
+      outputFrom = Math.min(outputFrom, wallAt(data.contextTime));
+      outputUntil = Math.max(outputUntil, wallAt(data.contextTime + 128 / context.sampleRate));
+    };
+    const watchOutput = () => {
+      const node = state.player?.streaming?.node || null;
+      if (node === watched) return;
+      watched?.port?.removeEventListener('message', hearOutput);
+      node?.port?.addEventListener('message', hearOutput);
+      watched = node;
+    };
     const read = () => {
+      watchOutput();
       const snapshot = typeof getStreamingPlaybackSnapshot === 'function' ? getStreamingPlaybackSnapshot() : null;
       const pcm = snapshot?.diagnostics?.renderedPcmEvidence || null;
       const stream = pcm ? `${pcm.generation}:${pcm.streamId}` : '';
@@ -69,6 +91,8 @@ function sampleOutput(page, ms, { until = '', forMs = 0 } = {}) {
         underruns: Number(snapshot?.diagnostics?.underruns || 0),
         sounded: Boolean(previous) && nonZero > 0
           && (stream !== previous.stream || nonZero > previous.nonZero),
+        outputFrom,
+        outputUntil,
       });
       previous = { stream, nonZero };
       const latest = samples.at(-1);
@@ -76,8 +100,12 @@ function sampleOutput(page, ms, { until = '', forMs = 0 } = {}) {
         markedAt = performance.now();
       }
       const now = performance.now();
-      if (now - started < duration && now - markedAt < after) setTimeout(read, 4);
-      else resolve(samples);
+      if (now - started < duration && now - markedAt < after) {
+        setTimeout(read, 4);
+        return;
+      }
+      watched?.port?.removeEventListener('message', hearOutput);
+      resolve(samples);
     };
     read();
   }), { duration: ms, until, forMs });
@@ -119,12 +147,26 @@ function readHandover(holderSamples, takerSamples, titles) {
     song: songOf(shown?.title),
     seconds: displayedSeconds(shown?.time),
     lastSoundAt,
+    // On the output clock: the end of the holder's last block played and the start of the taker's first.
+    lastOutputAt: holderSamples.at(-1)?.outputUntil ?? Number.NEGATIVE_INFINITY,
+    firstOutputAt: takerSamples.at(-1)?.outputFrom ?? Number.NaN,
     firstSoundAt: playing[0]?.at ?? Number.NaN,
     takerSong: songOf(takerShown?.title),
     takerSeconds: displayedSeconds(takerShown?.time),
     playing,
-    // What each showed, for a failure's message.
-    shownText: `holder ${JSON.stringify([shown?.title, shown?.time])}, then ${JSON.stringify(readable.slice(-3).map(({ time }) => time))}; taker ${JSON.stringify([takerShown?.title, takerShown?.time])}`,
+    // What each showed and when it sounded, relative to the holder's last sound, for a failure's message.
+    shownText: (() => {
+      const base = Number.isFinite(lastSoundAt) ? lastSoundAt : 0;
+      const at = (sample) => Math.round(sample.at - base);
+      const holderTail = holderSamples.filter(({ at: when }) => when >= base - 6000 && when <= base + 500);
+      const sounding = holderTail.filter(({ sounded }) => sounded);
+      return `holder ${JSON.stringify([shown?.title, shown?.time])}; holder sounded from ${sounding.length ? at(sounding[0]) : 'n/a'} ms`
+        + ` showing ${JSON.stringify([...new Set(sounding.map(({ time }) => time))].slice(-6))},`
+        + ` read every ${JSON.stringify(holderTail.slice(-6).map((sample, index, all) => (index ? Math.round(sample.at - all[index - 1].at) : 0)))} ms`
+        + ` before its last sound; taker ${JSON.stringify([takerShown?.title, takerShown?.time])} first sounded at ${playing.length ? at(playing[0]) : 'n/a'} ms;`
+        + ` output: holder's last block ended at ${Math.round((holderSamples.at(-1)?.outputUntil ?? Number.NaN) - base)} ms,`
+        + ` taker's first began at ${Math.round((takerSamples.at(-1)?.outputFrom ?? Number.NaN) - base)} ms`;
+    })(),
   };
 }
 
@@ -216,7 +258,10 @@ async function playHereAndExpectContinuity({ holder, taker, titles, paths, why, 
 
   expect(handover.song, `${why}: the holder showed a song of the album`).not.toBe('');
   expect(Number.isFinite(handover.firstSoundAt), `${why}: one press sounds here`).toBe(true);
-  expect(handover.firstSoundAt, `${why}: never both browsers sounding at once`).toBeGreaterThan(handover.lastSoundAt);
+  // Read on the output clock: a page's own reads lag what its audio thread rendered, most in a background
+  // tab under load (hosted run 46251283593: a holder tab read every 194 ms).
+  expect(Number.isFinite(handover.firstOutputAt), `${why}: the taker's output played (${handover.shownText})`).toBe(true);
+  expect(handover.firstOutputAt, `${why}: never both browsers sounding at once (${handover.shownText})`).toBeGreaterThan(handover.lastOutputAt);
   expect(handover.takerSong, `${why}: the song the holder had (${handover.shownText})`).toBe(handover.song);
   expect(handover.takerSeconds, `${why}: at the holder's place (${handover.shownText})`).toBeGreaterThanOrEqual(handover.seconds - 1);
   expect(handover.takerSeconds, `${why}: at the holder's place (${handover.shownText})`).toBeLessThanOrEqual(handover.seconds + 2);

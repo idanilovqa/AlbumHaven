@@ -33,18 +33,20 @@ test('pending local cover actions remain visibly disabled on hover and re-enable
 });
 
 test('the art card delete icon is hollow red, and solid red under the pointer (owner, 11-16)', async ({ page }) => {
-  await page.setContent(`<!doctype html><html><body style="background:#101a29">
+  // Stylesheets load before the card exists, as in the app; injecting them after it would start the
+  // card's color transitions from the browser defaults and the idle read would sample them mid-way.
+  await page.setContent('<!doctype html><html><body style="background:#101a29"></body></html>');
+  for (const file of ['runtime/base-layout.css', 'appearance-backgrounds.css', 'button-component.css',
+    'runtime/cover-lookup-modal.css', 'mobile-layout.css']) {
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
+  }
+  await page.locator('body').evaluate((body) => body.insertAdjacentHTML('beforeend', `
     <section id="cover-lookup-modal">
       <div class="cover-lookup-art-card" style="position:relative;width:200px;height:200px">
         <button class="cover-lookup-art-delete" type="button" data-delete-local-cover="/owned/cover.jpg"
           aria-label="Delete local cover art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/></svg></button>
       </div>
-    </section>
-  </body></html>`);
-  for (const file of ['runtime/base-layout.css', 'appearance-backgrounds.css', 'button-component.css',
-    'runtime/cover-lookup-modal.css', 'mobile-layout.css']) {
-    await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
-  }
+    </section>`));
   const remove = page.locator('[data-delete-local-cover]');
   const red = await page.evaluate(() => {
     const probe = document.createElement('span');

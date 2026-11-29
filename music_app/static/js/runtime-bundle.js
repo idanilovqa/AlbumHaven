@@ -36373,6 +36373,17 @@ function installCommittedTagValues(album, committedValues) {
   });
 
   applyTagEditsToNonAlbumView(album, committedValues);
+  // An Exception or Album save can move a track into or out of the artist's Loose Tracks without raising the
+  // inventory revision its availability is keyed by, so the committed save asks for that count again.
+  const changesLooseMembership = Object.values(committedValues).some((values) => (
+    values && typeof values === 'object'
+    && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
+  ));
+  if (changesLooseMembership && state.view?.non_album_track_count_scope
+      && typeof hydrateArtistNonAlbumAvailability === 'function') {
+    delete state.view.non_album_track_count_scope;
+    void hydrateArtistNonAlbumAvailability().catch(() => {});
+  }
 }
 
 function getTagEditorPendingIconMarkup() {

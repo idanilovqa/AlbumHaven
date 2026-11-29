@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.54 - 2026-11-29
+
+- Saving a cover no longer does work across the whole library: the gallery, Problematic Files and the rules list update only the saved album, the gallery skips its rebuild check when it is already current, and the in-memory library state changes only the saved album's entries. A cover save on a large library no longer stalls the next Cover Look Up or Problematic Files open.
+- After a restart, an MP3's first play no longer reads the whole file again to find its frames: frame maps are kept in the database, one row per file, valid while the file's size and modified time are unchanged. Preparing a queue reads the whole batch's maps at once. Nothing is filled at start-up; any database failure falls back to scanning the file, so playback never depends on the table.
+- Start-up logs the time each stage took, from imports to the background warm-up steps.
+- Scrolling the gallery right after a restart no longer gets stuck when an album was deleted since the gallery was last published: until the startup rebuild finishes, pages skip albums that no longer exist instead of failing in a loop.
+- A gallery scroll that was still in progress while the page was busy merging new results now keeps its position: the gesture is treated as settled only after queued input has been handled.
+- Test and CI only: the freeze guard lets an entry name work it must never reach (`forbiddenWork`), and cover saves are measured at two library sizes.
+
 ## 0.11.53 - 2026-11-25
 
 - Android key attestation reads revoked certificate serials from indexed database rows instead of reading the configured status list file on every attestation. A server with a configured status list imports that file once at start-up, with logged progress, and never reads it again; until the import finishes, attestation answers "attestation unavailable" without spending the challenge. `scripts/android_attestation_revocations.py` refreshes the list (`import`) and adds or removes the operator's own revocations (`add`, `remove`).

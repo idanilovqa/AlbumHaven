@@ -401,6 +401,16 @@ export class GalleryPage extends BasePage {
       .locator(this.albumRowWithinSectionSelector);
   }
 
+  get familyArtistSections() {
+    return this.page.locator('#artist-groups .artist-section.family');
+  }
+
+  familyArtistSectionByName(artistName) {
+    return this.familyArtistSections.filter({
+      has: this.page.locator('.artist-name').filter({ hasText: exactNormalizedText(artistName) }),
+    });
+  }
+
   familyArtistInfoTrigger(artistName) {
     return this.page.locator('.family-artist-header')
       .getByRole('button', { name: `Information about ${artistName}`, exact: true })

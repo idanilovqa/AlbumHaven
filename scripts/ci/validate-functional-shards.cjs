@@ -15,7 +15,7 @@ const EXPECTED_SHARDS = Object.freeze([
   ['gallery-search-visual-2', 61],
   ['cover-providers-1', 29],
   ['cover-providers-2', 20],
-  ['metadata-mutations', 34],
+  ['metadata-mutations', 36],
   ['playback-utilities-1', 17],
   ['playback-utilities-2', 17],
   ['playback-utilities-3', 14],
@@ -210,7 +210,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 230) errors.push(`functional contract owns ${owned.length} cases; expected 230`);
+  if (owned.length !== 232) errors.push(`functional contract owns ${owned.length} cases; expected 232`);
   return errors;
 }
 

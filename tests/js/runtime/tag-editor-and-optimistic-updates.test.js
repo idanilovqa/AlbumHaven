@@ -6188,3 +6188,39 @@ test('release tab names keep ordinals lower case after their digits (owner, 2026
   assert.equal(context.titleCaseReleaseText('1st press, 2nd edition, 3rd mix, 4th cut'), '1st Press, 2nd Edition, 3rd Mix, 4th Cut');
   assert.equal(context.titleCaseReleaseText('2005 remaster'), '2005 Remaster');
 });
+
+// FTC-TAGS-052: the Album Details edit gave its album a new Album Artist, and the tree, asked after the cards had
+// indexed the save's own album under its new key, took that album for one the library already had.
+test('Save changes the Artist Tree before the cards index the save\'s own albums', async () => {
+  const trackPath = 'C:\Music\Quillmere\North Shore\01 - Harbor.flac';
+  const album = { key: 'quillmere::north shore', name: 'North Shore', album_artist: 'Quillmere',
+    tracks: [{ path: trackPath, album: 'North Shore', artist: 'Quillmere' }] };
+  const closedModal = { hidden: true };
+  const order = [];
+  const context = loadHelper([album], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
+    },
+    getTagEditConfirmElements() { return { overlay: { hidden: false } }; },
+    getTagEditorElements() { return { overlay: { hidden: false } }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { album_artist: 'Quillmere Collective' } }; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [{ ...album, key: 'quillmere collective::north shore' }]; },
+    applyTagEditToArtistTree() { order.push('tree'); return 0; },
+    applyUpdatedAlbumsToCurrentView() { order.push('cards'); return []; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    applyViewPayload() {},
+    renderTrackModalRelease() {},
+    watchSaveTask() {},
+    escapeHtml(value) { return String(value); },
+    showRepairAlert() {},
+    async fetch() { return { ok: true, async json() { return { ok: true, updated_albums: [] }; } }; },
+  });
+  context.state.tagEditor = { album, tracks: album.tracks, values: { [trackPath]: { album_artist: 'Quillmere Collective' } } };
+
+  await context.confirmManualTagEdit();
+
+  assert.deepEqual(order.slice(0, 2), ['tree', 'cards']);
+});

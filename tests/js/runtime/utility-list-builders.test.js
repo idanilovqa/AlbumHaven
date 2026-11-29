@@ -1288,10 +1288,8 @@ test('applyUpdatedAlbumsToCurrentView normalizes an explicitly blank album artis
     ],
   };
   const sourceGroup = { artist: 'Artist', albums: [originalAlbum] };
-  context.state.view.selected_artist = 'Artist';
-  context.state.view.selected_artist_family_display_mode = 'grouped';
-  context.state.view.primary_artist_groups = [sourceGroup];
-  context.state.view.family_artist_groups = [];
+  // The whole Gallery: on the artist's own page a split to another Album Artist waits for the server's family.
+  context.state.view.selected_artist = '';
   context.state.view.artist_groups = [sourceGroup];
 
   context.applyUpdatedAlbumsToCurrentView([
@@ -1309,10 +1307,7 @@ test('applyUpdatedAlbumsToCurrentView normalizes an explicitly blank album artis
     tagEdits: { [movedPath]: { album: 'Destination', album_artist: '' } },
   });
 
-  assert.equal(
-    context.state.view.family_artist_groups[0]?.artist,
-    'Unknown Artist',
-  );
+  assert.deepEqual(context.state.view.artist_groups.map((group) => group.artist).sort(), ['Artist', 'Unknown Artist']);
 });
 
 test('applyUpdatedAlbumsToCurrentView keeps every candidate when no semantic groups are mounted', () => {
@@ -9279,4 +9274,205 @@ test('a new artist section from an Album Artist edit takes its sorted place in t
     { album: album('Two Track Rarity Fixture'), artist: 'E2E Reconciled Artist' },
   ]);
   assert.deepEqual(page.map((group) => group.artist), ['E2E Rarity Artist', 'Flaming Row', 'E2E Reconciled Artist']);
+});
+
+// Owner report (11-29, Dark Moor2): an artist whose only own album an edit removes keeps its page and shows FEATURED
+// ON from the tracks still credited to it; with no own album and no album it is credited on throughout, it is no
+// longer a member of any family (the server's family rule), so the post-save guess drops the family it showed.
+function darkMoorShadowland() {
+  const path = (number) => `D:/Music/Metal/Dark Moor/2002 - Shadowland/${String(number).padStart(2, "0")}.flac`;
+  const track = (number, artist, albumArtist) => ({
+    path: path(number), title: `Track ${number}`, track_number: number, album: 'Shadowland', year: 2002,
+    artist, album_artist: albumArtist,
+  });
+  const featuredTracks = Array.from({ length: 9 }, (_, index) => index + 2)
+    .map((number) => track(number, number <= 3 ? 'Dark Moor2' : 'Dark Moor', 'Dark Moor'));
+  return {
+    path,
+    own: { key: 'dark moor2::shadowland', name: 'Shadowland', album_artist: 'Dark Moor2', year: 2002,
+      tracks: [track(1, 'Dark Moor', 'Dark Moor2')], track_count_preview: 1 },
+    featured: { key: 'dark moor::shadowland', name: 'Shadowland', album_artist: 'Dark Moor', year: 2002,
+      artist_relationship: 'featured', tracks: featuredTracks, track_count_preview: 9 },
+    merged: { key: 'dark moor::shadowland', name: 'Shadowland', album_artist: 'Dark Moor', year: 2002,
+      tracks: [track(1, 'Dark Moor', 'Dark Moor'), ...featuredTracks], track_count_preview: 10 },
+    discography: [
+      { key: 'dark moor::tarot', name: 'Tarot', album_artist: 'Dark Moor', year: 2009,
+        tracks: [track(11, 'Dark Moor', 'Dark Moor')] },
+      { key: 'dark moor::ars musica', name: 'Ars Musica', album_artist: 'Dark Moor', year: 2013,
+        tracks: [track(12, 'Dark Moor', 'Dark Moor')] },
+    ],
+  };
+}
+
+test('an artist that loses its only own album shows FEATURED ON and no family, as the server does', () => {
+  const context = loadHelpers();
+  const { path, own, featured, merged, discography } = darkMoorShadowland();
+  const primary = { artist: 'Dark Moor2', albums: [own, featured] };
+  const family = { artist: 'Dark Moor', albums: discography };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: ['Dark Moor'],
+    artist_groups: [primary, family],
+    primary_artist_groups: [primary],
+    family_artist_groups: [family],
+  };
+
+  context.applyUpdatedAlbumsToCurrentView([merged], {
+    originalAlbum: own,
+    skipRender: true,
+    tagEdits: { [path(1)]: { album_artist: 'Dark Moor' } },
+  });
+
+  const view = JSON.parse(JSON.stringify(context.state.view));
+  assert.deepEqual(view.family_artist_groups, []);
+  assert.deepEqual(view.related_artists, []);
+  assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
+    album.name, album.album_artist, album.artist_relationship, album.tracks.length])]),
+  [['Dark Moor2', [['Shadowland', 'Dark Moor', 'featured', 10]]]]);
+  assert.equal(view.album_count, 1);
+  assert.equal(view.artist_count, 1);
+});
+
+test('an artist that keeps an own album keeps its family in the post-save guess', () => {
+  const context = loadHelpers();
+  const { path, own, featured, merged, discography } = darkMoorShadowland();
+  const second = { key: 'dark moor2::demo', name: 'Demo', album_artist: 'Dark Moor2', year: 2020,
+    tracks: [{ path: 'D:/Music/Metal/Dark Moor/2020 - Demo/01.flac', artist: 'Dark Moor2', album_artist: 'Dark Moor2' }] };
+  const primary = { artist: 'Dark Moor2', albums: [own, second, featured] };
+  const family = { artist: 'Dark Moor', albums: discography };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: ['Dark Moor'],
+    artist_groups: [primary, family],
+    primary_artist_groups: [primary],
+    family_artist_groups: [family],
+  };
+
+  context.applyUpdatedAlbumsToCurrentView([merged], {
+    originalAlbum: own,
+    skipRender: true,
+    tagEdits: { [path(1)]: { album_artist: 'Dark Moor' } },
+  });
+
+  const view = JSON.parse(JSON.stringify(context.state.view));
+  assert.deepEqual(view.related_artists, ['Dark Moor']);
+  assert.deepEqual(view.family_artist_groups.map((group) => group.artist), ['Dark Moor']);
+});
+
+test('FTC-TAGS-051 a save that takes the last credit of the page\'s artist keeps the page and names the artist to open', () => {
+  const context = loadHelpers();
+  const { path, merged } = darkMoorShadowland();
+  const featured = { ...merged, artist_relationship: 'featured',
+    tracks: merged.tracks.map((track, index) => (index === 1 || index === 2 ? { ...track, artist: 'Dark Moor2' } : track)) };
+  const primary = { artist: 'Dark Moor2', albums: [featured] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: [],
+    artist_groups: [primary],
+    primary_artist_groups: [primary],
+    family_artist_groups: [],
+  };
+  const before = JSON.stringify(context.state.view);
+  const opened = [];
+
+  context.applyUpdatedAlbumsToCurrentView([merged], {
+    originalAlbum: featured,
+    skipRender: true,
+    tagEdits: { [path(2)]: { artist: 'Dark Moor' }, [path(3)]: { artist: 'Dark Moor' } },
+    onSelectedArtistEmptied: (artist) => opened.push(artist),
+  });
+
+  assert.equal(JSON.stringify(context.state.view), before);
+  assert.deepEqual(opened, ['Dark Moor']);
+});
+
+test("FTC-TAGS-051 a split of the artist's album to another Album Artist keeps the page until the server answers", () => {
+  const context = loadHelpers();
+  const { path, own, merged, discography } = darkMoorShadowland();
+  const remaining = { ...merged, tracks: merged.tracks.slice(1), track_count_preview: 9 };
+  const primary = { artist: 'Dark Moor', albums: [merged, ...discography] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor',
+    related_artists: [],
+    artist_groups: [primary],
+    primary_artist_groups: [primary],
+    family_artist_groups: [],
+  };
+  const before = JSON.stringify(context.state.view);
+
+  context.applyUpdatedAlbumsToCurrentView([remaining, own], {
+    originalAlbum: merged,
+    skipRender: true,
+    tagEdits: { [path(1)]: { album_artist: 'Dark Moor2' } },
+  });
+
+  assert.equal(JSON.stringify(context.state.view), before);
+});
+
+test("FTC-TAGS-051 a family member's album that comes to credit the page's artist shows under its Featured On", () => {
+  const context = loadHelpers();
+  const { discography } = darkMoorShadowland();
+  const [tarot] = discography;
+  const demo = { key: 'dark moor2::demo', name: 'Demo', album_artist: 'Dark Moor2', year: 2020,
+    tracks: [{ path: 'D:/Music/Metal/Dark Moor/2020 - Demo/01.flac', artist: 'Dark Moor2', album_artist: 'Dark Moor2' }] };
+  const primary = { artist: 'Dark Moor2', albums: [demo] };
+  const family = { artist: 'Dark Moor', albums: [tarot] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: ['Dark Moor'],
+    artist_groups: [primary, family],
+    primary_artist_groups: [primary],
+    family_artist_groups: [family],
+  };
+  const credited = { ...tarot, tracks: tarot.tracks.map((track) => ({ ...track, artist: 'Dark Moor2' })) };
+
+  context.applyUpdatedAlbumsToCurrentView([credited], {
+    originalAlbum: tarot,
+    skipRender: true,
+    tagEdits: { [tarot.tracks[0].path]: { artist: 'Dark Moor2' } },
+  });
+
+  const view = JSON.parse(JSON.stringify(context.state.view));
+  assert.deepEqual(view.family_artist_groups, []);
+  assert.deepEqual(view.related_artists, ['Dark Moor']);
+  assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
+    album.name, album.artist_relationship || 'owned'])]), [['Dark Moor2', [['Demo', 'owned'], ['Tarot', 'featured']]]]);
+});
+
+// FTC-ALBUM-DETAILS-006: an album-only split of a compilation names the new album after its one track artist, yet
+// no Album Artist was edited; the split shows at Save.
+test('an album-only split whose new album takes its track artist still renders at Save', () => {
+  const context = loadHelpers();
+  const track = (number, artist, album = 'Signal Collection') => ({
+    path: `D:/Music/Signal Collection/0${number}.flac`, title: `Track ${number}`, track_number: number,
+    album, artist, album_artist: 'Various Artists',
+  });
+  const original = { key: 'various artists::signal collection', name: 'Signal Collection', album_artist: 'Various Artists',
+    year: 2020, tracks: [track(1, 'Signal Artist'), track(2, 'Other Artist')] };
+  const remaining = { ...original, tracks: [original.tracks[1]] };
+  const split = { key: 'signal artist::split signal', name: 'Split Signal', album_artist: 'Signal Artist', year: 2020,
+    tracks: [track(1, 'Signal Artist', 'Split Signal')] };
+  const primary = { artist: 'Various Artists', albums: [original] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Various Artists',
+    related_artists: [],
+    artist_groups: [primary],
+    primary_artist_groups: [primary],
+    family_artist_groups: [],
+  };
+  const before = JSON.stringify(context.state.view);
+
+  context.applyUpdatedAlbumsToCurrentView([remaining, split], {
+    originalAlbum: original,
+    skipRender: true,
+    tagEdits: { [original.tracks[0].path]: { album: 'Split Signal' } },
+  });
+
+  assert.notEqual(JSON.stringify(context.state.view), before);
 });

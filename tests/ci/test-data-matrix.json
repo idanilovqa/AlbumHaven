@@ -15041,6 +15041,62 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-051 track and Album Artist edits that make and then undo a new artist render each step once, and the undone artist leaves the tree and its page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "new-artist-made-and-undone",
+    "databaseScenarios": [
+      "tag-edit:owned-new-artist-made-and-undone"
+    ],
+    "filesystemScenarios": [
+      "media-copy:new-artist-made-and-undone"
+    ],
+    "expectedContracts": [
+      "each-artist-edit-renders-once",
+      "undone-artist-leaves-tree-and-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:new-artist-made-and-undone",
+      "filesystemCopy": "media/cases/new-artist-made-and-undone"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-052 an Album Artist edit from Album Details that makes a new artist shows it in the tree, the page and Album Details at Save, and draws the page once",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-details-new-album-artist",
+    "databaseScenarios": [
+      "tag-edit:owned-album-details-new-album-artist"
+    ],
+    "filesystemScenarios": [
+      "media-copy:album-details-new-album-artist"
+    ],
+    "expectedContracts": [
+      "new-album-artist-shows-at-save",
+      "album-details-new-artist-at-save"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:album-details-new-album-artist",
+      "filesystemCopy": "media/cases/album-details-new-album-artist"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
     "profile": "functional-core",
     "setupScope": "isolated",

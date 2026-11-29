@@ -1,10 +1,6 @@
 // Owner (2026-11-22): a save changes the Artist Tree at the Save click, as it changes the cards, and every
 // tree drawn while it is written shows it. A failed save takes it back out.
 
-function optimisticTreeArtist(album) {
-  return String(album?.album_artist || album?.artist || '').trim();
-}
-
 function optimisticTreeKey(artist) {
   return artist.toLocaleLowerCase();
 }
@@ -13,24 +9,60 @@ function optimisticAlbumKey(album) {
   return String(album?.key || '').trim().toLocaleLowerCase();
 }
 
-// Each new album the save leaves counts once; the album it edited, only if it lost its card (``kept``).
+// A credit the server may split into several artists ("A feat. B", "A / B"): only the server can count it.
+const SPLIT_CREDIT = /[,;]|\s(?:\/|&|\+|x|feat\.?|ft\.?|featuring|with|vs\.?|and)\s/iu;
+
+// The artists the tree counts the album under, as the server's album credits do: its album artist and
+// every plain track artist.
+function optimisticTreeArtists(album) {
+  const artists = new Map();
+  const add = (name, { track = false } = {}) => {
+    const artist = String(name || '').trim();
+    if (!artist || (track && SPLIT_CREDIT.test(artist))) return;
+    if (!artists.has(optimisticTreeKey(artist))) artists.set(optimisticTreeKey(artist), artist);
+  };
+  add(album?.album_artist || album?.artist);
+  (Array.isArray(album?.tracks) ? album.tracks : []).forEach((track) => add(track?.artist, { track: true }));
+  return artists;
+}
+
+function knownAlbum(key) {
+  const album = key && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null;
+  return album && typeof album === 'object' ? album : null;
+}
+
+// Per artist, the albums crediting it after the save less those before. Before: the edited album and any
+// album the save joins. After: the albums the save leaves, and the edited album too when its card stays
+// (``kept``). One key is one album.
 function artistTreeDeltas(original, updatedAlbums, kept) {
-  const from = optimisticTreeArtist(original);
+  if (!Array.isArray(updatedAlbums) || !updatedAlbums.length) return [];
   const originalKey = optimisticAlbumKey(original);
-  const destinations = (updatedAlbums || [])
-    .filter((album) => !originalKey || optimisticAlbumKey(album) !== originalKey)
-    .map(optimisticTreeArtist)
-    .filter(Boolean);
+  const before = new Map();
+  const after = new Map();
+  const credit = (albums, key, album) => {
+    const artists = albums.get(key) || new Map();
+    optimisticTreeArtists(album).forEach((artist, artistKey) => artists.set(artistKey, artist));
+    albums.set(key, artists);
+  };
+  credit(before, originalKey || 'edited album', original);
+  // The save's own albums hold every file of the edited album: the card it keeps is one they already list.
+  if (kept && !updatedAlbums.some((album) => originalKey && optimisticAlbumKey(album) === originalKey)) {
+    credit(after, originalKey || 'edited album', original);
+  }
+  updatedAlbums.forEach((album, index) => {
+    const key = optimisticAlbumKey(album);
+    const joined = key && key !== originalKey ? knownAlbum(key) : null;
+    if (joined) credit(before, key, joined);
+    credit(after, key || `new album ${index}`, album);
+  });
   const deltas = new Map();
-  if (!from || !destinations.length) return [];
-  const change = (artist, delta) => {
-    const key = optimisticTreeKey(artist);
+  const count = (albums, delta) => albums.forEach((artists) => artists.forEach((artist, key) => {
     const entry = deltas.get(key) || { artist, delta: 0 };
     entry.delta += delta;
     deltas.set(key, entry);
-  };
-  destinations.forEach((artist) => change(artist, 1));
-  if (!kept) change(from, -1);
+  }));
+  count(after, 1);
+  count(before, -1);
   return Array.from(deltas.entries()).filter(([, { delta }]) => delta);
 }
 

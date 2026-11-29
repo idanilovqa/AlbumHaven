@@ -15148,6 +15148,81 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/sourceBadgeUnified.spec.js",
+    "case": "the Gallery card hoard badge matches the Album Details badge on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-hoard-badge-matches-album-details-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceBadgeUnified.spec.js",
+    "case": "the Gallery card new_arrivals badge matches the Album Details badge on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-new-arrivals-badge-matches-album-details-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceBadgeUnified.spec.js",
+    "case": "the Gallery card hoard badge matches the Album Details badge on phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-hoard-badge-matches-album-details-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceBadgeUnified.spec.js",
+    "case": "the Gallery card new_arrivals badge matches the Album Details badge on phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-new-arrivals-badge-matches-album-details-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceBadgeUnified.spec.js",
+    "case": "the Gallery card badges stay out of the Tab order and open the album",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-badges-untabbable-open-album"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverLookupSelectionDuringUpdate.spec.js",
     "case": "a card pressed while a candidate update re-renders the gallery shows its blue frame in the next frame",
     "profile": null,

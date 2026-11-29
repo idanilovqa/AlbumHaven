@@ -4682,7 +4682,8 @@ function buildAlertIconHtml(severity) {
 function buildSmallAlertAttributes(attributes = {}) {
   if (!attributes || typeof attributes !== 'object') return '';
   return Object.entries(attributes).map(([name, value]) => {
-    const allowed = /^(?:aria-label|data-open-musicbrainz-artist-problem)$/.test(name);
+    // The Gallery card's source badges open their album and stay out of the Tab order.
+    const allowed = /^(?:aria-label|tabindex|data-open-musicbrainz-artist-problem|data-open-tracklist|data-album-key|data-album-version-key|data-album)$/.test(name);
     if (!allowed || value == null || value === false) return '';
     return ` ${name}="${escapeAlertHtml(value)}"`;
   }).join('');
@@ -5949,8 +5950,26 @@ function buildGalleryCardHtml(config = {}) {
   const sourceGradient = sourceCategories.length
     ? `conic-gradient(${sourceCategories.map((category, index) => `${sourceColors[category]} ${index * 100 / sourceCategories.length}% ${(index + 1) * 100 / sourceCategories.length}%`).join(', ')})`
     : 'none';
-  // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action.
-  const sourceAction = (category, label, glyphHtml) => `<button class="ui-button ui-button--small gallery-source-action gallery-source-action--${category}" type="button" tabindex="-1" aria-label="${label}" ${openAttributes}>${glyphHtml}<span>${label}</span></button>`;
+  // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action. Owner (round 12):
+  // they are the Album Details source badge, the shared SmallAlert, at its size and roundness on every layout.
+  const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  const sourceAction = (category, label, glyphHtml) => buildSmallAlertHtml({
+    severity: category === 'duplicate' ? 'warning' : 'info',
+    tone: category,
+    message: label,
+    iconHtml: glyphHtml,
+    className: `gallery-source-action gallery-source-action--${category}`,
+    interactive: true,
+    presentation: badgePresentation,
+    attributes: {
+      'aria-label': label,
+      tabindex: '-1',
+      'data-open-tracklist': '1',
+      'data-album-key': config.albumKey || '',
+      'data-album-version-key': config.albumVersionKey || '',
+      'data-album': config.albumFallback || '',
+    },
+  });
   const sourceActions = [
     sourceCategories.includes('hoard') ? sourceAction('hoard', 'Hoard', buildLibrarySourceGlyphHtml('hoard')) : '',
     sourceCategories.includes('new_arrivals') ? sourceAction('new_arrivals', 'New Arrivals', buildLibrarySourceGlyphHtml('new_arrivals')) : '',
@@ -5963,8 +5982,8 @@ function buildGalleryCardHtml(config = {}) {
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
         ${String(config.artboxHtml || '')}
       </button>
-      ${duplicateAction ? `<div class="gallery-card__source-overlay">${duplicateAction}</div>` : ''}
-      ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork">${sourceActions}</div>` : ''}
+      ${duplicateAction ? `<div class="gallery-card__source-overlay" data-badges-fixed>${duplicateAction}</div>` : ''}
+      ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork" data-badges-fixed>${sourceActions}</div>` : ''}
       ${releaseYear ? `<span class="gallery-card__hover-year" aria-hidden="true">${escapeHtml(releaseYear)}</span>` : ''}
       ${displayMode === 'covers'
         ? `<span class="gallery-card__focus-title">${escapeHtml(config.title || '')}</span>`
@@ -5972,7 +5991,7 @@ function buildGalleryCardHtml(config = {}) {
             ...config,
             openAttributes,
             sourceActionsHtml: sourceActions
-            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details">${sourceActions}</div>`
+            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details" data-badges-fixed>${sourceActions}</div>`
               : '',
           })}
     </section>

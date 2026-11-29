@@ -15,11 +15,11 @@ async function mountCards(page, displayMode) {
       <button id="after-gallery">After</button>
     </body></html>` }));
   await page.goto(url);
-  for (const file of ['runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css', 'gallery-main.css', 'button-component.css']) {
+  for (const file of ['runtime/alert-components.css', 'runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css', 'gallery-main.css', 'button-component.css']) {
     await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
   }
   await page.addScriptTag({ content: 'function escapeHtml(value) { return String(value ?? ""); }' });
-  for (const file of ['gallery-main-components.js', 'gallery-card-component.js']) {
+  for (const file of ['alert-components.js', 'gallery-main-components.js', 'gallery-card-component.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }
   await page.evaluate(({ titles, displayMode }) => {
@@ -90,9 +90,10 @@ test('a keyboard-focused card still reveals its markers, opens with Enter and of
   await page.keyboard.press('Tab');
   const second = page.locator('.album-card').nth(1);
   await expect(second.locator('.album-card__artbox-trigger')).toBeFocused();
-  // Focus inside the card shows the same markers a pointer hover shows.
-  await expect(second.locator('.gallery-card__source-actions--artwork .gallery-source-action--hoard')).toHaveCSS('opacity', '1');
-  await expect(second.locator('.gallery-source-action--duplicate')).toHaveCSS('opacity', '1');
+  // Focus inside the card shows the same markers a pointer hover shows (another card's stay hidden).
+  await expect(second.locator('.gallery-card__source-actions--artwork')).toHaveCSS('opacity', '1');
+  await expect(second.locator('.gallery-card__source-overlay')).toHaveCSS('opacity', '1');
+  await expect(page.locator('.album-card').nth(0).locator('.gallery-card__source-actions--artwork')).toHaveCSS('opacity', '0');
 
   await page.keyboard.press('Enter');
   await expect.poll(() => page.evaluate(() => opened)).toEqual(['album-1']);

@@ -5097,6 +5097,9 @@ for (const status of ['pending', 'running']) {
   context.ensureCoverLookupPolling();
   assert.equal(intervalCalls.length, 1);
   assert.equal(intervalCalls[0].delay, 100);
+  // A running snapshot without a running task polls at the drawer cadence: its 25th tick polls.
+  for (let tick = 0; tick < 24; tick += 1) await intervalCalls[0].callback();
+  assert.equal(requestUrls.filter((url) => url.startsWith('/utilities/cover-lookup/tasks?')).length, 0);
   const firstTick = intervalCalls[0].callback();
   const overlappingTick = intervalCalls[0].callback();
   resolveTaskPoll({ ok: true, json: async () => ({ ok: true, tasks: [] }) });

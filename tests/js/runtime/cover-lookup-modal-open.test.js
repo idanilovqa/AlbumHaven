@@ -2413,3 +2413,73 @@ test('the card fallback image every Cover Look Up card carries is card-sized', (
   const height = 1 + bytes.readUIntLE(27, 3);
   assert.ok(width <= 480 && height <= 480, `${width}x${height}`);
 });
+
+// sandbox2 (2026-11-28): Album Details of an album whose stored candidate snapshot still read "running" from
+// a search that ended days earlier asked for /utilities/cover-lookup/tasks every 100 ms while Cover Look Up
+// stayed open. Only a running lookup task earns the fast poll; otherwise the drawer's cadence (2.5 s), and
+// nothing once Cover Look Up and the drawer are closed and no lookup runs.
+function loadCoverLookupPollingHarness({ tasks = [], snapshotStatus = '', activeCount = 0 } = {}) {
+  const overlay = { hidden: false };
+  const intervals = [];
+  const context = {
+    window: {
+      setInterval: (callback, ms) => { intervals.push({ callback, ms, cleared: false }); return intervals.length; },
+      clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
+    },
+    state: {
+      coverLookup: {
+        tasks,
+        drawerOpen: false,
+        pollingTimer: 0,
+        notificationCounts: { active_count: activeCount },
+        modal: { taskId: '', candidateSnapshot: snapshotStatus ? { status: snapshotStatus } : null, pastedImages: [] },
+      },
+    },
+    URLSearchParams,
+    console,
+    document: { getElementById: id => (id === 'cover-lookup-modal' ? overlay : null) },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  const polls = [];
+  context.loadCoverLookupTasksForPolling = async () => { polls.push(polls.length); };
+  context.refreshCoverLookupGallery = async () => {};
+  const tick = async (count) => {
+    for (let index = 0; index < count; index += 1) {
+      const live = intervals.filter(interval => !interval.cleared);
+      for (const interval of live) await interval.callback();
+    }
+  };
+  return { context, overlay, intervals, polls, tick };
+}
+
+test('a stale running snapshot with no running lookup polls at the drawer cadence, then stops when closed', async () => {
+  const harness = loadCoverLookupPollingHarness({ snapshotStatus: 'running' });
+  harness.context.ensureCoverLookupPolling();
+  await harness.tick(50); // 5 s of 100 ms ticks with Cover Look Up open
+
+  assert.equal(harness.polls.length, 2, `${harness.polls.length} task polls in 5 s; the drawer cadence is one per 2.5 s`);
+
+  harness.overlay.hidden = true;
+  harness.context.stopCoverLookupPollingIfIdle();
+  await harness.tick(50);
+  assert.equal(harness.polls.length, 2, 'nothing polls once Cover Look Up and the drawer are closed');
+  assert.equal(harness.intervals.filter(interval => !interval.cleared).length, 0);
+});
+
+test('a running lookup task keeps the fast poll while Cover Look Up is open and stops when it ends and closes', async () => {
+  const task = { id: 'running-task', status: 'running' };
+  const harness = loadCoverLookupPollingHarness({ tasks: [task], snapshotStatus: 'running', activeCount: 1 });
+  harness.context.ensureCoverLookupPolling();
+  await harness.tick(10);
+  assert.equal(harness.polls.length, 10, 'running work is polled every 100 ms');
+
+  task.status = 'completed';
+  harness.context.state.coverLookup.notificationCounts.active_count = 0;
+  harness.context.state.coverLookup.modal.candidateSnapshot = { status: 'completed' };
+  harness.overlay.hidden = true;
+  harness.context.stopCoverLookupPollingIfIdle();
+  await harness.tick(50);
+  assert.equal(harness.polls.length, 10);
+  assert.equal(harness.intervals.filter(interval => !interval.cleared).length, 0);
+});

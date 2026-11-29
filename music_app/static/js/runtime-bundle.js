@@ -40647,11 +40647,13 @@ async function loadCoverLookupTasksForPolling(options = {}) {
   }
 }
 
+// Only a running lookup task earns the fast poll, since the task list is all the poll reads. A stored candidate
+// snapshot can still read "running" days after its search ended (sandbox2, 11-28: a /tasks request every
+// 100 ms for as long as that album's Cover Look Up stayed open); the stalled-snapshot refresh below handles it.
 function hasActiveCoverLookupWork() {
   const active = (status) => ['pending', 'running'].includes(String(status || ''));
   // Constant answers first: this runs every 100 ms, and the loaded list can hold 1,000 tasks.
   return Number(state.coverLookup.notificationCounts?.active_count || 0) > 0
-    || active(state.coverLookup.modal?.candidateSnapshot?.status)
     || (state.coverLookup.tasks || []).some((task) => active(task?.status));
 }
 

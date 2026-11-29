@@ -2944,18 +2944,33 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     await coverLookupActions.waitForDiscogsFixtureStarted();
   });
 
-  await stepLogger.step('Override the best partial candidate before later providers finish', async () => {
+  await stepLogger.step('Override the suggested partial candidate before later providers finish', async () => {
+    const { coverLookup } = coverLookupActions;
     await coverLookupActions.waitForRemoteCandidateCountAtLeast(2);
     const partialCandidates = await coverLookupActions.readRemoteCandidateSummaries();
     partialCandidateIds = partialCandidates.map((candidate) => candidate.id);
-    const automaticallySelected = partialCandidates.filter((candidate) => candidate.selected);
-    expect(automaticallySelected).toHaveLength(1);
+    // The unsaved automatic pick is only suggested (green frame), never Selected, until the user picks.
+    expect(partialCandidates.filter((candidate) => candidate.selected)).toEqual([]);
+    const suggestedCards = coverLookup.remoteCoverCards.and(coverLookup.suggestedCoverCards);
+    await expect(suggestedCards).toHaveCount(1);
+    const suggestedCandidateId = String(
+      await suggestedCards.getAttribute('data-select-remote-cover') || '',
+    ).trim();
+    expect(partialCandidateIds).toContain(suggestedCandidateId);
+    const suggestedCard = coverLookup.remoteCoverCardById(suggestedCandidateId);
+    await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
+    await expect(suggestedCard).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    await expect(coverLookup.localCoverActionWithin(suggestedCard)).toHaveText('Select');
+    await expect(coverLookup.saveRemoteButton).toBeDisabled();
     overrideCandidateId = partialCandidates.find(
-      (candidate) => candidate.id !== automaticallySelected[0].id,
+      (candidate) => candidate.id !== suggestedCandidateId,
     )?.id || '';
     expect(overrideCandidateId).not.toBe('');
     await coverLookupActions.selectRemoteCandidateById(overrideCandidateId);
     expect(await coverLookupActions.readSelectedRemoteCandidateId()).toBe(overrideCandidateId);
+    await expect(coverLookup.localCoverActionWithin(coverLookup.remoteCoverCardById(overrideCandidateId)))
+      .toHaveText('Selected');
+    await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
 
     progressiveObservation = await coverLookupActions.coverLookup
       .startRemoteCandidateContinuityObservation(partialCandidateIds);

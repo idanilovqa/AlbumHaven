@@ -1652,45 +1652,30 @@ test('mobile Home leaves Loose Tracks mode and restores the full unqueried Artis
   );
 });
 
-test('mobile Home synchronously retires a retained Loose Tracks page before rendering Home', () => {
+test('mobile Home synchronously retires every retained mobile page before rendering Home', () => {
   const { context, calls } = createContext({ useProductionBuildApiUrl: true });
   const order = [];
-  let nonAlbumPageActive = true;
+  // Problematic Files (Utilities) with its album's Album Details on top, the owner-reported stack.
+  const retainedPages = ['utilities', 'album'];
   const applyViewPayload = context.applyViewPayload;
   context.usesMobilePageLayout = () => true;
-  context.returnMobilePageToGallery = (kind) => {
-    order.push(`return-to-gallery:${kind}`);
-    if (kind !== 'non-album' || !nonAlbumPageActive) return false;
-    nonAlbumPageActive = false;
+  context.returnMobilePagesToGallery = () => {
+    order.push(`return-to-gallery:${retainedPages.join('+')}`);
+    retainedPages.length = 0;
     return true;
   };
-  context.returnMobilePagesToGallery = () => assert.fail('Home must not force-close every mobile page');
   context.applyViewPayload = (payload, runtimeOptions) => {
     order.push(`render:${payload.surface.active}`);
-    assert.equal(nonAlbumPageActive, false, 'Loose Tracks must be retired before Home renders');
+    assert.deepEqual(retainedPages, [], 'Album Details and Problematic Files must be retired before Home renders');
     return applyViewPayload(payload, runtimeOptions);
   };
 
   context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
 
-  assert.deepEqual(order, ['return-to-gallery:non-album', 'render:home']);
-  assert.equal(nonAlbumPageActive, false);
+  assert.deepEqual(order, ['return-to-gallery:utilities+album', 'render:home']);
   assert.equal(calls.applyViewPayload[0].payload.surface.active, 'home');
-});
-
-test('mobile Home never force-cleans Utilities while requesting Loose Tracks retirement', () => {
-  const { context } = createContext({ useProductionBuildApiUrl: true });
-  const requestedKinds = [];
-  context.usesMobilePageLayout = () => true;
-  context.returnMobilePageToGallery = (kind) => {
-    requestedKinds.push(kind);
-    return false;
-  };
-  context.returnMobilePagesToGallery = () => assert.fail('Utilities must retain its guarded close owner');
-
-  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
-
-  assert.deepEqual(requestedKinds, ['non-album']);
+  assert.equal(calls.fetchAndRender.length, 1, 'Home requests only its own data, once');
+  assert.equal(new URL(calls.fetchAndRender[0].url, 'http://localhost').pathname, '/home-data');
 });
 
 test('mobile Home removes the Artists search-results dot left by an earlier search', () => {

@@ -11081,6 +11081,30 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/mobileHomeReset.functional.spec.js",
+    "case": "FTC-MOBILE-HOME-003 mobile Home from Problematic Files Album Details loads only Home, once",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "search:mobile-home-reset",
+      "problematic-files:mobile-album-details-home"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "mobile-home-retires-album-details-and-problematic-files",
+      "mobile-home-requests-only-home-data-once",
+      "mobile-home-leaves-no-problematic-or-album-details-work",
+      "mobile-home-main-thread-bounded"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/looseTracksNavigation.functional.spec.js",
     "case": "FTC-LOOSE-NAV-001 the navigation-tree header sits on the Gallery title baseline",
     "profile": "functional-core",

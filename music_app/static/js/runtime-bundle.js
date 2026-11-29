@@ -56749,7 +56749,8 @@ function scrollRootGalleryToArtist(artist) {
 // Home is an in-app restart: leave every surface the user navigated into and
 // land on the default library page with the Artist Tree at All artists.
 function resetLibraryHomeNavigation() {
-  if (typeof returnMobilePageToGallery === 'function') returnMobilePageToGallery('non-album');
+  // The library's link guard has already let an unsaved Appearance editor confirm leaving.
+  if (typeof returnMobilePagesToGallery === 'function') returnMobilePagesToGallery();
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const surface = typeof getDismissibleForegroundSurface === 'function'
       ? getDismissibleForegroundSurface()
@@ -59863,20 +59864,15 @@ function scheduleMobileAlbumThumbnail() {
   });
 }
 
-function returnMobilePageToGallery(kind) {
-  if (mobilePageState.cleaning || mobilePageState.pages.at(-1)?.kind !== kind) return false;
-  cleanupMobilePage(mobilePageState.pages.pop());
-  syncMobilePageShell();
-  writeMobilePageHistory('replace');
-  syncMobileHome();
-  return true;
-}
-
+// Retires the whole page stack synchronously, so nothing a page started (album details reloads,
+// Problematic Files paging) outlives it.
 function returnMobilePagesToGallery() {
+  if (mobilePageState.cleaning || !mobilePageState.pages.length) return false;
   while (mobilePageState.pages.length) cleanupMobilePage(mobilePageState.pages.pop());
   syncMobilePageShell();
   writeMobilePageHistory('replace');
   syncMobileHome();
+  return true;
 }
 if (typeof window !== 'undefined') window.AlbumHavenReturnToGallery = returnMobilePagesToGallery;
 

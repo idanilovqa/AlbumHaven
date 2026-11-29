@@ -645,8 +645,12 @@ def test_factory_prepares_scenario_then_returns_production_factory_result(tmp_pa
     monkeypatch.setattr(module, "build_scan_library", lambda _root: events.append("fixtures") or (manifest, covers, base_track))
     monkeypatch.setattr(module, "prepare_scan_scenario", lambda scenario, *_args: events.append(f"scenario:{scenario}"))
     monkeypatch.setattr("music_app.create_asgi_app", lambda: events.append("factory") or sentinel)
+    monkeypatch.setattr(
+        "tests.e2e.support.isolatedPostgres.prepare_app_to_serve",
+        lambda app: events.append("prepare-to-serve" if app is sentinel else "prepare-other"),
+    )
     assert module.create_scan_performance_asgi_app("cached") is sentinel
-    assert events == ["environment:cached", "fixtures", "scenario:cached", "factory"]
+    assert events == ["environment:cached", "fixtures", "scenario:cached", "factory", "prepare-to-serve"]
 
 
 def test_factory_rejects_explicit_network_capable_provider_groups_before_fixture_setup(

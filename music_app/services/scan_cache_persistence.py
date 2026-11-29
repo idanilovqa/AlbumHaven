@@ -2470,7 +2470,6 @@ class PostgresScanCacheAdapter:
                 "library_root_identity": str(root_identity),
                 "last_scan": float(last_scan or 0.0),
                 "relations_last_built": _float_or_zero(resolved_relations_last_built),
-                "relation_views": relation_views_payload,
                 "written_at": datetime.now(timezone.utc).isoformat(),
             }
             _execute_pipeline_batches(
@@ -2632,22 +2631,17 @@ class PostgresScanCacheAdapter:
                         "rebuild_reason": "scan_inventory_changed",
                     }
                 )
-            snapshot_payload["relation_views"] = relation_views_payload
             snapshot_payload["relations_last_built"] = _float_or_zero(
                 resolved_relations_last_built
             )
             snapshot_payload[RELATION_PROJECTION_METADATA_KEY] = projection_metadata
-            shared_snapshot_payload = snapshot_payload
-            if projection_metadata.get('status') == 'stale' and pending_baseline is not None:
-                shared_snapshot_payload = {**snapshot_payload, 'relation_views': pending_baseline['legacy_views']}
             if projection_metadata.get('status') == 'ready':
                 from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-                legacy_views = replace_scoped_relation_projection(
+                replace_scoped_relation_projection(
                     connection, relation_source_rows, deserialize_relation_views(relation_views_payload),
                     metadata=projection_metadata, relations_last_built=resolved_relations_last_built,
                 )
-                shared_snapshot_payload = {**snapshot_payload, 'relation_views': legacy_views}
-            snapshot_parameters = {"scan_cache": _jsonb(shared_snapshot_payload)}
+            snapshot_parameters = {"scan_cache": _jsonb(snapshot_payload)}
             if cover_inventory_checked_at:
                 snapshot_parameters["cover_inventory_checked_at"] = _jsonb(cover_inventory_checked_at)
             connection.execute(
@@ -3864,13 +3858,13 @@ def _commit_structural_relation_projection(
         == source_fingerprint
     ):
         from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-        legacy_views = replace_scoped_relation_projection(
+        replace_scoped_relation_projection(
             connection, relation_source_rows, deserialize_relation_views(next_scan_cache['relation_views']),
             metadata=next_scan_cache[RELATION_PROJECTION_METADATA_KEY],
             relations_last_built=_float_or_zero(next_scan_cache.get('relations_last_built')),
         )
-        if was_stale or next_scan_cache['relation_views'] != legacy_views:
-            connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb({**next_scan_cache, 'relation_views': legacy_views})})
+        if was_stale:
+            connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb(next_scan_cache)})
         from music_app.services.gallery_projection_postgres import finish_full_relation_publication
         finish_full_relation_publication(connection, config, deserialize_relation_views(next_scan_cache['relation_views']))
         persisted_projection = _relation_projection_scan_cache_from_row(
@@ -3913,10 +3907,10 @@ def _commit_structural_relation_projection(
     next_scan_cache["relations_last_built"] = relations_last_built
     next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = projection_metadata
     from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-    legacy_views = replace_scoped_relation_projection(
+    replace_scoped_relation_projection(
         connection, relation_source_rows, relation_views, metadata=projection_metadata,
         relations_last_built=relations_last_built)
-    connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb({**next_scan_cache, 'relation_views': legacy_views})})
+    connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb(next_scan_cache)})
     from music_app.services.gallery_projection_postgres import finish_full_relation_publication
     finish_full_relation_publication(connection, config, relation_views)
     return {
@@ -8141,7 +8135,8 @@ def _save_scan_snapshot_sql(*, record_cover_check: bool = False) -> str:
           limit 1
         )
         update library.libraries
-           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb){cover_check},
+           -- 0312: the relation views live only in their indexed rows; no writer keeps a copy here.
+           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb - 'relation_views'){cover_check},
                updated_at = now()
         from bootstrap_context
         where library.libraries.id = bootstrap_context.library_id;

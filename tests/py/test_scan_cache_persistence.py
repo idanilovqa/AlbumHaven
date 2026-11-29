@@ -210,6 +210,9 @@ class FakeConnection:
         if normalized.startswith("select library.local_relation_compatibility_views(") or normalized.startswith("select metadata #> '{scan_cache,relation_views}' as views"):
             snapshot = self._snapshot_rows[0].get("scan_cache", {}) if self._snapshot_rows else {}
             return FakeCursor([{"views": snapshot.get("relation_views")}])
+        if normalized.startswith("select md5(library.local_relation_compatibility_views("):
+            snapshot = self._snapshot_rows[0].get("scan_cache", {}) if self._snapshot_rows else {}
+            return FakeCursor([{"digest": repr(snapshot.get("relation_views"))}])
         if normalized.startswith("select generation, last_invalidation_xid="):
             return FakeCursor([{"generation": self.relation_context["gallery_generation"], "owned": True}])
         if normalized.startswith("select * from library.local_relation_dirty_albums"):
@@ -3382,7 +3385,8 @@ def test_postgres_scan_cache_adapter_saves_inventory_rows(monkeypatch):
     ][0]
     assert snapshot_params["scan_cache"]["library_root_identity"] == "root-identity"
     assert snapshot_params["scan_cache"]["last_scan"] == 1710000010.0
-    assert snapshot_params["scan_cache"]["relation_views"] == {}
+    # 0312: relation views live only in their indexed rows.
+    assert "relation_views" not in snapshot_params["scan_cache"]
     assert snapshot_params["scan_cache"]["relation_projection"]["status"] == "stale"
 
     track_file_rows = [
@@ -3970,15 +3974,8 @@ def test_postgres_scan_cache_adapter_preserves_existing_relation_snapshot_when_o
     ][0]
     assert snapshot_params["scan_cache"]["last_scan"] == 1710000010.0
     assert snapshot_params["scan_cache"]["relations_last_built"] == 1700000001.0
-    assert snapshot_params["scan_cache"]["relation_views"] == {
-        "artists": ["Broadcast"],
-        "artists_sidebar": [],
-        "family_to_artists": {},
-        "folder_related": {},
-        "sidebar_families": [],
-        "alias_to_canonical": {},
-        "canonical_to_aliases": {},
-    }
+    # 0312: the existing relations stay in their indexed rows; the snapshot carries no copy.
+    assert "relation_views" not in snapshot_params["scan_cache"]
     assert snapshot_params["scan_cache"]["relation_projection"]["status"] == "stale"
 
 
@@ -4076,7 +4073,7 @@ def test_explicit_postgres_rebuild_certifies_only_canonical_source_projection(mo
         for sql, params in connection.executed
         if "jsonb_build_object('scan_cache'" in sql
     )
-    assert snapshot["relation_views"]["artists"] == ["Canonical Source"]
+    assert "relation_views" not in snapshot
     assert snapshot["relation_projection"]["status"] == "ready"
     assert snapshot["relation_projection"]["builder_version"] == (
         scan_cache_persistence.RELATION_PROJECTION_BUILDER_VERSION
@@ -4132,7 +4129,8 @@ def test_unrelated_write_preserves_healthy_current_projection_without_invoking_b
         for sql, params in connection.executed
         if "jsonb_build_object('scan_cache'" in sql
     )
-    assert snapshot["relation_views"]["artists"] == ["Persisted Canonical"]
+    # 0312: the persisted relations stay in their indexed rows; the snapshot carries no copy.
+    assert "relation_views" not in snapshot
     assert snapshot["relation_projection"]["status"] == "ready"
     assert snapshot["relation_projection"]["built_from_fingerprint"] == "same"
 

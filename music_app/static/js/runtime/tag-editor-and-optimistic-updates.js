@@ -860,12 +860,16 @@ async function confirmManualTagEdit() {
   closeTagEditor();
   const artistTreeKeepsAlbum = typeof artistTreeKeepsEditedAlbum === 'function'
     && artistTreeKeepsEditedAlbum(album, updates);
+  // The artist whose page this save leaves with nothing: the save's end opens the artist its albums went to.
+  let emptiedArtistDestination = '';
+  const onSelectedArtistEmptied = (destination) => { emptiedArtistDestination = destination; };
   const reconciledOptimisticAlbums = applyUpdatedAlbumsToCurrentView(
     optimisticUpdatedAlbums,
     {
       skipRender: true,
       originalAlbum: album,
       tagEdits: updates,
+      onSelectedArtistEmptied,
     },
   );
   const artistTreeEdit = typeof applyTagEditToArtistTree === 'function'
@@ -997,6 +1001,7 @@ async function confirmManualTagEdit() {
           originalAlbum: album,
           preserveScroll: true,
           tagEdits: authoritativeTagEdits,
+          onSelectedArtistEmptied,
         },
       );
       updateOpenTrackModalAfterTagEdit(album, reconciledUpdatedAlbums);
@@ -1016,6 +1021,7 @@ async function confirmManualTagEdit() {
         ? { absoluteScrollOwnerGeneration }
         : {}),
       problematicMutationOriginKey,
+      emptiedArtistDestination,
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
       tagEditAlert,

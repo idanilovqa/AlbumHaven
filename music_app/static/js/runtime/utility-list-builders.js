@@ -1771,9 +1771,19 @@ function countOwnAlbums(groups) {
 }
 
 function trackCreditsArtist(track, artist) {
-  const wanted = String(artist || '').trim().toLocaleLowerCase();
-  const credited = Array.isArray(track?.artists) && track.artists.length ? track.artists : [track?.artist];
-  return credited.some((name) => String(name || '').trim().toLocaleLowerCase() === wanted);
+  // The edited value: a track's ``artists`` list is the one before the save.
+  return String(track?.artist || '').trim().toLocaleLowerCase() === String(artist || '').trim().toLocaleLowerCase();
+}
+
+// Whether a featured album still credits the artist, its tracks read with this save's edits.
+function albumStillCreditsArtist(album, artist, tagEdits) {
+  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  return album?.artist_relationship !== 'featured' || !tracks.length
+    || tracks.some((track) => trackCreditsArtist({ ...track, ...(tagEdits?.[String(track?.path || '')] || {}) }, artist));
+}
+
+function countGroupAlbums(groups) {
+  return (groups || []).reduce((sum, group) => sum + (group?.albums || []).length, 0);
 }
 
 function albumCreditsArtistThroughout(album, artist) {
@@ -1930,6 +1940,18 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       allFamilyGroups.length = 0;
       const featured = credited.map((album) => ({ ...album, artist_relationship: 'featured' }));
       if (featured.length) primaryGroups.splice(0, primaryGroups.length, { artist: selectedArtist, albums: featured });
+    }
+    // A featured album none of whose tracks credits the artist any more leaves its page.
+    primaryGroups.splice(0, primaryGroups.length, ...primaryGroups
+      .map((group) => ({ ...group, albums: (group?.albums || []).filter((album) => albumStillCreditsArtist(album, selectedArtist, options.tagEdits)) }))
+      .filter((group) => group.albums.length));
+    const destination = candidates.map((album) => String(album?.album_artist || '').trim())
+      .find((artist) => artist && artist.toLocaleLowerCase() !== selectedArtist.toLocaleLowerCase());
+    if (destination && hasMountedRoleGroups && !countGroupAlbums(primaryGroups) && !countGroupAlbums(allFamilyGroups)) {
+      // Nothing credits the artist now and its albums went to another: the page stays as it is while the save
+      // is written, and the save's end opens that artist (owner, 11-29), never an empty page.
+      options.onSelectedArtistEmptied?.(destination);
+      return candidates;
     }
     const nextFamilyArtists = allFamilyGroups
       .map((group) => String(group.artist || '').trim())
@@ -2577,10 +2599,20 @@ async function watchSaveTask(taskId, context = {}) {
         if (!context.problematicEntryApplied) await refreshLoadedProblematicFilesAfterSaveCompletion();
         await yieldToNavigationAfterCompletion();
         let destinationViewReconciled = false;
-        if (data.destination_artist && canReconcileOriginView()) {
+        // A save that took the last credit of the page's artist: the page held its view for this moment, and
+        // opens the artist the album belongs to.
+        const emptiedArtist = context.emptiedArtistDestination
+          ? String(state.view?.selected_artist || '').trim()
+          : '';
+        const destinationPayload = emptiedArtist ? {
+          ...data,
+          destination_artist: data.destination_artist || context.emptiedArtistDestination,
+          orphaned_source_artists: [...(data.orphaned_source_artists || []), emptiedArtist],
+        } : data;
+        if (destinationPayload.destination_artist && canReconcileOriginView()) {
           try {
             destinationViewReconciled = await ownViewRequest(reconcileCommittedTagEditDestination(
-              data,
+              destinationPayload,
               {
                 renderOptions: { ...currentViewRenderOptions(), deferOpenTrackModalRefresh },
                 shouldApplyResponse: responseData => (

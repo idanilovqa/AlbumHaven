@@ -9341,3 +9341,31 @@ test('an artist that keeps an own album keeps its family in the post-save guess'
   assert.deepEqual(view.related_artists, ['Dark Moor']);
   assert.deepEqual(view.family_artist_groups.map((group) => group.artist), ['Dark Moor']);
 });
+
+test('FTC-TAGS-051 a save that takes the last credit of the page\'s artist keeps the page and names the artist to open', () => {
+  const context = loadHelpers();
+  const { path, merged } = darkMoorShadowland();
+  const featured = { ...merged, artist_relationship: 'featured',
+    tracks: merged.tracks.map((track, index) => (index === 1 || index === 2 ? { ...track, artist: 'Dark Moor2' } : track)) };
+  const primary = { artist: 'Dark Moor2', albums: [featured] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: [],
+    artist_groups: [primary],
+    primary_artist_groups: [primary],
+    family_artist_groups: [],
+  };
+  const before = JSON.stringify(context.state.view);
+  const opened = [];
+
+  context.applyUpdatedAlbumsToCurrentView([merged], {
+    originalAlbum: featured,
+    skipRender: true,
+    tagEdits: { [path(2)]: { artist: 'Dark Moor' }, [path(3)]: { artist: 'Dark Moor' } },
+    onSelectedArtistEmptied: (artist) => opened.push(artist),
+  });
+
+  assert.equal(JSON.stringify(context.state.view), before);
+  assert.deepEqual(opened, ['Dark Moor']);
+});

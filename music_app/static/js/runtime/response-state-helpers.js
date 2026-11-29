@@ -956,9 +956,12 @@ function normalizeViewPayload(payload, fallbackView = null) {
       cloneRuntimeArray(source.visible_library_categories, base.visible_library_categories),
       base.visible_library_categories,
     ),
+    // A view without a query describes no search: the cleared search's context (its auto-picked artist) must not
+    // outlive it in a payload that leaves the field out.
     search_context: normalizeRuntimeSearchContext(
       source.search_context,
       Object.prototype.hasOwnProperty.call(source, 'search_context')
+        || !normalizeRuntimeString(source.query, base.query).trim()
         ? null
         : base.search_context,
     ),

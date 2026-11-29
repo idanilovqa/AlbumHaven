@@ -261,6 +261,22 @@ test('new cover run explicit zero discards previous completed count', () => {
 }
 
 {
+  // An artist page reached by clearing a search leaves search_context out: the search's auto-picked artist
+  // must not keep that page's artist-scoped controls hidden, while a payload still inside the search keeps it.
+  const { normalizeViewPayload } = loadHelpers();
+  const searching = {
+    query: 'Two Track Rarity Fixture',
+    selected_artist: 'E2E Rarity Artist',
+    search_context: { selected_artist: 'E2E Rarity Artist', selected_artist_source: 'auto_top_match' },
+  };
+  assert.equal(normalizeViewPayload({ query: '', selected_artist: 'E2E Rarity Artist' }, searching).search_context, null);
+  assert.equal(
+    normalizeViewPayload({ non_album_tracks: [] }, searching).search_context?.selected_artist_source,
+    'auto_top_match',
+  );
+}
+
+{
   const { normalizeViewPayload } = loadHelpers();
   const normalized = JSON.parse(JSON.stringify(normalizeViewPayload({
     artist_groups: [{ artist: 'Broadcast' }],

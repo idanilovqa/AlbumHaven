@@ -353,7 +353,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       [[band, [[kept, 2]]], [renamed, [[moved, 3]]]], { adds: renamed, details: renamed });
     expect(await navigationPanelActions.readSidebarArtistAlbumCount(renamed)).toBe(1);
     await trackModalActions.close();
-    await openArtist(galleryActions, renamed);
+    await openArtist(galleryActions, renamed, { exclusive: false });
     await expect(galleryActions.galleryPage.albumCard.cardsByArtistAndAlbum(renamed, moved)
       .locator(galleryActions.galleryPage.albumCard.trackCountWithinCardSelector)).toHaveText('3 tracks');
   });

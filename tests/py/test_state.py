@@ -6178,10 +6178,11 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
     paths_by_album = {"a": {"a/track.flac"}, "b": {"b/track.flac"}}
     monkeypatch.setattr(state_module, "_POOR_ART_COVER_LOOKUP_BATCH_ALBUMS", 1)
     library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
-    calls = []
+    calls, ttls = [], []
 
     def refresh(**kwargs):
         calls.append(set(kwargs["get_state"]()["file_cache"]))
+        ttls.append(kwargs["bulk_negative_cache_ttl_seconds"])
         if len(calls) == 1:
             library_state["inventory_mutation_revision"] += 1  # a save lands during the first search
         elif len(calls) == 2:
@@ -6194,3 +6195,4 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
     submissions[0]()
 
     assert calls == [{"a/track.flac"}, {"a/track.flac"}], "the overtaken batch runs again; the new scan ends the pass"
+    assert ttls[0] == 0.0 and ttls[1] > 0, "the rerun reuses what the first search just found"

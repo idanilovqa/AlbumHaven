@@ -425,38 +425,53 @@ def _run_poor_art_cover_lookup(
 ) -> None:
     """The albums come a page at a time, worst art first, from the indexed missing-or-poor-art read, never a
     library pass. The job planner still skips any whose art turns out good, a user-chosen cover only gets
-    suggestions, and an earlier "nothing better found" does not stop the search. A batch overtaken by a save
-    is retried; a new scan ends the pass, since its own end starts the next one."""
-    repository = PostgresLibraryBrowseRepository(config)
-    after, searched = (-1, 0), 0
-    while page := repository.albums_with_poor_art_page(
-        minimum_edge=automatic_cover_repair_minimum_edge(), after=after,
-        limit=_POOR_ART_COVER_LOOKUP_BATCH_ALBUMS,
-    ):
-        after = page[-1][0]
-        batch = [(key, paths) for _position, key, paths in page if key not in skip_album_keys and paths]
-        if not batch:
-            continue
-        batch_keys = tuple(key for key, _paths in batch)
-        track_paths = set().union(*(paths for _key, paths in batch))
-        for _attempt in range(_WATCHER_COVER_REFRESH_MAX_ATTEMPTS):
-            with _CACHE_LOCK:
-                targeted_state = _targeted_cover_state(library_state)
-            try:
-                _refresh_covers_for_track_paths(
-                    library_state, config, logger, targeted_state, track_paths, batch_keys,
-                    negative_cache_ttl_seconds=0.0,
-                )
-                break
-            except _WatcherCoverRefreshAfterScan:
-                logger.info("Rescan cover lookup stopped: a new scan started.")
-                return
-            except _WatcherCoverRefreshStale:
+    suggestions, and an earlier "nothing better found" does not stop the first search. A batch overtaken by a
+    save runs again, reusing what its search just found; a newer scan ends the pass, since its own end starts
+    the next one."""
+    with _CACHE_LOCK:
+        scan_generation = int(library_state.get("scan_generation") or 0)
+
+    def superseded() -> bool:
+        return bool(library_state.get("scan_in_progress")) or int(
+            library_state.get("scan_generation") or 0
+        ) != scan_generation
+
+    searched = 0
+    try:
+        repository = PostgresLibraryBrowseRepository(config)
+        after = (-1, 0)
+        while not superseded() and (page := repository.albums_with_poor_art_page(
+            minimum_edge=automatic_cover_repair_minimum_edge(), after=after,
+            limit=_POOR_ART_COVER_LOOKUP_BATCH_ALBUMS,
+        )):
+            after = page[-1][0]
+            batch = [(key, paths) for _position, key, paths in page if key not in skip_album_keys and paths]
+            if not batch:
                 continue
-            except Exception:
-                logger.exception("Rescan cover lookup failed for %s albums.", len(batch_keys))
-                break
-        searched += len(batch_keys)
+            batch_keys = tuple(key for key, _paths in batch)
+            track_paths = set().union(*(paths for _key, paths in batch))
+            for attempt in range(_WATCHER_COVER_REFRESH_MAX_ATTEMPTS):
+                with _CACHE_LOCK:
+                    targeted_state = _targeted_cover_state(library_state)
+                try:
+                    _refresh_covers_for_track_paths(
+                        library_state, config, logger, targeted_state, track_paths, batch_keys,
+                        negative_cache_ttl_seconds=0.0 if attempt == 0 else float(config.get(
+                            "BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", _BULK_NEGATIVE_CACHE_TTL_SECONDS,
+                        )),
+                    )
+                    break
+                except _WatcherCoverRefreshStale:
+                    if superseded():
+                        break
+                except Exception:
+                    logger.exception("Rescan cover lookup failed for %s albums.", len(batch_keys))
+                    break
+            searched += len(batch_keys)
+    except Exception:
+        logger.exception("Rescan cover lookup stopped.")
+    if superseded():
+        logger.info("Rescan cover lookup stopped: a newer scan started.")
     if searched:
         log_app_event(config, logger, "Cover art refresh after a rescan completed", level="info",
                       poor_art_album_count=searched)

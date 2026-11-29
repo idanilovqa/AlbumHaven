@@ -26921,26 +26921,21 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         && albumArtistKeys.has(selectedKey) && albumArtistKeys.size > 1) {
       return candidates;
     }
+    // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
+    // Featured On; the family lists only the albums the page does not.
+    const featuredFromFamily = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
     // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
-    const lostOwnAlbums = hasMountedRoleGroups
-      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0
-      && allFamilyGroups.some((group) => (group?.albums || []).some((album) => (
-        (album?.tracks || []).some((track) => trackCreditsArtist(track, selectedArtist)))));
+    const lostOwnAlbums = hasMountedRoleGroups && featuredFromFamily.length > 0
+      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0;
     if (lostOwnAlbums) {
-      const credited = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
-      if (credited.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
+      if (featuredFromFamily.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
         // Still a family member through an album it is credited on throughout: only the server knows the family.
         return candidates;
       }
       // As the server builds it (owner, 11-29): with no own album and none credited throughout, the artist is in
-      // no family; it keeps its page, the albums its tracks are still credited on under FEATURED ON.
+      // no family; it keeps its page with the albums its tracks are still credited on.
       allFamilyGroups.length = 0;
-      const featured = credited.map((album) => ({ ...album, artist_relationship: 'featured' }));
-      if (featured.length) primaryGroups.splice(0, primaryGroups.length, { artist: selectedArtist, albums: featured });
     }
-    // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
-    // Featured On; the family lists only the albums the page does not. Its artist stays family.
-    const featuredFromFamily = lostOwnAlbums ? [] : takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
     if (featuredFromFamily.length) {
       const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
       const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);

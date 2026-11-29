@@ -1601,20 +1601,28 @@ class PostgresScanCacheAdapter:
                 _load_inventory_mutation_revision_sql()))).get("inventory_mutation_revision") or 0)
             results = []
             inherited_destination_ids = set()
-            for paths in groups:
+            # A group that moves a whole source album carries its Cover Look Up cards, as a one-group save does.
+            # Whole is judged before any group moves a file (a later group of a split album would otherwise see
+            # its remainder as whole); the cards are rebound after the last group, with the final tracks.
+            whole_source_groups = _whole_source_album_groups(connection, groups)
+            cover_lookup_rebinds = []
+            for index, paths in enumerate(groups):
                 group_fields = set(changed_field_names) & set().union(*(delta_fields[path] for path in paths))
                 result = scoped._persist_structural_tag_edit_group(
                     changed_paths=set(paths),
                     previous_file_entries={path: previous_file_entries[path] for path in paths},
                     updated_file_entries={path: updated_file_entries[path] for path in paths},
                     changed_field_names=group_fields, commit_guard=lambda _commit: None,
-                    rebuild_relation_projection=False, rebind_cover_lookup_tasks=False,
+                    rebuild_relation_projection=False, rebind_cover_lookup_tasks=index in whole_source_groups,
+                    cover_lookup_rebinds=cover_lookup_rebinds,
                     pending_file_entries=updated_file_entries, delta_fields_by_path=delta_fields,
                     unchanged_group=not group_fields, identity_repairs_by_path=identity_repairs,
                     blank_album_evidence=blank_album_evidence)
                 results.append(result)
                 if result.get("cover_inherited_from_structural_edit") and result.get("inserted_destination_album"):
                     inherited_destination_ids.add(int(result["destination_album_id"]))
+            for rebind in cover_lookup_rebinds:
+                connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -1685,6 +1693,7 @@ class PostgresScanCacheAdapter:
         rebuild_relation_projection: bool = False,
         blank_album_evidence: Callable[[set[str]], Mapping[str, dict[str, object]]] | None = None,
         rebind_cover_lookup_tasks: bool = True,
+        cover_lookup_rebinds: list[dict[str, object]] | None = None,
         pending_file_entries: dict[str, dict[str, object]] | None = None,
         delta_fields_by_path=None,
         unchanged_group: bool = False,
@@ -2037,21 +2046,20 @@ class PostgresScanCacheAdapter:
                 rebind_cover_lookup_tasks and source_album_id
                 and source_album_track_file_count == input_path_count
             ):
-                connection.execute(
-                    _rebind_cover_lookup_tasks_after_structural_edit_sql(),
-                    {
-                        "source_album_id": source_album_id,
-                        "source_album_key": source_album_key,
-                        "destination_album_id": destination_album_id,
-                        "destination_album_key": destination_album_key,
-                        "destination_album_title": str(
-                            getattr(destination_album, "name", "")
-                            or "Unknown Album"
-                        ),
-                        "destination_artist_name": destination_album.album_artist,
-                        "destination_release_year": destination_release_year,
-                    },
-                )
+                rebind = {
+                    "source_album_id": source_album_id,
+                    "source_album_key": source_album_key,
+                    "destination_album_id": destination_album_id,
+                    "destination_album_key": destination_album_key,
+                    "destination_album_title": str(getattr(destination_album, "name", "") or "Unknown Album"),
+                    "destination_artist_name": destination_album.album_artist,
+                    "destination_release_year": destination_release_year,
+                }
+                # A multi-group save rebinds after its last group, once each destination holds its final tracks.
+                if cover_lookup_rebinds is None:
+                    connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
+                else:
+                    cover_lookup_rebinds.append(rebind)
             with persistence_stage("semantic_album_reconciliation"):
                 _execute_semantic_local_album_reconciliation(
                     connection,
@@ -2435,9 +2443,6 @@ class PostgresScanCacheAdapter:
                 if str(row.get("private_path") or "")
             ]
             # Compare before the lock; under it, write only what changed.
-            unchanged_track_rows = _unchanged_row_fingerprints(
-                connection, _unchanged_local_track_rows_sql(), track_rows,
-            )
             unchanged_track_file_rows = _unchanged_row_fingerprints(
                 connection, _unchanged_local_track_file_rows_sql(), track_file_rows,
             )
@@ -3519,6 +3524,32 @@ def _partition_edited_physical_copies(connection, paths, previous, updated, *, a
                 (account_id, track['library_id'], new_track_id))
 
 
+def _whole_source_album_groups(connection, groups):
+    """The indexes of the groups whose paths are every active file of one source album, read by key before
+    any group moves a file."""
+    paths = sorted({value for group in groups for path in group for value in (path, str(Path(path)))})
+    rows = connection.execute("""
+        with sources as materialized (
+          select distinct tracks.album_id from library.local_track_files files
+          join library.local_tracks tracks on tracks.id=files.track_id
+          where files.private_path=any(%s::text[]) and tracks.album_id is not null)
+        select files.private_path, tracks.album_id from sources
+        join library.local_tracks tracks on tracks.album_id=sources.album_id
+        join library.local_track_files files on files.track_id=tracks.id and files.scan_cache_stale is false
+    """, (paths,)).fetchall()
+    album_by_path = {str(Path(row["private_path"])): row["album_id"] for row in rows}
+    members = {}
+    for path, album_id in album_by_path.items():
+        members.setdefault(album_id, set()).add(path)
+    whole = set()
+    for index, group in enumerate(groups):
+        group_paths = {str(Path(path)) for path in group}
+        albums = {album_by_path.get(path) for path in group_paths}
+        if len(albums) == 1 and None not in albums and members[next(iter(albums))] <= group_paths:
+            whole.add(index)
+    return whole
+
+
 def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
     if not fields or not set(fields) <= _TARGETED_TAG_EDIT_FIELDS:
         raise ValueError("Targeted tag persistence requires supported edit fields.")
@@ -4106,7 +4137,8 @@ def _follow_existing_year_split_album_keys(
     existing = {
         str(_row_mapping(row).get("album_key"))
         for row in connection.execute(
-            "select album_key from library.local_albums where album_key = any(%(keys)s::text[])",
+            f"""select album_key from library.local_albums
+                where library_id = {_BOOTSTRAP_LIBRARY_ID_SQL} and album_key = any(%(keys)s::text[])""",
             {"keys": sorted(candidates.values())},
         ).fetchall()
     }
@@ -8633,36 +8665,6 @@ _BOOTSTRAP_CONTEXT_SQL = """
           where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
           limit 1
         )"""
-
-
-def _unchanged_local_track_rows_sql() -> str:
-    """Read-only twin of _upsert_local_track_sql's change guard: rows it would skip."""
-    return _BOOTSTRAP_CONTEXT_SQL + """
-        select input_row.row_index
-        from bootstrap_context
-        cross join jsonb_to_recordset(%(rows)s::jsonb) as input_row (
-          row_index integer, album_key text, artist_key text, track_key text, title text,
-          disc_number integer, track_number integer, duration_seconds integer, metadata jsonb
-        )
-        left join library.local_albums
-          on library.local_albums.library_id = bootstrap_context.library_id
-         and library.local_albums.album_key = input_row.album_key
-        left join library.local_artists
-          on library.local_artists.library_id = bootstrap_context.library_id
-         and library.local_artists.artist_key = input_row.artist_key
-        join library.local_tracks
-          on library.local_tracks.library_id = bootstrap_context.library_id
-         and library.local_tracks.track_key = input_row.track_key
-        where (
-             library.local_tracks.album_id, library.local_tracks.artist_id, library.local_tracks.title,
-             library.local_tracks.disc_number, library.local_tracks.track_number,
-             library.local_tracks.duration_seconds, library.local_tracks.metadata
-           ) is not distinct from (
-             library.local_albums.id, library.local_artists.id, input_row.title,
-             input_row.disc_number, input_row.track_number,
-             input_row.duration_seconds, library.local_tracks.metadata || input_row.metadata
-           );
-    """
 
 
 def _unchanged_local_track_file_rows_sql() -> str:

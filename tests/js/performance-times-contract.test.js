@@ -227,6 +227,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [40000, 400, 40400],
       ci: [40000, 400, 40400],
     },
+    // Owner-approved 2026-11-29: the cold first start after a deploy (FTC-GALLERY-STARTUP-008P).
+    'cold-start.firstPageReadyMs': {
+      local: [3000, 400, 3400],
+      ci: [3000, 400, 3400],
+    },
   };
 
   for (const [metricId, contracts] of Object.entries(approved)) {

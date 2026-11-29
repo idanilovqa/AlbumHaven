@@ -1621,10 +1621,13 @@ export class CoverLookupActions {
     const timeout = options.timeout || 30000;
     const expectedPath = String(sourcePath || '').trim();
     await expect(this.coverLookup.localCoverCards.first()).toBeVisible({ timeout });
+    // Cards name candidates by reference: a file path is looked up as its reference, and a reference read
+    // from a card (selectFirstInactiveLocalCoverAndSave) is used as it is.
+    const expectedReference = await this.coverReferences.coverReferenceForPath(expectedPath) || expectedPath;
     const count = await this.coverLookup.localCoverCards.count();
     for (let index = 0; index < count; index += 1) {
       const candidateCard = this.coverLookup.localCoverCards.nth(index);
-      if (String(await candidateCard.getAttribute('data-select-local-cover') || '').trim() === expectedPath) {
+      if (String(await candidateCard.getAttribute('data-select-local-cover') || '').trim() === expectedReference) {
         return this.selectLocalCoverCardAndSave(candidateCard, options);
       }
     }

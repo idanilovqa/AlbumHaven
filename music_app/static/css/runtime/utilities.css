@@ -945,6 +945,9 @@
   color: var(--muted);
   margin-bottom: 6px;
 }
+/* A multi-line info row: its label on one line, each value on its own line indented under it. */
+.utility-detail-meta-label { display: block; }
+.utility-detail-meta-value { display: block; padding-inline-start: 1.25em; }
 .utility-repair-toggle {
   display: inline-flex;
   align-items: center;

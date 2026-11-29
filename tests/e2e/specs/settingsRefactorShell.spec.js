@@ -188,66 +188,34 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   // Owner (11-08 evening, UI-MOBILE-SETTINGS): opening Settings on a phone made the "Settings" page header flash.
   const phoneSession = await freshBrowserSession.create({ phone: true });
   const phone = phoneSession.page;
+  const mobile = new MobileLayoutPage(phone);
   await phone.goto('/');
-  await expect(phone.locator('#mobile-library-button')).toBeVisible();
+  await expect(mobile.libraryButton).toBeVisible();
   // Owner (11-09): the phone Gallery header keeps its count right under the title, as on web, and every Settings
   // page header lines up with it on the same line and size. Owner (11-16, 11-25): each header piece keeps one place
   // and order on every page: the hamburger where the Gallery hamburger is, then Back, then the title.
-  // parity-check: allow-read-only-measurement-evaluate -- header geometry of the real phone pages
-  const readHeader = (pg) => pg.evaluate(() => {
-    const box = (selector) => { const node = [...document.querySelectorAll(selector)].find((match) => match.getClientRects().length); if (!node) return null;
-      const bounds = node.getBoundingClientRect(); return { x: Math.round(bounds.x), y: Math.round(bounds.y), height: Math.round(bounds.height), bottom: Math.round(bounds.bottom), fontSize: getComputedStyle(node).fontSize }; };
-    return { hamburger: box('#mobile-library-button'), title: box('[data-gallery-bar-instance="gallery"] .gallery-bar__title'),
-      summary: box('[data-gallery-bar-instance="gallery"] .gallery-bar__summary-count'),
-      back: box('#mobile-back-button'),
-      pageHamburger: box('#mobile-settings-button'), pageTitle: box('#mobile-page-title'), picker: box('#mobile-settings-section-button') };
-  });
   await phone.goto('/?surface=albums&artist=Mastodon');
   // Measure the settled gallery, never the start-up loader in front of it.
   await phoneSession.galleryActions.waitForGalleryReady();
-  await expect(phone.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]')).toHaveText('Mastodon');
+  await expect(mobile.galleryContextName).toHaveText('Mastodon');
   // Owner (11-24): the album count sits under the band name. The bar holds the count twice and shows one: the
   // artist summary line in a scrolled family section ("artist"), the plain summary line for an artist with no
   // family ("single-artist", as here). Measure the shown one.
-  await expect(phone.locator('[data-gallery-bar-instance="gallery"] .gallery-bar__summary-count:visible'))
+  await expect(mobile.visibleGallerySummaryCount)
     .toHaveText(/^\d+ albums?$/);
-  const gallery = await readHeader(phone);
+  const gallery = await mobile.readPhoneHeaderGeometry();
   expect(gallery.summary.y - gallery.title.bottom).toBeLessThanOrEqual(3);
   await phone.goto('/');
-  await expect(phone.locator('#mobile-library-button')).toBeVisible();
-  await phone.locator('#app-shell [data-account-menu-trigger]').click();
-  // parity-check: allow-read-only-measurement-evaluate -- record the phone page header on every frame while Settings opens
-  await phone.evaluate(() => {
-    const frames = [];
-    window.__settingsHeaderFrames = frames;
-    window.__settingsHeaderUntil = performance.now() + 2500;
-    const read = () => {
-      const header = document.getElementById('mobile-page-header');
-      const box = header?.getBoundingClientRect();
-      const style = header && getComputedStyle(header);
-      const shown = Boolean(header && !header.hidden && box.height > 0 && style.visibility !== 'hidden' && Number(style.opacity) > 0.05);
-      const title = shown ? String(document.getElementById('mobile-page-title')?.textContent || '').trim() : '';
-      const entry = shown ? `shown|${title}|${Math.round(box.top)}:${Math.round(box.height)}` : 'hidden';
-      if (frames.at(-1) !== entry) frames.push(entry);
-      // UI-MOBILE-SETTINGS (11-09): the device selector and the section's controls never change look while it loads.
-      const selector = document.querySelector('#mobile-page-outlet .appearance-device-selector');
-      if (selector?.getClientRects().length) {
-        const devices = [...selector.querySelectorAll('button')].map((button) => `${button.textContent.trim()}:${button.disabled ? 'locked' : 'open'}:${button.getAttribute('aria-pressed')}:${getComputedStyle(button).opacity}`).join(',');
-        const control = document.querySelector('#mobile-page-outlet .appearance-device-fields button');
-        const look = `${devices}|${control ? getComputedStyle(control).opacity : 'none'}`;
-        const looks = (window.__appearanceLooks ||= []);
-        if (looks.at(-1) !== look) looks.push(look);
-      }
-      if (frames.length < 200 && performance.now() < window.__settingsHeaderUntil) requestAnimationFrame(read);
-    };
-    requestAnimationFrame(read);
-  });
-  await phone.locator('#app-shell [data-open-utilities]').click();
-  await expect(phone.locator('#mobile-page-outlet #utility-modal')).toBeVisible();
+  await expect(mobile.libraryButton).toBeVisible();
+  await mobile.settingsButton.click();
+  // Record the phone page header on every frame while Settings opens.
+  await mobile.startSettingsHeaderObservation();
+  await mobile.utilitiesButton.click();
+  await expect(mobile.utilitiesPage).toBeVisible();
   // Settings opens on Appearance, titled with that section from the first frame.
-  await expect(phone.locator('#mobile-page-title')).toHaveText('Appearance');
-  await expect.poll(async () => (await readHeader(phone)).back?.y).toBe(gallery.hamburger.y);
-  const settings = await readHeader(phone);
+  await expect(mobile.pageTitle).toHaveText('Appearance');
+  await expect.poll(async () => (await mobile.readPhoneHeaderGeometry()).back?.y).toBe(gallery.hamburger.y);
+  const settings = await mobile.readPhoneHeaderGeometry();
   expect({ x: settings.pageHamburger.x, y: settings.pageHamburger.y }).toEqual({ x: gallery.hamburger.x, y: gallery.hamburger.y });
   expect(settings.back.y).toBe(gallery.hamburger.y);
   expect(settings.back.x).toBeGreaterThan(settings.pageHamburger.x);
@@ -256,10 +224,10 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
     .toEqual({ y: gallery.title.y, height: gallery.title.height, fontSize: gallery.title.fontSize });
   expect(Math.abs((settings.picker.y + settings.picker.height / 2) - (gallery.hamburger.y + gallery.hamburger.height / 2))).toBeLessThanOrEqual(1);
   // The hamburger is bare; owner (2026-11-18): the section picker is the shared dropdown control.
-  await expect(phone.locator('#mobile-settings-button')).toHaveClass(/action-button--bare/);
-  await expect(phone.locator('.ui-dropdown-control > #mobile-settings-section-button')).toHaveAttribute('role', 'combobox');
+  await expect(mobile.settingsSectionsButton).toHaveClass(/action-button--bare/);
+  await expect(mobile.settingsSectionDropdown).toHaveAttribute('role', 'combobox');
   // Owner (11-09): the phone shows the web device selector, with only Mobile unlocked.
-  const devices = phone.locator('#mobile-page-outlet .appearance-device-selector button');
+  const devices = mobile.outletAppearanceDeviceButtons;
   await expect(devices).toHaveText(['Web / Desktop', 'Mobile', 'TV']);
   await expect(devices.nth(0)).toBeDisabled();
   await expect(devices.nth(1)).toBeEnabled();
@@ -268,13 +236,11 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   const [webBox, mobileBox] = await Promise.all([devices.nth(0).boundingBox(), devices.nth(1).boundingBox()]);
   expect(Math.abs(webBox.y - mobileBox.y)).toBeLessThanOrEqual(1);
   expect(mobileBox.x - (webBox.x + webBox.width)).toBeLessThanOrEqual(0);
-  await phone.waitForFunction(() => performance.now() > window.__settingsHeaderUntil);
-  const frames = await phone.evaluate(() => window.__settingsHeaderFrames);
+  const { frames, looks } = await mobile.finishSettingsHeaderObservation();
   // Hidden on the gallery, then one stable header that never disappears, moves or retitles.
   expect(frames, JSON.stringify(frames)).toHaveLength(2);
   expect(frames[0]).toBe('hidden');
   expect(frames[1]).toMatch(/^shown\|Appearance\|/);
-  const looks = await phone.evaluate(() => window.__appearanceLooks || []);
   expect(looks, JSON.stringify(looks)).toHaveLength(1);
 });
 
@@ -294,7 +260,7 @@ test('FTC-SETTINGS-S02 combined search and Filters retain selection and keyboard
   await expect(shell.filter('Missing cover art')).toHaveAttribute('aria-selected', 'true');
   // The menu stays open after a pick, and the picked option shows checked.
   await expect(shell.filterMenu).toBeVisible();
-  await expect(shell.filter('Missing cover art').locator('.utility-problem-filter-check svg')).toBeVisible();
+  await expect(shell.filterCheck('Missing cover art')).toBeVisible();
   await shell.search.click();
   await expect(shell.filterMenu).toBeHidden();
   await expect(shell.filters).toHaveAttribute('aria-expanded', 'false');
@@ -336,7 +302,7 @@ test('FTC-SETTINGS-S02 combined search and Filters retain selection and keyboard
   await expect(shell.filter('Missing cover art')).toHaveAttribute('aria-selected', 'false');
   // A deselect is a pick too: the menu stays open, and the option no longer shows checked.
   await expect(shell.filterMenu).toBeVisible();
-  await expect(shell.filter('Missing cover art').locator('.utility-problem-filter-check svg')).toBeHidden();
+  await expect(shell.filterCheck('Missing cover art')).toBeHidden();
   await shell.filters.press('ArrowDown');
   await expect(shell.filterMenu).toBeVisible();
   await expect(shell.filterOptions.first()).toBeFocused();

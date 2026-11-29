@@ -10,6 +10,7 @@ export class AlbumTrackTable {
     this.aggregateTotal = this.root.locator('.album-track-table__aggregate-total');
     this.mainTotal = this.root.locator('.album-track-table__main-total');
     this.mainTotalDisc = this.root.locator('.album-track-table__disc:has(> .album-track-table__total)');
+    this.mainTotalDiscHeadings = this.mainTotalDisc.locator('.album-track-table__disc-heading');
     this.bonusTotal = this.root.locator('.album-track-table__bonus-total');
     this.playButtons = this.root.locator('.album-track-table__play');
     this.problemHeaders = this.tables.locator('.compact-data-table-header [data-cdt-column="problem"][aria-hidden="true"]');

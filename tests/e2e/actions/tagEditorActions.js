@@ -69,6 +69,23 @@ export class TagEditorActions {
     await this.waitForOpen({ expectedTrackCount });
   }
 
+  // Marks every track of one album a Non-album rarity through Album Details > Edit Tags and returns the
+  // number of tracks marked.
+  async markAlbumAsNonAlbumRarities({ artist, album, year, galleryActions, trackModalActions }) {
+    await this.openForAlbum({ artist, album, year, galleryActions, trackModalActions });
+    await expect(this.tagEditor.trackButtons.first()).toBeVisible();
+    const trackCount = await this.tagEditor.trackButtons.count();
+    await this.selectAllTracks();
+    await this.setException('Non-album rarity');
+    await this.applyAndWaitForSavedFiles({
+      savedNotificationDelivery: 'status-page',
+      beforeSavedNotification: () => trackModalActions.close(),
+      expectNonAlbumRarityWarning: true,
+    });
+    await galleryActions.expectAlbumAbsentFromSettledGallery({ artist, album, query: '' });
+    return trackCount;
+  }
+
   async readSummary() {
     const alertMessages = await this.tagEditor.repairAlertMessage.allTextContents();
     return {
@@ -587,7 +604,7 @@ export class TagEditorActions {
     const label = String(exceptionType || '').trim();
     await this.tagEditor.exceptionSelect.click();
     await expect(this.tagEditor.exceptionMenu).toBeVisible();
-    const option = this.tagEditor.exceptionMenu.locator('[data-tag-editor-exception-option]').filter({
+    const option = this.tagEditor.exceptionOptions.filter({
       hasText: new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'u'),
     });
     await expect(option).toHaveCount(1);
@@ -1046,6 +1063,11 @@ export class TagEditorActions {
     };
   }
 
+  // A completed save's timed notification closes on its own; once it is gone the save has settled on screen.
+  async waitForSavedNotificationClosed(options = {}) {
+    await expect(this.tagEditor.repairAlert).toBeHidden({ timeout: options.timeout || 10000 });
+  }
+
   // Owner (2026-11-23): the files are written, so the save has succeeded; the library is still catching up.
   async applyAndReturnFinishingEdit(options = {}) {
     const timeout = options.timeout || 90000;
@@ -1233,6 +1255,8 @@ export class TagEditorActions {
       const optimisticState = await options.readOptimisticState(
         'before-edit-response',
       );
+      // Runs once, right after the optimistic state is read and before the edit's response is awaited.
+      if (typeof options.whileEditInFlight === 'function') await options.whileEditInFlight();
       const optimisticObservedAt = performance.now();
       const request = await editRequestPromise;
       const requestBody = request.postDataJSON();

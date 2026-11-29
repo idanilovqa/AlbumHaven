@@ -127,9 +127,9 @@ async function selectStorage(page, { mode, root = '' }) {
     // Owner (11-09, UI-7): the folder icon opens the server's own folders.
     await expect(adminServer.browse).toBeEnabled();
     await adminServer.browse.click({ timeout: 10_000 });
-    const chooser = page.getByRole('dialog', { name: 'Choose server folder' });
+    const chooser = adminServer.folderChooser;
     await expect(chooser).toBeVisible();
-    await expect(chooser.locator('[data-folder-path]').first()).toBeVisible();
+    await expect(adminServer.folderChooserEntries.first()).toBeVisible();
     await chooser.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(chooser).toBeHidden();
     await adminServer.path.fill(root, { timeout: 10_000 });
@@ -330,10 +330,9 @@ test(
         // notification will lead the user to that server setting page", and a pop-up alert so the owner notices.
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();
-        await expect(page.locator('#toast-layer .toast').filter({ hasText: 'Move album previews failed. Your attention is needed.' }))
-          .toBeVisible({ timeout: 10_000 });
+        await expect(adminServer.moveFailedToast).toBeVisible({ timeout: 10_000 });
         await coverLookupActions.openDrawer();
-        const attention = page.locator('#preview-move-attention [data-preview-move-attention]');
+        const attention = adminServer.moveAttention;
         await expect(attention).toBeVisible();
         await expect(attention).toContainText('Move album previews failed');
         await expect(attention).toContainText('Your attention is needed');
@@ -344,8 +343,7 @@ test(
         // Owner (11-10): the option the owner chose stays chosen after a reload, marked not finished.
         await page.goto('/admin/server');
         await expect(adminServer.mode('custom')).toBeChecked();
-        await expect(page.locator('label.ui-radio-option').filter({ has: adminServer.mode('custom') }))
-          .toContainText('Special path (not finished)');
+        await expect(adminServer.modeOption('custom')).toContainText('Special path (not finished)');
         // The note asks for Retry, as wide as its message.
         await expect(adminServer.status).toContainText(
           `Moving to ${customRoot}: 1 file failed. The switch happens after they're retried.`,
@@ -359,26 +357,13 @@ test(
         fs.rmSync(conflictTarget);
         // Owner (11-10): "I clicked Retry failed files - but saw no reaction". The button shows it is working at
         // once, the note goes once Retry is clicked, and the summary line carries the progress and result.
-        // parity-check: allow-read-only-measurement-evaluate -- record the Retry button, note and summary on every frame
-        await page.evaluate(() => {
-          const frames = [];
-          window.__retryFrames = frames;
-          const read = () => {
-            const button = document.querySelector('[data-preview-retry]');
-            const status = document.querySelector('[data-preview-status]');
-            const counts = document.querySelector('[data-preview-counts]')?.textContent || '';
-            const entry = `${button?.getAttribute('aria-busy') === 'true' ? 'busy' : 'idle'}|${status && !status.hidden ? 'note' : 'no-note'}|${counts}`;
-            if (frames.at(-1) !== entry) frames.push(entry);
-            if (frames.length < 400 && !/cleaned up/.test(counts)) requestAnimationFrame(read);
-          };
-          requestAnimationFrame(read);
-        });
+        await adminServer.startRetryObservation();
         await adminServer.retry.click();
         await expect(adminServer.counts).toContainText('cleaned up 1 cache folders', { timeout: 60_000 });
         await expect(adminServer.status).toBeHidden();
         await expect(adminServer.mode('custom')).toBeChecked();
-        await expect(page.locator('label.ui-radio-option').filter({ has: adminServer.mode('custom') })).toHaveText('Special path');
-        const retryFrames = await page.evaluate(() => window.__retryFrames);
+        await expect(adminServer.modeOption('custom')).toHaveText('Special path');
+        const retryFrames = await adminServer.finishRetryObservation();
         const clickedAt = retryFrames.findIndex((frame) => frame.startsWith('busy|'));
         expect(clickedAt, JSON.stringify(retryFrames)).toBeGreaterThan(-1);
         expect(retryFrames[clickedAt], 'the note goes as the button turns busy').toMatch(/^busy\|no-note\|/);
@@ -398,7 +383,7 @@ test(
         // The late preview was never recorded, so the reverse move below does not bring it back.
         delete initialHashes[lateRelative];
         await expect(adminServer.counts).toContainText(/ moved · 1 re-checked · 1 to be regenerated · 0 failed · cleaned up 1 cache folders$/);
-        await expect(page.locator('[data-preview-failure]')).toBeHidden();
+        await expect(adminServer.failure).toBeHidden();
         expect(hashTree(albumCacheRoot)).toEqual({});
         testArtifacts.queueJsonAttachment('generated-preview-storage-relocation-performance.json', {
           galleryReady,

@@ -4458,6 +4458,9 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         # Holds the complete Problematic Files list so a test can prove the bounded page works first.
         self.problematic_complete_list_gate = threading.Event()
         self.problematic_complete_list_gate.set()
+        # Owner (round 13): holds the real Cover Look Up gallery answer, so a test can prove the lookup opens first.
+        self.cover_lookup_gallery_gate = threading.Event()
+        self.cover_lookup_gallery_gate.set()
         self.cover_lookup_mode = "no-results"
         self.cover_lookup_mode_lock = threading.Lock()
         self.cover_cache_database_url = cover_cache_database_url
@@ -4633,6 +4636,9 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
 
     def wait_for_problematic_complete_list(self) -> None:
         self.problematic_complete_list_gate.wait()
+
+    def wait_for_cover_lookup_gallery(self) -> None:
+        self.cover_lookup_gallery_gate.wait()
 
     def wait_for_cover_lookup_candidate_image(self) -> None:
         with self.cover_lookup_evidence_lock:
@@ -4925,6 +4931,10 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             self.server.problematic_complete_list_gate.clear()
         elif action == "release-problematic-complete-list":
             self.server.problematic_complete_list_gate.set()
+        elif action == "hold-cover-lookup-gallery":
+            self.server.cover_lookup_gallery_gate.clear()
+        elif action == "release-cover-lookup-gallery":
+            self.server.cover_lookup_gallery_gate.set()
         elif action == "reset-evidence":
             self.server.reset_cover_lookup_evidence()
         elif action == "set-itunes-search-delay":
@@ -5735,11 +5745,24 @@ class ProviderFixtureService:
 
         PostgresLibraryBrowseRepository.build_problematic_files_payload = gated_build
 
+    def gate_cover_lookup_gallery(self) -> None:
+        # The real gallery answer is still read and returned; its first read only starts once the test releases it.
+        from music_app.routes import api_wave_d_asgi_routes
+
+        read_task = api_wave_d_asgi_routes.read_cover_lookup_task
+
+        def gated_read_task(*args, **kwargs):
+            self._server.wait_for_cover_lookup_gallery()
+            return read_task(*args, **kwargs)
+
+        api_wave_d_asgi_routes.read_cover_lookup_task = gated_read_task
+
     def stop(self) -> None:
         self._server.release_cover_lookup_later_provider()
         self._server.release_cover_lookup_candidate_images()
         self._server.pasted_cover_save_gate.set()
         self._server.problematic_complete_list_gate.set()
+        self._server.cover_lookup_gallery_gate.set()
         self._server.release_musicbrainz_hydration()
         self._server.shutdown()
         self._server.server_close()
@@ -6017,6 +6040,7 @@ def main() -> None:
 
         prepare_app_to_serve(app)
         provider_service.gate_problematic_complete_list()
+        provider_service.gate_cover_lookup_gallery()
         print(
             f"Album Haven production E2E app listening on http://127.0.0.1:{args.port} "
             f"with {artist_count} artists, {album_count} albums, {track_count} tracks, "

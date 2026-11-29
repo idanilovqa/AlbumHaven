@@ -8,7 +8,7 @@ import {
   COVER_LOOKUP_TEST_TARGETS,
   findFixtureCoverBySubtitle,
 } from '../helpers/coverLookupFixtureData.js';
-import { setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
+import { setCoverLookupGalleryHeld, setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
@@ -3682,14 +3682,14 @@ test('FTC-COVERS-019 manual lookup leaves the user-owned cover unchanged before 
 // a loading or storage-unavailable state, for an album whose files exist on disk.
 // Owner (round 13, COVER-LOOKUP-FIRST-OPEN): Album Details opened Cover Look Up at once, a notification card
 // 1-2 s later: the lookup stayed invisible until its gallery answered (or a 1.2 s fallback). The gallery answer
-// is held here, so the card must open on screen within the Album Details budget without it.
+// is held on the server, so the card must open on screen within the Album Details budget without it.
 test('FTC-COVERS-059 a notification card opens Cover Look Up within the Album Details budget before its gallery answers', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,
   page,
   stepLogger,
   trackModalActions,
-}) => {
+}, testInfo) => {
   const lookup = coverLookupActions.coverLookup;
   const budget = performanceTimingBudget('cover-lookup.modalVisibleMs');
   let taskId = '';
@@ -3699,6 +3699,7 @@ test('FTC-COVERS-059 a notification card opens Cover Look Up within the Album De
       await galleryActions.waitForGalleryReady();
       expect(await galleryActions.selectAlbumDetailsByIdentity(PROVIDER_STORAGE_POLICY_TARGET))
         .toEqual(PROVIDER_STORAGE_POLICY_TARGET);
+      await trackModalActions.waitForLoadedSummary();
       await trackModalActions.openCoverLookup();
       await coverLookupActions.waitForModalReady();
       await coverLookupActions.setProviderFixtureMode('normal');
@@ -3713,27 +3714,28 @@ test('FTC-COVERS-059 a notification card opens Cover Look Up within the Album De
       await page.reload({ waitUntil: 'domcontentloaded' });
       await galleryActions.waitForGalleryReady();
       await coverLookupActions.openDrawer();
-      let releaseGallery;
-      const galleryHeld = new Promise((resolve) => { releaseGallery = resolve; });
-      let galleryAnswered = false;
-      await page.route('**/utilities/cover-lookup/gallery', async (route) => {
-        await galleryHeld;
-        await route.continue();
-        galleryAnswered = true;
-      });
+      const gallery = { requested: 0, answered: 0 };
+      const isGallery = url => new URL(url).pathname === '/utilities/cover-lookup/gallery';
+      const countRequest = (request) => { if (isGallery(request.url())) gallery.requested += 1; };
+      const countAnswer = (response) => { if (isGallery(response.url())) gallery.answered += 1; };
+      page.on('request', countRequest);
+      page.on('response', countAnswer);
+      await setCoverLookupGalleryHeld(testInfo, true);
       try {
         const opening = await measureInteractionToPaint(
           page,
           () => coverLookupActions.openTaskById(taskId),
           () => expect(lookup.modalDialog).toBeVisible({ timeout: budget.hardCeiling }),
         );
-        expect(galleryAnswered, 'Cover Look Up showed only after its gallery answered').toBe(false);
+        expect(gallery, 'the card asked for its gallery and showed Cover Look Up before the answer')
+          .toEqual({ requested: 1, answered: 0 });
         expect(opening.durationMs, `card opening took ${Math.round(opening.durationMs)} ms`)
           .toBeLessThanOrEqual(budget.targetMaximum);
-        await expect(lookup.taskOpenButtonById(taskId).locator('.ui-spinner')).toHaveCount(0);
+        await expect(lookup.taskOpeningSpinnerById(taskId)).toHaveCount(0);
       } finally {
-        releaseGallery();
-        await page.unroute('**/utilities/cover-lookup/gallery');
+        await setCoverLookupGalleryHeld(testInfo, false);
+        page.off('request', countRequest);
+        page.off('response', countAnswer);
       }
       await coverLookupActions.waitForModalResultsReady();
       await coverLookupActions.closeModal();
@@ -3776,11 +3778,12 @@ test('FTC-COVERS-058 a cold Album Details opening paints every LOCAL image of an
     for (let index = 0; index < cardCount; index += 1) {
       const card = lookup.localCoverCards.nth(index);
       await card.scrollIntoViewIfNeeded();
-      const evidence = await card.locator('img.cover-lookup-art-preview-image').evaluate(waitForDisplayedImageDecode);
+      // parity-check: allow-read-only-measurement-evaluate -- wait for and read the displayed image's decode state
+      const evidence = await lookup.localCoverPreviewImage(index).evaluate(waitForDisplayedImageDecode);
       expect(isDisplayedImageEvidenceReady(evidence), JSON.stringify(evidence)).toBe(true);
       expect(evidence.currentSrc, 'the card shows its own image, not the unavailable-preview fallback')
         .not.toContain('remote-preview-unavailable');
-      await expect(card.locator('.cover-lookup-art-preview')).not.toHaveClass(/has-load-error|is-loading/);
+      await expect(lookup.localCoverPreview(index)).not.toHaveClass(/has-load-error|is-loading/);
     }
     await coverLookupActions.closeModal();
     await trackModalActions.close();

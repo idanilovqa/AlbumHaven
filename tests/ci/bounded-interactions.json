@@ -2715,21 +2715,6 @@
       }
     },
     {
-      "id": "js:runtime/cover-lookup-modal-and-drawer.js#openCoverLookupModal",
-      "action": "setTimeout timers installed by openCoverLookupModal",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#openCoverLookupModal:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#preloadCoverLookupAlbumImage",
       "action": "error/load listeners installed by preloadCoverLookupAlbumImage",
       "entrypoints": [

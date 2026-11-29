@@ -5,9 +5,7 @@
 -- stored by track path (track_key) and often without a track id, and tag-edit intents name their files in
 -- their change list, so these keyed indexes make each check a lookup instead of a table scan
 -- (PR #159 review H3). Additive: no rows change and no user choice is recorded or inferred.
---
--- Existing large databases may prebuild the same exact indexes with CREATE INDEX CONCURRENTLY in autocommit
--- before applying this file; the `if not exists` forms then do nothing.
+
 
 create index if not exists track_preferences_track_key_idx
   on app.track_preferences (track_key);

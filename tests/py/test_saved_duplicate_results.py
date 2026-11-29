@@ -492,3 +492,18 @@ def test_live_a_full_rescan_of_over_fifty_albums_gives_the_new_pair_its_markers_
     settled = card()
     assert settled.get("has_duplicate_files") is True
     assert not settled.get("duplicate_state_pending")
+
+
+def test_live_the_paged_root_gallery_cards_show_their_duplicate_markers(library):
+    """The gallery warning appears over a duplicated album's artwork (FTC-DUPES-001) on the root gallery's
+    paged cards too, read by key from the stored results of that page's albums only."""
+    first, second = library.album("One", "Same Release"), library.album("Two", "Same Réléase")
+    single = library.album("Three", "Only Release")
+    library.seed(first, second, single)
+
+    payload = library.repository.build_root_startup_preview_payload(query_params={"gallery_page_size": 50})
+    cards = {album["key"]: album for group in payload["artist_groups"] for album in group["albums"]}
+
+    assert cards[library.key(first)].get("has_duplicate_files") is True
+    assert cards[library.key(single)].get("has_duplicate_files") is False
+    assert not any(card.get("duplicate_state_pending") for card in cards.values())

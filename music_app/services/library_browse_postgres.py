@@ -1441,6 +1441,8 @@ class PostgresLibraryBrowseRepository:
                         group["artist_musicbrainz"] = artist_musicbrainz
                     group["albums"].append(album)
                 preview_artist_groups = list(groups.values())
+                # The page's cards carry their duplicate warnings, read by key from the stored results.
+                self._attach_duplicate_sources(_album_payloads_from_groups(preview_artist_groups), indexed=True)
             elif bounded_gallery_only:
                 preview_rows = _canonicalize_artist_rows(
                     self._load_root_startup_preview_rows(

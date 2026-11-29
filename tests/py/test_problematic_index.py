@@ -177,3 +177,112 @@ def test_every_session_lock_is_taken_in_the_function_that_opens_the_workers_own_
                if hazard["rule"] == "BI-15" and "session-state" in hazard["operation"]]
 
     assert [(hazard["function"], hazard["line"]) for hazard in hazards] == []
+
+
+def _marked_index_repository(pending, opened):
+    """A ready index with ``pending`` marked albums; evaluating them opens a connection of its own."""
+    from contextlib import contextmanager
+
+    class Browse:
+        def execute(self, sql, params=None):
+            if "problematic_index_dirty_albums" in sql and "limit" in sql:
+                rows = [{"album_id": index + 1, "marked_xid": "1"} for index in range(pending)]
+                return SimpleNamespace(fetchall=lambda: rows[:params[-1]], fetchone=lambda: rows[0] if rows else None)
+            if "problematic_loose_groups" in sql and "limit" in sql:
+                return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None)
+            return SimpleNamespace(fetchone=lambda: {"marked": pending > 0}, fetchall=lambda: [])
+
+    @contextmanager
+    def browse_lease():
+        yield Browse()
+
+    @contextmanager
+    def own_connection():
+        opened.append("connection")
+        yield SimpleNamespace(execute=lambda *_a, **_k: SimpleNamespace(fetchone=lambda: None, fetchall=lambda: []))
+
+    return SimpleNamespace(
+        _config={problematic_index.ENABLED_KEY: "1"},
+        _use_shared_connection_pool=True,
+        _database_url=f"postgresql://fixture/scan-aware-{pending}-{id(opened)}",
+        _browse_connection_context=browse_lease,
+        _connect_to_database=own_connection,
+    )
+
+
+def _ready_index(monkeypatch, evaluations, queued):
+    monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
+    monkeypatch.setattr(problematic_index, "_state", lambda _connection, _library_id: "ready")
+    monkeypatch.setattr(problematic_index, "_duplicate_results_state", lambda _connection, _library_id: "ready")
+    monkeypatch.setattr(problematic_index, "_drain", lambda *_a, **_k: evaluations.append("albums") or 0)
+    monkeypatch.setattr(problematic_index, "_drain_groups", lambda *_a, **_k: evaluations.append("groups") or 0)
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: queued.append(repository))
+
+
+def _forget(repository):
+    for seen in (problematic_index._DUPLICATES_READY, problematic_index._READY):
+        seen.discard(repository._database_url)
+
+
+def test_a_card_read_during_a_library_scan_leaves_the_marks_to_the_background_pass(monkeypatch):
+    """Search during a scan (owner, 11-29): a scan marks albums as it publishes; with 50 or fewer waiting,
+    every gallery or search read evaluated them inline (0.4-1 s per search). While a scan runs, a read
+    serves the stored results and queues the marks."""
+    evaluations, opened, queued = [], [], []
+    repository = _marked_index_repository(20, opened)
+    _ready_index(monkeypatch, evaluations, queued)
+    try:
+        with problematic_index.library_scan(repository):
+            queued.clear()
+            assert problematic_index.duplicate_results_readable(repository) is True
+            assert (evaluations, opened) == ([], []), "a card read evaluated marks while a scan ran"
+            assert queued == [repository], "the waiting marks were not handed to the background pass"
+    finally:
+        _forget(repository)
+
+
+def test_a_card_read_with_no_library_scan_still_evaluates_a_saves_few_marks_inline(monkeypatch):
+    """FTC-TAGS-015 stays as it was: with no scan running, the next card read evaluates the few
+    albums a save marked, so a pair it formed or broke shows on both cards at once."""
+    evaluations, opened, queued = [], [], []
+    repository = _marked_index_repository(20, opened)
+    _ready_index(monkeypatch, evaluations, queued)
+    try:
+        assert problematic_index.duplicate_results_readable(repository) is True
+    finally:
+        _forget(repository)
+    assert evaluations == ["albums"], "with no scan running, the read no longer evaluates the marks inline"
+
+
+def test_the_end_of_a_library_scan_hands_its_marks_to_the_background_pass(monkeypatch):
+    """However the scan ends (finished, cancelled or failed), its marks are evaluated by the background pass,
+    and reads evaluate inline again."""
+    evaluations, opened, queued = [], [], []
+    repository = _marked_index_repository(20, opened)
+    _ready_index(monkeypatch, evaluations, queued)
+    try:
+        with pytest.raises(RuntimeError):
+            with problematic_index.library_scan(repository):
+                queued.clear()
+                raise RuntimeError("the scan failed")
+        assert queued == [repository], "the end of the scan queued no background pass"
+        assert problematic_index.duplicate_results_readable(repository) is True
+        assert evaluations == ["albums"], "reads did not evaluate inline again after the scan ended"
+    finally:
+        _forget(repository)
+
+
+def test_a_library_scan_registers_itself_for_the_whole_refresh(monkeypatch):
+    """The scan worker is the owner of the signal: card reads see it for exactly the scan's run."""
+    from music_app.services import state
+
+    seen = []
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture/scan-worker"}
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda _repository: None)
+    monkeypatch.setattr(state, "refresh_library_state", lambda *_a, **_k: seen.append(
+        problematic_index.library_scan_running(config["ALBUM_HAVEN_APP_DATABASE_URL"])))
+
+    state.refresh_library_for_state({}, config, SimpleNamespace())
+
+    assert seen == [True], "card reads did not see the running scan"
+    assert problematic_index.library_scan_running(config["ALBUM_HAVEN_APP_DATABASE_URL"]) is False

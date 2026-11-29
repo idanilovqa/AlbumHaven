@@ -166,6 +166,7 @@ const state = {
     repairDragClearOnClick: false,
     repairSuppressClick: false,
     deferProblematicAutoSelection: false,
+    problematicSelectionCleared: false,
     separateReleaseSelections: {},
     searchQuery: '',
     selectedProblemFilters: [],

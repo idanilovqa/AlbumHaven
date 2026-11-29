@@ -401,6 +401,7 @@ export const test = base.extend({
               productionViewObserver,
               restoreInterceptionGuard,
               galleryActions: new GalleryActions(new GalleryPage(page, testInfo)),
+              artistPageSettingsActions: new ArtistPageSettingsActions(new ArtistPageSettings(page, testInfo)),
               coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo)),
               searchToolbarActions: new SearchToolbarActions(new SearchToolbar(page, testInfo)),
               tagEditorActions: new TagEditorActions(new TagEditor(page, testInfo)),

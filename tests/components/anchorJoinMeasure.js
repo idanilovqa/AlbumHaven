@@ -130,9 +130,11 @@ function expectContinuousJoin(expect, result, { flushSides, label }) {
 
 // Reads each joined corner of an open trigger/panel pair from a device-pixel
 // screenshot. A side is flush (the panel continues the trigger's side line) or
-// open (the panel's top line runs outward from the trigger's side line).
-async function measureAnchorCorners(page, anchor, surface) {
-  await page.mouse.move(1, 1);
+// open (the panel's top line runs outward from the trigger's side line). With
+// `hover`, the pointer stays on that element, as it does right after a click.
+async function measureAnchorCorners(page, anchor, surface, { hover } = {}) {
+  if (hover) await hover.hover();
+  else await page.mouse.move(1, 1);
   await page.waitForTimeout(320);
   const screenshot = await page.screenshot({ animations: 'disabled', scale: 'device' });
   const anchorHandle = await anchor.elementHandle();
@@ -207,8 +209,9 @@ async function measureAnchorCorners(page, anchor, surface) {
         result.panelEdgeOffset = (px(panel[side]) - line.outer) / scale;
         continue;
       }
-      // The panel's top line, read in a column just outside the trigger.
-      const column = outerColumn + outward * px(4);
+      // The panel's top line, read just outside the trigger, where it is still solid
+      // accent (it fades outward after 5px from the trigger's ring).
+      const column = outerColumn + outward * px(2);
       const lineRows = [];
       for (let y = px(below ? trigger.bottom - 4 : panel.bottom - 6); y <= px(below ? panel.top + 6 : trigger.top + 4); y += 1) {
         if (isAccent(column, y)) lineRows.push(y);
@@ -226,7 +229,7 @@ async function measureAnchorCorners(page, anchor, surface) {
       // The outside corner is filled where the side line and the panel line meet.
       result.cornerHoles = [];
       for (let y = Math.min(lineNear, lineFar); y <= Math.max(lineNear, lineFar); y += 1) {
-        for (let x = innerColumn; x !== outerColumn + outward * px(6); x += outward) {
+        for (let x = innerColumn; x !== outerColumn + outward * px(3); x += outward) {
           if (!isAccent(x, y)) result.cornerHoles.push([x / scale, y / scale]);
         }
       }
@@ -243,9 +246,35 @@ async function measureAnchorCorners(page, anchor, surface) {
     const joinRadius = style => (below
       ? { left: style.borderBottomLeftRadius, right: style.borderBottomRightRadius }
       : { left: style.borderTopLeftRadius, right: style.borderTopRightRadius });
+    // The ring's far edge (away from the panel) keeps the open colour across its
+    // straight run, between the rounded corners.
+    const farEdgeOff = [];
+    const farTop = below ? trigger.top : trigger.bottom - 2;
+    for (let y = px(farTop); y < px(farTop + 2); y += 1) {
+      for (let x = px(trigger.left + 10); x < px(trigger.right - 10); x += 1) {
+        if (!near(x, y, accent, 24)) farEdgeOff.push([x / scale, y / scale]);
+      }
+    }
+    // Above the join, each lower corner of the trigger is its square ring and its
+    // interior: no pixel of another colour (a rounded or grey border underneath).
+    const joinCornerStrays = [];
+    const nearY = below ? trigger.bottom : trigger.top;
+    for (const side of ['left', 'right']) {
+      const inward = side === 'left' ? 1 : -1;
+      const edge = px(trigger[side]) - (side === 'right' ? 1 : 0);
+      for (let dy = 1; dy <= px(8); dy += 1) {
+        const y = px(nearY) - (below ? dy : -dy + 1);
+        for (let dx = 0; dx < px(8); dx += 1) {
+          const x = edge + inward * dx;
+          if (!isAccent(x, y) && !near(x, y, interior, 12)) joinCornerStrays.push([side, x / scale, y / scale]);
+        }
+      }
+    }
     const panelStyle = getComputedStyle(surfaceElement);
     return {
       sides,
+      farEdgeOff,
+      joinCornerStrays,
       triggerJoinRadius: [undefined, '::after', '::before'].map(pseudo => joinRadius(getComputedStyle(visual, pseudo))),
       panelJoinRadius: below
         ? { left: panelStyle.borderTopLeftRadius, right: panelStyle.borderTopRightRadius }
@@ -259,6 +288,8 @@ function expectSquareCorners(expect, result, { label, scale }) {
   const square = { left: '0px', right: '0px' };
   for (const radius of result.triggerJoinRadius) expect(radius, `${label}: trigger corners at the join are square`).toEqual(square);
   expect(result.panelJoinRadius, `${label}: panel corners at the join are square`).toEqual(square);
+  expect(result.farEdgeOff, `${label}: trigger ring's far edge keeps the open colour`).toEqual([]);
+  expect(result.joinCornerStrays, `${label}: trigger corners at the join are only ring and interior`).toEqual([]);
   for (const side of ['left', 'right']) {
     const measured = result.sides[side];
     expect(measured.triggerLine?.width, `${label}: ${side} trigger outline is 2 px`).toBe(2 * scale);

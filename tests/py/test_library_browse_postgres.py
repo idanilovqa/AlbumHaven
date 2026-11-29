@@ -14129,7 +14129,7 @@ def test_selected_artist_non_album_read_is_scoped_before_candidate_payloads_are_
     browse.invalidate_postgres_utility_projection_cache()
 
 
-@pytest.mark.parametrize("case", ["current", "marks waiting", "no store yet", "still building"])
+@pytest.mark.parametrize("case", ["current", "marks waiting", "too many marks", "no store yet", "still building"])
 def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key(monkeypatch, case):
     import music_app.services.library_browse_postgres as browse
     from music_app.services import loose_track_store
@@ -14156,7 +14156,8 @@ def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key
         "status": "building" if case == "still building" else "ready",
         "builder_version": loose_track_store.BUILDER_VERSION,
     })
-    monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: int(case == "marks waiting"))
+    marked = {"marks waiting": [8], "too many marks": list(range(1, loose_track_store.INLINE_DRAIN_LIMIT + 2))}.get(case, [])
+    monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: marked)
     monkeypatch.setattr(loose_track_store, "read_candidates", lambda *_args, **_kwargs: pytest.fail("whole-store read"))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, keys, **kwargs: (
         keyed_reads.append((sorted(keys), kwargs)) or stored
@@ -14173,14 +14174,19 @@ def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key
         # it: a request never runs the loader's whole-library path scan.
         assert entries == [] and keyed_reads == [] and loader_calls == []
         return
-    # The artist's own rows by their scope keys; marked tracks are served as stored while the drain catches up,
-    # and the loader's whole-library path scan never runs.
-    assert entries == stored and loader_calls == []
+    # The artist's own rows by their scope keys, and the tracks waiting for the drain fresh by key in place of
+    # their stored rows (a track that has just become loose has none); with more waiting than one inline drain
+    # takes, the rows as stored while the background drain catches up. The loader's path scan never runs.
+    if case == "marks waiting":
+        assert entries == [*stored, {"track_id": 8}]
+        assert [call["track_ids"] for call in loader_calls] == [[8]]
+    else:
+        assert entries == stored and loader_calls == []
     assert keyed_reads == [(
         ["a:" + local_inventory_identity_key("Broadcast"), "p:broadcast"],
         {"limit": browse.MAX_NON_ALBUM_CANDIDATE_LIMIT},
     )]
-    assert drains == (["loose-tracks"] if case == "marks waiting" else [])
+    assert drains == (["loose-tracks"] if case in {"marks waiting", "too many marks"} else [])
     browse.invalidate_postgres_utility_projection_cache()
 
 

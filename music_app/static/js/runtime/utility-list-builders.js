@@ -176,6 +176,11 @@ function buildLastfmTimeZoneOptions(selectedTimeZone) {
     .join('');
 }
 
+// A settings section heading: the PF section title followed by the gallery divider line.
+function buildUtilitySectionHeading(title, id = '') {
+  return `<h4 class="utility-section-heading"${id ? ` id="${escapeHtml(id)}"` : ''}><span class="utility-detail-section-title">${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h4>`;
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -185,13 +190,13 @@ function buildUtilityIntegrationDetail(item) {
   if (item?.key === 'foobar') {
     const format = state.utility.foobarFormat || 'Playback Statistics XML';
     return `<div class="utility-rule-detail"><h3 class="utility-rule-title">Foobar2000</h3>
-      <section class="library-settings-section"><label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
+      <section class="library-settings-section">${buildUtilitySectionHeading('Foobar')}<label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
       <div class="settings-integration-actions">${button({ label: 'Save', variant: 'primary', disabled: true })}</div></section>
-      <section class="library-settings-section"><h4>Import playback history</h4><div class="settings-integration-actions">
+      <section class="library-settings-section">${buildUtilitySectionHeading('Import playback history')}<div class="settings-integration-actions">
       ${button({ label: format, attributes: { 'data-foobar-format-trigger': '1', 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })}
       ${button({ label: 'Import', disabled: true, attributes: { 'data-foobar-import': '1' } })}</div>
-      <p id="foobar-unavailable">Import is unavailable in this build. Setup instructions and export references are available.</p></section>
-      <div class="settings-integration-actions settings-instructions-action">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></div>`;
+      <p id="foobar-unavailable">Import is unavailable in this build. Setup instructions and export references are available.</p>
+      <div class="settings-integration-actions">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></section></div>`;
   }
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
@@ -219,14 +224,15 @@ function buildUtilityIntegrationDetail(item) {
   })}</div>` : '';
   return `<div class="utility-rule-detail"><h3 class="utility-rule-title settings-scrobbling-heading">Last.FM
       ${item.connected ? '<span class="settings-connected-status"><span aria-hidden="true">&#10003;</span><span>Connected</span></span>' : ''}</h3>
+    <section class="library-settings-section">${buildUtilitySectionHeading('Scrobbling')}
     ${scrobbleStatus}
     <form class="lastfm-integration-form" data-lastfm-integration-form="1"><div class="lastfm-credentials-grid">
       <label class="lastfm-inline-field"><span>Username</span><input class="utility-search-input" type="text" value="${escapeHtml(draft.username || item.username || '')}" data-lastfm-field="username" autocomplete="username" placeholder="Username or email" ${enabled ? '' : 'disabled'}></label>
       <label class="lastfm-inline-field"><span>Password</span><input class="utility-search-input" type="password" value="${escapeHtml(draft.password || '')}" data-lastfm-field="password" autocomplete="current-password" placeholder="${item.connected ? 'Disconnect to reconnect' : 'Password'}" ${enabled ? '' : 'disabled'}></label></div>
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
-      ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}
-      <section class="library-settings-section settings-playback-statistics"><h4>Playback statistics</h4><dl><div><dt>Local playcount</dt><dd>${escapeHtml(plays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Local playcount</dt><dd>${escapeHtml(plays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -544,8 +550,8 @@ function buildDetectedProblemsHtml(album) {
 function buildProblematicFolderMeta(kind, folders, singular, plural) {
   const values = Array.isArray(folders) ? folders.map(folder => String(folder || '')).filter(Boolean) : [];
   if (!values.length) return '';
-  return `<div class="utility-detail-meta" data-problematic-detail-folders="${kind}">${escapeHtml(values.length === 1 ? singular : plural)}:${
-    values.map(folder => `<br><span data-problematic-detail-folder>${escapeHtml(folder)}</span>`).join('')}</div>`;
+  return `<div class="utility-detail-meta" data-problematic-detail-folders="${kind}"><span class="utility-detail-meta-label">${escapeHtml(values.length === 1 ? singular : plural)}:</span>${
+    values.map(folder => `<span class="utility-detail-meta-value" data-problematic-detail-folder>${escapeHtml(folder)}</span>`).join('')}</div>`;
 }
 // A row without a suggested edit shows the current tag values its problems concern (owner, 2026-11-25).
 function buildProblemCurrentValuesHtml(values) {
@@ -602,7 +608,6 @@ function buildProblematicAlbumDetail(album) {
         ${album.edition ? `<div class="utility-detail-meta">Edition: ${escapeHtml(album.edition)}</div>` : ''}
         <div class="utility-detail-meta">File types: ${escapeHtml(fileTypeText)}</div>
         ${buildProblematicFolderMeta('album', album.album_folders, 'Path', 'Paths')}
-        ${buildProblematicFolderMeta('duplicates', album.duplicate_folders, 'Duplicate files path', 'Duplicate files paths')}
         ${album.has_encoding_repairs ? `
           <button class="utility-repair-toggle ${showRepairedDisplay ? 'is-active' : ''}" type="button" data-toggle-problematic-display-repair="1" aria-pressed="${showRepairedDisplay ? 'true' : 'false'}">
             ${showRepairedDisplay ? 'Displaying: converted tags' : 'Displaying: original tags'}
@@ -1984,16 +1989,10 @@ function claimProblematicSaveTaskMutation(taskId, originalAlbum, expectedAlbumKe
   const list = typeof getUtilityModalElements === 'function'
     ? getUtilityModalElements()?.list
     : null;
-  const selectedOwnerItems = [
-    state.utility.problematicFiles || [],
-    state.utility.problematicArtistItems || [],
-    state.utility.problematicServerSearchItems || [],
-  ].find((items) => items.some((album) => String(album?.key || '').trim() === selectedKey)) || [];
   const mutation = {
     taskId: normalizedTaskId,
     albumKey: selectedKey,
     originalTrackPaths: Array.from(getAlbumTrackPaths(originalAlbum)),
-    priorKeys: selectedOwnerItems.map((album) => String(album?.key || '')).filter(Boolean),
     priorScrollTop: Number(list?.scrollTop || 0),
     priorScrollHeight: Number(list?.scrollHeight || 0),
   };
@@ -2007,6 +2006,12 @@ function claimProblematicSaveTaskMutation(taskId, originalAlbum, expectedAlbumKe
 
 // `problematicAlbum` is the save's own answer for its album (null: no problem left); undefined leaves
 // the list for a later reconciliation.
+// The selected album left the list: nothing stays selected, and the list does not pick another album.
+function clearProblematicSelection() {
+  state.utility.selectedProblematicKey = '';
+  state.utility.problematicSelectionCleared = true;
+}
+
 async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = false, problematicAlbum } = {}) {
   const normalizedTaskId = String(taskId || '').trim();
   const mutation = state.utility?.problematicMutation;
@@ -2036,12 +2041,8 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
         items,
         new Set(Array.isArray(mutation.originalTrackPaths) ? mutation.originalTrackPaths : []),
       );
-      const priorKeys = Array.isArray(mutation.priorKeys) ? mutation.priorKeys : [];
-      const selectedIndex = priorKeys.indexOf(selectedKey);
-      const previousSurvivor = selectedIndex > 0
-        ? priorKeys.slice(0, selectedIndex).reverse().find((key) => survivingKeys.has(key))
-        : '';
-      state.utility.selectedProblematicKey = String(retainedAlbum?.key || previousSurvivor || items[0]?.key || '');
+      if (retainedAlbum) state.utility.selectedProblematicKey = String(retainedAlbum.key || '');
+      else clearProblematicSelection();
     }
     const survivorKey = String(state.utility.selectedProblematicKey || '');
     const survivor = items.find((album) => String(album?.key || '') === survivorKey) || null;
@@ -3172,10 +3173,7 @@ function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
   if (hasUpdatedAlbum) {
     state.utility.selectedProblematicKey = String(updatedAlbum.key || '');
   } else if (selectedIndexBefore >= 0) {
-    const previousSurvivor = previousItems.slice(0, selectedIndexBefore).reverse().find((item) => (
-      nextItems.some((candidate) => String(candidate?.key || '') === String(item?.key || ''))
-    ));
-    state.utility.selectedProblematicKey = String(previousSurvivor?.key || '');
+    clearProblematicSelection();
   } else {
     state.utility.selectedProblematicKey = '';
   }

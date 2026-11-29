@@ -39,7 +39,7 @@ def repository(monkeypatch):
     })
     monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **_: list(rows))
     monkeypatch.setattr(repository, "queue_utility_projection_prewarm", lambda kind: None)
-    monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_: 0)
+    monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_: [])
     monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_: list(STORED))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_: list(STORED))
     repository.test_connection = connection

@@ -3,6 +3,7 @@ from __future__ import annotations
 from music_app.services.log_history import resolve_media_host_history_scope
 
 import os
+from contextlib import nullcontext
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -1496,93 +1497,97 @@ def refresh_library_for_state(
             **options,
         )
 
-    refresh_library_state(
-        library_state,
-        config=config,
-        logger=logger,
-        force=force,
-        cache_lock=_CACHE_LOCK,
-        scan_music_incremental=lambda **kwargs: scan_music_incremental(
+    # Card reads leave the marks this scan makes to the background pass until it ends.
+    scan = (problematic_index.library_scan(PostgresLibraryBrowseRepository(config))
+            if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else nullcontext())
+    with scan:
+        refresh_library_state(
+            library_state,
             config=config,
             logger=logger,
-            library_state=library_state,
-            **kwargs,
-        ),
-        refresh_relation_views=refresh_relation_views,
-        start_manual_cover_refresh=lambda *, force_search=False: start_manual_cover_refresh_request(
+            force=force,
             cache_lock=_CACHE_LOCK,
-            config=config,
-            logger=logger,
-            get_state=lambda: library_state,
-            start_background_refresh=lambda force=False, scan_mode="background": start_background_refresh_for_state(
-                library_state,
-                config,
-                logger,
-                force=force,
-                scan_mode=scan_mode,
+            scan_music_incremental=lambda **kwargs: scan_music_incremental(
+                config=config,
+                logger=logger,
+                library_state=library_state,
+                **kwargs,
             ),
-            get_file_cache_snapshot=lambda: cover_file_cache_snapshot_for_state(library_state),
-            submit_cover_job=_COVER_EXECUTOR.submit,
-            refresh_unsuccessful_cover_artwork=lambda *, force_search=False, prepared=None: refresh_unsuccessful_cover_artwork_for_state(
-                library_state,
-                config,
-                logger,
-                force_search=force_search,
-                prepared=prepared,
-            ),
-            force_search=force_search,
-        ),
-        start_background_cover_refresh=lambda: start_background_cover_refresh_request(
-            get_state=lambda: library_state,
-            cache_lock=_CACHE_LOCK,
-            submit_cover_job=_COVER_EXECUTOR.submit,
-            refresh_cover_artwork=lambda: refresh_cover_artwork_request(
-                get_state=lambda: library_state,
+            refresh_relation_views=refresh_relation_views,
+            start_manual_cover_refresh=lambda *, force_search=False: start_manual_cover_refresh_request(
                 cache_lock=_CACHE_LOCK,
                 config=config,
                 logger=logger,
-                log_app_event=log_app_event,
-                select_background_cover_refresh_jobs=select_background_cover_refresh_jobs,
-                build_cover_jobs=build_cover_refresh_jobs,
-                run_cover_jobs=run_cover_jobs,
-                log_cover_refresh_completion=log_cover_refresh_completion,
-                bulk_negative_cache_ttl_seconds=background_cover_negative_cache_ttl_seconds(
-                    library_state, config,
+                get_state=lambda: library_state,
+                start_background_refresh=lambda force=False, scan_mode="background": start_background_refresh_for_state(
+                    library_state,
+                    config,
+                    logger,
+                    force=force,
+                    scan_mode=scan_mode,
                 ),
-                job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+                get_file_cache_snapshot=lambda: cover_file_cache_snapshot_for_state(library_state),
+                submit_cover_job=_COVER_EXECUTOR.submit,
+                refresh_unsuccessful_cover_artwork=lambda *, force_search=False, prepared=None: refresh_unsuccessful_cover_artwork_for_state(
+                    library_state,
+                    config,
+                    logger,
+                    force_search=force_search,
+                    prepared=prepared,
+                ),
+                force_search=force_search,
             ),
-        ),
-        start_added_album_cover_lookup=lambda albums: queue_cover_lookup_for_added_albums_for_state(
-            library_state, config, logger, albums,
-        ),
-        queue_problematic_albums_prewarm=lambda: _queue_problematic_albums_prewarm_for_state(
-            library_state,
-            config,
-            logger,
-        ),
-        queue_utility_rules_prewarm=lambda: _queue_utility_rules_prewarm_for_state(
-            library_state,
-            config,
-            logger,
-        ),
-        queue_mbid_assertion_follow_up=lambda library_state, *, previous_albums: queue_post_scan_artist_mbid_assertion_follow_up(
-            library_state,
-            previous_albums=previous_albums,
-            config=config,
-            submit_follow_up=lambda **kwargs: _MBID_ASSERTION_EXECUTOR.submit(
-                _run_mbid_assertion_follow_up,
-                logger,
-                kwargs,
+            start_background_cover_refresh=lambda: start_background_cover_refresh_request(
+                get_state=lambda: library_state,
+                cache_lock=_CACHE_LOCK,
+                submit_cover_job=_COVER_EXECUTOR.submit,
+                refresh_cover_artwork=lambda: refresh_cover_artwork_request(
+                    get_state=lambda: library_state,
+                    cache_lock=_CACHE_LOCK,
+                    config=config,
+                    logger=logger,
+                    log_app_event=log_app_event,
+                    select_background_cover_refresh_jobs=select_background_cover_refresh_jobs,
+                    build_cover_jobs=build_cover_refresh_jobs,
+                    run_cover_jobs=run_cover_jobs,
+                    log_cover_refresh_completion=log_cover_refresh_completion,
+                    bulk_negative_cache_ttl_seconds=background_cover_negative_cache_ttl_seconds(
+                        library_state, config,
+                    ),
+                    job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+                ),
+            ),
+            start_added_album_cover_lookup=lambda albums: queue_cover_lookup_for_added_albums_for_state(
+                library_state, config, logger, albums,
+            ),
+            queue_problematic_albums_prewarm=lambda: _queue_problematic_albums_prewarm_for_state(
+                library_state,
                 config,
+                logger,
             ),
-        ),
-        queue_musicbrainz_enrichment=config.get(
-            "_MUSICBRAINZ_ENRICHMENT_SCHEDULER"
-        ),
-        recover_library_watch_health=config.get(
-            "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
-        ),
-    )
+            queue_utility_rules_prewarm=lambda: _queue_utility_rules_prewarm_for_state(
+                library_state,
+                config,
+                logger,
+            ),
+            queue_mbid_assertion_follow_up=lambda library_state, *, previous_albums: queue_post_scan_artist_mbid_assertion_follow_up(
+                library_state,
+                previous_albums=previous_albums,
+                config=config,
+                submit_follow_up=lambda **kwargs: _MBID_ASSERTION_EXECUTOR.submit(
+                    _run_mbid_assertion_follow_up,
+                    logger,
+                    kwargs,
+                    config,
+                ),
+            ),
+            queue_musicbrainz_enrichment=config.get(
+                "_MUSICBRAINZ_ENRICHMENT_SCHEDULER"
+            ),
+            recover_library_watch_health=config.get(
+                "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
+            ),
+        )
 
 
 def start_background_refresh_for_state(

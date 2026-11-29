@@ -1192,6 +1192,9 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         previousTitle: String(items[removedIndex - 1].querySelector(selectors.titleSelector)?.textContent || '').trim(),
         previousMeta: [selectors.subtitleSelector, selectors.yearSelector]
           .map(selector => String(items[removedIndex - 1].querySelector(selector)?.textContent || '').trim()).filter(Boolean).join(' · '),
+        // Where the row above sits in the list's viewport; it must stay there once the album leaves.
+        previousTop: Number(items[removedIndex - 1].getBoundingClientRect?.().top ?? 0)
+          - Number(list.getBoundingClientRect?.().top ?? 0),
         order: items.map((item) => String(item.getAttribute('data-problematic-album-key') || '')),
         text: items.map((item) => String(item.textContent || '').trim()),
         nodes: items,
@@ -1242,6 +1245,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       previousKey: snapshot.previousKey,
       previousTitle: snapshot.previousTitle,
       previousMeta: snapshot.previousMeta,
+      previousTop: snapshot.previousTop,
       scrollTop: snapshot.scrollTop,
     }));
   }
@@ -1254,12 +1258,15 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return this.mutationObservation.evaluate(snapshot => ({ ...snapshot.atOverlay }));
   }
 
-  async waitForMutationRemovalAndPreviousSelection(expected, options = {}) {
-    await this.utilityProblematicFilesTab.waitForMutationRemovalAndPreviousSelection(
-      expected,
-      options,
-    );
-    const result = await this.readActiveListItem();
+  // The selected album has left the list: nothing is selected, the detail pane says so, and the list stays
+  // where it was (owner, round 12).
+  async waitForMutationRemovalWithoutSelection(expected, options = {}) {
+    await this.utilityProblematicFilesTab.waitForMutationRemovalWithoutSelection(expected, options);
+    const tab = this.utilityProblematicFilesTab;
+    const result = {
+      activeCount: await tab.activeListItem.count(),
+      detailText: ((await tab.detailEmptyState.textContent()) || '').trim(),
+    };
     await this.mutationObservation?.dispose();
     this.mutationObservation = null;
     return result;

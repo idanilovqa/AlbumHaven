@@ -136,7 +136,8 @@ with removed as (
 select count(*) from removed;
 `;
 
-export async function removeRelationCompatibilityEvidence(options = {}) {
+// One statement on the case's own isolated database (setup only); returns psql's single-value output.
+async function runIsolatedSetupStatement(statement, options = {}) {
   const env = options.env || process.env;
   const connection = resolveIsolatedE2ESetupConnection(env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL);
   const childEnv = { ...env, PGCLIENTENCODING: 'UTF8' };
@@ -149,14 +150,36 @@ export async function removeRelationCompatibilityEvidence(options = {}) {
       const result = await execute(commands[index], [
         '--no-psqlrc', '--quiet', '--tuples-only', '--no-align',
         `--dbname=${connection.databaseTarget}`,
-        '--set=ON_ERROR_STOP=1', '--command', REMOVE_COMPATIBILITY_EVIDENCE_SQL,
+        '--set=ON_ERROR_STOP=1', '--command', statement,
       ], { encoding: 'utf8', env: childEnv, windowsHide: true });
-      const removed = Number.parseInt(String(result.stdout || '').trim(), 10);
-      if (removed !== 1) throw new Error(`Expected one library's compatibility evidence; removed ${removed || 0}.`);
-      return removed;
+      return String(result.stdout || '').trim();
     } catch (error) {
       if (error?.code !== 'ENOENT' || index === commands.length - 1) throw error;
     }
   }
   throw new Error('No PostgreSQL client command was available.');
+}
+
+export async function removeRelationCompatibilityEvidence(options = {}) {
+  const removed = Number.parseInt(await runIsolatedSetupStatement(REMOVE_COMPATIBILITY_EVIDENCE_SQL, options), 10);
+  if (removed !== 1) throw new Error(`Expected one library's compatibility evidence; removed ${removed || 0}.`);
+  return removed;
+}
+
+// The Loose Tracks store as a deploy finds it before migration 0300's rebuild: its rows without their artist
+// scope keys and its builder version older, so the next start rebuilds every row.
+const RESET_LOOSE_TRACK_STORE_TO_PRE_0300_SQL = `
+with rows_reset as (
+  update library.non_album_track_rows set scope_keys = '{}' returning 1
+), state_reset as (
+  update library.non_album_track_store_state set builder_version = 2 returning 1
+)
+select (select count(*) from state_reset) || ' ' || (select count(*) from rows_reset);
+`;
+
+export async function resetLooseTrackStoreToPre0300(options = {}) {
+  const [states, rows] = (await runIsolatedSetupStatement(RESET_LOOSE_TRACK_STORE_TO_PRE_0300_SQL, options))
+    .split(/\s+/).map(value => Number.parseInt(value, 10));
+  if (states !== 1 || !(rows > 0)) throw new Error(`Expected one Loose Tracks store with rows; reset ${states} / ${rows}.`);
+  return rows;
 }

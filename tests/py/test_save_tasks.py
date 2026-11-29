@@ -1488,7 +1488,7 @@ def test_structural_tag_edit_schedules_stale_projection_rebuild_after_commit(tmp
 
 
 def test_structural_tag_edit_with_deferred_relation_publication_completes_without_warnings(tmp_path):
-    """FTC-TAGS-045: a relation publication deferred to the journal is background work, not a failure. The save
+    """FTC-TAGS-050: a relation publication deferred to the journal is background work, not a failure. The save
     completes with no warning, so the page shows only the normal saved message; the deferral queued its replay."""
     task_id = create_save_task("edit-tags")
 

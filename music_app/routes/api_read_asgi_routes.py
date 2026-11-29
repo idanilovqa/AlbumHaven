@@ -133,7 +133,6 @@ def _project_missing_album_actions_for_request(
             if "track_problem_rows" in value and "album_problem_rows" in value:
                 # An open Problematic Files entry names its folders to path readers only.
                 value.pop("album_folders", None)
-                value.pop("duplicate_folders", None)
                 if can_read_paths:
                     value.update(problematic_detail_folders(value))
             if isinstance(value.get("duplicate_sources"), list):

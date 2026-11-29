@@ -32,6 +32,8 @@ function loadHelpers(overrides = {}) {
     cloneRuntimeJson(value, fallback = null) {
       return value === undefined ? fallback : JSON.parse(JSON.stringify(value));
     },
+    // Owned by utility-list-builders.js; only the title and id matter here.
+    buildUtilitySectionHeading: (title, id = '') => `<h4${id ? ` id="${id}"` : ''}>${title}</h4>`,
     escapeHtml(value) {
       return String(value ?? '')
         .replaceAll('&', '&amp;')
@@ -844,7 +846,7 @@ test('Library Data Corrections sits above Album ratings, defaults to Display onl
   const corrections = markup.indexOf('Library Data Corrections');
   assert.ok(corrections > 0 && corrections < markup.indexOf('Album ratings'));
   assert.ok(markup.indexOf('Album ratings') < markup.indexOf('data-save-library-settings'));
-  assert.match(markup, /<p>Corrects text metadata across your whole library\.<\/p>/);
+  assert.match(markup, /<p[^>]*>Corrects text metadata across your whole library\.<\/p>/);
   assert.match(markup, /value="display_only" data-library-metadata-corrections="display_only"\s+checked[^>]*><span>Display only<\/span>/);
   assert.match(markup, /value="write_tags" data-library-metadata-corrections="write_tags"\s+ ><span>Write in tags<\/span>/);
   // The shared radio component owns the hand cursor; radios themselves show no hover outline.

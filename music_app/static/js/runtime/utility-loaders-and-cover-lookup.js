@@ -1755,6 +1755,7 @@ function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoa
   }
   if (resetSelection) {
     state.utility.selectedProblematicKey = '';
+    state.utility.problematicSelectionCleared = false;
     state.utility.pendingRepairKey = '';
   state.utility.pendingProblemSuggestions = null;
   state.utility.pendingRuleRevert = null;

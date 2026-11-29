@@ -479,7 +479,6 @@ test('pending tag mutation preserves list and scroll while scrimming only the af
         problematicMutation: {
           taskId: 'task-17',
           albumKey: 'album-alpha',
-          priorKeys: ['album-alpha'],
           priorScrollTop: 237,
         },
         searchQuery: '',
@@ -522,8 +521,7 @@ test('pending tag mutation preserves list and scroll while scrimming only the af
   assert.deepEqual(ownerWrites, ['appearance'], 'Log History retains its own navigation-owner boundary');
 });
 
-test('removed mutation owner keeps its scrim until the nearest previous survivor detail is hydrated', async () => {
-  const detailHydration = createDeferred();
+test('a removed mutation owner releases its scrim to no selection, with the list where it was', async () => {
   const previous = { key: 'album-previous', name: 'Previous', detail_loaded: false };
   const next = { key: 'album-next', name: 'Next', detail_loaded: true };
   const list = { innerHTML: '', scrollTop: 237, querySelector() { return null; } };
@@ -555,7 +553,6 @@ test('removed mutation owner keeps its scrim until the nearest previous survivor
         problematicMutation: {
           taskId: 'task-remove',
           albumKey: 'album-removed',
-          priorKeys: ['album-previous', 'album-removed', 'album-next'],
           priorScrollTop: 237,
         },
         searchQuery: '',
@@ -573,10 +570,7 @@ test('removed mutation owner keeps its scrim until the nearest previous survivor
     initializeRepairSelections() {},
     buildProblematicAlbumDetail(album) { return `<div>Hydrated ${album.name}</div>`; },
     async loadProblematicAlbumDetail(key) {
-      assert.equal(key, previous.key);
-      await detailHydration.promise;
-      previous.detail_loaded = true;
-      return previous;
+      assert.fail(`no other album's detail loads in its place (${key})`);
     },
   };
   vm.createContext(context);
@@ -596,24 +590,17 @@ test('removed mutation owner keeps its scrim until the nearest previous survivor
   context.renderProblematicFiles();
   assert.match(detail.innerHTML, /Hold on\. Your changes are being applied/);
 
-  const settlement = context.settleProblematicSaveTaskMutation(
-    'task-remove',
-    { reconcileSelection: true },
-  );
-
-  assert.notEqual(context.state.utility.problematicMutation, null);
-  assert.match(detail.innerHTML, /Hold on\. Your changes are being applied/);
-  assert.doesNotMatch(detail.innerHTML, /Loading selected problematic album/);
-
-  detailHydration.resolve();
-  await settlement;
+  await context.settleProblematicSaveTaskMutation('task-remove', { reconcileSelection: true });
 
   assert.equal(context.state.utility.problematicMutation, null);
-  assert.equal(context.state.utility.selectedProblematicKey, previous.key);
-  assert.equal(previous.detail_loaded, true);
-  assert.match(detail.innerHTML, /Hydrated Previous/);
-  assert.doesNotMatch(detail.innerHTML, /Loading selected problematic album/);
+  assert.equal(context.state.utility.selectedProblematicKey, '');
+  assert.match(detail.innerHTML, /Select an entry from the list to see the details/);
+  assert.doesNotMatch(detail.innerHTML, /Hold on|Hydrated/);
   assert.equal(list.scrollTop, 237);
+  // A later render (a list refresh) still selects nothing.
+  context.renderProblematicFiles();
+  assert.equal(context.state.utility.selectedProblematicKey, '');
+  assert.match(detail.innerHTML, /Select an entry from the list to see the details/);
 });
 
 test('late Problematic detail responses are discarded after a newer selection owns the pane', async () => {
@@ -1179,3 +1166,78 @@ for (const focused of [true, false]) {
     assert.deepEqual(reveals, focused ? ['studio'] : []);
   });
 }
+
+test('a selected album that leaves the list leaves nothing selected and the list where it was', () => {
+  const albums = ['album-1', 'album-2', 'album-3', 'album-4'].map((key) => ({ key, name: key, detail_loaded: true }));
+  const virtualRenders = [];
+  const reveals = [];
+  const elements = {
+    overlay: {},
+    list: { innerHTML: '', scrollTop: 340, querySelector() { return null; } },
+    detail: { innerHTML: '', removeAttribute() {} },
+    count: { textContent: '' },
+    search: { disabled: false, placeholder: '', value: '' },
+    problemFilterButton: { disabled: false, hidden: false },
+    tabs: [],
+  };
+  const context = {
+    window: {
+      ProblematicFilesVirtualList: {
+        create() {
+          return {
+            render(items, key) { virtualRenders.push({ keys: items.map((item) => item.key), key }); },
+            reveal(key) { reveals.push(key); },
+            dispose() {},
+          };
+        },
+      },
+    },
+    state: {
+      utility: {
+        activeTab: 'problematic-files',
+        focusedTrackPath: '',
+        loading: false,
+        loaded: true,
+        problematicFiles: albums,
+        searchQuery: '',
+        selectedProblematicKey: '',
+        selectedProblemFilters: [],
+      },
+    },
+    getUtilityModalElements() { return elements; },
+    getFilteredProblematicAlbums() { return context.state.utility.problematicFiles; },
+    renderProblemFilterControls() {},
+    getSelectedProblematicAlbumFrom(items) {
+      return items.find((item) => item.key === context.state.utility.selectedProblematicKey) || null;
+    },
+    buildProblematicAlbumListItem(album) { return `<button>${album.name}</button>`; },
+    initializeRepairSelections() {},
+    buildProblematicAlbumDetail(album) { return `<h2>${album.name}</h2>`; },
+    clearProblematicSelection() {
+      context.state.utility.selectedProblematicKey = '';
+      context.state.utility.problematicSelectionCleared = true;
+    },
+  };
+  vm.createContext(context);
+  runProblematicRenderer(context);
+
+  // A freshly opened list selects its first album.
+  context.renderProblematicFiles();
+  assert.equal(context.state.utility.selectedProblematicKey, 'album-1');
+
+  // The user picks an album mid-list; a refresh then drops it (its problem is fixed elsewhere).
+  context.state.utility.selectedProblematicKey = 'album-3';
+  context.state.utility.problematicFiles = albums.filter((album) => album.key !== 'album-3');
+  context.renderProblematicFiles();
+
+  assert.equal(context.state.utility.selectedProblematicKey, '', 'no other album is selected in its place');
+  assert.match(elements.detail.innerHTML, /Select an entry from the list to see the details/);
+  assert.deepEqual(virtualRenders.at(-1), { keys: ['album-1', 'album-2', 'album-4'], key: '' },
+    'the list keeps its rows and selects none, so it is not scrolled to another album');
+  assert.deepEqual(reveals, []);
+  assert.equal(elements.list.scrollTop, 340);
+
+  // Later renders keep nothing selected.
+  context.renderProblematicFiles();
+  assert.equal(context.state.utility.selectedProblematicKey, '');
+});

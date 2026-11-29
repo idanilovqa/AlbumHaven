@@ -1112,6 +1112,70 @@ def test_live_stored_duplicate_result_follows_a_stray_link_only_the_stray_album_
     assert owner_marked() is False, "Clearing the stray link clears its owner's marker in the very next read."
 
 
+def test_live_a_scans_marks_reach_the_cards_through_its_own_background_pass(watcher_repair_inventory):
+    """Search during a scan (owner, 11-29): while a library scan runs, card reads leave its marks to the
+    background pass instead of evaluating them per search; when the scan ends that pass evaluates them,
+    and the cards show the result with no mark left behind."""
+    import psycopg
+    from psycopg.types.json import Jsonb
+
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services import problematic_index
+
+    fixture = watcher_repair_inventory
+    owner = fixture.entry("Scanned/Owner/01.flac", artist="Scanned", album="Own Release")
+    stray = fixture.entry("Scanned/Stray/01.flac", artist="Scanned", album="Stray Release")
+    for entry in (owner, stray):
+        entry.update(album_artist="Scanned", year=2001)
+    fixture.seed(owner, stray)
+    database_url = fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]
+    _ready_problematic_index(database_url)
+    problematic_index.wait_for_background_work()
+    indexed = browse.PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": database_url, "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "1",
+    })
+    with psycopg.connect(fixture.runtime_url) as connection:
+        albums = {title: (album_id, key) for album_id, key, title in connection.execute(
+            "select id, album_key, title from library.local_albums").fetchall()}
+    owner_id, owner_key = albums["Own Release"]
+    stray_id, _stray_key = albums["Stray Release"]
+
+    def owner_marked():
+        card = {"key": owner_key, "year": 2001, "tracks": []}
+        indexed._attach_duplicate_sources([card], indexed=True)
+        return bool(card.get("has_duplicate_files"))
+
+    def waiting_marks():
+        with psycopg.connect(fixture.runtime_url) as connection:
+            return connection.execute(
+                "select count(*) from library.problematic_index_dirty_albums where album_id <> 0").fetchone()[0]
+
+    assert owner_marked() is False
+    with problematic_index.library_scan(indexed):
+        # A scan batch publishes the stray link: the database marks the stray album.
+        with psycopg.connect(fixture.runtime_url) as connection:
+            connection.execute(
+                """update library.local_albums
+                   set metadata = metadata || jsonb_build_object('stray_duplicate_of', %(link)s::jsonb)
+                   where id = %(album_id)s""",
+                {"link": Jsonb({"album_id": owner_id, "album_key": owner_key}), "album_id": stray_id},
+            )
+        marks = waiting_marks()
+        # What the read hands over is recorded, not run, so nothing else evaluates the marks meanwhile.
+        queued, queue_maintenance = [], problematic_index.queue_maintenance
+        problematic_index.queue_maintenance = queued.append
+        try:
+            assert owner_marked() is False, "A card read evaluated the scan's marks inline."
+            assert marks and waiting_marks() == marks, "A card read drained the scan's marks."
+        finally:
+            problematic_index.queue_maintenance = queue_maintenance
+        assert queued == [indexed], "A card read did not hand the scan's marks to the background pass."
+    problematic_index.wait_for_background_work()
+
+    assert owner_marked() is True, "The scan's own background pass did not reach the owner's card."
+    assert waiting_marks() == 0, "The scan's marks were left behind after its background pass."
+
+
 def test_live_duplicate_results_backfill_runs_once_across_restarts(watcher_repair_inventory, monkeypatch):
     """The backfill is one-time: a restart on a ready database never runs it again."""
     from music_app.services import library_browse_postgres as browse

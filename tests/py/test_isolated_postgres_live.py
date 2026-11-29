@@ -816,8 +816,12 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                   generate_series(1, %(stored)s) n
             """, {"base": synthetic_base, "stored": stored})
             # Setup only: fresh statistics for the seeded store, so the planner never judges 20,000 rows by
-            # an empty table's estimates before autovacuum gets to it.
+            # an empty table's estimates before autovacuum gets to it; at the larger size also for the library
+            # tables the drain's keyed load joins, as autovacuum gives them, so no plan can scan them.
             connection.execute("analyze library.non_album_track_rows")
+            if stored > 20:
+                connection.execute("analyze library.local_tracks, library.local_artists, library.local_albums,"
+                                   " library.local_track_files, library.library_roots")
         phase("seed done", stored)
         before = _store_rows(fixture)
         assert len(before) == stored + waiting
@@ -928,6 +932,55 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
         f"20,000: {small_drain['per_table']} vs {large_drain['per_table']}"
     )
 
+
+
+def test_live_loose_track_drain_load_reaches_library_tables_only_by_key(watcher_repair_inventory):
+    """Case 64 (affected-set drain, plan shape): the drain's keyed candidate load, run exactly as the drain runs it
+    (on its connection and session state) with the library tables analyzed, reaches every library table only by
+    its key. With the statistics of a small library the planner scanned a one-page table once per marked track
+    instead (5,859 table rows read for 50 marks on run 46212860478), a read that grows with the library."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+
+    fixture = watcher_repair_inventory
+    _entries, loose_entries = _loose_library(fixture, 5, loose=loose_track_store.INLINE_DRAIN_LIMIT)
+    repository = _prepare_store(fixture)
+    library_tables = {"local_tracks", "local_artists", "local_albums", "local_track_files", "library_roots"}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze " + ", ".join(f"library.{table}" for table in sorted(library_tables)))
+        track_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_tracks order by id desc limit %s",
+            (loose_track_store.INLINE_DRAIN_LIMIT,)).fetchall()]
+
+    plans = []
+
+    class Explaining:
+        """The drain's connection: each candidate statement is also explained in the same session state."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, params=None, *args, **kwargs):
+            if "local_track_files" in str(sql) and str(sql).lstrip().lower().startswith("with"):
+                plans.append(self._inner.execute("explain (format json) " + str(sql), params).fetchone())
+            return self._inner.execute(sql, params, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        rows = loose_track_store._load_candidates(repository._inventory_repository, Explaining(connection), track_ids)
+    assert len({row["track_id"] for row in rows}) == len(track_ids)
+    assert len(plans) == 1, "one keyed candidate statement"
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", ()):
+            yield from nodes(child)
+
+    plan = list(plans[0].values())[0][0]["Plan"]
+    scanned = sorted({node.get("Relation Name") for node in nodes(plan)
+                      if node["Node Type"] == "Seq Scan" and node.get("Relation Name") in library_tables})
+    assert scanned == [], f"the keyed load scanned library tables {scanned}"
 
 def test_live_loose_track_drain_reads_only_its_marked_tracks_at_any_library_size(watcher_repair_inventory):
     """Case 64 (affected-set drain): draining INLINE_DRAIN_LIMIT marked loose tracks reads the same table rows
@@ -9219,3 +9272,29 @@ def test_live_relation_snapshot_decodes_stay_on_start_up_and_saves_never_rebuild
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"], (
             "the save's albums stay journaled for initialization")
+
+
+def test_live_artist_loose_read_shows_a_track_that_became_loose_before_the_drain(watcher_repair_inventory, monkeypatch):
+    """Owner report (11-29): the artist's keyed Loose Tracks read (0300) served stored rows only, so a track that
+    had just become loose was missing ("Nothing found") until the background drain wrote its row. Marked tracks
+    are read fresh by key; the read never waits for, or performs, the drain."""
+    from starlette.datastructures import QueryParams
+
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+
+    fixture = watcher_repair_inventory
+    album = fixture.entry("Fresh Loose/Album/01.flac", artist="Fresh Loose", album="Album")
+    album["album_artist"] = "Fresh Loose"
+    other = fixture.entry("Artist 000/Album 000/01.flac", artist="Artist 000", album="Album 000")
+    fixture.seed(album, other)
+    repository = _prepare_store(fixture)
+    monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "queue_utility_projection_prewarm", lambda self, kind: None)
+    monkeypatch.setattr(loose_track_store, "drain", lambda *args, **kwargs: pytest.fail("a read never drains here"))
+
+    loose = {**album, "album": "", "exception": "Non-album rarity", "mtime": album["mtime"] + 1}
+    fixture.adapter.persist_targeted_inventory_mutation(root_id="repair-main", active_file_entries={loose["path"]: loose})
+    assert _marks(fixture), "the change waits for the drain"
+
+    payload = repository.build_selected_artist_payload(
+        query_params=QueryParams("surface=albums&artist=Fresh Loose&include_non_album=1"), library_state={})
+    assert [track.get("title") for track in payload["non_album_tracks"]] == [loose["title"]]

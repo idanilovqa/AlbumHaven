@@ -18532,16 +18532,20 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
 function invalidateHydratedTrackModalAlbumDetails(albums) {
   const candidates = Array.isArray(albums) ? albums.filter(Boolean) : [];
   if (!candidates.length) return 0;
+  // A cached copy is dropped by itself: following its key would also drop a newer copy of the same album
+  // cached under that key since (FTC-TAGS-009, hosted run 46274284252). Any other album is matched by key.
+  const cachedCandidates = candidates.filter((album) => trackModalHydratedAlbumDetailsLru.has(album));
   const targetAliases = new Set();
   candidates.forEach((album) => {
+    if (trackModalHydratedAlbumDetailsLru.has(album)) return;
     getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album).forEach((alias) => {
       targetAliases.add(alias);
     });
   });
-  const invalidatedAlbums = new Set(
-    Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias))
-      .filter(Boolean),
-  );
+  const invalidatedAlbums = new Set([
+    ...cachedCandidates,
+    ...Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias)).filter(Boolean),
+  ]);
   invalidatedAlbums.forEach((cachedAlbum) => {
     const cachedEntry = trackModalHydratedAlbumDetailsLru.get(cachedAlbum);
     trackModalHydratedAlbumDetails.forEach((mappedAlbum, alias) => {

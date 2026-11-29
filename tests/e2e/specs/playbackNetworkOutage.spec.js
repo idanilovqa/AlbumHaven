@@ -990,21 +990,23 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
       serverStopped = false;
       const restartedAt = Date.now() - diagStarted;
       const mark = await playbackEvidence.playbackMark();
-      try {
-        await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], AUDIBLE_WITHIN_MS);
-      } catch (error) {
-        // parity-check: allow-read-only-measurement-evaluate -- diagnosis of the engine state
-        const engineState = await page.evaluate(() => {
+      // parity-check: allow-read-only-measurement-evaluate -- diagnosis of the engine state
+      const readEngine = () => page.evaluate(() => {
           const e = state.player?.streaming;
           return {
             mode: e?.mode, detached: e?.detached && { kind: e.detached.kind, spliceFrame: e.detached.spliceFrame, failures: e.detached.failures, connected: e.detached.connected },
             lastSocketError: e?.diagnostics?.lastSocketError, pendingSeek: e?.pendingSeek && { streamId: e.pendingSeek.streamId, startFrame: e.pendingSeek.startFrame },
             roles: Object.fromEntries(Object.entries(e?.roles || {}).map(([k, v]) => [k, v && { streamId: v.streamId, local: v.local, metadataAccepted: v.metadataAccepted, startFrame: v.startFrame, spliceFrame: v.spliceFrame }])),
             error: e?.error, snapshot: e?.snapshot && { currentTime: e.snapshot.currentTime, paused: e.snapshot.paused, renderedFrame: e.snapshot.renderedFrame },
+            transport: e?.diagnostics && { detaches: e.diagnostics.transportDetaches, resumes: e.diagnostics.transportResumes, localSeeks: e.diagnostics.localSeeks, splice: e.diagnostics.lastSpliceFrame },
           };
         });
-        error.message += `\nDIAG restartedAt=${restartedAt} engine=${JSON.stringify(engineState)} sockets=${JSON.stringify(DIAG_SOCKETS)}`;
-        throw error;
+      const atRestart = await readEngine();
+      try {
+        await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], AUDIBLE_WITHIN_MS);
+      } finally {
+        const after = await readEngine();
+        await stepLogger.step(`DIAG restartedAt=${restartedAt} atRestart=${JSON.stringify(atRestart)} after=${JSON.stringify(after)} sockets=${JSON.stringify(DIAG_SOCKETS)}`, async () => {});
       }
       await expect.poll(shownSeconds, { timeout: 5000 }).toBeGreaterThan(heldAt);
       expect(await shownSeconds()).toBeLessThan(heldAt + 20);

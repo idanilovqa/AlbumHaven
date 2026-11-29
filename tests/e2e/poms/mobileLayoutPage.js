@@ -413,7 +413,7 @@ export class MobileLayoutPage {
     await expect(this.problematicAlbumDetailsLink).toHaveText(title);
     await this.problematicAlbumDetailsLink.tap();
     await expect(this.albumPage).toBeVisible();
-    await expect(this.albumIdentityTitle).toHaveText(title);
+    await expect(this.pageTitle).toHaveText(title);
   }
 
   async selectSubsection(key) {

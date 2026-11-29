@@ -8436,6 +8436,46 @@ test('a seek the open socket does not begin to answer jumps to its target silent
     'the jump plays on at its target');
 });
 
+// FTC-PLAYBACK-OFFLINE-001: the next socket opened before the restart at the seek target chose how to
+// start, so it was taken for a switch from audio still sounding. The worklet the jump had paused
+// cut over to the target and stayed paused: the head moved, nothing sounded.
+test('a seek the open socket does not answer restarts at its target and sounds when the next socket opens at once', async () => {
+  const timers = manualTimers();
+  const harness = encodedHarness({
+    createStreamingDecoder: recordingDecoders().create,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  const open = await startLocallySeekable(harness, 100_000);
+  // The browser's track cache answers a moment later than the new socket opens.
+  Object.assign(harness.context, {
+    streamingTrackCacheKey: (track, quality) => `${track.path}|${quality || 'original'}`,
+    loadStreamingCachedTrack: async () => {
+      for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+      return null;
+    },
+    keepStreamingCachedTrack: () => {},
+  });
+
+  harness.setNow(1_000);
+  await harness.api.seek(60);
+  await settleTwice(harness);
+  harness.setNow(1_800);
+  harness.nodes[0].port.dispatch({ type: 'position', generation: open.generation, streamId: open.streamId, timelineFrame: 200 });
+  await settleTwice(harness);
+  await settleTwice(harness);
+
+  assert.equal(harness.sockets[0].closeCalls, 1, 'the unanswering socket is given up');
+  assert.ok(harness.sockets[1], 'the next socket opened');
+  const restart = harness.sockets[1].sent.filter(({ type }) => type === 'open').at(-1);
+  assert.equal(restart?.role, 'current', 'the target opens as a fresh start, not a switch from the paused audio');
+  assert.equal(restart.startFrame, harness.api.snapshot().requestedStartFrame);
+  assert.ok(harness.portMessages('configure').at(-1).generation > open.generation, 'the old audio stops at once');
+  assert.equal(harness.portMessages('play').at(-1)?.generation, harness.portMessages('configure').at(-1).generation,
+    'the restart plays on at its target');
+  assert.equal(harness.api.snapshot().paused, false);
+});
+
 test('a socket that hears nothing, not even a heartbeat, is given up while the received audio plays, with no network event', async () => {
   const harness = encodedHarness({ createStreamingDecoder: recordingDecoders().create });
   const open = await startLocallySeekable(harness, 100_000);

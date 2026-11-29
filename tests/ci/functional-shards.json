@@ -1419,6 +1419,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-TAGS-051 track and Album Artist edits that make and then undo a new artist render each step once, and the undone artist leaves the tree and its page",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/editTagsLayoutVisibility.spec.js",
               "case": "FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it",
               "area": "tag-edit"

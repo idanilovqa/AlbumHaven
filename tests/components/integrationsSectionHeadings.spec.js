@@ -84,6 +84,14 @@ function measure(page) {
       headings: Array.from(detail.querySelectorAll('h4')).map(describe),
       labels: Array.from(detail.querySelectorAll('h5')).map(describe),
       titleLines: detail.querySelectorAll('h1, h2, h3').length,
+      subsectionRows: Array.from(detail.querySelectorAll('.library-settings-section-heading')).filter(row => row.querySelector('[data-add-library-root]')).map((row) => {
+        const labelElement = row.querySelector('h5') || row.closest('section').querySelector('h5');
+        const label = labelElement.getBoundingClientRect();
+        const button = row.querySelector('[data-add-library-root]').getBoundingClientRect();
+        const description = row.nextElementSibling?.matches('.library-settings-section-description') ? row.nextElementSibling.getBoundingClientRect() : null;
+        return { label: labelElement.textContent.trim(), nameInRow: row.contains(labelElement), labelMiddle: label.top + label.height / 2, labelRight: label.right,
+          buttonMiddle: button.top + button.height / 2, buttonLeft: button.left, headingTop: row.getBoundingClientRect().top, headingBottom: row.getBoundingClientRect().bottom, descriptionTop: description ? description.top : null };
+      }),
       opensWithHeading: Boolean(firstHeading) && detail.textContent.trim().startsWith(firstHeading.textContent.trim()),
       text: detail.textContent.replace(/\s+/g, ' '),
       lastfm: lastfmIdentity && {
@@ -137,13 +145,22 @@ for (const [label, width] of [['desktop', 1000], ['phone', 375]]) {
           expect(item.style, `${key} ${item.text} uses the gallery release-type label style`).toEqual(result.gallery.style);
           expect(item.style.color, `${key} ${item.text} uses the shared golden token`).toBe(result.token);
           expect(item.visibleText, `${key} ${item.text} renders in capitals`).toBe(item.text.toUpperCase());
-          expect(Math.abs(item.left - result.contentLeft - result.gallery.indent), `${key} ${item.text} indent`).toBeLessThanOrEqual(1);
+          // Owner (11-29): Settings subsection labels start at the body edge, not indented.
+          expect(Math.abs(item.left - result.contentLeft), `${key} ${item.text} has no indent`).toBeLessThanOrEqual(1);
           // Owner (11-29): a Settings subsection label is its name only, with no divider.
           expect(item.line, `${key} ${item.text} has no divider`).toBeNull();
         }
         if (key === 'library') {
-          const gap = result.labels[0].titleBox.top - result.headings[0].titleBox.bottom;
-          expect(gap, 'MAIN LIBRARY sits close under LIBRARY').toBeLessThanOrEqual(10);
+          const gap = result.subsectionRows[0].headingTop - result.headings[0].titleBox.bottom;
+          expect(gap, 'the MAIN LIBRARY row sits close under LIBRARY').toBeLessThanOrEqual(6);
+          // Owner (11-29): "Add path" shares the subsection name's line; the description sits right under the name.
+          for (const row of result.subsectionRows) {
+            expect(row.nameInRow, `${row.label} Add path shares a row with the name`).toBe(true);
+            expect(Math.abs(row.buttonMiddle - row.labelMiddle), `${row.label} Add path on the name's line`).toBeLessThanOrEqual(2);
+            expect(row.buttonLeft, `${row.label} Add path right of the name`).toBeGreaterThan(row.labelRight);
+            if (row.descriptionTop !== null) expect(row.descriptionTop - row.headingBottom, `${row.label} description close under the name`).toBeLessThanOrEqual(4);
+          }
+          expect(result.subsectionRows.map(row => row.label), 'root subsections').toEqual(['Main Library', 'Hoard', 'New Arrivals']);
         }
         if (key === 'library') for (const copy of LIBRARY_COPY) expect(result.text, `library copy ${copy}`).toContain(copy);
         if (key === 'lastfm') {

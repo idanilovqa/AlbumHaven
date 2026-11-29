@@ -30581,11 +30581,11 @@ function buildLibrarySettingsRootSection(category, title, description) {
 
   return `
     <section class="library-settings-section">
-      ${buildUtilitySubsectionLabel(title)}
       <div class="library-settings-section-heading">
-        ${description ? `<p>${escapeHtml(description)}</p>` : ''}
+        ${buildUtilitySubsectionLabel(title)}
         ${window.ButtonComponent.renderButton({label: 'Add path', disabled: !canManage, attributes: {'data-add-library-root': category}})}
       </div>
+      ${description ? `<p class="library-settings-section-description">${escapeHtml(description)}</p>` : ''}
       <div class="library-settings-root-list">${rows}</div>
     </section>
   `;
@@ -30647,11 +30647,11 @@ function buildUtilityLibrarySettingsDetail() {
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
       <section class="library-settings-section">
-        ${buildUtilitySubsectionLabel('Album ratings')}
         <div class="library-settings-section-heading">
-          <p>Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
+          ${buildUtilitySubsectionLabel('Album ratings')}
           <button class="button button-secondary" type="button" data-import-album-ratings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.albumRatingImportBusy ? 'disabled' : ''}>${librarySettingsState.albumRatingImportBusy ? 'Importing ratings...' : 'Import ratings'}</button>
         </div>
+        <p class="library-settings-section-description">Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
         ${importResult ? `<div class="library-settings-import-result" data-album-rating-import-result="1">Created: ${escapeHtml(importResult.created)} \u00b7 Authority skipped: ${escapeHtml(importResult.authority_skipped)} \u00b7 Failed: ${escapeHtml(importResult.failed)}</div>` : ''}
       </section>
       <div class="confirm-modal-actions">

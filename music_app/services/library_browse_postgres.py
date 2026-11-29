@@ -964,6 +964,11 @@ class PostgresLibraryBrowseRepository:
                         or hydrated.get(occurrence["album_key"])
                     )
                     if album is None:
+                        # A stale projection is served until its refresh publishes and can
+                        # still list an album deleted since; drop it instead of a restart the
+                        # same stale page would repeat.
+                        if gallery_page.get("projection_stale"):
+                            continue
                         raise ValueError("Gallery changed; restart required.")
                     album = _copy_album_for_artist_occurrence(album, occurrence)
                     group = groups.setdefault(occurrence["artist_id"], dict(artist=artist,

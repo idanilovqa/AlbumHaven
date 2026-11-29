@@ -1764,6 +1764,38 @@ function synchronizeCurrentViewAlbumIndex() {
 // never lays them again (the overlay itself commits through here; FTC-TAGS-043's reload recursion).
 const UPDATED_ALBUMS_COMMIT_OPTIONS = Object.freeze({ trackSidebarReveal: false, overlayPendingTagEdits: false });
 
+// The selected artist's own albums: those it is not only featured on.
+function countOwnAlbums(groups) {
+  return (groups || []).flatMap((group) => group?.albums || [])
+    .filter((album) => album && album.artist_relationship !== 'featured').length;
+}
+
+function trackCreditsArtist(track, artist) {
+  const wanted = String(artist || '').trim().toLocaleLowerCase();
+  const credited = Array.isArray(track?.artists) && track.artists.length ? track.artists : [track?.artist];
+  return credited.some((name) => String(name || '').trim().toLocaleLowerCase() === wanted);
+}
+
+function albumCreditsArtistThroughout(album, artist) {
+  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  return tracks.length > 0 && tracks.every((track) => trackCreditsArtist(track, artist));
+}
+
+// Removes from ``groups`` the albums with a track credited to ``artist`` and returns them; emptied groups go too.
+function takeAlbumsCreditingArtist(groups, artist) {
+  const taken = [];
+  const kept = groups.flatMap((group) => {
+    const albums = (group?.albums || []).filter((album) => {
+      const credits = (album?.tracks || []).some((track) => trackCreditsArtist(track, artist));
+      if (credits) taken.push(album);
+      return !credits;
+    });
+    return albums.length ? [{ ...group, albums }] : [];
+  });
+  groups.splice(0, groups.length, ...kept);
+  return taken;
+}
+
 function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
   const incomingCandidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
   const originalAlbum = options.originalAlbum || null;
@@ -1882,6 +1914,23 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         (artist) => artist !== selectedArtist,
         false,
       );
+    // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
+    const lostOwnAlbums = hasMountedRoleGroups
+      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0
+      && allFamilyGroups.some((group) => (group?.albums || []).some((album) => (
+        (album?.tracks || []).some((track) => trackCreditsArtist(track, selectedArtist)))));
+    if (lostOwnAlbums) {
+      const credited = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
+      if (credited.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
+        // Still a family member through an album it is credited on throughout: only the server knows the family.
+        return candidates;
+      }
+      // As the server builds it (owner, 11-29): with no own album and none credited throughout, the artist is in
+      // no family; it keeps its page, the albums its tracks are still credited on under FEATURED ON.
+      allFamilyGroups.length = 0;
+      const featured = credited.map((album) => ({ ...album, artist_relationship: 'featured' }));
+      if (featured.length) primaryGroups.splice(0, primaryGroups.length, { artist: selectedArtist, albums: featured });
+    }
     const nextFamilyArtists = allFamilyGroups
       .map((group) => String(group.artist || '').trim())
       .filter((artist) => artist && artist !== selectedArtist);
@@ -1891,7 +1940,7 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         .map((group) => String(group.artist || '').trim())
         .filter((artist) => artist && artist !== selectedArtist && !nextFamilyArtists.includes(artist)),
     );
-    const allFamilyArtists = Array.from(new Set([
+    const allFamilyArtists = lostOwnAlbums ? [] : Array.from(new Set([
       ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : [])
         .filter((artist) => !emptiedFamilyArtists.has(String(artist || '').trim())),
       ...nextFamilyArtists,

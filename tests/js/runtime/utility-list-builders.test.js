@@ -9256,3 +9256,88 @@ test('a mixed folder entry lists the other album\'s tracks after its own, with t
     ['Album artist: Michał Łapaj', 'Album artist: Are You There']);
   assert.ok(html.includes('01. Breathe'), 'the other album\'s row names its track');
 });
+
+// Owner report (11-29, Dark Moor2): an artist whose only own album an edit removes keeps its page and shows FEATURED
+// ON from the tracks still credited to it; with no own album and no album it is credited on throughout, it is no
+// longer a member of any family (the server's family rule), so the post-save guess drops the family it showed.
+function darkMoorShadowland() {
+  const path = (number) => `D:/Music/Metal/Dark Moor/2002 - Shadowland/${String(number).padStart(2, "0")}.flac`;
+  const track = (number, artist, albumArtist) => ({
+    path: path(number), title: `Track ${number}`, track_number: number, album: 'Shadowland', year: 2002,
+    artist, album_artist: albumArtist,
+  });
+  const featuredTracks = Array.from({ length: 9 }, (_, index) => index + 2)
+    .map((number) => track(number, number <= 3 ? 'Dark Moor2' : 'Dark Moor', 'Dark Moor'));
+  return {
+    path,
+    own: { key: 'dark moor2::shadowland', name: 'Shadowland', album_artist: 'Dark Moor2', year: 2002,
+      tracks: [track(1, 'Dark Moor', 'Dark Moor2')], track_count_preview: 1 },
+    featured: { key: 'dark moor::shadowland', name: 'Shadowland', album_artist: 'Dark Moor', year: 2002,
+      artist_relationship: 'featured', tracks: featuredTracks, track_count_preview: 9 },
+    merged: { key: 'dark moor::shadowland', name: 'Shadowland', album_artist: 'Dark Moor', year: 2002,
+      tracks: [track(1, 'Dark Moor', 'Dark Moor'), ...featuredTracks], track_count_preview: 10 },
+    discography: [
+      { key: 'dark moor::tarot', name: 'Tarot', album_artist: 'Dark Moor', year: 2009,
+        tracks: [track(11, 'Dark Moor', 'Dark Moor')] },
+      { key: 'dark moor::ars musica', name: 'Ars Musica', album_artist: 'Dark Moor', year: 2013,
+        tracks: [track(12, 'Dark Moor', 'Dark Moor')] },
+    ],
+  };
+}
+
+test('an artist that loses its only own album shows FEATURED ON and no family, as the server does', () => {
+  const context = loadHelpers();
+  const { path, own, featured, merged, discography } = darkMoorShadowland();
+  const primary = { artist: 'Dark Moor2', albums: [own, featured] };
+  const family = { artist: 'Dark Moor', albums: discography };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: ['Dark Moor'],
+    artist_groups: [primary, family],
+    primary_artist_groups: [primary],
+    family_artist_groups: [family],
+  };
+
+  context.applyUpdatedAlbumsToCurrentView([merged], {
+    originalAlbum: own,
+    skipRender: true,
+    tagEdits: { [path(1)]: { album_artist: 'Dark Moor' } },
+  });
+
+  const view = JSON.parse(JSON.stringify(context.state.view));
+  assert.deepEqual(view.family_artist_groups, []);
+  assert.deepEqual(view.related_artists, []);
+  assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
+    album.name, album.album_artist, album.artist_relationship, album.tracks.length])]),
+  [['Dark Moor2', [['Shadowland', 'Dark Moor', 'featured', 10]]]]);
+  assert.equal(view.album_count, 1);
+  assert.equal(view.artist_count, 1);
+});
+
+test('an artist that keeps an own album keeps its family in the post-save guess', () => {
+  const context = loadHelpers();
+  const { path, own, featured, merged, discography } = darkMoorShadowland();
+  const second = { key: 'dark moor2::demo', name: 'Demo', album_artist: 'Dark Moor2', year: 2020,
+    tracks: [{ path: 'D:/Music/Metal/Dark Moor/2020 - Demo/01.flac', artist: 'Dark Moor2', album_artist: 'Dark Moor2' }] };
+  const primary = { artist: 'Dark Moor2', albums: [own, second, featured] };
+  const family = { artist: 'Dark Moor', albums: discography };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: ['Dark Moor'],
+    artist_groups: [primary, family],
+    primary_artist_groups: [primary],
+    family_artist_groups: [family],
+  };
+
+  context.applyUpdatedAlbumsToCurrentView([merged], {
+    originalAlbum: own,
+    skipRender: true,
+    tagEdits: { [path(1)]: { album_artist: 'Dark Moor' } },
+  });
+
+  const view = JSON.parse(JSON.stringify(context.state.view));
+  assert.deepEqual(view.related_artists, ['Dark Moor']);
+  assert.deepEqual(view.family_artist_groups.map((group) => group.artist), ['Dark Moor']);
+});

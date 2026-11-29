@@ -485,6 +485,15 @@ it grants schema use, and they fail. Restore `--section=pre-data`, grant usage o
 schema `library` to each owner of its tables, restore
 `--section=data --section=post-data`, then confirm the indexes are valid.
 
+Migration `0308_create_mp3_stream_maps.sql` adds `library.mp3_stream_maps`, the frame
+map of an MP3 file (where each frame starts, its sample rate and gapless trim), one row per
+media file keyed by path and valid only while the file's size and modified time match. The
+server reads a row on a stream's first open and writes one after scanning a file it had no row
+for, so the first play after a restart reads one row instead of the whole file. Nothing is
+filled at startup. A browse-only app reads rows but never writes them. Rows are derived from
+the files and hold no user choice. For rollback, roll back the application first; the table
+can stay unused.
+
 ## Serving after 0268: duplicate results
 
 Stop every writer, apply the migrations, run

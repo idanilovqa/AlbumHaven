@@ -1236,6 +1236,28 @@ test('details fetched after the applied view of a revision survive the status po
   assert.equal(context.getCachedHydratedTrackModalAlbum(older.key), null, 'details from before revision 2 are dropped');
 });
 
+// FTC-TAGS-009 (instrumented hosted run 46274284252): an older copy of the same album was still cached when its
+// current details arrived. Dropping the older copy at the status poll followed the album's key to the current
+// copy and dropped it too, so the next merge into that album showed only the moved track.
+test('dropping an older copy of an album keeps the current details cached under the same key', async () => {
+  const preview = { key: 'merge-target', request_key: 'merge-target', name: 'Merge Target', preview_only: true, tracks: [] };
+  const older = { ...preview, preview_only: false, tracks: [{ path: 'one', title: 'One' }] };
+  const current = { ...preview, preview_only: false, tracks: [{ path: 'one', title: 'One' }, { path: 'two', title: 'Two' }] };
+  const { context } = loadHelper({
+    initialAlbums: [preview], inventoryMutationRevision: 1,
+    onFetchAlbumDetails: () => ({ ok: true, status: 200, json: async () => ({ ok: true, album: current }) }),
+  });
+  // A save's candidate cached under the album's key and the key of the album it came from.
+  context.cacheHydratedTrackModalAlbum('source-album', older);
+  context.state.ui.appliedViewInventoryMutationRevision = 2;
+  context.cacheHydratedTrackModalAlbum(preview.key, current);
+
+  context.state.status.inventory_mutation_revision = 2;
+  assert.equal(context.invalidateAllHydratedTrackModalAlbumDetails(2), 1, 'only the older copy is dropped');
+
+  assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), current);
+});
+
 test('inventory mutation refresh rehydrates the album that is still open', async () => {
   const stale = {
     key: 'watcher-album',

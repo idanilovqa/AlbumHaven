@@ -1132,7 +1132,9 @@ export class TagEditorActions {
       await expect(this.tagEditor.overlay).toBeHidden({ timeout });
       await expect(this.tagEditor.confirmOverlay).toBeHidden({ timeout });
       await expect(this.tagEditor.repairAlertMessage).toHaveText(TAG_EDIT_SAVED_MESSAGE, { timeout });
-      await expect(this.tagEditor.repairAlert).toBeVisible({ timeout });
+      // The saved toast is timed and can close before a visibility read: the lifecycle
+      // samples below must show it on screen instead.
+      await expect.poll(() => this.tagEditor.readRepairAlertPresentationSettled(), { timeout }).toBe(true);
       const requestTimeline = await requestTimelineObservation.finish();
       const notificationSamples = await notificationObservation.finish();
       notificationObservation = null;
@@ -1150,7 +1152,7 @@ export class TagEditorActions {
         sample.text === 'Tag changes queued. Finalizing library view...'
         || sample.text === 'Library view updated from saved files.'
       ))).toBe(false);
-      expect(visibleSamples.some((sample) => TAG_EDIT_SAVED_MESSAGE.test(sample.text))).toBe(true);
+      expect(visibleSamples.some((sample) => sample.shown && TAG_EDIT_SAVED_MESSAGE.test(sample.text))).toBe(true);
       expect(saveTaskPollCount).toBe(0);
       return { notificationSamples, payload, postSaveTimeline, saveTaskId };
     } finally {

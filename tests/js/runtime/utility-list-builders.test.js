@@ -9252,6 +9252,30 @@ test('a mixed folder entry lists the other album\'s tracks after its own, with t
   assert.ok(html.includes('01. Breathe'), 'the other album\'s row names its track');
 });
 
+// FTC-TAGS-050 (instrumented hosted run 46273444770): a save that gives an album a new Album Artist drew the new
+// artist's section at the end of the loaded gallery (21604) instead of right after E2E Rarity Artist (14343), so
+// the card was not in place until the server answered.
+test('a new artist section from an Album Artist edit takes its sorted place in the root gallery', () => {
+  const context = loadHelpers();
+  context.state.view.selected_artist = '';
+  const album = (name) => ({ key: `x::${name}`, name, tracks: [] });
+  const groups = [
+    { artist: 'E2E Rarity Artist', artist_display: 'E2E Rarity Artist', albums: [album('Kept')] },
+    { artist: 'Flaming Row', artist_display: 'Flaming Row', albums: [album('Other')] },
+  ];
+  const next = context.appendMigratedAlbumsToSemanticGroups(groups, [
+    { album: album('Two Track Rarity Fixture'), artist: 'E2E Reconciled Artist' },
+  ]);
+  assert.deepEqual(next.map((group) => group.artist), ['E2E Rarity Artist', 'E2E Reconciled Artist', 'Flaming Row']);
+
+  // An artist page keeps its own section order.
+  context.state.view.selected_artist = 'Flaming Row';
+  const page = context.appendMigratedAlbumsToSemanticGroups(groups, [
+    { album: album('Two Track Rarity Fixture'), artist: 'E2E Reconciled Artist' },
+  ]);
+  assert.deepEqual(page.map((group) => group.artist), ['E2E Rarity Artist', 'Flaming Row', 'E2E Reconciled Artist']);
+});
+
 // Owner report (11-29, Dark Moor2): an artist whose only own album an edit removes keeps its page and shows FEATURED
 // ON from the tracks still credited to it; with no own album and no album it is credited on throughout, it is no
 // longer a member of any family (the server's family rule), so the post-save guess drops the family it showed.

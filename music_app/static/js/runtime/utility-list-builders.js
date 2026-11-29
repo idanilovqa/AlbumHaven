@@ -183,7 +183,7 @@ function buildUtilitySectionHeading(title, id = '') {
 
 // A subsection label under a section heading, in the gallery's release-type group style.
 function buildUtilitySubsectionLabel(title, id = '') {
-  return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h5>`;
+  return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
 }
 
 function buildUtilityIntegrationDetail(item) {
@@ -1681,7 +1681,14 @@ function appendMigratedAlbumsToSemanticGroups(groups, migrations, allowArtist) {
         artist_display: artist,
         albums: [],
       };
-      nextGroups.push(group);
+      // The gallery lists artists by name: the new artist's section takes its place among them, as the artist
+      // tree's does, so the edited card is drawn where the server will put it (FTC-TAGS-050). An artist page
+      // keeps its own section order.
+      const at = String(state.view?.selected_artist || '').trim() ? -1 : nextGroups.findIndex((candidate) => (
+        String(candidate?.artist_display || candidate?.artist || '')
+          .localeCompare(artist, undefined, { sensitivity: 'base', numeric: true }) > 0
+      ));
+      nextGroups.splice(at < 0 ? nextGroups.length : at, 0, group);
     }
     group.albums.push(album);
     group.albums.sort(compareAlbumsWithinGalleryGroup);

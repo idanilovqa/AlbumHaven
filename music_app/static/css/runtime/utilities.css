@@ -539,7 +539,7 @@
 }
 .library-settings-section-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
@@ -1950,6 +1950,10 @@
   border-radius: 0;
   background: transparent;
 }
+/* A subsection's description sits right under its name (owner, 11-29). */
+.library-settings-section > .library-settings-section-description { margin-top: -10px; }
+/* The first subsection sits close under its section heading (owner, 11-29). */
+#utility-modal[data-active-tab="integrations"] .utility-section-heading + .library-settings-section { margin-top: -8px; padding-top: 0; }
 .library-settings-root-row { grid-template-columns: minmax(0, 1fr); }
 .settings-integration-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 12px; }
 .settings-lastfm-identity { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; margin: 0; font-size: 1.05rem; font-weight: 700; }

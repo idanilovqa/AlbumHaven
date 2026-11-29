@@ -284,12 +284,16 @@ jobs:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
 
-      # An emulator that ends mid-run leaves its own crash reports; its output is in the step's log.
+      # An emulator that ends mid-run leaves its own crash reports; its output is in the step's log, and
+      # how its process ended (a signal, a crash, a kill) is in the runner's kernel log and journal.
       - name: Keep the emulators' crash reports
         if: ${{ always() }}
         run: |
           mkdir -p "$RUNNER_TEMP/reports/emulator"
           find /tmp/android-* "$HOME/.android" -maxdepth 3 -name 'emu-crash*' -exec cp -r {} "$RUNNER_TEMP/reports/emulator/" \; 2>/dev/null || true
+          sudo dmesg -T > "$RUNNER_TEMP/reports/emulator/host-dmesg.txt" 2>&1 || true
+          sudo journalctl --since "-3h" --no-pager 2>&1 | grep -iE "qemu|emulator|coredump|segfault|trap|killed|oom|signal" > "$RUNNER_TEMP/reports/emulator/host-journal.txt" || true
+          (coredumpctl list --no-pager || true) > "$RUNNER_TEMP/reports/emulator/host-coredumps.txt" 2>&1
           ls -laR "$RUNNER_TEMP/reports/emulator"
 
       - name: Upload instrumentation reports

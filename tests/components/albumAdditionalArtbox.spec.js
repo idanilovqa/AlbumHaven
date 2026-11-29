@@ -13,6 +13,7 @@ async function mountCoverColumn(page, { saved = false, links = false } = {}) {
     await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
   }
   await page.addScriptTag({ content: 'function escapeHtml(v){return String(v ?? "").replaceAll("\\"","&quot;");} var state={modalReleases:[],modalReleaseIndex:0,coverLookup:{modal:{}}};' });
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/button-component.js') });
   for (const file of ['album-artbox.js', 'album-details-components.js', 'album-additional-artbox.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }

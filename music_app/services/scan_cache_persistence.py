@@ -2454,7 +2454,11 @@ class PostgresScanCacheAdapter:
                 )
             from music_app.services.scoped_relation_projection import pending_scan_baseline, record_pending_scan_receipt
             pending_baseline = pending_scan_baseline(connection) if not rebuild_relation_projection else None
-            existing_snapshot = _load_existing_scan_snapshot(connection, root_identity)
+            # Relations belong to the library, not to one root's file snapshot: with a proven baseline, a fresh
+            # library's first scan and a root change still publish from the relations that baseline proved.
+            existing_snapshot = _load_existing_scan_snapshot(
+                connection, None if pending_baseline is not None else root_identity,
+            )
             existing_relation_views_payload = serialize_relation_views(
                 existing_snapshot.get("relation_views")
             )
@@ -3916,12 +3920,13 @@ def _commit_structural_relation_projection(
     }
 
 
-def _load_existing_scan_snapshot(connection: Any, root_identity: object) -> dict[str, object]:
+def _load_existing_scan_snapshot(connection: Any, root_identity: object | None) -> dict[str, object]:
+    """The stored snapshot; with a root identity, only that root's."""
     snapshot_row = _first_row(connection.execute(_load_scan_snapshot_sql()))
     snapshot_payload = _row_mapping(snapshot_row).get("scan_cache") if snapshot_row is not None else None
     if not isinstance(snapshot_payload, dict):
         return {}
-    if str(snapshot_payload.get("library_root_identity") or "") != str(root_identity):
+    if root_identity is not None and str(snapshot_payload.get("library_root_identity") or "") != str(root_identity):
         return {}
     return snapshot_payload
 

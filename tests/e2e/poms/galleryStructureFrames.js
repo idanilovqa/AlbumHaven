@@ -2,7 +2,8 @@ import { BasePage } from './basePage.js';
 import { AlbumCard } from './albumCard.js';
 
 // Each distinct Gallery structure drawn after the click that confirms a save: the page's artist, and per
-// artist section its kind, its name, its subsection titles and its cards with their track counts.
+// artist section its kind, its name, its subsection titles and its cards with their track counts. The Artist
+// Tree's names are timed on their own, since the tree changes at the click while the page may wait.
 export class GalleryStructureFrames extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
@@ -13,9 +14,18 @@ export class GalleryStructureFrames extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- sample the rendered gallery structure per animation frame after the confirming click
     this.observation = await this.page.evaluateHandle((selectors) => {
       const seen = [];
+      const trees = [];
       let clickedAt = null;
       let running = true;
       const text = node => String(node?.textContent || '').replace(/\s+/gu, ' ').trim();
+      const readTree = () => {
+        const list = document.querySelector(selectors.tree);
+        const source = list?.getAttribute('data-sidebar-virtualized') === 'true' ? list.albumHavenSidebarArtistsSource : null;
+        return Array.isArray(source)
+          ? source.map(item => String(item?.artist || '').trim()).filter(Boolean)
+          : [...(list?.querySelectorAll('[data-sidebar-artist]') || [])]
+            .map(row => String(row.getAttribute('data-sidebar-artist') || '').trim()).filter(Boolean);
+      };
       const read = () => ({
         context: text(document.querySelector(selectors.context)),
         sections: [...document.querySelectorAll(selectors.section)].filter(node => node.getClientRects().length)
@@ -43,6 +53,7 @@ export class GalleryStructureFrames extends BasePage {
         if (clickedAt === null && text(button) === 'Yes, apply tags') {
           clickedAt = event.timeStamp;
           seen.push({ at: 0, ...read() });
+          trees.push({ at: 0, names: readTree() });
         }
       }, { capture: true });
       const sample = () => {
@@ -53,15 +64,19 @@ export class GalleryStructureFrames extends BasePage {
           if (JSON.stringify([frame.context, frame.sections]) !== JSON.stringify([last.context, last.sections])) {
             seen.push({ at: performance.now() - clickedAt, ...frame });
           }
+          const names = readTree();
+          if (JSON.stringify(names) !== JSON.stringify(trees.at(-1).names)) {
+            trees.push({ at: performance.now() - clickedAt, names });
+          }
         }
         requestAnimationFrame(sample);
       };
       requestAnimationFrame(sample);
       return {
-        read: () => ({ elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen }),
+        read: () => ({ elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen, trees }),
         finish() {
           running = false;
-          return seen;
+          return { frames: seen, trees };
         },
       };
     }, {
@@ -70,6 +85,7 @@ export class GalleryStructureFrames extends BasePage {
       title: this.albumCard.titleButtonSelector,
       trackCount: this.albumCard.trackCountWithinCardSelector,
       context: '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
+      tree: '#sidebar-list',
       confirmButton: '#tag-edit-confirm-modal button',
     });
   }

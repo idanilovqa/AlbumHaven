@@ -402,8 +402,9 @@ def _persist_cache_updates(
     """Publish the albums of the changed tracks only, rebased onto their latest
     persisted entries, in one targeted inventory mutation.
 
-    The mutation marks the relation projection stale; the queued gallery
-    refresh rebuilds it in the background. The rebase runs under the inventory
+    The mutation publishes its albums' relations and gallery membership, or
+    journals them when it cannot; the queued journal drain publishes what is
+    left, keyed by album, never the whole library. The rebase runs under the inventory
     lock every cover and inventory writer takes, so a commit landing while the
     update was prepared is rebased over instead of superseding it: the edit is
     never lost (edits always save, row A11).
@@ -444,9 +445,9 @@ def _persist_cache_updates(
         before_commit=complete_in_transaction if hooks else None,
         rebase_under_lock=rebased,
     )
-    from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh
+    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 
-    schedule_full_gallery_projection_refresh(config, connect=getattr(adapter, "_connect", None))
+    queue_journaled_relation_drain(config, connect=getattr(adapter, "_connect", None))
     return {**result, "projection_mode": "stale"}
 
 

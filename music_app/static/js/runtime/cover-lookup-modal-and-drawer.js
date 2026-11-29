@@ -4271,7 +4271,13 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
     candidate_cover_ref: normalizedPath,
     filename,
     is_active: true,
-    preview_url: String(selectedMatch?.thumbnail_url || selectedMatch?.url || '').trim(),
+    // Through the app's remote-image proxy, as the remote card showed it: the page never requests a provider's host.
+    preview_url: buildRemoteCoverLookupDisplayUrl(
+      selectedMatch,
+      selectedMatch?.thumbnail_url || selectedMatch?.url || '',
+      String(selectedMatch?.id || selectedMatch?.url || '').trim(),
+      { preview: true },
+    ),
     resolution: String(selectedMatch?.resolution || '').trim(),
     width: Number(selectedMatch?.width || 0) || null,
     height: Number(selectedMatch?.height || 0) || null,
@@ -5663,12 +5669,11 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       throw new Error(data.error || 'Failed to delete local cover art');
     }
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
-    // The card the gallery shows selected: when the new cover is the app's cover.jpg copy of a file, that file's
-    // card (the copy has no card of its own), not the album's cover.jpg reference. A listing that still names
-    // the deleted file lags behind the delete and is not followed.
-    const shownSelectionRef = String(data.gallery?.selected_source_cover_ref || '');
+    // The selection is the card the new cover came from; the album's cover is cover.jpg's copy of it. A listing
+    // that lags behind the deletion still names the deleted file.
+    const gallerySource = String(data.gallery?.selected_source_cover_ref || '');
     const selectedFallbackPath = String(
-      (shownSelectionRef && !coverLookupLocalPathMatches(shownSelectionRef, sourceRef) ? shownSelectionRef : '')
+      (gallerySource && !coverLookupLocalPathMatches(gallerySource, sourceRef) ? gallerySource : '')
       || updatedAlbums[0]?.cover_ref
       || fallbackLocalCoverPath,
     );

@@ -40,7 +40,7 @@ _COVER_LOOKUP_FUTURES: dict[str, set[Future]] = {}
 _COVER_LOOKUP_TASK_REVISIONS: dict[str, int] = {}
 _COVER_LOOKUP_PERSISTENCE_LOCKS: dict[str, Lock] = {}
 _TERMINAL_COVER_LOOKUP_STATUSES = {"completed", "failed", "canceled"}
-_STALE_COVER_LOOKUP_TIMEOUT = timedelta(minutes=15)
+STALE_COVER_LOOKUP_TIMEOUT = timedelta(minutes=15)
 _STALE_COVER_LOOKUP_RECONCILIATION_SECONDS = 30.0
 _STALE_COVER_LOOKUP_RECONCILIATION_LOCK = Lock()
 _NEXT_STALE_COVER_LOOKUP_RECONCILIATION = 0.0
@@ -224,7 +224,7 @@ def _interrupt_stale_cover_lookup_task(
         activity_times.append(activity_time.astimezone(timezone.utc))
     if not activity_times:
         return task_payload
-    if now - max(activity_times) < _STALE_COVER_LOOKUP_TIMEOUT:
+    if now - max(activity_times) < STALE_COVER_LOOKUP_TIMEOUT:
         return task_payload
     interrupted_at = now.isoformat()
     return {
@@ -569,7 +569,7 @@ def list_cover_lookup_task_summaries(
             for item in persisted_items
         ) and interrupt_stale_cover_lookup_notifications(
             dict(config),
-            stale_before=now - _STALE_COVER_LOOKUP_TIMEOUT,
+            stale_before=now - STALE_COVER_LOOKUP_TIMEOUT,
             completed_at=now,
         ):
             persisted_items = load_cover_lookup_notification_summaries(dict(config))
@@ -655,7 +655,7 @@ def _reconcile_stale_cover_lookup_tasks(
 
         interrupt_stale_cover_lookup_notifications(
             dict(config),
-            stale_before=current_time - _STALE_COVER_LOOKUP_TIMEOUT,
+            stale_before=current_time - STALE_COVER_LOOKUP_TIMEOUT,
             completed_at=current_time,
         )
     except Exception:

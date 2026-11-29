@@ -4883,15 +4883,84 @@ def test_run_cover_jobs_stops_authority_writes_when_progress_is_superseded(
         job_workers=1,
     )
 
+    # Superseded progress makes no further authoritative write, but the run still ends the generation it began:
+    # a snapshot left "running" forever otherwise (sandbox2, 11-28). Ending it is status housekeeping only.
     assert candidate_writes == [
         ("begin", 101),
         ("publish", 101, "https://images.example/first.jpg"),
+        ("fail", 101),
     ]
     assert provider_writes == []
     assert result["processed"] == 1
     assert result["failed"] == 1
     assert library_state["cover_generation"] == 4
     assert library_state["covers_completed"] == 0
+
+
+def test_run_cover_jobs_ends_the_generation_of_a_job_that_raised(config, logger, library_state, monkeypatch):
+    """A job whose search raised (serial pass) still ends the snapshot generation it published into."""
+    track_path = (config["MUSIC_DIR"] / "Artist" / "Raised" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    file_cache = {str(track_path): {
+        "path": str(track_path), "album_id": 102, "album": "Raised", "album_artist": "Artist", "cover_path": None,
+    }}
+    library_state.update(file_cache=file_cache, cover_generation=3, scan_generation=4, covers_in_progress=True,
+                         covers_completed=0)
+    writes = []
+
+    class Publisher:
+        def __init__(self, _repository, *, album_id, **_kwargs):
+            self.album_id = album_id
+
+        def begin_candidate_generation(self):
+            return None
+
+        def publish_candidates(self, _candidates, **_kwargs):
+            writes.append(("publish", self.album_id))
+            return True
+
+        def complete(self):
+            writes.append(("complete", self.album_id))
+            return True
+
+        def fail(self):
+            writes.append(("fail", self.album_id))
+            return True
+
+    def execute(**kwargs):
+        kwargs["candidate_callback"]({
+            "id": "candidate-1", "source": "apple", "url": "https://images.example/raised.jpg",
+            "width": 1500, "height": 1500, "score": 0.96,
+        })
+        raise RuntimeError("provider blew up")
+
+    monkeypatch.setattr(cover_refresh_execution, "AlbumCoverCandidateSnapshotRepository", lambda _config: object())
+    monkeypatch.setattr(cover_refresh_execution, "AlbumCoverCandidatePublisher", Publisher)
+    monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", execute)
+    monkeypatch.setattr(cover_refresh_execution, "log_job_event", lambda *_args, **_kwargs: None)
+
+    with pytest.raises(RuntimeError, match="provider blew up"):
+        cover_refresh_execution.run_cover_jobs(
+            get_state=lambda: library_state,
+            config={**config, "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://covers"},
+            logger=logger,
+            cache_lock=threading.Lock(),
+            jobs=[{
+                "album_id": 102, "album_key": "artist::raised", "folder": track_path.parent, "artist": "Artist",
+                "album": "Raised", "track_paths": [str(track_path)], "cover_selection_origin": None,
+            }],
+            file_cache=file_cache,
+            separate_release_keys=set(),
+            image_extensions={".jpg"},
+            user_agent="Album Haven Test",
+            cover_cache=SimpleNamespace(save=lambda: None),
+            scan_generation=4,
+            cover_generation=3,
+            job_workers=1,
+        )
+
+    assert writes == [("publish", 102), ("fail", 102)]
 
 
 @pytest.mark.parametrize(
@@ -6043,3 +6112,100 @@ def test_a_root_that_lists_no_files_is_marked_unreachable_and_any_drop_publishes
     # Unreachable roots and roots with an unreadable folder stay pending for the next repair.
     assert publication_state["scan_incomplete_root_ids"] == {"gone-root", "d-root"} | unreachable
     assert [fields["root_id"] for _action, fields in events] == sorted(unreachable)
+
+
+def _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh):
+    submissions, reads = [], []
+
+    class ExecutorStub:
+        @staticmethod
+        def submit(callback):
+            submissions.append(callback)
+
+    class RepositoryStub:
+        def __init__(self, _config):
+            pass
+
+        def albums_with_poor_art_page(self, *, minimum_edge, after, limit):
+            reads.append((minimum_edge, after, limit))
+            ordered = [((0, index), key, set(paths)) for index, (key, paths) in enumerate(paths_by_album.items())]
+            return [entry for entry in ordered if entry[0] > after][:limit]
+
+        def build_album_payloads_by_track_paths(self, track_paths):
+            return [{"key": path.split("/")[0], "tracks": [{"path": path}]} for path in sorted(track_paths)]
+
+        def build_track_file_entries_by_paths(self, track_paths):
+            return {path: {"path": path} for path in track_paths}
+
+    monkeypatch.setattr(state_module, "_COVER_EXECUTOR", ExecutorStub())
+    monkeypatch.setattr(state_module, "PostgresLibraryBrowseRepository", RepositoryStub)
+    monkeypatch.setattr(state_module, "refresh_cover_artwork_request", refresh)
+    monkeypatch.setattr(state_module, "invalidate_targeted_cover_projections", lambda *_args, **_kwargs: None)
+    stored = SimpleNamespace(revision=0)
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: SimpleNamespace(
+        load_inventory_mutation_revision=lambda: stored.revision,
+    ))
+    return submissions, reads, stored
+
+
+def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_results(
+    config, logger, monkeypatch,
+):
+    """Owner (2026-11-29): the rescan pass searches the albums the indexed missing-or-poor-art read names,
+    reading only their rows a batch at a time, and an earlier "nothing better found" does not stop it."""
+    paths_by_album = {f"album-{index:02d}": {f"album-{index:02d}/track.flac"} for index in range(30)}
+    calls, revisions = [], []
+
+    def refresh(**kwargs):
+        state = kwargs["get_state"]()
+        calls.append((set(state["file_cache"]), kwargs["force_search"]))
+        kwargs["run_cover_jobs"]()
+        stored.revision += 1  # this album's write advances the stored revision
+        return {"changed": False, "failed": 1}
+
+    submissions, reads, stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(state_module, "run_cover_jobs", lambda **kwargs: revisions.append(
+        kwargs["expected_inventory_mutation_revision"]))
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 2}
+    stored.revision = 4  # writes the published state never heard of advanced the stored revision
+
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, {"album-00"})
+    assert reads == [], "nothing is read until the cover worker runs"
+    submissions[0]()
+
+    edge, batch = state_module.automatic_cover_repair_minimum_edge(), state_module._POOR_ART_COVER_LOOKUP_BATCH_ALBUMS
+    assert reads == [(edge, (-1, 0), batch), (edge, (0, 24), batch), (edge, (0, 29), batch)], "keyset pages"
+    searched = [paths for paths, _forced in calls]
+    assert searched == [paths_by_album[f"album-{index:02d}"] for index in range(1, 30)], (
+        "each album is refreshed on its own; the scan's added album is not searched twice"
+    )
+    assert {forced for _paths, forced in calls} == {True}, "a rescan asks the providers again"
+    assert revisions == list(range(4, 4 + 29)), "each album's write checks the stored revision the last one advanced"
+    assert library_state["inventory_mutation_revision"] == 2, "the published revision is left to its publications"
+
+
+def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new_scan(
+    config, logger, monkeypatch,
+):
+    paths_by_album = {"a": {"a/track.flac"}, "b": {"b/track.flac"}}
+    monkeypatch.setattr(state_module, "_POOR_ART_COVER_LOOKUP_BATCH_ALBUMS", 1)
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
+    calls, ttls = [], []
+
+    def refresh(**kwargs):
+        calls.append(set(kwargs["get_state"]()["file_cache"]))
+        ttls.append(kwargs["force_search"])
+        if len(calls) == 1:
+            library_state["inventory_mutation_revision"] += 1  # a save lands during the first search
+        elif len(calls) == 2:
+            library_state["scan_in_progress"] = True  # then the user starts a new scan
+        return {"changed": False, "failed": 0}
+
+    submissions, _reads, _stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+
+    assert calls == [{"a/track.flac"}, {"a/track.flac"}], "the overtaken batch runs again; the new scan ends the pass"
+    assert ttls == [True, False], "the rerun reuses what the first search just found"

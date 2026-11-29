@@ -4859,9 +4859,11 @@ function buildUtilityAlbumArtbox(album, {
 
 function handleUtilityAlbumArtboxError(image) {
   if (!image) return;
-  const fallback = String(image.getAttribute('data-remote-cover-url') || '').trim();
-  if (fallback && image.dataset.remoteCoverTried !== '1') {
+  const remoteUrl = String(image.getAttribute('data-remote-cover-url') || '').trim();
+  if (remoteUrl && image.dataset.remoteCoverTried !== '1') {
     image.dataset.remoteCoverTried = '1';
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    const fallback = buildRemoteCoverLookupImageUrl(remoteUrl);
     image.src = fallback;
     const trigger = image.closest('[data-open-lightbox]');
     trigger?.setAttribute('data-cover-src', fallback);
@@ -8291,7 +8293,7 @@ async function prefetchGallerySourceTotalsForAllScopes() {
           albumCount: Number(received[key].album_count),
         }]));
       state.gallery.sourceTotalsRevision = responseRevision;
-      updateGalleryMainChrome();
+      applyGallerySourceTotalsSummary();
       if (pending.length) schedulePendingSourceTotalsRetry(responseRevision);
       else settlePendingSourceTotalsRetry();
       return true;
@@ -8865,6 +8867,22 @@ function resolveGalleryLoadedSummaryTotals(loadedTotals) {
     artistCount: loadedTotals.artistCount,
     albumCount: loadedTotals.albumKeys.size + loadedTotals.unkeyedCount,
   }, state.gallery.mainState, undefined, state.gallery.sourceTotalsByScope);
+}
+
+// Background source totals change only the bar's summary numbers, so they never re-filter,
+// re-count or redraw the gallery chrome. While a foreground view request (a search) is in
+// flight they leave the bar alone: its response's chrome update reads the cached totals.
+function applyGallerySourceTotalsSummary() {
+  const inputs = galleryMainChromeInputs;
+  if (!inputs?.loadedTotals || !isGalleryMainChromeCurrent()) return;
+  if (state.busy) {
+    galleryMainChromeInputs = null;
+    return;
+  }
+  const { artistCount, albumCount } = resolveGalleryLoadedSummaryTotals(inputs.loadedTotals);
+  if (artistCount === inputs.context.artistCount && albumCount === inputs.context.albumCount) return;
+  inputs.context = { ...inputs.context, artistCount, albumCount };
+  updateGalleryMainScrollContext();
 }
 
 function isGalleryMainChromeCurrent() {
@@ -17618,7 +17636,8 @@ function handleAlbumDisplayCoverImageError(imageElement) {
     : '';
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
-    imageElement.src = remoteFallbackUrl;
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'
@@ -22683,12 +22702,21 @@ async function fetchAndRender(url, push = true, options = {}) {
         state.ui.pendingInventoryMutationViewRefresh = false;
       }
     }
-    if (responseProjectionIsCurrent) {
+    // Cards whose stored duplicate results wait for the background pass (a large rescan's marks).
+    const responseDuplicateStateSettled = ![
+      payloadToApply?.primary_artist_groups,
+      payloadToApply?.family_artist_groups,
+      payloadToApply?.artist_groups,
+    ].some((groups) => Array.isArray(groups) && groups.some(
+      (group) => Array.isArray(group?.albums) && group.albums.some((album) => album?.duplicate_state_pending === true),
+    ));
+    if (responseProjectionIsCurrent && responseDuplicateStateSettled) {
       state.ui.staleProjectionViewRefreshCount = 0;
       state.ui.staleProjectionViewRefreshDueAt = null;
     } else {
-      // The library change is not published in the gallery yet, and the status revision has
-      // already moved for it, so nothing else would ask again: an idle poll refetches, backing off.
+      // The library change is not published in the gallery (or the cards' duplicate state) yet, and the
+      // status revision has already moved for it, so nothing else would ask again: an idle poll refetches,
+      // backing off.
       const staleProjectionViewRefreshCount = Number(state.ui.staleProjectionViewRefreshCount || 0);
       if (staleProjectionViewRefreshCount < STALE_PROJECTION_VIEW_REFRESH_LIMIT) {
         state.ui.staleProjectionViewRefreshCount = staleProjectionViewRefreshCount + 1;
@@ -23383,6 +23411,8 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
+  // A list read while the index pass runs answers from the index as it was (FTC-UTIL-PROBLEMS-014).
+  const knownProblematicIndexBusy = knownStatus.problematic_index_in_progress === true;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -23450,7 +23480,9 @@ async function pollStatus() {
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
-    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged)) {
+    const problematicIndexSettled = knownProblematicIndexBusy
+      && normalizedStatus.problematic_index_in_progress !== true;
+    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
     const requestedRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0);
@@ -41326,7 +41358,13 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
     candidate_cover_ref: normalizedPath,
     filename,
     is_active: true,
-    preview_url: String(selectedMatch?.thumbnail_url || selectedMatch?.url || '').trim(),
+    // Through the app's remote-image proxy, as the remote card showed it: the page never requests a provider's host.
+    preview_url: buildRemoteCoverLookupDisplayUrl(
+      selectedMatch,
+      selectedMatch?.thumbnail_url || selectedMatch?.url || '',
+      String(selectedMatch?.id || selectedMatch?.url || '').trim(),
+      { preview: true },
+    ),
     resolution: String(selectedMatch?.resolution || '').trim(),
     width: Number(selectedMatch?.width || 0) || null,
     height: Number(selectedMatch?.height || 0) || null,
@@ -42718,12 +42756,11 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       throw new Error(data.error || 'Failed to delete local cover art');
     }
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
-    // The card the gallery shows selected: when the new cover is the app's cover.jpg copy of a file, that file's
-    // card (the copy has no card of its own), not the album's cover.jpg reference. A listing that still names
-    // the deleted file lags behind the delete and is not followed.
-    const shownSelectionRef = String(data.gallery?.selected_source_cover_ref || '');
+    // The selection is the card the new cover came from; the album's cover is cover.jpg's copy of it. A listing
+    // that lags behind the deletion still names the deleted file.
+    const gallerySource = String(data.gallery?.selected_source_cover_ref || '');
     const selectedFallbackPath = String(
-      (shownSelectionRef && !coverLookupLocalPathMatches(shownSelectionRef, sourceRef) ? shownSelectionRef : '')
+      (gallerySource && !coverLookupLocalPathMatches(gallerySource, sourceRef) ? gallerySource : '')
       || updatedAlbums[0]?.cover_ref
       || fallbackLocalCoverPath,
     );

@@ -55,7 +55,7 @@ class FakeSnapshotRepository:
         self.finish_attempts = 0
         self.mark_seen_attempts = 0
 
-    def get_for_album_context(self, *, album_id):
+    def get_for_album_context(self, *, album_id, finish_stale_before=None):
         if self.snapshot is None or self.snapshot["album_id"] != album_id:
             return None
         return deepcopy(self.snapshot)

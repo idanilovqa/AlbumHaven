@@ -73,6 +73,47 @@ test('FTC-SEARCH-NAV-031: a stale gallery is fetched again by an idle poll thoug
   assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
 });
 
+test('RESCAN-DUPLICATE-MARKER: cards whose duplicate state is settling are fetched again by an idle poll', async () => {
+  const { context, pendingRequests } = createContext();
+  let now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  // The rescan's completion refresh: its revision is current, but the background pass has not evaluated the
+  // new pair yet, so nothing else would ask again.
+  context.state.status = { ...idle, inventory_mutation_revision: 5 };
+
+  const load = context.fetchAndRender('/view-data?surface=albums', false, { preserveScroll: true });
+  pendingRequests[0].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: false, duplicate_state_pending: true },
+      { key: 'two', has_duplicate_files: false, duplicate_state_pending: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await load;
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, now + 3000);
+
+  now += 3000;
+  const due = context.pollStatus();
+  pendingRequests[1].resolveWith({ ...idle, inventory_mutation_revision: 5 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 3; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 3, 'the due idle poll asks for the cards again');
+  pendingRequests[2].resolveWith({
+    artist_groups: [{ artist: 'Pair', albums: [
+      { key: 'one', has_duplicate_files: true },
+      { key: 'two', has_duplicate_files: true },
+    ] }],
+    inventory_mutation_revision: 5,
+    gallery_page: { projection_stale: false },
+  });
+  await due;
+
+  assert.deepEqual(context.state.view.artist_groups[0].albums.map(album => album.has_duplicate_files), [true, true]);
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
+});
+
 test('a gallery that stays stale is refetched six times, each wait twice as long', async () => {
   const { context, pendingRequests } = createContext();
   const now = 1_000_000;
@@ -4186,6 +4227,31 @@ test('watcher health ordering is stable and simultaneous inventory changes refre
   await fixture.observe({ state: 'warning', problems: [...problems].reverse() }, 13);
   assert.deepEqual(fixture.refreshes, [true]);
   assert.equal(fixture.calls.hydratedAlbumDetailInvalidations, 1);
+});
+
+test('a finished Problematic Files index pass refreshes the loaded list once', async () => {
+  // FTC-UTIL-PROBLEMS-014: the refresh for a watcher addition read the index while its pass still ran,
+  // and nothing reloaded the list once the pass had written the album.
+  const fixture = watcherRefreshFixture();
+  const healthy = { state: 'healthy', problems: [] };
+  const observe = async (inventoryRevision, indexBusy) => {
+    const requestIndex = fixture.pendingRequests.length;
+    const pending = fixture.context.pollStatus();
+    fixture.pendingRequests[requestIndex].resolveWith({
+      inventory_mutation_revision: inventoryRevision,
+      watcher_health: healthy,
+      problematic_index_in_progress: indexBusy,
+    });
+    await pending;
+  };
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'the inventory change refreshes at once');
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'a running pass does not reload again');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true], 'the finished pass reloads the list');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true]);
 });
 
 test('watcher health changes do not load an unused utility', async () => {

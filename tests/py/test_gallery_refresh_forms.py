@@ -41,7 +41,9 @@ def test_a_snapshot_save_queues_the_full_refresh(monkeypatch, queued, tmp_path):
     assert queued == ["full"]
 
 
-def test_a_targeted_inventory_update_queues_the_full_refresh(monkeypatch, queued):
+def test_a_targeted_inventory_update_queues_the_keyed_journal_drain(monkeypatch, queued):
+    """The mutation publishes its own albums (or journals them for the drain); a request never queues the
+    whole-library form."""
     adapter = SimpleNamespace(
         _connect=None,
         load_file_entries=lambda paths: {path: {"path": path} for path in paths},
@@ -52,7 +54,7 @@ def test_a_targeted_inventory_update_queues_the_full_refresh(monkeypatch, queued
 
     cache.save_cache_updates_to_disk_for_config(CONFIG, {"a.mp3": {"path": "a.mp3", "title": "A"}})
 
-    assert queued == ["full"]
+    assert queued == ["drain"]
 
 
 def test_a_cover_save_queues_the_keyed_journal_drain(monkeypatch, queued):
@@ -78,12 +80,16 @@ def test_a_structural_save_queues_the_keyed_journal_drain(queued):
     assert queued == ["drain"]
 
 
-def test_a_full_watcher_invalidation_queues_the_full_refresh(monkeypatch):
+def test_a_targeted_invalidation_queues_the_keyed_journal_drain(monkeypatch):
+    """Missing-album removal, an album move and a watcher reconciliation publish their own albums (or journal
+    them); their invalidation queues the journal's drain, never the whole-library form."""
     from music_app.services import state
 
     calls: list[str] = []
     monkeypatch.setattr(state, "schedule_full_gallery_projection_refresh",
                         lambda _config, **_kwargs: calls.append("full"), raising=False)
+    monkeypatch.setattr(state, "queue_journaled_relation_drain",
+                        lambda _config, **_kwargs: calls.append("drain"), raising=False)
     monkeypatch.setattr(state, "schedule_gallery_projection_refresh",
                         lambda _config, **_kwargs: calls.append("unnamed"), raising=False)
     for name in ("invalidate_problematic_albums_payload_cache", "invalidate_utility_rules_payload_cache",
@@ -95,7 +101,7 @@ def test_a_full_watcher_invalidation_queues_the_full_refresh(monkeypatch):
         {}, {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://forms"}, revision=1, affected_album_keys=("a",),
     )
 
-    assert calls == ["full"]
+    assert calls == ["drain"]
 
 
 def test_the_generic_scheduler_is_private_to_its_module():

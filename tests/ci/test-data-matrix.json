@@ -147,6 +147,108 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:loaded-takeover-after-seek-next-previous-switch-pause"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["takeover-continues-song-at-position", "never-both-sounding", "single-glitch-free-start", "cpu-load-tolerated"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-takeover-continuity"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes within 12 s of its pause leaves one press in another browser playing within 2 s",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:paused-tab-closed"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["closed-paused-tab-gives-way", "single-press-plays-elsewhere", "no-refused-claim"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-paused-tab-closed"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-010 in two tabs of one browser, Play here continues the other tab's song at its place, the other tab falls silent, and a reload of the playing tab continues the song",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:same-browser-two-tabs"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["takeover-continues-song-at-position", "single-audible-owner", "reload-continues-playing-tab"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-two-tabs"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-007 after a browser pauses, one press on a song in another browser plays it within 3 s while the paused one stays silent, and Play after Pause asks the server before it sounds",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:pause-gives-claim-back"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["paused-holder-gives-way", "single-press-plays-elsewhere", "play-after-pause-asks-server"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-pause-gives-way"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-009 after a playing browser's process is killed, one press in another browser right after plays the song within seconds and never stops it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:killed-browser-process"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["crashed-holder-gives-way", "first-press-plays", "no-refused-claim"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-killed-browser"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
+    "case": "FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": ["playback:takeover-at-song-end"],
+    "filesystemScenarios": ["audio-copy:playback-length-signals"],
+    "expectedContracts": ["ended-song-starts-from-beginning", "past-end-continues-at-last-heard-place"],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-takeover-at-end"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackTakeover.spec.js",
     "case": "FTC-PLAYBACK-NAV-001 play, open another artist in a new page load, and one press on a song plays it at once",
     "profile": "functional-core",
     "setupScope": "isolated",

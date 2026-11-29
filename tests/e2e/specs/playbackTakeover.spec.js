@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
+import { startCpuLoad } from '../helpers/cpuLoad.js';
 
 const ARTIST = 'Playback Start Signals';
 const ALBUM = 'Length And Repetition';
@@ -41,6 +42,177 @@ const displayedSeconds = (text) => {
   const match = String(text || '').match(/^(\d+):(\d{2})/u);
   return match ? Number(match[1]) * 60 + Number(match[2]) : Number.NaN;
 };
+
+// Every few milliseconds for [ms]: the player's title and time as shown, whether "Playing in another tab"
+// shows, the output's underrun count, and whether non-silent audio of the current stream was rendered since
+// the last read. Times are wall-clock, so two browsers' reads compare on one clock. Start it, act, await it.
+function sampleOutput(page, ms) {
+  // parity-check: allow-read-only-measurement-evaluate -- rendered output and visible player read every few milliseconds
+  return page.evaluate((duration) => new Promise((resolve) => {
+    const samples = [];
+    const started = performance.now();
+    let previous = null;
+    const read = () => {
+      const snapshot = typeof getStreamingPlaybackSnapshot === 'function' ? getStreamingPlaybackSnapshot() : null;
+      const pcm = snapshot?.diagnostics?.renderedPcmEvidence || null;
+      const stream = pcm ? `${pcm.generation}:${pcm.streamId}` : '';
+      const nonZero = Number(pcm?.nonZeroSamples || 0);
+      const overlay = document.querySelector('.global-player [data-player-elsewhere]');
+      samples.push({
+        at: performance.timeOrigin + performance.now(),
+        title: String(document.querySelector('#player-title')?.textContent || ''),
+        time: String(document.querySelector('#player-time')?.textContent || ''),
+        elsewhere: Boolean(overlay?.checkVisibility?.()),
+        underruns: Number(snapshot?.diagnostics?.underruns || 0),
+        sounded: Boolean(previous) && nonZero > 0
+          && (stream !== previous.stream || nonZero > previous.nonZero),
+      });
+      previous = { stream, nonZero };
+      if (performance.now() - started < duration) setTimeout(read, 4);
+      else resolve(samples);
+    };
+    read();
+  }), ms);
+}
+
+// The browser's own timing of each playback claim request answered within [ms], on the wall clock.
+function sampleClaimRequests(page, ms) {
+  // parity-check: allow-read-only-measurement-evaluate -- the browser's own timing of its playback claim requests
+  return page.evaluate((duration) => new Promise((resolve) => {
+    const requests = [];
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.initiatorType !== 'fetch' || new URL(entry.name).pathname !== '/playback/state') continue;
+        requests.push({ startedAt: performance.timeOrigin + entry.startTime, answeredAt: performance.timeOrigin + entry.responseEnd });
+      }
+    });
+    observer.observe({ type: 'resource' });
+    setTimeout(() => {
+      observer.disconnect();
+      resolve(requests);
+    }, duration);
+  }), ms);
+}
+
+// The holder as last seen before it showed the song playing elsewhere, the last audio it rendered, and the
+// taker from its first rendered audio on.
+function readHandover(holderSamples, takerSamples, titles) {
+  const shown = holderSamples.filter(({ elsewhere }) => !elsewhere).at(-1);
+  const lastSoundAt = holderSamples.filter(({ sounded }) => sounded).at(-1)?.at ?? Number.NEGATIVE_INFINITY;
+  const firstSound = takerSamples.findIndex(({ sounded }) => sounded);
+  const playing = firstSound < 0 ? [] : takerSamples.slice(firstSound);
+  const takerShown = playing.find(({ elsewhere, time }) => !elsewhere && Number.isFinite(displayedSeconds(time)));
+  const songOf = (title) => titles.find((candidate) => String(title || '').includes(candidate)) || '';
+  return {
+    song: songOf(shown?.title),
+    seconds: displayedSeconds(shown?.time),
+    lastSoundAt,
+    firstSoundAt: playing[0]?.at ?? Number.NaN,
+    takerSong: songOf(takerShown?.title),
+    takerSeconds: displayedSeconds(takerShown?.time),
+    playing,
+  };
+}
+
+// The taker's audio from its first frame: no underrun, its time never goes back, and it still sounds at the end.
+function expectWithoutGlitch(playing, why) {
+  expect(playing.length, `${why}: the taker sounded`).toBeGreaterThan(0);
+  expect(playing.at(-1).underruns, `${why}: no underrun once it sounds`).toBe(playing[0].underruns);
+  const seconds = playing.map(({ time }) => displayedSeconds(time)).filter(Number.isFinite);
+  expect(seconds.filter((value, index) => index > 0 && value < seconds[index - 1]), `${why}: time never goes back`).toEqual([]);
+  const lastSecond = playing.filter(({ at }) => at >= playing.at(-1).at - 1000);
+  expect(lastSecond.some(({ sounded }) => sounded), `${why}: still sounding a second on`).toBe(true);
+}
+
+async function openPlaybackAlbum(session) {
+  await session.navigationPanelActions.selectSidebarArtistByName(ARTIST);
+  await session.navigationPanelActions.waitForSidebarSelection(ARTIST);
+  await session.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
+  await session.trackModalActions.waitForInteractiveSummary();
+}
+
+async function readTrackPaths(session, titles) {
+  const paths = {};
+  for (const title of titles) {
+    paths[title] = String(await session.trackModalActions.trackModal.trackRowByTitle(title).getAttribute('data-track-row-path') || '');
+    expect(paths[title], `${title} is in the album`).not.toBe('');
+  }
+  return paths;
+}
+
+// The next read a tab without the claim makes of what plays elsewhere comes 12 s after this one, so what
+// follows within seconds still finds "Playing in another tab" shown.
+async function afterOwnershipRead(session) {
+  const from = session.playbackEvidence.eventMark();
+  await expect.poll(() => session.playbackEvidence.eventsSince(from).some(({ type, method, pathname }) => (
+    type === 'http-response' && method === 'GET' && pathname === '/playback/state')), { timeout: 20_000 }).toBe(true);
+}
+
+function recordClaimAnswers(page) {
+  const answers = [];
+  const record = (response) => {
+    if (new URL(response.url()).pathname === '/playback/state' && response.request().method() === 'PUT') {
+      answers.push(response.status());
+    }
+  };
+  page.on('response', record);
+  return { answers, stop: () => page.off('response', record) };
+}
+
+async function expectSilent(session, ms, why) {
+  const from = await session.playbackEvidence.playbackMark();
+  await session.page.waitForTimeout(ms);
+  expect((await session.playbackEvidence.playbackMark()).renderedFrame, why).toBe(from.renderedFrame);
+}
+
+// It plays [title] on for four seconds: a late refusal would stop it.
+async function expectStillPlaying(session, title) {
+  const player = session.globalPlayerActions.globalPlayer;
+  for (let read = 0; read < 6; read += 1) {
+    await session.page.waitForTimeout(500);
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+  }
+  const still = await session.playbackEvidence.playbackMark();
+  await session.page.waitForTimeout(1000);
+  expect((await session.playbackEvidence.playbackMark()).renderedFrame, 'still sounding').toBeGreaterThan(still.renderedFrame);
+  await expect(player.title).toContainText(title);
+  await expect(player.elsewhereOverlay).toBeHidden();
+  await expect(player.blockedStartToast).toHaveCount(0);
+}
+
+// One Play here press on [taker], right after [act] on [holder]: the taker continues the song and place the
+// holder showed last, starting only after the holder's last audio, once, with no underrun; the holder
+// falls silent and shows the song playing elsewhere. Both read for 12 s, which covers a loaded machine.
+async function playHereAndExpectContinuity({ holder, taker, titles, paths, why, act = async () => {}, settle = async () => {} }) {
+  const takerPlayer = taker.globalPlayerActions.globalPlayer;
+  await expect(takerPlayer.playButton, `${why}: Play here is offered`).toHaveAttribute('aria-label', 'Play here');
+  const mark = await taker.playbackEvidence.playbackMark();
+  const holderReads = sampleOutput(holder.page, 12_000);
+  const takerReads = sampleOutput(taker.page, 12_000);
+  await act();
+  await takerPlayer.playButton.click();
+  const handover = readHandover(await holderReads, await takerReads, titles);
+  await settle();
+
+  expect(handover.song, `${why}: the holder showed a song of the album`).not.toBe('');
+  expect(Number.isFinite(handover.firstSoundAt), `${why}: one press sounds here`).toBe(true);
+  expect(handover.firstSoundAt, `${why}: never both browsers sounding at once`).toBeGreaterThan(handover.lastSoundAt);
+  expect(handover.takerSong, `${why}: the song the holder had`).toBe(handover.song);
+  expect(handover.takerSeconds, `${why}: at the holder's place`).toBeGreaterThanOrEqual(handover.seconds - 1);
+  expect(handover.takerSeconds, `${why}: at the holder's place`).toBeLessThanOrEqual(handover.seconds + 2);
+  expectWithoutGlitch(handover.playing, why);
+  const evidence = await taker.playbackEvidence.waitForTrackPlaybackEvidence(
+    { after: mark, path: paths[handover.song] }, { timeout: 5000 });
+  expect(evidence.nonZeroSamples, `${why}: the song itself sounds`).toBeGreaterThan(0);
+  const starts = taker.playbackEvidence.eventsSince(mark.eventIndex).filter(({ direction, type, path }) => (
+    direction === 'sent' && type === 'open' && path === paths[handover.song]));
+  expect(starts.length, `${why}: started once, never again`).toBe(1);
+  await expect(takerPlayer.playButton).toHaveAttribute('aria-label', 'Pause');
+  await expect(takerPlayer.elsewhereOverlay).toBeHidden();
+  await holder.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: handover.song });
+  await expectSilent(holder, 2000, `${why}: the holder hears nothing more`);
+  return handover;
+}
 
 // Once "Playing in another tab" shows, Play stays actionable: dimmed, it would not look pressable. Play
 // takes playback over (playback.claim.takeover): the other device's song continues here from where
@@ -425,5 +597,422 @@ test('FTC-PLAYBACK-TAKEOVER-005 while another browser really plays, a press on a
     expect((await first.playbackEvidence.playbackMark()).renderedFrame, 'the first browser plays on')
       .toBeGreaterThan(firstFrom.renderedFrame);
     await first.globalPlayerActions.pauseToReleasePlaybackClaim();
+  });
+});
+
+// Owner-approved wording. Play here is the hand-over between browsers: whatever the other browser was doing a
+// moment before, the song and place go on here, with no overlap and no glitch, on a loaded machine too.
+test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch', {
+  tag: '@area:playback',
+}, async ({ playbackOwnershipSessions, stepLogger }) => {
+  test.setTimeout(10 * 60 * 1000);
+  const [first, second] = playbackOwnershipSessions;
+  const SONG = 'Medium Cold Signal 01';
+  const NEXT = 'Eager Neighbour 03';
+  const SWITCHED = 'Medium Cold Signal 02';
+  const titles = [SONG, NEXT, SWITCHED];
+  const SEEK_TO_SECONDS = 30;
+  let paths = {};
+  let load = null;
+  const handOver = (options) => playHereAndExpectContinuity({ titles, paths, ...options });
+
+  try {
+    await stepLogger.step('The first browser plays a song of the album; the second shows it playing elsewhere; full CPU load starts', async () => {
+      for (const session of [first, second]) {
+        await session.galleryActions.goto();
+        await session.galleryActions.waitForGalleryReady();
+        await openPlaybackAlbum(session);
+      }
+      paths = await readTrackPaths(second, titles);
+      const mark = await first.playbackEvidence.playbackMark();
+      await first.trackModalActions.playTrackByTitle(SONG);
+      await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[SONG] });
+      await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 2 });
+      await first.trackModalActions.close();
+      await second.trackModalActions.close();
+      await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: SONG });
+      load = await startCpuLoad([first.page, second.page]);
+    });
+
+    await stepLogger.step('After next: the song ends and the next one plays; Play here in the second continues the next one at its place', async () => {
+      await first.globalPlayerActions.seekToSeconds(56);
+      const mark = await first.playbackEvidence.playbackMark();
+      await expect(first.globalPlayerActions.globalPlayer.title).toContainText(NEXT, { timeout: 30_000 });
+      await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[NEXT] });
+      await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 1 });
+      const handover = await handOver({ holder: first, taker: second, why: 'after next' });
+      expect(handover.song).toBe(NEXT);
+    });
+
+    await stepLogger.step('Right after a seek: Play here in the first, pressed just after the second seeks, continues at the sought place', async () => {
+      const timeline = second.globalPlayerActions.globalPlayer.timeline;
+      const durationSeconds = (await second.globalPlayerActions.globalPlayer.readPlaybackTiming()).duration;
+      expect(durationSeconds).toBeGreaterThan(SEEK_TO_SECONDS + 10);
+      const handover = await handOver({
+        holder: second,
+        taker: first,
+        why: 'right after a seek',
+        act: async () => {
+          const bounds = await timeline.boundingBox();
+          await timeline.click({ position: { x: bounds.width * (SEEK_TO_SECONDS / durationSeconds), y: bounds.height / 2 } });
+        },
+      });
+      expect(handover.song).toBe(NEXT);
+      expect(handover.takerSeconds, 'the sought place, not where it was before the seek').toBeGreaterThanOrEqual(SEEK_TO_SECONDS - 1);
+      expect(handover.takerSeconds).toBeLessThanOrEqual(SEEK_TO_SECONDS + 3);
+    });
+
+    await stepLogger.step('After previous: the first presses the song before the playing one; Play here in the second continues it at its place', async () => {
+      await first.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
+      await first.trackModalActions.waitForInteractiveSummary();
+      const mark = await first.playbackEvidence.playbackMark();
+      await first.trackModalActions.playTrackByTitle(SONG);
+      await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[SONG] });
+      await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 1 });
+      await first.trackModalActions.close();
+      const handover = await handOver({ holder: first, taker: second, why: 'after previous' });
+      expect(handover.song).toBe(SONG);
+    });
+
+    await stepLogger.step('During a switch: Play here in the first, pressed just after the second presses another song, continues what the second was sounding', async () => {
+      await second.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
+      await second.trackModalActions.waitForInteractiveSummary();
+      const handover = await handOver({
+        holder: second,
+        taker: first,
+        why: 'during a switch',
+        act: () => second.trackModalActions.playTrackByTitle(SWITCHED),
+        settle: () => second.trackModalActions.close(),
+      });
+      expect([SONG, SWITCHED]).toContain(handover.song);
+    });
+
+    await stepLogger.step('While paused: the first pauses; Play here in the second continues its song at the paused place', async () => {
+      const player = first.globalPlayerActions.globalPlayer;
+      await afterOwnershipRead(second);
+      const handover = await handOver({
+        holder: first,
+        taker: second,
+        why: 'while paused',
+        act: async () => {
+          await player.playButton.click();
+          await expect(player.playButton).toHaveAttribute('aria-label', 'Play');
+        },
+      });
+      expect(handover.song).not.toBe('');
+    });
+  } finally {
+    await load?.stop();
+  }
+  await second.globalPlayerActions.pauseToReleasePlaybackClaim();
+});
+
+// A pause gives the claim back (no pause hold): another browser plays at once, and the paused one's own
+// next Play asks the server before it sounds.
+test('FTC-PLAYBACK-TAKEOVER-007 after a browser pauses, one press on a song in another browser plays it within 3 s while the paused one stays silent, and Play after Pause asks the server before it sounds', {
+  tag: '@area:playback',
+}, async ({ playbackOwnershipSessions, stepLogger }) => {
+  const [first, second] = playbackOwnershipSessions;
+  const OTHER_TITLE = 'Medium Cold Signal 07';
+  const PLAYS_WITHIN_MS = 3000;
+  let paths = {};
+
+  await stepLogger.step('The first browser plays a song; the second has the album open', async () => {
+    for (const session of [first, second]) {
+      await session.galleryActions.goto();
+      await session.galleryActions.waitForGalleryReady();
+      await openPlaybackAlbum(session);
+    }
+    paths = await readTrackPaths(second, [TITLE, OTHER_TITLE]);
+    const mark = await first.playbackEvidence.playbackMark();
+    await first.trackModalActions.playTrackByTitle(TITLE);
+    await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[TITLE] });
+    await first.trackModalActions.close();
+    await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+  });
+
+  await stepLogger.step('The first pauses; two seconds later one press in the second plays within 3 s; the first stays silent and shows it playing elsewhere', async () => {
+    const pausedPlayer = first.globalPlayerActions.globalPlayer;
+    const player = second.globalPlayerActions.globalPlayer;
+    await pausedPlayer.playButton.click();
+    await expect(pausedPlayer.playButton, 'Play shows at once').toHaveAttribute('aria-label', 'Play', { timeout: 1000 });
+    const pausedAt = Date.now();
+    await first.globalPlayerActions.waitForPlaybackState({ paused: true });
+    const claims = recordClaimAnswers(second.page);
+    await second.page.waitForTimeout(Math.max(0, 2000 - (Date.now() - pausedAt)));
+    const mark = await second.playbackEvidence.playbackMark();
+    const pressedAt = Date.now();
+    await second.trackModalActions.playTrackByTitle(OTHER_TITLE);
+    const evidence = await second.playbackEvidence.waitForTrackPlaybackEvidence(
+      { after: mark, path: paths[OTHER_TITLE] }, { timeout: PLAYS_WITHIN_MS });
+    expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+    expect(Date.now() - pressedAt, 'one press plays it within 3 s').toBeLessThan(PLAYS_WITHIN_MS);
+    expect(pressedAt - pausedAt, 'pressed well inside 12 s of the pause').toBeLessThan(12_000);
+    await second.trackModalActions.close();
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    await expect(player.title).toContainText(OTHER_TITLE);
+    await expect(player.elsewhereOverlay).toBeHidden();
+    await expect(player.blockedStartToast).toHaveCount(0);
+    claims.stop();
+    expect(claims.answers.length, 'the press asked for playback').toBeGreaterThan(0);
+    expect(claims.answers.filter((status) => status !== 200), 'no claim was refused').toEqual([]);
+    await first.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: OTHER_TITLE });
+    await expectSilent(first, 3000, 'the paused browser hears nothing');
+  });
+
+  await stepLogger.step('The second pauses; five seconds later its Play asks the server and sounds only after the answer; the first shows it playing elsewhere again', async () => {
+    const player = second.globalPlayerActions.globalPlayer;
+    await player.playButton.click();
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 1000 });
+    await second.globalPlayerActions.waitForPlaybackState({ paused: true });
+    await second.page.waitForTimeout(5000);
+    const mark = await second.playbackEvidence.playbackMark();
+    const reads = sampleOutput(second.page, 6000);
+    const claimTiming = sampleClaimRequests(second.page, 6000);
+    const pressedAt = Date.now();
+    await player.playButton.click();
+    const firstSound = (await reads).find(({ sounded }) => sounded);
+    expect(firstSound, 'Play sounds').toBeTruthy();
+    const answered = second.playbackEvidence.eventsSince(mark.eventIndex).filter(({ type, method, pathname }) => (
+      type === 'http-response' && method === 'PUT' && pathname === '/playback/state'));
+    expect(answered.map(({ status }) => status), 'Play asked the server, which answered').toContain(200);
+    const requests = (await claimTiming).filter(({ startedAt }) => startedAt >= pressedAt - 50);
+    expect(requests.length, 'a claim request after the press').toBeGreaterThan(0);
+    expect(firstSound.at, 'sounds only after the server answered').toBeGreaterThan(Math.min(...requests.map(({ answeredAt }) => answeredAt)));
+    await second.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[OTHER_TITLE] });
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    await first.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: OTHER_TITLE });
+    await expectSilent(first, 2000, 'the first browser stays silent');
+    await second.globalPlayerActions.pauseToReleasePlaybackClaim();
+  });
+});
+
+test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes within 12 s of its pause leaves one press in another browser playing within 2 s', {
+  tag: '@area:playback',
+}, async ({ playbackOwnershipSessions, stepLogger }) => {
+  const [first, second] = playbackOwnershipSessions;
+  const OTHER_TITLE = 'Medium Cold Signal 07';
+  const PLAYS_WITHIN_MS = 2000;
+  let paths = {};
+  let pausedAt = 0;
+
+  await stepLogger.step('The first browser plays a song; the second has the album open', async () => {
+    for (const session of [first, second]) {
+      await session.galleryActions.goto();
+      await session.galleryActions.waitForGalleryReady();
+      await openPlaybackAlbum(session);
+    }
+    paths = await readTrackPaths(second, [TITLE, OTHER_TITLE]);
+    const mark = await first.playbackEvidence.playbackMark();
+    await first.trackModalActions.playTrackByTitle(TITLE);
+    await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[TITLE] });
+    await first.trackModalActions.close();
+    await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+  });
+
+  await stepLogger.step('The first pauses and its tab closes a second later', async () => {
+    const player = first.globalPlayerActions.globalPlayer;
+    await player.playButton.click();
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 1000 });
+    pausedAt = Date.now();
+    await first.page.waitForTimeout(1000);
+    const closed = first.page.waitForEvent('close');
+    await first.page.close({ runBeforeUnload: true });
+    await closed;
+  });
+
+  await stepLogger.step('One press in the second plays within 2 s and keeps playing', async () => {
+    const { page } = second;
+    const player = second.globalPlayerActions.globalPlayer;
+    const claims = recordClaimAnswers(page);
+    const mark = await second.playbackEvidence.playbackMark();
+    const pressedAt = Date.now();
+    await second.trackModalActions.playTrackByTitle(OTHER_TITLE);
+    const evidence = await second.playbackEvidence.waitForTrackPlaybackEvidence(
+      { after: mark, path: paths[OTHER_TITLE] }, { timeout: PLAYS_WITHIN_MS });
+    expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+    expect(Date.now() - pressedAt, 'one press plays it within 2 s').toBeLessThan(PLAYS_WITHIN_MS);
+    expect(pressedAt - pausedAt, 'pressed within 12 s of the pause').toBeLessThan(12_000);
+    await second.trackModalActions.close();
+    await expectStillPlaying(second, OTHER_TITLE);
+    claims.stop();
+    expect(claims.answers.filter((status) => status !== 200), 'no claim was refused').toEqual([]);
+    await second.globalPlayerActions.pauseToReleasePlaybackClaim();
+  });
+});
+
+// A real crash: the playing browser's process is killed, with no page event or beacon, just after its claim
+// was renewed. A device that cannot be reached holds no turn: the first press elsewhere plays.
+test('FTC-PLAYBACK-TAKEOVER-009 after a playing browser\'s process is killed, one press in another browser right after plays the song within seconds and never stops it', {
+  tag: '@area:playback',
+}, async ({ crashablePlaybackSession, page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }) => {
+  const crashing = crashablePlaybackSession;
+  const second ={ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, trackModalActions };
+  const OTHER_TITLE = 'Medium Cold Signal 07';
+  const PLAYS_WITHIN_MS = 5000;
+  let paths = {};
+  let killedAt = 0;
+
+  await stepLogger.step('A browser in a process of its own plays a song; the other shows it playing elsewhere and opens the album', async () => {
+    await crashing.galleryActions.goto();
+    await crashing.galleryActions.waitForGalleryReady();
+    await openPlaybackAlbum(crashing);
+    paths = await readTrackPaths(crashing, [TITLE, OTHER_TITLE]);
+    const mark = await crashing.playbackEvidence.playbackMark();
+    await crashing.trackModalActions.playTrackByTitle(TITLE);
+    await crashing.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[TITLE] });
+    await crashing.trackModalActions.close();
+    await crashing.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+    await second.galleryActions.goto();
+    await second.galleryActions.waitForGalleryReady();
+    await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: TITLE });
+    await openPlaybackAlbum(second);
+  });
+
+  await stepLogger.step('Its process is killed right after its claim was renewed', async () => {
+    const renewed = await crashing.page.waitForResponse((response) => (
+      response.request().method() === 'PUT' && new URL(response.url()).pathname === '/playback/state'), { timeout: 15_000 });
+    expect(renewed.ok()).toBe(true);
+    await crashing.crash();
+    killedAt = Date.now();
+  });
+
+  await stepLogger.step('At once, one press in the other browser plays the song within seconds and keeps playing', async () => {
+    const claims = recordClaimAnswers(page);
+    const mark = await second.playbackEvidence.playbackMark();
+    const pressedAt = Date.now();
+    await second.trackModalActions.playTrackByTitle(OTHER_TITLE);
+    const evidence = await second.playbackEvidence.waitForTrackPlaybackEvidence(
+      { after: mark, path: paths[OTHER_TITLE] }, { timeout: PLAYS_WITHIN_MS });
+    expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+    expect(pressedAt - killedAt, 'pressed right after the crash').toBeLessThan(3000);
+    expect(Date.now() - pressedAt, 'the first press plays it').toBeLessThan(PLAYS_WITHIN_MS);
+    await second.trackModalActions.close();
+    await expectStillPlaying(second, OTHER_TITLE);
+    claims.stop();
+    expect(claims.answers.filter((status) => status !== 200), 'no claim was refused').toEqual([]);
+  });
+});
+
+// Two tabs of one browser hand playback over as two browsers do, and a reload of the playing tab continues
+// its song there.
+test('FTC-PLAYBACK-TAKEOVER-010 in two tabs of one browser, Play here continues the other tab\'s song at its place, the other tab falls silent, and a reload of the playing tab continues the song', {
+  tag: '@area:playback',
+}, async ({ playbackOwnershipSessions, stepLogger }) => {
+  const [first, otherBrowser] = playbackOwnershipSessions;
+  const titles = [TITLE];
+  let paths = {};
+  let tab = null;
+  let continuedAt = 0;
+
+  await stepLogger.step('The first tab plays a long song well past its start; a second tab of the same browser shows it playing elsewhere', async () => {
+    await first.galleryActions.goto();
+    await first.galleryActions.waitForGalleryReady();
+    await openPlaybackAlbum(first);
+    paths = await readTrackPaths(first, titles);
+    const mark = await first.playbackEvidence.playbackMark();
+    await first.trackModalActions.playTrackByTitle(TITLE);
+    await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[TITLE] });
+    await first.trackModalActions.close();
+    const timeline = first.globalPlayerActions.globalPlayer.timeline;
+    const bounds = await timeline.boundingBox();
+    await timeline.click({ position: { x: bounds.width * 0.2, y: bounds.height / 2 } });
+    await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 55 });
+    tab = await first.openTab();
+    await tab.galleryActions.goto();
+    await tab.galleryActions.waitForGalleryReady();
+    await tab.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: TITLE });
+  });
+
+  await stepLogger.step('Play here in the second tab continues the song at its place; the first tab falls silent and shows it playing elsewhere, as does another browser', async () => {
+    const handover = await playHereAndExpectContinuity({ holder: first, taker: tab, titles, paths, why: 'in a second tab' });
+    continuedAt = handover.takerSeconds;
+    expect(continuedAt, 'well past the start').toBeGreaterThanOrEqual(54);
+    await otherBrowser.galleryActions.goto();
+    await otherBrowser.galleryActions.waitForGalleryReady();
+    await otherBrowser.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: TITLE });
+  });
+
+  await stepLogger.step('The playing tab reloads and continues the song by itself; the first tab still shows it playing elsewhere', async () => {
+    const player = tab.globalPlayerActions.globalPlayer;
+    const before = tab.playbackEvidence.eventMark();
+    await tab.page.reload();
+    const evidence = await tab.playbackEvidence.waitForTrackPlaybackEvidence(
+      { after: { eventIndex: before }, path: paths[TITLE] }, { timeout: 15_000 });
+    expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    await expect(player.title).toContainText(TITLE);
+    await expect(player.elsewhereOverlay).toBeHidden();
+    expect(displayedSeconds(await player.time.textContent()), 'continues, not from the start').toBeGreaterThanOrEqual(continuedAt);
+    await first.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: TITLE });
+    await expectSilent(first, 2000, 'the first tab stays silent');
+    await tab.globalPlayerActions.pauseToReleasePlaybackClaim();
+  });
+});
+
+// Play here never starts a song at or after its end, where it would start and end at once: a song the other
+// browser played to its end starts from 0:00, and a closed browser's song, whose time since it was last heard
+// would put it past its end, goes on where it was last heard.
+test('FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to its end starts it from 0:00, and on a song whose closed browser would be past its end continues where it was last heard', {
+  tag: '@area:playback',
+}, async ({ playbackOwnershipSessions, stepLogger }) => {
+  const [first, second] = playbackOwnershipSessions;
+  // The album's last song: at its end nothing follows.
+  const LAST = 'Eager Neighbour 09';
+  const LAST_HEARD_SECONDS = 56;
+  let paths = {};
+
+  await stepLogger.step('The first browser plays the album\'s last song to its end; the second shows it playing elsewhere', async () => {
+    for (const session of [first, second]) {
+      await session.galleryActions.goto();
+      await session.galleryActions.waitForGalleryReady();
+    }
+    await openPlaybackAlbum(first);
+    paths = await readTrackPaths(first, [LAST]);
+    const mark = await first.playbackEvidence.playbackMark();
+    await first.trackModalActions.playTrackByTitle(LAST);
+    await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[LAST] });
+    await first.trackModalActions.close();
+    await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: LAST });
+    await first.globalPlayerActions.seekToSeconds(55);
+    const player = first.globalPlayerActions.globalPlayer;
+    await expect(player.playButton, 'the song ended').toHaveAttribute('aria-label', 'Play', { timeout: 15_000 });
+    expect(displayedSeconds(await player.time.textContent()), 'at its end').toBeGreaterThanOrEqual(59);
+  });
+
+  await stepLogger.step('Right after, Play here in the second starts the song from 0:00 and plays it', async () => {
+    const player = second.globalPlayerActions.globalPlayer;
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play here');
+    const mark = await second.playbackEvidence.playbackMark();
+    const reads = sampleOutput(second.page, 6000);
+    await player.playButton.click();
+    const handover = readHandover([], await reads, [LAST]);
+    expect(handover.takerSong, 'the song the first browser played').toBe(LAST);
+    expect(handover.takerSeconds, 'from 0:00, never at its end').toBeLessThanOrEqual(1);
+    await second.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[LAST] });
+    await second.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    await first.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: LAST });
+  });
+
+  await stepLogger.step('The second seeks near the end and its tab closes; when the song would be past its end, Play here in the first continues it where it was last heard', async () => {
+    const player = first.globalPlayerActions.globalPlayer;
+    await afterOwnershipRead(first);
+    await second.globalPlayerActions.seekToSeconds(LAST_HEARD_SECONDS);
+    const closed = second.page.waitForEvent('close');
+    await second.page.close({ runBeforeUnload: true });
+    await closed;
+    // Five seconds on, the time since it was last heard puts the 60 s song past its end.
+    await first.page.waitForTimeout(5000);
+    const mark = await first.playbackEvidence.playbackMark();
+    const reads = sampleOutput(first.page, 4000);
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play here');
+    await player.playButton.click();
+    const handover = readHandover([], await reads, [LAST]);
+    expect(handover.takerSong).toBe(LAST);
+    expect(handover.takerSeconds, 'where it was last heard').toBeGreaterThanOrEqual(LAST_HEARD_SECONDS - 1);
+    expect(handover.takerSeconds, 'not where the time since would put it, nor its end').toBeLessThanOrEqual(LAST_HEARD_SECONDS + 1);
+    const evidence = await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[LAST] });
+    expect(evidence.nonZeroSamples).toBeGreaterThan(0);
   });
 });

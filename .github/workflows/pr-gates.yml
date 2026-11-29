@@ -272,7 +272,9 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          # With audio: this image's emulator ends without a word moments after an app starts a media
+          # AudioTrack under -noaudio, which the real-server cases' native playback does.
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
           working-directory: apps/android-shell
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |

@@ -18,6 +18,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executor
 
 const val TEST_CLIENT_ID = "0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70"
@@ -113,6 +114,9 @@ class ControllerHarness(
     /** Android refuses every new output, as `AudioTrack.Builder.build()` can. */
     var outputUnavailable = false
 
+    /** Runs as each output is asked for, before the engine that will own it is built. */
+    var beforeOutput: (Int) -> Unit = {}
+
     /** False keeps a new socket connecting until the test opens it through [listener]. */
     var openOnConnect = true
 
@@ -136,6 +140,7 @@ class ControllerHarness(
         claimApi = claims,
         listenApi = listen,
         sinks = { rate ->
+            beforeOutput(rate)
             if (outputUnavailable) throw UnsupportedOperationException("Cannot create AudioTrack")
             when {
                 outputModel -> RecordingSink(rate, capacityFrames = rate / 4)
@@ -247,6 +252,35 @@ class NativePlaybackControllerTest {
         assertTrue(harness.server.texts.filter { it.contains("\"open\"") }.all { it.contains("playbackRef") })
         assertEquals(emptyList<String>(), harness.server.violations)
         assertEquals(1, harness.controller.snapshot.currentIndex)
+    }
+
+    // A 16 MB heap holds one engine's twelve-second rings, not two: the restart at the server's
+    // rate lets the guessed rate's engine go before the new one allocates.
+    @Test
+    fun aRestartAtTheServersRateLetsTheOldEngineGoBeforeTheNewOneIsBuilt() {
+        val harness = ControllerHarness(first)
+        harness.load(1, first)
+        harness.step()
+        val guessed = harness.engineRef()
+        assertEquals(44_100, harness.sinks.single().sampleRate)
+        var collected: Boolean? = null
+        harness.beforeOutput = { collected = collectable(guessed) }
+        harness.runUntil { harness.sinks.size == 2 }
+
+        assertEquals(RATE, harness.sinks[1].sampleRate)
+        assertEquals(true, collected)
+    }
+
+    private fun ControllerHarness.engineRef(): WeakReference<Any> =
+        WeakReference(NativePlaybackController::class.java.getDeclaredField("engine").also { it.isAccessible = true }.get(controller)!!)
+
+    private fun collectable(ref: WeakReference<Any>): Boolean {
+        repeat(20) {
+            if (ref.get() == null) return true
+            System.gc()
+            Thread.sleep(10)
+        }
+        return ref.get() == null
     }
 
     // playback.claim.takeover: Play while another device plays moves its song

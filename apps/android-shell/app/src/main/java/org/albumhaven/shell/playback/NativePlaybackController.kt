@@ -777,8 +777,8 @@ class NativePlaybackController(
     }
 
     private fun engineFor(rate: Int): NativePcmEngine {
-        val current = engine
-        if (current != null && sink?.sampleRate == rate) return current
+        // No local here may keep the old engine: its rings must be collectable before the new ones are allocated.
+        if (sink?.sampleRate == rate) engine?.let { return it }
         releaseOutput()
         val sender = PcmControlSender { control ->
             val open = transport

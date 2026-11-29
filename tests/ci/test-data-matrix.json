@@ -15028,6 +15028,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverLookupPasteRealModal.spec.js",
+    "case": "extracting the same picture again in the real lookup keeps one PASTED card, scrolled to and glowing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "real-lookup-repeated-paste-reveals-pasted-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPasteRealModal.spec.js",
+    "case": "extracting a copy of a LOCAL image in the real lookup adds no card and glows on the LOCAL card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "real-lookup-local-copy-reveals-local-card"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/sourceMarkerHover.spec.js",
     "case": "Gallery card hoard marker widens and narrows smoothly with its own width",
     "profile": null,

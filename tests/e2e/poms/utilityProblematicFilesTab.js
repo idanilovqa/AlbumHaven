@@ -247,7 +247,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     return '.utility-list-item-issues';
   }
 
-  async waitForMutationRemovalAndPreviousSelection(expected, options = {}) {
+  async waitForMutationRemovalWithoutSelection(expected, options = {}) {
     await this.waitForPageCondition((value) => {
       const list = document.querySelector(value.listSelector);
       if (!list || typeof list.querySelectorAll !== 'function') return false;
@@ -255,15 +255,23 @@ export class UtilityProblematicFilesTab extends BasePage {
       const removed = items.find((item) => (
         item.getAttribute('data-problematic-album-key') === value.removedKey
       ));
-      const active = list.querySelector(value.activeSelector);
+      const previous = items.find((item) => (
+        item.getAttribute('data-problematic-album-key') === value.previousKey
+      ));
+      const previousTop = previous
+        ? previous.getBoundingClientRect().top - list.getBoundingClientRect().top : Number.NaN;
+      const emptyDetail = document.querySelector(value.detailEmptyStateSelector);
       return !removed
-        && active?.getAttribute('data-problematic-album-key') === value.previousKey
+        && !list.querySelector(value.activeSelector)
+        && Boolean(emptyDetail?.offsetParent)
+        && Math.abs(previousTop - Number(value.previousTop || 0)) <= 1
         && Math.abs(Number(list.scrollTop || 0) - Number(value.scrollTop || 0)) <= 1;
     }, { timeout: options.timeout || 90000 }, {
       ...expected,
       listSelector: this.sidebarListSelector,
       itemSelector: this.listItemSelector,
       activeSelector: this.activeListItemSelector,
+      detailEmptyStateSelector: this.detailEmptyStateSelector,
     });
   }
 

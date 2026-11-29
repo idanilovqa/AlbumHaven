@@ -408,8 +408,8 @@ test('FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and remo
     expect(await utilityProblematicFilesActions.isMutationOverlayShown()).toBe(false);
     expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key))
       .not.toContain(mutationTarget.removedKey);
-    const previousSelection = await utilityProblematicFilesActions
-      .waitForMutationRemovalAndPreviousSelection(mutationTarget);
+    const afterRemoval = await utilityProblematicFilesActions
+      .waitForMutationRemovalWithoutSelection(mutationTarget);
     // From the removal on, the rows shown never change: never a partial set followed by the rest.
     const renderRecords = await utilityProblematicFilesActions.finishNavigationRenderObservation();
     const overlayShownAt = renderRecords.findIndex((record) => record.mutationOverlayVisible);
@@ -422,11 +422,13 @@ test('FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and remo
     expect(new Set(listStates)).toEqual(new Set([listStates.at(-1)]));
     expect(listStates.at(-1).split('\n')).toContain(mutationTarget.previousKey);
     expect(listStates.at(-1).split('\n')).not.toContain(mutationTarget.removedKey);
-    expect(previousSelection).toEqual({
-      key: mutationTarget.previousKey,
-      title: mutationTarget.previousTitle,
-      meta: mutationTarget.previousMeta,
+    // Nothing is selected in its place, and the row above stays exactly where it was.
+    expect(afterRemoval).toEqual({
+      activeCount: 0,
+      detailText: 'Select an entry from the list to see the details.',
     });
+    expect((await utilityProblematicFilesActions.readVisibleListItems())
+      .find((item) => item.key === mutationTarget.previousKey)).toBeTruthy();
     expect(await utilityProblematicFilesActions.readVisibleListItems()).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ key: mutationTarget.removedKey })]),
     );

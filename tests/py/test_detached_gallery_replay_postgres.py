@@ -134,12 +134,11 @@ def test_old_writer_detached_edit_replays_without_rebuilding_album_membership(mo
         assert all(header[1] == current_generation for header in headers())
         assert any(row[3]['album_title'] == 'Full publication title' for row in membership())
         assert not connection.execute('select 1 from library.local_relation_dirty_albums where library_id=%s', (library_id,)).fetchone()
-        # Ownership alone must not exempt a later, different alias write in
-        # the same transaction as the normalized publication.
+        # Ownership alone must not exempt a later, different relations write in
+        # the same transaction as the normalized publication. (0312: a stored
+        # relation_views copy is no longer relation evidence.)
         for path, replacement in (
-            (['scan_cache', 'relation_views', 'alias_to_canonical'], '{"Unowned alias":"Different canonical"}'),
             (['scan_cache', 'relations_last_built'], '123'),
-            (['scan_cache', 'relation_views', 'artists'], 'null'),
         ):
             with pytest.raises(RuntimeError, match='rollback metadata probe'):
                 with connection.transaction():

@@ -20,7 +20,7 @@ def _scan(fixture, entries, *, unreachable_root_ids=(), unreachable_paths=()):
 
     unreachable = set(unreachable_root_ids)
     fixture.adapter.save_snapshot(
-        Path("unused-watcher-repair.json"), {item["path"]: item for item in entries}, "watcher-repair", 1.0,
+        {item["path"]: item for item in entries}, "watcher-repair", 1.0,
         observed_library_root_ids={root["id"] for root in fixture.roots} - unreachable,
         unreachable_scope={"root_ids": sorted(unreachable), "paths": [str(path) for path in unreachable_paths]},
     )

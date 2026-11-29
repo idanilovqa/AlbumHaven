@@ -75,7 +75,7 @@ def seeded_app(monkeypatch, tmp_path):
             "main_library_roots": [{"id": "copy-main", "path": str(music_dir), "layout_mode": "artist"}],
             "hoarding_library_roots": [], "new_arrivals_roots": []})
         PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
-            Path("unused-copy-folder.json"), _library(music_dir, unrelated), "copy-root-identity", 1.0,
+            _library(music_dir, unrelated), "copy-root-identity", 1.0,
             observed_library_root_ids={"copy-main"})
         _finish_live_startup(config)
         return app, music_dir

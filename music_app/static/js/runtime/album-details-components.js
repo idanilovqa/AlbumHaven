@@ -170,7 +170,16 @@ const MISSING_ALBUM_REASON_TEXT = {
 
 function buildMissingAlbumDetailsHtml(config = {}) {
   const rescanButton = config.canRemove
-    ? ButtonComponent.renderButton({ label: 'Re-scan', size: 'small', attributes: { 'data-rescan-missing-album': '1', 'data-album-key': config.albumKey || '' } })
+    ? ButtonComponent.renderButton({
+      label: 'Re-scan',
+      size: 'small',
+      disabled: config.rescanRunning === true,
+      attributes: {
+        'data-rescan-missing-album': '1',
+        'data-album-key': config.albumKey || '',
+        ...(config.rescanRunning === true ? { 'aria-busy': 'true' } : {}),
+      },
+    })
     : '';
   const removeButton = config.canRemove
     ? ButtonComponent.renderButton({ label: 'Remove from library', variant: 'primary', size: 'small', className: 'on-page-alert__remove', attributes: { 'data-remove-missing-album': '1', 'data-album-key': config.albumKey || '' } })

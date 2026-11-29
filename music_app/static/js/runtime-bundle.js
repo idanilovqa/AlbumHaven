@@ -6235,7 +6235,16 @@ const MISSING_ALBUM_REASON_TEXT = {
 
 function buildMissingAlbumDetailsHtml(config = {}) {
   const rescanButton = config.canRemove
-    ? ButtonComponent.renderButton({ label: 'Re-scan', size: 'small', attributes: { 'data-rescan-missing-album': '1', 'data-album-key': config.albumKey || '' } })
+    ? ButtonComponent.renderButton({
+      label: 'Re-scan',
+      size: 'small',
+      disabled: config.rescanRunning === true,
+      attributes: {
+        'data-rescan-missing-album': '1',
+        'data-album-key': config.albumKey || '',
+        ...(config.rescanRunning === true ? { 'aria-busy': 'true' } : {}),
+      },
+    })
     : '';
   const removeButton = config.canRemove
     ? ButtonComponent.renderButton({ label: 'Remove from library', variant: 'primary', size: 'small', className: 'on-page-alert__remove', attributes: { 'data-remove-missing-album': '1', 'data-album-key': config.albumKey || '' } })
@@ -16310,14 +16319,34 @@ function applyVersionPickerChanges(album, { current, links }, selected) {
   const albumKey = String(album.key || '');
   const added = [...selected].filter((key) => !current.has(key));
   const removed = [...current].filter((key) => !selected.has(key));
+  const changes = [
+    ...added.map((key) => () => markAlbumVersion(key, albumKey, { quiet: true })),
+    ...removed.map((key) => {
+      if (links[key]) return () => unmarkAlbumVersion(key, { quiet: true });
+      if (links[albumKey] === key) return () => unmarkAlbumVersion(albumKey, { quiet: true });
+      return () => ignoreAlbumVersion(key, { quiet: true });
+    }),
+  ];
+  // One gallery refresh and one toast for the whole Save; a failed change is named in that toast.
   void (async () => {
-    for (const key of added) await markAlbumVersion(key, albumKey);
-    for (const key of removed) {
-      if (links[key]) await unmarkAlbumVersion(key);
-      else if (links[albumKey] === key) await unmarkAlbumVersion(albumKey);
-      else await ignoreAlbumVersion(key);
+    const saved = [];
+    const failed = [];
+    for (const change of changes) {
+      try {
+        const message = await change();
+        if (message) saved.push(message);
+      } catch (error) {
+        failed.push(error);
+      }
     }
-  })().catch(() => scheduleVersionGalleryRefresh());
+    scheduleVersionGalleryRefresh();
+    if (failed.length) {
+      const reason = failed[0]?.message || 'A version change failed.';
+      showToast(changes.length === 1 ? reason : `${failed.length} of ${changes.length} version changes failed: ${reason}`, 'error', 3200);
+    } else if (saved.length) {
+      showToast(saved.length === 1 ? saved[0] : `${saved.length} version changes saved.`, 'success', 2600);
+    }
+  })();
   return true;
 }
 
@@ -25559,6 +25588,7 @@ function buildDetectedProblemsHtml(album) {
         albumKey: album.key,
         reason: album.missing_reason,
         rescanMessage: typeof getMissingAlbumRescanResult === 'function' ? getMissingAlbumRescanResult(album.key)?.message : '',
+        rescanRunning: typeof isMissingAlbumRescanRunning === 'function' && isMissingAlbumRescanRunning(album.key),
       })}
     `;
   }
@@ -33953,6 +33983,9 @@ function reorderTagEditorTracksByPath(tracks, draggedPath, beforePath = null) {
 
 // How often an open Problematic Files tab asks again while its index fills.
 const PROBLEMATIC_INDEXING_POLL_MS = 2000;
+// The one pending indexing poll; it asks only while Problematic Files is the open Settings tab (opening the
+// tab again loads it anew).
+let problematicIndexingPollTimer = 0;
 
 async function loadProblematicFiles(force = false, options = {}) {
   if (force) state.utility.problematicServerSearchCache = {};
@@ -34188,8 +34221,11 @@ async function loadProblematicFiles(force = false, options = {}) {
         state.utility.problematicIndexing = error.problematicIndexing;
         state.utility.loaded = false;
         state.utility.problematicLoadError = '';
-        scheduleBrowserTimeout(() => {
-          if (state.utility.problematicIndexing && isUtilityModalOpen()) void loadProblematicFiles(true);
+        clearBrowserTimeout(problematicIndexingPollTimer);
+        problematicIndexingPollTimer = scheduleBrowserTimeout(() => {
+          problematicIndexingPollTimer = 0;
+          if (state.utility.problematicIndexing && isUtilityModalOpen()
+            && state.utility.activeTab === 'problematic-files') void loadProblematicFiles(true);
         }, PROBLEMATIC_INDEXING_POLL_MS);
         if (shouldRender()) renderProblematicFilesTab();
         return null;
@@ -37464,12 +37500,12 @@ async function findCoverLookupLocalCardShowingPicture(picture) {
   return cardKey.startsWith('local:') ? cardKey : '';
 }
 
-// A kept image that is already one of the album's LOCAL images is forgotten instead of listed twice.
+// Forgets a kept image: one the user removed, or one already among the album's LOCAL images (never listed twice).
 function forgetCoverLookupKeptImage(albumId, imageId) {
   fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
     album_id: albumId, image_id: imageId,
   })).then(readCoverLookupPastedImagesResponse).catch((error) => {
-    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image the album already holds.', error);
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image.', error);
   });
 }
 
@@ -37496,10 +37532,14 @@ async function loadCoverLookupPastedImages(album, session) {
     listed.forEach((item, index) => {
       if (localCopies[index]) forgetCoverLookupKeptImage(albumId, item.stored_id);
     });
+    // Images pasted or removed while the pictures loaded stay as the user left them.
+    const latest = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
+    const showing = new Set(latest.map((item) => item.stored_id).filter(Boolean));
     const kept = listed.filter((item, index) => pictures[index] && !localCopies[index]
+      && !showing.has(item.stored_id)
       && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${item.stored_id}`));
     if (!kept.length) return;
-    state.coverLookup.modal.pastedImages = [...current, ...kept];
+    state.coverLookup.modal.pastedImages = [...latest, ...kept];
     renderCoverLookupModal();
   } catch (error) {
     console.warn('[AlbumHaven][CoverLookup] Failed to load kept pasted images.', error);
@@ -37535,7 +37575,11 @@ async function keepCoverLookupPastedImages(album, items) {
     const evicted = new Set((data.evicted_ids || []).map(String));
     let images = state.coverLookup.modal.pastedImages || [];
     const copy = images.find((image) => image !== item && image.stored_id === storedId);
-    if (copy) {
+    if (!images.includes(item)) {
+      // Removed before the server kept it: the removal had no id to forget, so forget it now, unless another
+      // card shows the same kept image.
+      if (storedId && !copy) forgetCoverLookupKeptImage(albumId, storedId);
+    } else if (copy) {
       images = images.filter((image) => image !== item);
       if (String(item.object_url || '').startsWith('blob:')) URL.revokeObjectURL(item.object_url);
       state.coverLookup.modal.suggestedCardKey = `pasted:${copy.id}`;
@@ -37784,13 +37828,7 @@ function removePastedImageFromCoverLookup(imageId) {
   if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
   state.coverLookup.modal.pastedImages = items.filter(item => String(item?.id || '') !== id);
   const albumId = coverLookupAlbumId(state.coverLookup.modal.album);
-  if (removed.stored_id && albumId && typeof fetch === 'function') {
-    fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
-      album_id: albumId, image_id: removed.stored_id,
-    })).then(readCoverLookupPastedImagesResponse).catch((error) => {
-      console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image.', error);
-    });
-  }
+  if (removed.stored_id && albumId && typeof fetch === 'function') forgetCoverLookupKeptImage(albumId, removed.stored_id);
   if (String(state.coverLookup.modal.pendingPastedImageId || '') === id) {
     state.coverLookup.modal.pendingPastedImageId = '';
   }
@@ -38619,7 +38657,7 @@ function syncCoverLookupSaveButton() {
   if (!saveButton) return;
   const mutationPending = isCoverLookupMutationBlockingControls();
   getCoverLookupModalElements().overlay?.querySelectorAll?.('[data-delete-local-cover]').forEach(button => {
-    button.disabled = mutationPending;
+    ButtonComponent.setDisabled(button, mutationPending);
   });
   const selectedRemoteId = String(state.coverLookup.modal.selectedRemoteId || '');
   const pendingPastedImageId = String(state.coverLookup.modal.pendingPastedImageId || '');
@@ -41185,7 +41223,7 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
 }
 
 let coverLookupGalleryRequest = 0;
-let coverLookupLocalInventoryTimer = null;
+let coverLookupGalleryRetryTimer = null;
 let coverLookupModalSession = 0;
 const coverLookupGalleryCache = new Map();
 const coverLookupLocalInventoryMutations = new Map();
@@ -41785,7 +41823,7 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
     coverLookupGalleryFlight.queued = true;
     return;
   }
-  if (typeof clearTimeout === 'function') clearTimeout(coverLookupLocalInventoryTimer);
+  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
   const flight = { album, queued: false };
   coverLookupGalleryFlight = flight;
   const request = ++coverLookupGalleryRequest;
@@ -41811,10 +41849,13 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
     // the search to end.
     if (isSplit && state.coverLookup.modal.album === album) {
       // Owner (UI-5): an optimistic merge wins; the server still sees the split until the tags are written.
+      // One retry at a time (the gallery's one retry timer, which the next read and closing the lookup cancel);
+      // it joins a read in flight.
       if (hasPendingCoverLookupMerge(album)) {
         if (typeof setTimeout === 'function') {
-          setTimeout(() => {
-            if (state.coverLookup.modal.album === album) void refreshCoverLookupGallery(false);
+          clearTimeout(coverLookupGalleryRetryTimer);
+          coverLookupGalleryRetryTimer = setTimeout(() => {
+            if (state.coverLookup.modal.album === album) void refreshCoverLookupGallery(false, { coalesce: true });
           }, 2000);
         }
         return;
@@ -41832,7 +41873,7 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
     state.coverLookup.modal.loading = false;
     renderCoverLookupModal();
     if (state.coverLookup.modal.localInventoryPending && typeof setTimeout === 'function') {
-      coverLookupLocalInventoryTimer = setTimeout(() => {
+      coverLookupGalleryRetryTimer = setTimeout(() => {
         if (isCurrent()) void refreshCoverLookupGallery(false);
       }, 1000);
     }
@@ -42481,7 +42522,7 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   const sheetOverlay = getCoverLookupModalElements().overlay;
   if (!immediate && isCoverLookupMobileSheet(sheetOverlay) && !sheetOverlay.hidden && typeof runBottomSheetExit === 'function'
       && runBottomSheetExit(sheetOverlay, () => closeCoverLookupModal({ immediate: true }))) return;
-  if (typeof clearTimeout === 'function') clearTimeout(coverLookupLocalInventoryTimer);
+  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
   coverLookupGalleryRequest += 1;
   coverLookupModalSession += 1;
   const els = getCoverLookupModalElements();
@@ -43615,15 +43656,22 @@ const pendingTagEdits = (() => {
     return entries.map((entry) => ({ ...entry, payload: undefined }));
   }
 
+  function notifyListeners(current) {
+    listeners.forEach((listener) => {
+      try { listener(current); } catch (error) { console.error('[AlbumHaven][PendingTagEdits] Listener failed.', error); }
+    });
+  }
+
   function publish() {
     // T4: merge per entry, so another tab's saves (and other scopes' saves) survive this tab's write.
     const ownIds = new Set(entries.map((entry) => entry.id));
     const others = readStoredEntries().filter((entry) => !ownIds.has(entry.id) && !removedIds.has(entry.id));
-    setLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, JSON.stringify([...others, ...entries]));
+    const stored = JSON.stringify([...others, ...entries]);
+    // An unchanged write would still wake every other tab (a storage event, a render, a restarted timer).
+    if (stored === getLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, '[]')) return;
+    setLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, stored);
     const current = snapshot();
-    listeners.forEach((listener) => {
-      try { listener(current); } catch (error) { console.error('[AlbumHaven][PendingTagEdits] Listener failed.', error); }
-    });
+    notifyListeners(current);
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       window.dispatchEvent(new CustomEvent(PENDING_TAG_EDITS_EVENT, { detail: { entries: current } }));
     }
@@ -43640,13 +43688,13 @@ const pendingTagEdits = (() => {
   }
 
   // The server's answer for each waiting save, by id, one request per chunk; throws when it cannot be reached.
-  async function readStatuses(waiting) {
+  async function readStatuses(ids) {
     const statuses = {};
-    for (let start = 0; start < waiting.length; start += PENDING_TAG_EDIT_STATUS_BATCH) {
+    for (let start = 0; start < ids.length; start += PENDING_TAG_EDIT_STATUS_BATCH) {
       const status = await fetch('/utilities/edit-tags/requests/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ ids: waiting.slice(start, start + PENDING_TAG_EDIT_STATUS_BATCH).map((entry) => entry.id) }),
+        body: JSON.stringify({ ids: ids.slice(start, start + PENDING_TAG_EDIT_STATUS_BATCH) }),
       });
       const answer = await readJson(status);
       if (!status.ok || answer.ok !== true) throw new Error(answer.error || `Save status answered ${status.status}`);
@@ -43665,6 +43713,8 @@ const pendingTagEdits = (() => {
     // The server never received it: send it again under the same id.
     Object.assign(entry, { state: 'resending', attempts: Number(entry.attempts || 0) + 1, last_attempt_at: Date.now() });
     publish();
+    // A listener may have discarded it just now: a discarded save is never sent.
+    if (removedIds.has(entry.id)) return 'waiting';
     const resent = await fetch('/utilities/edit-tags', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -43696,27 +43746,35 @@ const pendingTagEdits = (() => {
     let reachedServer = false;
     let settledAny = false;
     let resentAny = false;
+    // Entries are looked up by id after every wait: a save discarded meanwhile is skipped, and another tab's
+    // write may have replaced the entry objects.
+    const current = (id) => (removedIds.has(id) ? null : entries.find((item) => item.id === id) || null);
     try {
-      const waiting = entries.filter((item) => item.state !== 'failed');
+      const waitingIds = entries.filter((item) => item.state !== 'failed').map((item) => item.id);
       let statuses;
       try {
-        statuses = await readStatuses(waiting);
+        statuses = await readStatuses(waitingIds);
         reachedServer = true;
       } catch (error) {
-        waiting.forEach((entry) => keepWaiting(entry, error));
+        waitingIds.map(current).filter(Boolean).forEach((entry) => keepWaiting(entry, error));
         return;
       }
-      for (const entry of waiting) {
+      for (const id of waitingIds) {
+        let entry = current(id);
+        if (!entry) continue;
         let outcome;
         try {
-          outcome = await settle(entry, statuses[entry.id]);
+          outcome = await settle(entry, statuses[id]);
         } catch (error) {
-          keepWaiting(entry, error);
+          entry = current(id);
+          if (entry) keepWaiting(entry, error);
           continue;
         }
+        entry = current(id);
+        if (!entry) continue;
         if (outcome === 'saved') {
-          entries = entries.filter((item) => item !== entry);
-          removedIds.add(entry.id);
+          entries = entries.filter((item) => item.id !== id);
+          removedIds.add(id);
           settledAny = true;
         } else if (outcome === 'failed') {
           entry.state = 'failed';
@@ -43780,65 +43838,55 @@ const pendingTagEdits = (() => {
   }
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    // Another tab wrote: show its saves here too (the storage event never fires in the writing tab).
+    // Another tab wrote: show its saves here too (the storage event never fires in the writing tab). Only a
+    // change to this page's saves is shown, in place, and only then is the next check moved.
     window.addEventListener('storage', (event) => {
       if (event?.key !== PENDING_TAG_EDITS_STORAGE_KEY) return;
+      const before = JSON.stringify(snapshot());
       entries = readEntries();
       const current = snapshot();
-      listeners.forEach((listener) => {
-        try { listener(current); } catch (error) { console.error('[AlbumHaven][PendingTagEdits] Listener failed.', error); }
-      });
-      if (overlayCurrentView() && typeof renderView === 'function') renderView();
+      if (JSON.stringify(current) === before) return;
+      notifyListeners(current);
+      if (overlayCurrentView() && typeof renderView === 'function') renderView({ preserveScroll: true });
       schedule(delayMs);
     });
+  }
+
+  function track({ id, payload, album = {} }, fields) {
+    if (!id || !payload || entries.some((entry) => entry.id === id)) return;
+    entries.push({
+      id,
+      payload,
+      album: {
+        key: String(album.key || ''), name: String(album.name || ''),
+        album_artist: String(album.album_artist || ''), year: album.year ?? null,
+      },
+      scope,
+      created_at: Date.now(),
+      attempts: 0,
+      last_attempt_at: null,
+      last_error: '',
+      ...fields,
+    });
+    delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
+    publish();
+    schedule(delayMs);
   }
 
   return {
     list: snapshot,
     overlayCurrentView,
     overlayAlbumDetails,
-    addFinishing({ id, payload, album = {} }) {
-      if (!id || !payload || entries.some((entry) => entry.id === id)) return;
-      entries.push({
-        id,
-        payload,
-        album: {
-          key: String(album.key || ''), name: String(album.name || ''),
-          album_artist: String(album.album_artist || ''), year: album.year ?? null,
-        },
-        display_album: JSON.parse(JSON.stringify(album || {})),
-        scope,
+    addFinishing(save) {
+      const album = save.album || {};
+      track(save, {
+        display_album: JSON.parse(JSON.stringify(album)),
         track_count: Array.isArray(album.tracks) ? album.tracks.length : 0,
-        created_at: Date.now(),
-        attempts: 0,
-        last_attempt_at: null,
         state: 'finishing',
-        last_error: '',
       });
-      delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
-      publish();
-      schedule(delayMs);
     },
-    add({ id, payload, album = {}, trackCount = 0 }) {
-      if (!id || !payload || entries.some((entry) => entry.id === id)) return;
-      entries.push({
-        id,
-        payload,
-        album: {
-          key: String(album.key || ''), name: String(album.name || ''),
-          album_artist: String(album.album_artist || ''), year: album.year ?? null,
-        },
-        track_count: Number(trackCount) || 0,
-        scope,
-        created_at: Date.now(),
-        attempts: 0,
-        last_attempt_at: null,
-        state: 'waiting',
-        last_error: '',
-      });
-      delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
-      publish();
-      schedule(delayMs);
+    add(save) {
+      track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
     },
     retry(id) {
       const entry = entries.find((item) => item.id === id);
@@ -43893,6 +43941,8 @@ const saveFoldDecisions = (() => {
   // Finished saves whose fold the library may not show yet: its view right after the commit can still
   // list the copy as its own card. Kept in this page only, until a view holds the fold itself.
   let settling = [];
+  // The view the saves were last laid over: a render of the same view finds nothing new to lay.
+  let shownView = null;
 
   function readSaves() {
     try {
@@ -43944,20 +43994,36 @@ const saveFoldDecisions = (() => {
     return question;
   }
 
-  function isAlbum(card, key, paths) {
-    if (key && String(card?.key || '') === String(key)) return true;
-    const cardPaths = Array.from(getAlbumTrackPaths(card));
+  // A card is an album when it has the album's key, or when every track it lists is one of the album's.
+  function albumMatcher(key, paths) {
+    const keyText = String(key || '');
     const albumPaths = new Set(paths || []);
-    return cardPaths.length > 0 && cardPaths.every((path) => albumPaths.has(path));
+    return (card, cardPaths) => (Boolean(keyText) && String(card?.key || '') === keyText)
+      || (cardPaths().length > 0 && cardPaths().every((path) => albumPaths.has(path)));
+  }
+
+  // Each card's track paths are read at most once per scan.
+  function cardPathsReader(card) {
+    let paths = null;
+    return () => (paths ||= Array.from(getAlbumTrackPaths(card)));
+  }
+
+  function foldMatchers(decision) {
+    const folds = decision.albums.filter((album) => album.folds_into);
+    return folds.map((album) => ({
+      target: albumMatcher(album.folds_into_key, album.folds_into),
+      copy: albumMatcher(album.album_key, album.track_paths),
+    }));
   }
 
   function showFolds(decision) {
-    const folds = decision.albums.filter((album) => album.folds_into);
+    const folds = foldMatchers(decision);
     const unfolds = decision.albums.filter((album) => album.card);
     if (!folds.length && !unfolds.length) return false;
-    const owns = (card) => folds.some((album) => isAlbum(card, album.folds_into_key, album.folds_into));
-    const owned = (card) => unfolds.some((album) => isAlbum(card, album.was_folded_into_key, album.was_folded_into));
-    const isFolded = (card) => !owns(card) && folds.some((album) => isAlbum(card, album.album_key, album.track_paths));
+    const unfoldTargets = unfolds.map((album) => albumMatcher(album.was_folded_into_key, album.was_folded_into));
+    const owns = (card, paths) => folds.some((fold) => fold.target(card, paths));
+    const owned = (card, paths) => unfoldTargets.some((matches) => matches(card, paths));
+    const isFolded = (card, paths) => !owns(card, paths) && folds.some((fold) => fold.copy(card, paths));
     const removed = new Set();
     let changed = false;
     const patch = {};
@@ -43966,12 +44032,13 @@ const saveFoldDecisions = (() => {
       patch[field] = state.view[field].map((group) => ({
         ...group,
         albums: (group.albums || []).flatMap((card) => {
-          if (isFolded(card)) {
+          const paths = cardPathsReader(card);
+          if (isFolded(card, paths)) {
             removed.add(String(card.key || card.name));
             changed = true;
             return [];
           }
-          const marked = owns(card) ? true : (owned(card) ? false : null);
+          const marked = owns(card, paths) ? true : (owned(card, paths) ? false : null);
           if (marked === null || (card.has_duplicate_files === true) === marked) return [card];
           changed = true;
           return [{ ...card, has_duplicate_files: marked }];
@@ -43985,21 +44052,24 @@ const saveFoldDecisions = (() => {
       }, { trackSidebarReveal: false });
       synchronizeCurrentViewAlbumIndex();
     }
-    const visible = collectVisibleAlbumsUnique();
+    const visible = collectVisibleAlbumsUnique().map((card) => [card, cardPathsReader(card)]);
     const appearing = unfolds
-      .filter((album) => !visible.some((card) => isAlbum(card, album.album_key, album.track_paths)))
+      .filter((album) => {
+        const matches = albumMatcher(album.album_key, album.track_paths);
+        return !visible.some(([card, paths]) => matches(card, paths));
+      })
       .map((album) => album.card);
     if (appearing.length) applyUpdatedAlbumsToCurrentView(appearing, { skipRender: true });
     return changed || appearing.length > 0;
   }
 
   function listsFoldedCopy(decision) {
-    const folds = decision.albums.filter((album) => album.folds_into);
+    const folds = foldMatchers(decision);
     return ['artist_groups', 'primary_artist_groups', 'family_artist_groups'].some((field) => (
-      (Array.isArray(state.view[field]) ? state.view[field] : []).some((group) => (group.albums || []).some((card) => (
-        folds.some((album) => !isAlbum(card, album.folds_into_key, album.folds_into)
-          && isAlbum(card, album.album_key, album.track_paths))
-      )))
+      (Array.isArray(state.view[field]) ? state.view[field] : []).some((group) => (group.albums || []).some((card) => {
+        const paths = cardPathsReader(card);
+        return folds.some((fold) => !fold.target(card, paths) && fold.copy(card, paths));
+      }))
     ));
   }
 
@@ -44028,7 +44098,7 @@ const saveFoldDecisions = (() => {
     // Another page's save is over once the library moves past it; that page may have closed before saying so.
     saves = saves.filter((save) => save.own || !save.revision || knownRevision() <= save.revision);
     settling = settling.filter((save) => Date.now() - save.at < SAVE_FOLD_PENDING_MS);
-    if (showing || (!saves.length && !settling.length)) return false;
+    if (showing || (!saves.length && !settling.length) || state.view === shownView) return false;
     showing = true;
     try {
       const changedSaves = saves.reduce((changed, save) => {
@@ -44047,6 +44117,7 @@ const saveFoldDecisions = (() => {
       return changedSaves || changedSettled;
     } finally {
       showing = false;
+      shownView = state.view;
     }
   }
 
@@ -44063,11 +44134,12 @@ const saveFoldDecisions = (() => {
       };
       saves.push(save);
       storeSaves();
+      shownView = null;
       let failed = false;
       const shown = {
         fail() {
           failed = true;
-          this.finish();
+          shown.finish();
         },
         // Owner (2026-11-29, "Fold immediately"): a save whose decision failed or was outdated folds its copy
         // at once from its own answer's committed folds. True when that changed the cards.
@@ -44075,6 +44147,7 @@ const saveFoldDecisions = (() => {
           if (!saves.includes(save)) return false;
           saves = saves.filter((item) => item !== save);
           storeSaves();
+          shownView = null;
           let folded = false;
           if (!failed && !save.decision && Array.isArray(committedFolds?.albums) && committedFolds.albums.length) {
             save.decision = { albums: committedFolds.albums };
@@ -44101,6 +44174,7 @@ const saveFoldDecisions = (() => {
             if (save.decision === decision) return;
             save.decision = decision;
             storeSaves();
+            shownView = null;
             if (showFolds(decision)) render();
           });
         },
@@ -44113,6 +44187,7 @@ const saveFoldDecisions = (() => {
       const before = saves;
       const own = before.filter((save) => save.own);
       saves = [...own, ...readSaves().filter((save) => !own.some((item) => item.id === save.id))];
+      shownView = null;
       const ended = before.some((save) => !saves.some((item) => item.id === save.id));
       if (ended && typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
         void refreshCurrentViewAfterBackgroundCompletion();
@@ -45827,9 +45902,11 @@ function getAlbumReleaseSet(album) {
   return { releases, selectedIndex };
 }
 
-async function ignoreAlbumVersion(albumKey) {
+// Each version change below takes `quiet`: a caller saving several changes shows one toast and one gallery
+// refresh for all of them; a quiet change returns its success message and throws its failure.
+async function ignoreAlbumVersion(albumKey, { quiet = false } = {}) {
   const key = String(albumKey || '');
-  if (!key) return;
+  if (!key) return '';
   try {
     const response = await fetch('/versions/ignore', {
       method: 'POST',
@@ -45852,11 +45929,16 @@ async function ignoreAlbumVersion(albumKey) {
       state.modalReleaseIndex = Math.min(releaseSet.selectedIndex, Math.max(0, state.modalReleases.length - 1));
       renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
     }
+    const message = 'Release separated. The rule is listed in Settings › Rules.';
+    if (quiet) return message;
     await refreshGalleryAfterVersionChange();
-    showToast('Release separated. The rule is listed in Settings › Rules.', 'success', 2600);
+    showToast(message, 'success', 2600);
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to ignore album version.', error);
+    if (quiet) throw error;
     showToast(error.message || 'Failed to update version setting.', 'error', 3200);
+    return '';
   }
 }
 
@@ -45895,10 +45977,10 @@ function scheduleVersionGalleryRefresh() {
   });
 }
 
-async function markAlbumVersion(albumKey, parentAlbumKey) {
+async function markAlbumVersion(albumKey, parentAlbumKey, { quiet = false } = {}) {
   const childKey = String(albumKey || '');
   const targetKey = String(parentAlbumKey || '');
-  if (!childKey || !targetKey || childKey === targetKey) return;
+  if (!childKey || !targetKey || childKey === targetKey) return '';
   try {
     const response = await fetchRetryingPendingProjection('/versions/mark', {
       method: 'POST',
@@ -45918,18 +46000,21 @@ async function markAlbumVersion(albumKey, parentAlbumKey) {
     }, { trackSidebarReveal: false });
     if (state.utility) state.utility.rulesLoaded = false;
     refreshOpenTrackModalVersionState(childKey);
-    showToast('Album marked as a version.', 'success', 2600);
+    const message = 'Album marked as a version.';
+    if (quiet) return message;
+    showToast(message, 'success', 2600);
     scheduleVersionGalleryRefresh();
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to mark album as a version.', error);
-    showToast(error.message || 'Failed to mark album as a version.', 'error', 3200);
+    if (!quiet) showToast(error.message || 'Failed to mark album as a version.', 'error', 3200);
     throw error;
   }
 }
 
-async function unmarkAlbumVersion(albumKey) {
+async function unmarkAlbumVersion(albumKey, { quiet = false } = {}) {
   const key = String(albumKey || '');
-  if (!key) return;
+  if (!key) return '';
   try {
     const response = await fetch('/versions/unmark', {
       method: 'POST',
@@ -45946,11 +46031,14 @@ async function unmarkAlbumVersion(albumKey) {
         : {},
     }, { trackSidebarReveal: false });
     refreshOpenTrackModalVersionState(key);
-    showToast('Album is no longer manually marked as a version.', 'success', 2600);
+    const message = 'Album is no longer manually marked as a version.';
+    if (quiet) return message;
+    showToast(message, 'success', 2600);
     scheduleVersionGalleryRefresh();
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to unmark album version.', error);
-    showToast(error.message || 'Failed to unmark album version.', 'error', 3200);
+    if (!quiet) showToast(error.message || 'Failed to unmark album version.', 'error', 3200);
     throw error;
   }
 }
@@ -46215,13 +46303,7 @@ const applyMissingAlbumRemovalToViewDefault = function applyMissingAlbumRemovalT
       state.utility.problematicSelectionCleared = true;
     }
   }
-  if (typeof renderView === 'function') {
-    const renderOptions = typeof payload?.constructor === 'function'
-      ? new payload.constructor()
-      : {};
-    renderOptions.preserveScroll = true;
-    renderView(renderOptions);
-  }
+  if (typeof renderView === 'function') renderView({ preserveScroll: true });
   return true;
 };
 if (typeof applyMissingAlbumRemovalToView !== 'function') {
@@ -46239,10 +46321,7 @@ function getPendingMissingAlbumRefreshRequest() {
 // Re-render the gallery and, if its Album Details is still open, the album itself.
 async function refreshMissingAlbumView(album, albumKey, pendingRefreshRequest) {
   if (typeof fetchAndRender === 'function' && typeof buildUrl === 'function') {
-    const refreshOptions = typeof album?.constructor === 'function'
-      ? new album.constructor()
-      : {};
-    refreshOptions.preserveScroll = true;
+    const refreshOptions = { preserveScroll: true };
     if (pendingRefreshRequest) {
       Object.assign(refreshOptions, pendingRefreshRequest.options, {
         preserveScroll: pendingRefreshRequest.options?.preserveScroll ?? true,
@@ -46289,6 +46368,12 @@ const MISSING_ALBUM_SEARCH_POLL_MS = 1500;
 const MISSING_ALBUM_SEARCH_POLLS = 20;
 // The last Re-scan's message, shown in that album's missing alert (or its found alert) until Album Details closes.
 let missingAlbumRescanResult = null;
+// Albums with a Re-scan running: one at a time per album, and its button renders disabled until it ends.
+const missingAlbumRescansRunning = new Set();
+
+function isMissingAlbumRescanRunning(albumKey) {
+  return missingAlbumRescansRunning.has(albumKey);
+}
 
 function getMissingAlbumRescanResult(albumKey) {
   return missingAlbumRescanResult && missingAlbumRescanResult.albumKey === albumKey ? missingAlbumRescanResult : null;
@@ -46318,6 +46403,8 @@ async function keepMissingAlbum(album) {
 async function rescanMissingAlbum(album, button) {
   if (!album || String(album?.inventory_status || '').trim().toLowerCase() !== 'missing') return false;
   const albumKey = getTrackModalAlbumRequestKey(album) || String(album?.key || '').trim();
+  if (missingAlbumRescansRunning.has(albumKey)) return false;
+  missingAlbumRescansRunning.add(albumKey);
   if (button) {
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
@@ -46346,6 +46433,8 @@ async function rescanMissingAlbum(album, button) {
   };
   const reportAfterRefresh = async ([message, tone]) => {
     missingAlbumRescanResult = { albumKey, message, tone };
+    // The refresh renders the album's alert again: its Re-scan is usable once more.
+    missingAlbumRescansRunning.delete(albumKey);
     await refreshMissingAlbumView(album, albumKey, getPendingMissingAlbumRefreshRequest());
     toastUnlessShown([message, tone], typeof document !== 'undefined'
       && [...document.querySelectorAll('.missing-album-rescan-result')].some(node => node.checkVisibility?.() ?? true));
@@ -46368,10 +46457,16 @@ async function rescanMissingAlbum(album, button) {
     report([error?.message || 'Unable to re-scan this album.', 'error']);
     return false;
   } finally {
-    if (button?.isConnected) {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
-    }
+    missingAlbumRescansRunning.delete(albumKey);
+    // A render during the Re-scan drew its button disabled; that one is freed too.
+    const rendered = typeof document !== 'undefined'
+      ? [...(document.querySelectorAll?.('[data-rescan-missing-album="1"][aria-busy="true"]') || [])] : [];
+    new Set([button, ...rendered]).forEach((control) => {
+      if (!control?.isConnected) return;
+      control.disabled = false;
+      control.removeAttribute('aria-disabled');
+      control.removeAttribute('aria-busy');
+    });
   }
 }
 
@@ -46537,6 +46632,7 @@ function renderTrackModalRelease(album) {
         albumKey,
         reason: album.missing_reason,
         rescanMessage: rescanResult?.message,
+        rescanRunning: isMissingAlbumRescanRunning(resolvedAlbumKey),
       });
     } else if (rescanResult?.tone === 'success') {
       missingWarningHtml = buildMissingAlbumRescanFoundHtml(rescanResult.message);

@@ -145,6 +145,9 @@ _PROBLEMATIC_FILES_ALBUMS = (
     ),
 )
 _UTILITY_PROBLEMATIC_PROFILE = "utility-problematic-files"
+# A saved notification's historical album id: one below the int4 maximum, so no loaded album ever has it and the
+# notification must recover its identity from its track paths.
+_HISTORICAL_NOTIFICATION_ALBUM_ID = 2147483646
 _UTILITY_PROBLEMATIC_COUNTS = {
     "artists": 40,
     "albums": 706,
@@ -2389,7 +2392,7 @@ def load_fixture_scenario(
                 "progress_label": "No covers found", "result_kind": "empty",
                 "track_paths": paths, "candidates": [], "manual_urls": [],
                 "notification_action_taken": False,
-                "album_payload": {"id": 2147483646, "key": old_key,
+                "album_payload": {"id": _HISTORICAL_NOTIFICATION_ALBUM_ID, "key": old_key,
                                   "name": album, "album_artist": "Historical Identity Fixture", "year": 2026},
             }
             metadata = {"source_family": "runtime_cover_lookup_notifications_adapter",

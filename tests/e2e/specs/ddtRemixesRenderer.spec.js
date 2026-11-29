@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { finalizeResponseOverlapCleanup } from '../helpers/failureSafeCleanup.js';
 import { readGeneratedMp3AlbumTags } from '../helpers/physicalTagHelpers.js';
 
 const ARTIST = 'ДДТ';
@@ -155,21 +156,18 @@ test('FTC-TAGS-015 preserves the surrounding DDT gallery through five Ремик
           expectedField: 'album',
           expectedValue: SOURCE_ALBUM,
           expectedFilenames: destinationTracks().map((track) => track.filename),
-          readOptimisticState: async (stage) => {
-            const sample = await checkpoint(stage, { arm: true });
-            if (stage === 'before-edit-response') {
-              await trackModalActions.closeIfOpen();
-              await galleryActions.selectAlbumDetailsByIdentity({
-                artist: ARTIST,
-                album: SOURCE_ALBUM,
-                year: YEAR,
-              });
-              await expect(trackModalActions.trackModal.title)
-                .toHaveText(albumDetailsTitle(SOURCE_ALBUM));
-              await expect.poll(() => trackModalActions.readTrackTitles())
-                .toEqual(TRACKS.map((track) => track.title));
-            }
-            return sample;
+          readOptimisticState: (stage) => checkpoint(stage, { arm: true }),
+          whileEditInFlight: async () => {
+            await trackModalActions.closeIfOpen();
+            await galleryActions.selectAlbumDetailsByIdentity({
+              artist: ARTIST,
+              album: SOURCE_ALBUM,
+              year: YEAR,
+            });
+            await expect(trackModalActions.trackModal.title)
+              .toHaveText(albumDetailsTitle(SOURCE_ALBUM));
+            await expect.poll(() => trackModalActions.readTrackTitles())
+              .toEqual(TRACKS.map((track) => track.title));
           },
           readCompletedState: (stage) => checkpoint(stage),
         }));
@@ -244,6 +242,8 @@ test('FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just
   const { albumCard } = galleryActions.galleryPage;
   let accepted = null;
   let splitSaved = false;
+  let splitCompleted = false;
+  let testFailure = null;
 
   // The context menu action must open the editor for the right-clicked album, and the card that
   // was right-clicked must not keep a focus frame once the editor is up.
@@ -253,7 +253,7 @@ test('FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just
     await expect(tagEditorActions.tagEditor.dialog).toBeVisible();
     expect((await tagEditorActions.readSummary()).trackFilenames).toEqual(expectedFilenames);
     const card = albumCard.cardByAlbumName(album).first();
-    await expect(card.locator(':focus-visible')).toHaveCount(0);
+    await expect(albumCard.focusVisibleWithinCard(card)).toHaveCount(0);
     // parity-check: allow-read-only-measurement-evaluate -- read the right-clicked card's own frame
     const frame = await card.evaluate((element) => {
       const style = getComputedStyle(element);
@@ -284,6 +284,7 @@ test('FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just
 
     await stepLogger.step('Edit Tags on Ремиксы2 still opens after the save completes', async () => {
       await accepted.waitForCompletion({ timeout: 90000 });
+      splitCompleted = true;
       await openEditorFromContextMenu(SPLIT_ALBUM, splitFilenames);
       await tagEditorActions.close();
     });
@@ -291,23 +292,28 @@ test('FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just
     // The finished save re-reads the search right after it completes; that refresh dropped the card's
     // album from the index. The owner repeats the click once the notification has settled.
     await stepLogger.step('Edit Tags on Ремиксы2 still opens once the finished save has settled', async () => {
-      await page.waitForTimeout(3000);
+      await tagEditorActions.waitForSavedNotificationClosed();
       await expect(albumCard.cardByAlbumName(SPLIT_ALBUM)).toBeVisible();
       await openEditorFromContextMenu(SPLIT_ALBUM, splitFilenames);
       await tagEditorActions.close();
     });
+  } catch (error) {
+    testFailure = error;
   } finally {
-    if (splitSaved) {
-      await tagEditorActions.closeIfOpen();
-      await accepted?.waitForCompletion({ timeout: 90000 }).catch(() => {});
-      await galleryActions.openAlbumTagEditorFromContextMenu(SPLIT_ALBUM);
-      await tagEditorActions.waitForOpen({ expectedTrackCount: splitFilenames.length });
-      await tagEditorActions.selectAllTracks();
-      await tagEditorActions.setAlbumName(SOURCE_ALBUM);
-      const restored = await tagEditorActions.applyAndReturnAcceptedEdit();
-      await restored.waitForCompletion({ timeout: 90000 });
-      await galleryActions.waitForAlbumHidden(SPLIT_ALBUM);
-    }
+    // Every restore step runs; a failed step is reported with the test's own failure, never dropped.
+    await finalizeResponseOverlapCleanup(testFailure, splitSaved ? [
+      () => tagEditorActions.closeIfOpen(),
+      () => (splitCompleted ? undefined : accepted.waitForCompletion({ timeout: 90000 })),
+      async () => {
+        await galleryActions.openAlbumTagEditorFromContextMenu(SPLIT_ALBUM);
+        await tagEditorActions.waitForOpen({ expectedTrackCount: splitFilenames.length });
+        await tagEditorActions.selectAllTracks();
+        await tagEditorActions.setAlbumName(SOURCE_ALBUM);
+        const restored = await tagEditorActions.applyAndReturnAcceptedEdit();
+        await restored.waitForCompletion({ timeout: 90000 });
+        await galleryActions.waitForAlbumHidden(SPLIT_ALBUM);
+      },
+    ] : [], 'FTC-TAGS-047 and its Ремиксы2 restore failed.');
   }
 });
 
@@ -383,7 +389,7 @@ test('FTC-TAGS-048 keeps every other search match on screen through a merge and 
       await expectMatches(expected);
       await accepted.waitForCompletion({ timeout: 90000 });
       await expectMatches(expected);
-      await galleryActions.galleryPage.page.waitForTimeout(3000);
+      await tagEditorActions.waitForSavedNotificationClosed();
       await expectMatches(expected);
       baseline = expected;
     });
@@ -396,7 +402,7 @@ test('FTC-TAGS-048 keeps every other search match on screen through a merge and 
       await expectMatches(expected);
       await accepted.waitForCompletion({ timeout: 90000 });
       await expectMatches(expected);
-      await galleryActions.galleryPage.page.waitForTimeout(3000);
+      await tagEditorActions.waitForSavedNotificationClosed();
       await expectMatches(expected);
     });
   } finally {

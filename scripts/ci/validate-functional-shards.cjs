@@ -3,6 +3,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
 
+// Every functional shard loads and runs against this one fixture profile.
+const FUNCTIONAL_FIXTURE_PROFILE = 'functional-core';
 const EXPECTED_CONFIGS = Object.freeze([
   'playwright.config.js',
   'playwright.autoplay-allowed.config.js',
@@ -23,9 +25,7 @@ const EXPECTED_SHARDS = Object.freeze([
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
-  'MUSIC_CACHE_PATH',
   'MUSIC_COVER_CACHE_PATH',
-  'MUSIC_LIBRARY_ROOTS_PATH',
   'PLAYWRIGHT_REAL_APP_URL',
 ]);
 
@@ -145,8 +145,8 @@ function validateFunctionalShardContract(contract, discoveredCases) {
       errors.push(`functional shard ${name} must not be empty`);
       continue;
     }
-    if (shard.fixtureProfile !== 'functional-core') {
-      errors.push(`functional shard ${name} must use functional-core`);
+    if (shard.fixtureProfile !== FUNCTIONAL_FIXTURE_PROFILE) {
+      errors.push(`functional shard ${name} must use ${FUNCTIONAL_FIXTURE_PROFILE}`);
     }
     if (!Array.isArray(shard.suitePrerequisites) || shard.suitePrerequisites.length === 0) {
       errors.push(`functional shard ${name} must declare prerequisites`);
@@ -435,7 +435,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
   let failed = false;
   const checkpointEnv = {
     ...env,
-    ALBUM_HAVEN_FIXTURE_PROFILE: 'functional-core',
+    ALBUM_HAVEN_FIXTURE_PROFILE: FUNCTIONAL_FIXTURE_PROFILE,
     ALBUM_HAVEN_FIXTURE_ROOT: sourceFixtureRoot,
     ALBUM_HAVEN_MEDIA_ROOT: path.join(sourceFixtureRoot, 'media'),
   };
@@ -543,7 +543,7 @@ function runFunctionalShard(contract, shardName, options = {}) {
       if (invocation.fixtureScenario) {
         const scenarioResult = spawnSyncFn(pythonExecutable, [
           path.join(repoRoot, 'scripts', 'ci', 'load-fixture-profile.py'),
-          `--fixture-root=${sourceFixtureRoot}`, '--profile=functional-core',
+          `--fixture-root=${sourceFixtureRoot}`, `--profile=${FUNCTIONAL_FIXTURE_PROFILE}`,
           `--database-url=${databaseUrl}`, `--scenario=${invocation.fixtureScenario}`,
         ], { cwd: repoRoot, env: childEnv, stdio: 'inherit', windowsHide: true });
         if (scenarioResult.signal) return { exitCode: 1, signal: scenarioResult.signal };

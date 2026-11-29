@@ -28,7 +28,7 @@ async function traceCompositeDetails({ galleryActions, mobile, page, trackModalA
       const firstRow = trackModalActions.trackModal.trackRows.first();
       await expect(firstRow).toBeVisible();
       const visibleTitle = mobile
-        ? trackModalActions.trackModal.albumSurface.locator('#mobile-page-title')
+        ? trackModalActions.trackModal.mobilePageTitle
         : trackModalActions.trackModal.title;
       await expect(visibleTitle).toBeVisible();
       await expect(visibleTitle).toContainText(TRACE_ALBUM);

@@ -1551,9 +1551,11 @@ function getAlbumReleaseSet(album) {
   return { releases, selectedIndex };
 }
 
-async function ignoreAlbumVersion(albumKey) {
+// Each version change below takes `quiet`: a caller saving several changes shows one toast and one gallery
+// refresh for all of them; a quiet change returns its success message and throws its failure.
+async function ignoreAlbumVersion(albumKey, { quiet = false } = {}) {
   const key = String(albumKey || '');
-  if (!key) return;
+  if (!key) return '';
   try {
     const response = await fetch('/versions/ignore', {
       method: 'POST',
@@ -1576,11 +1578,16 @@ async function ignoreAlbumVersion(albumKey) {
       state.modalReleaseIndex = Math.min(releaseSet.selectedIndex, Math.max(0, state.modalReleases.length - 1));
       renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
     }
+    const message = 'Release separated. The rule is listed in Settings › Rules.';
+    if (quiet) return message;
     await refreshGalleryAfterVersionChange();
-    showToast('Release separated. The rule is listed in Settings › Rules.', 'success', 2600);
+    showToast(message, 'success', 2600);
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to ignore album version.', error);
+    if (quiet) throw error;
     showToast(error.message || 'Failed to update version setting.', 'error', 3200);
+    return '';
   }
 }
 
@@ -1619,10 +1626,10 @@ function scheduleVersionGalleryRefresh() {
   });
 }
 
-async function markAlbumVersion(albumKey, parentAlbumKey) {
+async function markAlbumVersion(albumKey, parentAlbumKey, { quiet = false } = {}) {
   const childKey = String(albumKey || '');
   const targetKey = String(parentAlbumKey || '');
-  if (!childKey || !targetKey || childKey === targetKey) return;
+  if (!childKey || !targetKey || childKey === targetKey) return '';
   try {
     const response = await fetchRetryingPendingProjection('/versions/mark', {
       method: 'POST',
@@ -1642,18 +1649,21 @@ async function markAlbumVersion(albumKey, parentAlbumKey) {
     }, { trackSidebarReveal: false });
     if (state.utility) state.utility.rulesLoaded = false;
     refreshOpenTrackModalVersionState(childKey);
-    showToast('Album marked as a version.', 'success', 2600);
+    const message = 'Album marked as a version.';
+    if (quiet) return message;
+    showToast(message, 'success', 2600);
     scheduleVersionGalleryRefresh();
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to mark album as a version.', error);
-    showToast(error.message || 'Failed to mark album as a version.', 'error', 3200);
+    if (!quiet) showToast(error.message || 'Failed to mark album as a version.', 'error', 3200);
     throw error;
   }
 }
 
-async function unmarkAlbumVersion(albumKey) {
+async function unmarkAlbumVersion(albumKey, { quiet = false } = {}) {
   const key = String(albumKey || '');
-  if (!key) return;
+  if (!key) return '';
   try {
     const response = await fetch('/versions/unmark', {
       method: 'POST',
@@ -1670,11 +1680,14 @@ async function unmarkAlbumVersion(albumKey) {
         : {},
     }, { trackSidebarReveal: false });
     refreshOpenTrackModalVersionState(key);
-    showToast('Album is no longer manually marked as a version.', 'success', 2600);
+    const message = 'Album is no longer manually marked as a version.';
+    if (quiet) return message;
+    showToast(message, 'success', 2600);
     scheduleVersionGalleryRefresh();
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to unmark album version.', error);
-    showToast(error.message || 'Failed to unmark album version.', 'error', 3200);
+    if (!quiet) showToast(error.message || 'Failed to unmark album version.', 'error', 3200);
     throw error;
   }
 }
@@ -1939,13 +1952,7 @@ const applyMissingAlbumRemovalToViewDefault = function applyMissingAlbumRemovalT
       state.utility.problematicSelectionCleared = true;
     }
   }
-  if (typeof renderView === 'function') {
-    const renderOptions = typeof payload?.constructor === 'function'
-      ? new payload.constructor()
-      : {};
-    renderOptions.preserveScroll = true;
-    renderView(renderOptions);
-  }
+  if (typeof renderView === 'function') renderView({ preserveScroll: true });
   return true;
 };
 if (typeof applyMissingAlbumRemovalToView !== 'function') {
@@ -1963,10 +1970,7 @@ function getPendingMissingAlbumRefreshRequest() {
 // Re-render the gallery and, if its Album Details is still open, the album itself.
 async function refreshMissingAlbumView(album, albumKey, pendingRefreshRequest) {
   if (typeof fetchAndRender === 'function' && typeof buildUrl === 'function') {
-    const refreshOptions = typeof album?.constructor === 'function'
-      ? new album.constructor()
-      : {};
-    refreshOptions.preserveScroll = true;
+    const refreshOptions = { preserveScroll: true };
     if (pendingRefreshRequest) {
       Object.assign(refreshOptions, pendingRefreshRequest.options, {
         preserveScroll: pendingRefreshRequest.options?.preserveScroll ?? true,
@@ -2013,6 +2017,12 @@ const MISSING_ALBUM_SEARCH_POLL_MS = 1500;
 const MISSING_ALBUM_SEARCH_POLLS = 20;
 // The last Re-scan's message, shown in that album's missing alert (or its found alert) until Album Details closes.
 let missingAlbumRescanResult = null;
+// Albums with a Re-scan running: one at a time per album, and its button renders disabled until it ends.
+const missingAlbumRescansRunning = new Set();
+
+function isMissingAlbumRescanRunning(albumKey) {
+  return missingAlbumRescansRunning.has(albumKey);
+}
 
 function getMissingAlbumRescanResult(albumKey) {
   return missingAlbumRescanResult && missingAlbumRescanResult.albumKey === albumKey ? missingAlbumRescanResult : null;
@@ -2042,6 +2052,8 @@ async function keepMissingAlbum(album) {
 async function rescanMissingAlbum(album, button) {
   if (!album || String(album?.inventory_status || '').trim().toLowerCase() !== 'missing') return false;
   const albumKey = getTrackModalAlbumRequestKey(album) || String(album?.key || '').trim();
+  if (missingAlbumRescansRunning.has(albumKey)) return false;
+  missingAlbumRescansRunning.add(albumKey);
   if (button) {
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
@@ -2070,6 +2082,8 @@ async function rescanMissingAlbum(album, button) {
   };
   const reportAfterRefresh = async ([message, tone]) => {
     missingAlbumRescanResult = { albumKey, message, tone };
+    // The refresh renders the album's alert again: its Re-scan is usable once more.
+    missingAlbumRescansRunning.delete(albumKey);
     await refreshMissingAlbumView(album, albumKey, getPendingMissingAlbumRefreshRequest());
     toastUnlessShown([message, tone], typeof document !== 'undefined'
       && [...document.querySelectorAll('.missing-album-rescan-result')].some(node => node.checkVisibility?.() ?? true));
@@ -2092,10 +2106,16 @@ async function rescanMissingAlbum(album, button) {
     report([error?.message || 'Unable to re-scan this album.', 'error']);
     return false;
   } finally {
-    if (button?.isConnected) {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
-    }
+    missingAlbumRescansRunning.delete(albumKey);
+    // A render during the Re-scan drew its button disabled; that one is freed too.
+    const rendered = typeof document !== 'undefined'
+      ? [...(document.querySelectorAll?.('[data-rescan-missing-album="1"][aria-busy="true"]') || [])] : [];
+    new Set([button, ...rendered]).forEach((control) => {
+      if (!control?.isConnected) return;
+      control.disabled = false;
+      control.removeAttribute('aria-disabled');
+      control.removeAttribute('aria-busy');
+    });
   }
 }
 
@@ -2261,6 +2281,7 @@ function renderTrackModalRelease(album) {
         albumKey,
         reason: album.missing_reason,
         rescanMessage: rescanResult?.message,
+        rescanRunning: isMissingAlbumRescanRunning(resolvedAlbumKey),
       });
     } else if (rescanResult?.tone === 'success') {
       missingWarningHtml = buildMissingAlbumRescanFoundHtml(rescanResult.message);

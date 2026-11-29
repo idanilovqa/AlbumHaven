@@ -52,7 +52,7 @@ def warm_app_config(monkeypatch, tmp_path):
         "hoarding_library_roots": [], "new_arrivals_roots": []})
     entries = [_entry(music_dir, f"Owner/Warm Album/{number:02d}.flac", number) for number in (1, 2, 3)]
     PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
-        Path("unused-warm.json"), {entry["path"]: entry for entry in entries}, "warm-root-identity", 1.0,
+        {entry["path"]: entry for entry in entries}, "warm-root-identity", 1.0,
         observed_library_root_ids={"warm-main"})
     _finish_live_startup(config)
     postgres_connections.close_pools()

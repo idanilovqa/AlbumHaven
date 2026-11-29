@@ -464,6 +464,7 @@ function buildDetectedProblemsHtml(album) {
         albumKey: album.key,
         reason: album.missing_reason,
         rescanMessage: typeof getMissingAlbumRescanResult === 'function' ? getMissingAlbumRescanResult(album.key)?.message : '',
+        rescanRunning: typeof isMissingAlbumRescanRunning === 'function' && isMissingAlbumRescanRunning(album.key),
       })}
     `;
   }

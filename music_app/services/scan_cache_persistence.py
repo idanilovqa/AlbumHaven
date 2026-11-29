@@ -178,12 +178,11 @@ class StructuralTagEditDestinationConflict(RuntimeError):
 class ScanCacheAdapter(Protocol):
     backend: str
 
-    def load_snapshot(self, cache_path: Path, root_identity: object) -> ScanCacheSnapshot:
+    def load_snapshot(self, root_identity: object) -> ScanCacheSnapshot:
         ...
 
     def save_snapshot(
         self,
-        cache_path: Path,
         file_cache: dict[str, dict[str, object]],
         root_identity: object,
         last_scan: float,
@@ -434,9 +433,9 @@ class PostgresScanCacheAdapter:
             if payload.get("root_id")
         }
 
-    def load_snapshot(self, cache_path: Path, root_identity: object) -> ScanCacheSnapshot:
+    def load_snapshot(self, root_identity: object) -> ScanCacheSnapshot:
         try:
-            return self.load_snapshot_strict(cache_path, root_identity)
+            return self.load_snapshot_strict(root_identity)
         except Exception as exc:
             return {}, 0.0, {}, 0.0, f"Could not read Postgres scan cache: {exc}"
 
@@ -983,8 +982,7 @@ class PostgresScanCacheAdapter:
                 **({"identity_conflicts": identity_conflicts} if identity_conflicts else {}),
             }
 
-    def load_snapshot_strict(self, cache_path: Path, root_identity: object) -> ScanCacheSnapshot:
-        del cache_path
+    def load_snapshot_strict(self, root_identity: object) -> ScanCacheSnapshot:
         with self._connect_to_database() as connection:
             _ensure_bootstrap_context(connection)
             snapshot_row = _first_row(connection.execute(_load_scan_snapshot_sql()))
@@ -1641,8 +1639,7 @@ class PostgresScanCacheAdapter:
                                  if int(row["album_id"]) in inherited_destination_ids}
             inherited_paths = {path for path in changed_paths if str(Path(path)) in inherited_members}
             if inherited_paths:
-                connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {
-                    "album_ids": sorted(inherited_destination_ids),
+                connection.execute(_synchronize_album_cover_file_entries_sql(moved_paths=True), {
                     "active_paths": sorted(inherited_paths),
                     "cover_inherited_from_structural_edit": True,
                 })
@@ -2072,13 +2069,11 @@ class PostgresScanCacheAdapter:
                 _refresh_edited_album_metadata(connection, self._build_albums,
                     [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields)
             # Staying in the same album must preserve distinct disc/track covers.
-            cover_album_ids = [destination_album_id] if destination_album_id and destination_album_id != source_album_id else []
-            if cover_album_ids:
+            if destination_album_id and destination_album_id != source_album_id:
                 with persistence_stage("cover_entry_sync"):
                     connection.execute(
-                        _synchronize_album_cover_file_entries_sql(by_album_ids=True),
+                        _synchronize_album_cover_file_entries_sql(moved_paths=True),
                         {
-                            "album_ids": cover_album_ids,
                             "active_paths": sorted(normalized_paths),
                             "cover_inherited_from_structural_edit": (
                                 input_path_count < source_album_track_file_count
@@ -2340,7 +2335,6 @@ class PostgresScanCacheAdapter:
 
     def save_snapshot(
         self,
-        cache_path: Path,
         file_cache: dict[str, dict[str, object]],
         root_identity: object,
         last_scan: float,
@@ -2365,7 +2359,6 @@ class PostgresScanCacheAdapter:
         of it stamped old values over rows a running scan had just written.
         """
         publication_started_at = perf_counter()
-        del cache_path
         file_cache = _without_nul_file_entries(file_cache)
         committed_relation_state: dict[str, object] | None = None
         repaired_cover_entries: dict[str, dict[str, object]] = {}
@@ -2457,7 +2450,11 @@ class PostgresScanCacheAdapter:
                 )
             from music_app.services.scoped_relation_projection import pending_scan_baseline, record_pending_scan_receipt
             pending_baseline = pending_scan_baseline(connection) if not rebuild_relation_projection else None
-            existing_snapshot = _load_existing_scan_snapshot(connection, root_identity)
+            # Relations belong to the library, not to one root's file snapshot: with a proven baseline, a fresh
+            # library's first scan and a root change still publish from the relations that baseline proved.
+            existing_snapshot = _load_existing_scan_snapshot(
+                connection, None if pending_baseline is not None else root_identity,
+            )
             existing_relation_views_payload = serialize_relation_views(
                 existing_snapshot.get("relation_views")
             )
@@ -2470,7 +2467,6 @@ class PostgresScanCacheAdapter:
                 "library_root_identity": str(root_identity),
                 "last_scan": float(last_scan or 0.0),
                 "relations_last_built": _float_or_zero(resolved_relations_last_built),
-                "relation_views": relation_views_payload,
                 "written_at": datetime.now(timezone.utc).isoformat(),
             }
             _execute_pipeline_batches(
@@ -2632,22 +2628,17 @@ class PostgresScanCacheAdapter:
                         "rebuild_reason": "scan_inventory_changed",
                     }
                 )
-            snapshot_payload["relation_views"] = relation_views_payload
             snapshot_payload["relations_last_built"] = _float_or_zero(
                 resolved_relations_last_built
             )
             snapshot_payload[RELATION_PROJECTION_METADATA_KEY] = projection_metadata
-            shared_snapshot_payload = snapshot_payload
-            if projection_metadata.get('status') == 'stale' and pending_baseline is not None:
-                shared_snapshot_payload = {**snapshot_payload, 'relation_views': pending_baseline['legacy_views']}
             if projection_metadata.get('status') == 'ready':
                 from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-                legacy_views = replace_scoped_relation_projection(
+                replace_scoped_relation_projection(
                     connection, relation_source_rows, deserialize_relation_views(relation_views_payload),
                     metadata=projection_metadata, relations_last_built=resolved_relations_last_built,
                 )
-                shared_snapshot_payload = {**snapshot_payload, 'relation_views': legacy_views}
-            snapshot_parameters = {"scan_cache": _jsonb(shared_snapshot_payload)}
+            snapshot_parameters = {"scan_cache": _jsonb(snapshot_payload)}
             if cover_inventory_checked_at:
                 snapshot_parameters["cover_inventory_checked_at"] = _jsonb(cover_inventory_checked_at)
             connection.execute(
@@ -3864,13 +3855,13 @@ def _commit_structural_relation_projection(
         == source_fingerprint
     ):
         from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-        legacy_views = replace_scoped_relation_projection(
+        replace_scoped_relation_projection(
             connection, relation_source_rows, deserialize_relation_views(next_scan_cache['relation_views']),
             metadata=next_scan_cache[RELATION_PROJECTION_METADATA_KEY],
             relations_last_built=_float_or_zero(next_scan_cache.get('relations_last_built')),
         )
-        if was_stale or next_scan_cache['relation_views'] != legacy_views:
-            connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb({**next_scan_cache, 'relation_views': legacy_views})})
+        if was_stale:
+            connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb(next_scan_cache)})
         from music_app.services.gallery_projection_postgres import finish_full_relation_publication
         finish_full_relation_publication(connection, config, deserialize_relation_views(next_scan_cache['relation_views']))
         persisted_projection = _relation_projection_scan_cache_from_row(
@@ -3913,10 +3904,10 @@ def _commit_structural_relation_projection(
     next_scan_cache["relations_last_built"] = relations_last_built
     next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = projection_metadata
     from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
-    legacy_views = replace_scoped_relation_projection(
+    replace_scoped_relation_projection(
         connection, relation_source_rows, relation_views, metadata=projection_metadata,
         relations_last_built=relations_last_built)
-    connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb({**next_scan_cache, 'relation_views': legacy_views})})
+    connection.execute(_save_scan_snapshot_sql(), {"scan_cache": _jsonb(next_scan_cache)})
     from music_app.services.gallery_projection_postgres import finish_full_relation_publication
     finish_full_relation_publication(connection, config, relation_views)
     return {
@@ -3925,12 +3916,13 @@ def _commit_structural_relation_projection(
     }
 
 
-def _load_existing_scan_snapshot(connection: Any, root_identity: object) -> dict[str, object]:
+def _load_existing_scan_snapshot(connection: Any, root_identity: object | None) -> dict[str, object]:
+    """The stored snapshot; with a root identity, only that root's."""
     snapshot_row = _first_row(connection.execute(_load_scan_snapshot_sql()))
     snapshot_payload = _row_mapping(snapshot_row).get("scan_cache") if snapshot_row is not None else None
     if not isinstance(snapshot_payload, dict):
         return {}
-    if str(snapshot_payload.get("library_root_identity") or "") != str(root_identity):
+    if root_identity is not None and str(snapshot_payload.get("library_root_identity") or "") != str(root_identity):
         return {}
     return snapshot_payload
 
@@ -7849,7 +7841,7 @@ def _load_targeted_album_memberships_sql() -> str:
 
 
 def _synchronize_album_cover_file_entries_sql(
-    *, by_album_ids: bool = False,
+    *, moved_paths: bool = False,
 ) -> str:
     selection_fields = ", ".join(
         f"'{field}', album.metadata -> '{field}'"
@@ -7858,7 +7850,7 @@ def _synchronize_album_cover_file_entries_sql(
     structural_cover_field = (
         ", 'cover_inherited_from_structural_edit', "
         "%(cover_inherited_from_structural_edit)s::boolean"
-        if by_album_ids
+        if moved_paths
         else ""
     )
     album_filter = (
@@ -7870,18 +7862,18 @@ def _synchronize_album_cover_file_entries_sql(
           where selected_files.private_path = any(%(active_paths)s::text[])
             and selected_files.scan_cache_stale is false
         )"""
-        if by_album_ids
+        if moved_paths
         else "album.album_key = any(%(album_keys)s::text[])"
     )
     # A save writes only the files it moves, after reconciliation settles their album: untouched
     # tracks keep their folder cache, and a destination without a cover erases no folder image.
-    moved_only = "and files.private_path = any(%(active_paths)s::text[])" if by_album_ids else ""
+    moved_only = "and files.private_path = any(%(active_paths)s::text[])" if moved_paths else ""
     cover_fields = f"""jsonb_build_object(
             'album_id', album.id, 'cover_path', album.cover_path,
             {selection_fields}
           )"""
     inherited = ""
-    if by_album_ids:
+    if moved_paths:
         cover_fields = f"""case when nullif(btrim(album.cover_path), '') is null
             then jsonb_build_object('album_id', album.id) else {cover_fields} end"""
         inherited = f" || jsonb_build_object({structural_cover_field.lstrip(', ')})"
@@ -8141,7 +8133,8 @@ def _save_scan_snapshot_sql(*, record_cover_check: bool = False) -> str:
           limit 1
         )
         update library.libraries
-           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb){cover_check},
+           -- 0312: the relation views live only in their indexed rows; no writer keeps a copy here.
+           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb - 'relation_views'){cover_check},
                updated_at = now()
         from bootstrap_context
         where library.libraries.id = bootstrap_context.library_id;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 
 export class UtilityProblematicFilesActions {
@@ -20,7 +21,7 @@ export class UtilityProblematicFilesActions {
       const response = await authenticatedPageGet(page, '/status');
       assert.ok(response.ok(), `/status answered ${response.status()} while waiting for the Problematic Files index.`);
       last = await response.json();
-      if (last.problematic_index_in_progress === false) return;
+      if (isProblematicIndexReady(last)) return;
       await page.waitForTimeout(500);
     }
     throw new Error(`The Problematic Files index did not finish filling: ${JSON.stringify(last?.problematic_index_in_progress)}`);

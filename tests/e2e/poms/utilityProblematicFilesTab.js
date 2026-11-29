@@ -25,6 +25,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.searchSection = new UtilitySearchSection(page, testInfo);
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.listItems = page.locator(this.listItemSelector);
+    this.sidebarListItems = page.locator(`${this.sidebarListSelector} ${this.listItemSelector}`);
     // "Loading more results…" under the last row while more pages follow.
     this.listFooter = page.locator(`${this.sidebarListSelector} [data-problematic-list-footer]`);
     this.activeListItem = page.locator(this.activeListItemSelector);

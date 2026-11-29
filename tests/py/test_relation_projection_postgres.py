@@ -130,6 +130,22 @@ class _ProjectionDatabase:
         return _ProjectionConnection(self)
 
 
+def _published_relation_views(connection):
+    """library.local_relation_views: the indexed entries once published, else the stored copy (0312)."""
+    if not connection.relation_entries:
+        return deepcopy(connection.scan_cache.get("relation_views"))
+    views = {section: [] for section in ("artists", "artists_sidebar", "sidebar_families")}
+    views.update({section: {} for section in (
+        "alias_to_canonical", "canonical_to_aliases", "family_to_artists", "folder_related")})
+    for (section, key), row in sorted(connection.relation_entries.items(),
+                                      key=lambda item: (item[1]["sort_key"], item[0][1])):
+        if isinstance(views[section], list):
+            views[section].append(deepcopy(row["payload"]))
+        else:
+            views[section][key] = deepcopy(row["payload"])
+    return views
+
+
 class _ProjectionConnection:
     def __init__(self, database):
         self.database = database
@@ -230,14 +246,14 @@ class _ProjectionConnection:
             return _Cursor([{}])
         if sql == projection._load_scan_cache_sql():
             return _Cursor([{
-                "scan_cache": deepcopy(self.scan_cache),
+                "scan_cache": {**deepcopy(self.scan_cache), "relation_views": _published_relation_views(self)},
                 "inventory_mutation_revision": self.inventory_mutation_revision,
                 "source_gallery_generation": self.database.source_gallery_generation,
                 "artist_search_projection": deepcopy(self.search_projection),
             }])
         if "relation_views" in sql and projection.RELATION_PROJECTION_METADATA_KEY in sql:
             return _Cursor([{
-                "relation_views": deepcopy(self.scan_cache.get("relation_views")),
+                "relation_views": _published_relation_views(self),
                 projection.RELATION_PROJECTION_METADATA_KEY: deepcopy(
                     self.scan_cache.get(projection.RELATION_PROJECTION_METADATA_KEY)
                 ),
@@ -315,6 +331,7 @@ class _ProjectionConnection:
             if self.database.fail_on_scan_cache_save:
                 raise RuntimeError("scan cache save failed")
             self.scan_cache = deepcopy(_unwrap_json(params["scan_cache"]))
+            self.scan_cache.pop("relation_views", None)  # 0312: the statement strips it
             self.database.events.append("scan_cache_save")
             return _Cursor()
         if "'relation_projection'" in sql and "relation_projection" in (params or {}):
@@ -1360,7 +1377,10 @@ def test_projection_marked_stale_over_unchanged_sources_is_restored_without_rebu
     assert metadata["built_from_fingerprint"] == projection.relation_source_fingerprint(_morse_rows())
     assert restored["relation_views"] == built["relation_views"]
     assert database.family_links == family_links
+    # 0312: readers take the relation views from the indexed rows, not from the library row.
+    assert "relation_views" not in database.scan_cache
     assert not projection.relation_projection_readiness_stale_reason(database.scan_cache | {
+        "relation_views": restored["relation_views"],
         projection._ARTIST_SEARCH_PROJECTION_ROWS_KEY: database.search_projection,
     })
 
@@ -1902,3 +1922,19 @@ def test_valid_legacy_projection_requires_normalized_index():
     }
     assert projection.relation_projection_stale_reason(scan_cache) == ''
     assert projection.relation_projection_readiness_stale_reason(scan_cache) == 'normalized_relation_index_not_initialized'
+
+
+def test_scoped_relation_sql_checks_its_replacements_without_assert():
+    """Review L5: the scoped relation SQL is the whole-library SQL with keyed lookups replaced in. It checked
+    each replacement with assert, which python -O strips, so a lost target would silently read the library.
+    The checks raise explicitly, and every replacement applies."""
+    import ast
+    import inspect
+
+    from music_app.services import relation_projection_postgres as relations
+
+    tree = ast.parse(inspect.getsource(relations._relation_source_rows_sql))
+    assert not [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
+    scoped = relations._relation_source_rows_sql(scoped=True)
+    assert "scoped_tracks as materialized" in scoped
+    assert "join library.local_album_featured_artists" not in scoped

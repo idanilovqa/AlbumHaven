@@ -16,10 +16,26 @@ mkdir -p "$reports"
 # The device's whole log, kept on the host, so a run that loses the device still shows why.
 adb logcat -v threadtime > "$reports/device-logcat.txt" 2>&1 &
 logcat=$!
-# The runner's memory, and what its kernel ended, in case the emulator itself goes.
-while true; do { date -u +%T; free -m | sed -n 2p; } >> "$reports/host-memory.txt"; sleep 5; done &
+# The runner's memory and busiest processes, and what its kernel ended, in case the emulator itself goes.
+while true; do
+  { date -u +%T; free -m | sed -n 2p; } >> "$reports/host-memory.txt"
+  { date -u +%T; top -b -n 1 -w 200 | sed -n '1,5p;7,17p'; } >> "$reports/host-top.txt"
+  sleep 5
+done &
 memory=$!
-trap 'kill "$logcat" "$memory" 2>/dev/null || true; sudo dmesg -T 2>/dev/null | grep -iE "killed process|out of memory|oom" > "$reports/host-kills.txt" || true' EXIT
+# The device's busiest threads every 3 s, and its audio output's tracks (written frames, underruns)
+# every 10 s, so CPU starvation and an output that drains faster or slower than real time show.
+while true; do
+  { date -u +%T; adb shell top -H -b -n 1 -m 25 -s 9; } >> "$reports/device-top.txt" 2>&1
+  sleep 3
+done &
+devicetop=$!
+while true; do
+  { date -u +%T; adb shell dumpsys media.audio_flinger | grep -iE -A14 "^Output thread|Tracks of thread|underrun|frames written|framesWritten"; } >> "$reports/device-audio.txt" 2>&1
+  sleep 10
+done &
+audio=$!
+trap 'kill "$logcat" "$memory" "$devicetop" "$audio" 2>/dev/null || true; sudo dmesg -T 2>/dev/null | grep -iE "killed process|out of memory|oom" > "$reports/host-kills.txt" || true' EXIT
 { adb devices -l; adb shell getprop | grep -iE "adb|qemu"; adb shell ip -br addr; } > "$reports/device-before.txt" 2>&1 || true
 
 run_phone() {

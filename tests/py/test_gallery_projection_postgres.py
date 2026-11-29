@@ -952,7 +952,8 @@ def test_pending_relation_rebuild_publishes_last_families_then_rebuilt_families(
     assert result == {"built": store.events.count("publish")}
 
 
-def test_failed_refresh_discards_prior_trailing_demand_and_next_request_retries(monkeypatch):
+def test_failed_refresh_still_runs_the_trailing_demand_queued_behind_it(monkeypatch):
+    """PR #159 review H4: the trailing refresh was queued by a later change, so it runs after a failure."""
     from concurrent.futures import Future
     from music_app.services import cache
     from music_app.services import gallery_projection_postgres as gallery
@@ -970,10 +971,11 @@ def test_failed_refresh_discards_prior_trailing_demand_and_next_request_retries(
     first = gallery._schedule_gallery_projection_refresh(config)
     assert gallery._schedule_gallery_projection_refresh(config) is None
     first.set_exception(RuntimeError("temporary repair failure"))
-    assert len(submitted) == 1
-    retry = gallery._schedule_gallery_projection_refresh(config)
-    assert retry is submitted[1]
-    retry.set_result({"built": 1})
+    assert len(submitted) == 2
+    assert gallery._schedule_gallery_projection_refresh(config) is None  # coalesces into the running follow-up
+    submitted[1].set_result({"built": 1})
+    assert len(submitted) == 3
+    submitted[2].set_result({"built": 0})
     assert (config["ALBUM_HAVEN_APP_DATABASE_URL"], "refresh") not in gallery._PENDING
 
 
@@ -1050,3 +1052,50 @@ def test_persisted_gallery_anchor_resolves_published_artist_alias(monkeypatch, s
     assert metadata["anchor_artist"] == "Artist alias"
     assert metadata["anchor_group_artist"] == displayed_artist
 
+
+
+def test_full_relation_publication_reads_missing_albums_once_for_every_header(monkeypatch):
+    """PR #159 review L7: one complete snapshot per header, sharing one read of the missing-album rows."""
+    from types import SimpleNamespace
+
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import library_browse_postgres as browse
+
+    headers = [{"scope_key": key, "view_state": {"scope": key}, "source_generation": 3} for key in ("a", "b", "c")]
+    loads, patched = [], []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            text = " ".join(str(sql).split())
+            rows = []
+            if "from library.gallery_membership_headers" in text:
+                rows = headers
+            elif "patch_gallery_membership" in text:
+                patched.append(params["scope_key"])
+                rows = [{"published": True}]
+            return SimpleNamespace(fetchall=lambda: list(rows), fetchone=lambda: rows[0] if rows else None)
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def _load_missing_album_rows(self, *, connection):
+            loads.append(connection)
+            return []
+
+    monkeypatch.setattr(gallery, "gallery_projection_context", lambda _c: {"library_id": 1, "generation": 4})
+    monkeypatch.setattr(gallery, "_membership_installed", lambda _c: True)
+    monkeypatch.setattr(gallery, "_refresh_all_stray_duplicate_ownership", lambda _c: None)
+    monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", Repository)
+    monkeypatch.setattr(browse, "_root_browse_alias_to_canonical", lambda aliases: aliases)
+    monkeypatch.setattr(browse, "_root_gallery_membership_sql", lambda: "select membership")
+    monkeypatch.setattr(browse, "_root_sidebar_params", lambda state: {})
+    monkeypatch.setattr(browse, "_missing_album_projection_payloads", lambda rows, view_state: [])
+    monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot",
+                        lambda rows, missing, aliases, state: {"ordered": [], "revision": "r"})
+    monkeypatch.setattr(gallery, "membership_rows", lambda snapshot: [])
+
+    gallery.finish_full_relation_publication(Connection(), {}, {"alias_to_canonical": {}})
+
+    assert patched == ["a", "b", "c"]
+    assert len(loads) == 1

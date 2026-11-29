@@ -70,6 +70,7 @@ from music_app.services.metadata import (
     normalize_exception_value,
 )
 from music_app.services.multi_album_folders import strict_multi_album_folders_sql
+from music_app.services.relation_projection_builder import COMPATIBILITY_SEMANTICS_SQL
 from music_app.services.album_local_membership import (
     current_membership_label,
     local_album_membership_ctes_sql,
@@ -11759,8 +11760,7 @@ def _artist_search_projection_authority_sql() -> str:
           and exists(select 1 from library.local_relation_compatibility_state compatibility
             join library.local_relation_projection_state state using(library_id)
             where state.library_id=bootstrap_context.library_id
-              and compatibility.current_semantics='current-v11-explicit-collaboration'
-              and compatibility.legacy_semantics='legacy-v11-broad-aliases'
+              and """ + COMPATIBILITY_SEMANTICS_SQL + """
               and compatibility.source_fingerprint=state.source_fingerprint
               and compatibility.last_publication_xid=state.last_publication_xid)
           and bootstrap_context.projection_status in ('ready', 'stale')

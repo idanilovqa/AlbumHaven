@@ -266,6 +266,18 @@ def realign_headers_behind_journal(connection, config, scope_keys):
         from library.gallery_membership_headers
         where library_id = %s and builder_version = %s and scope_key = any(%s::text[])""",
         (context["library_id"], BUILDER_VERSION, sorted(scope_keys))).fetchall()
+    _republish_headers_from_snapshot(connection, context, repository, headers, aliases,
+                                     "Gallery changed while realigning a header behind the journal.")
+    _LOGGER.warning("Realigned %s gallery header(s) behind the relation journal from a full snapshot.", len(headers))
+    return len(headers)
+
+
+def _republish_headers_from_snapshot(connection, context, repository, headers, aliases, conflict_message):
+    """Republish each header from a complete snapshot of the current sources in this transaction: its new
+    memberships and the ones it removes, compare-and-swapped from the header's own source generation so a
+    concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
+    from music_app.services import library_browse_postgres as browse
+
     missing_rows = repository._load_missing_album_rows(connection=connection)
     for header in headers:
         state = dict(header["view_state"])
@@ -284,9 +296,7 @@ def realign_headers_behind_journal(connection, config, scope_keys):
             "keys": sorted(keys), "rows": Jsonb(membership_rows(snapshot)),
         }))
         if not published or not published.get("published"):
-            raise RuntimeError("Gallery changed while realigning a header behind the journal.")
-    _LOGGER.warning("Realigned %s gallery header(s) behind the relation journal from a full snapshot.", len(headers))
-    return len(headers)
+            raise RuntimeError(conflict_message)
 
 
 def _first(cursor):
@@ -646,8 +656,7 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
             completed.result()
         except Exception:
             _LOGGER.exception("Gallery projection publication failed; a later request may retry")
-            if key == "refresh" or (isinstance(key, tuple) and key[0] == "refresh"):
-                return
+        # A follow-up was queued by a later write, not by this run: it runs whether or not this one failed.
         if following is not None:
             _queue(config, key, following, trailing=trailing, generation=following_generation, allow_shared=allow_shared)
     future.add_done_callback(finished)
@@ -740,7 +749,9 @@ def _schedule_gallery_projection_refresh(
 ):
     """``first_build_generation``: a request's first build of a custom scope (queue_gallery_scope_first_build)."""
     first_build = first_build_generation is not None
-    key = "refresh"
+    # The journal drain and the full refresh are separate single-flight slots: a trailing one never replaces
+    # the other's queued run.
+    key = "drain" if incremental_membership else "refresh"
     options = {"connect": connect}
     if view_state is not None:
         scope = {**view_state, "visible_library_categories": list(view_state.get("visible_library_categories") or [])}
@@ -789,6 +800,8 @@ def _schedule_gallery_projection_refresh(
         return None
 
     def build():
+        from music_app.services.relation_projection_postgres import RelationReconciliationRequired
+        from music_app.services.relation_reconciliation import request_relation_reconciliation
         from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
 
         if first_build:
@@ -800,7 +813,13 @@ def _schedule_gallery_projection_refresh(
             return build_missing_custom_scope() or {"built": 0}
         if not incremental_membership:
             return ensure_gallery_projection_ready(config, **options)
-        result = ensure_pending_relation_projection_ready(config, connect=connect)
+        try:
+            # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
+            result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True)
+        except RelationReconciliationRequired as refusal:
+            _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
+            request_relation_reconciliation(config)
+            return {"initialized": True, "updated": False, "reconciliation_requested": True}
         if not result.get("initialized"):
             # Startup owns initialization; a write's owner has nothing to drain until then.
             return result
@@ -909,28 +928,8 @@ def finish_full_relation_publication(connection, config, relation_views):
     # failure rolls back both the replacement and this journal acknowledgement.
     connection.execute('delete from library.local_relation_dirty_albums where library_id=%s',
                        (context['library_id'],))
-    for header in headers:
-        state = header['view_state']
-        rows = connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params(state)).fetchall()
-        missing = browse._missing_album_projection_payloads(
-            repository._load_missing_album_rows(connection=connection), view_state=state)
-        snapshot = browse._prepare_root_gallery_snapshot(rows, missing, aliases, state)
-        keys = {row['album_key'] for row in snapshot['ordered']}
-        keys.update(row['album_key'] for row in connection.execute("""select distinct album_key
-            from library.gallery_membership_entries where library_id=%s and scope_key=%s""",
-            (context['library_id'], header['scope_key'])).fetchall())
-        # A complete current-transaction snapshot covers both removed and new
-        # memberships. The existing compare-and-swap keeps concurrent writers
-        # from acknowledging an older source generation.
-        row = _first(connection.execute("""select library.patch_gallery_membership(
-            %(library_id)s,%(scope_key)s,%(expected)s,%(generation)s,%(builder)s,
-            %(revision)s,%(view_state)s,%(keys)s,%(rows)s) as published""", {
-            **context, 'scope_key': header['scope_key'], 'expected': header['source_generation'],
-            'builder': BUILDER_VERSION, 'revision': snapshot['revision'], 'view_state': Jsonb(state),
-            'keys': sorted(keys), 'rows': Jsonb(membership_rows(snapshot)),
-        }))
-        if not row or not row.get('published'):
-            raise RuntimeError('Gallery changed during full relation publication.')
+    _republish_headers_from_snapshot(connection, context, repository, headers, aliases,
+                                     'Gallery changed during full relation publication.')
 
 
 def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None, allow_shared_seed=False):

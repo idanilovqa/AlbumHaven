@@ -1001,7 +1001,7 @@ def _run_scheduled_relation_projection_rebuild(
                 logger.info("Deferred relation replay started: %s", reason)
             # The save's journaled albums replay by key (no whole relation snapshot). An index never initialized
             # keeps them journaled: its initialization belongs to start-up and the owner, never to a save.
-            if not ensure_pending_relation_projection_ready(config).get("initialized") and logger is not None:
+            if not ensure_pending_relation_projection_ready(config, keyed_only=True).get("initialized") and logger is not None:
                 logger.warning(
                     "Relation index is not initialized; the save's albums stay journaled until initialization: %s",
                     reason,

@@ -1231,3 +1231,19 @@ def test_relation_alias_policy_rejects_unknown_semantics(builder_name):
 
     with pytest.raises(ValueError, match='Unknown relation alias policy'):
         build_views([], alias_policy='unrecognized')
+
+
+def test_the_alias_policy_names_live_in_one_constant():
+    """PR #159 review L7: the compatibility SQL reads the alias policies from the builder's constants."""
+    from pathlib import Path
+
+    import music_app
+
+    root = Path(music_app.__file__).parent
+    literal_users = sorted(
+        str(path.relative_to(root)) for path in root.rglob("*.py")
+        if path.name != "relation_projection_builder.py"
+        and ("current-v11-explicit-collaboration" in (text := path.read_text(encoding="utf-8"))
+             or "legacy-v11-broad-aliases" in text)
+    )
+    assert literal_users == []

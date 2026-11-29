@@ -37200,7 +37200,12 @@ async function keepCoverLookupPastedImages(album, items) {
         }),
       ));
     } catch (error) {
+      // The picture stays on screen for this opening; say it will not come back instead of failing silently.
       console.warn('[AlbumHaven][CoverLookup] Failed to keep a pasted image.', error);
+      if (session !== coverLookupModalSession) return;
+      state.coverLookup.modal.manualStatusText = "This pasted image couldn't be kept for later openings.";
+      state.coverLookup.modal.manualStatusTone = 'error';
+      renderCoverLookupModal();
       continue;
     }
     if (session !== coverLookupModalSession) return;
@@ -37256,27 +37261,60 @@ function fileToDataUrl(file) {
 }
 
 // Owner (sandbox2): a pasted copy of a local image is that image, whatever its format. Pictures compare by their
-// decoded pixels: a 32x32 grey thumbnail with its brightness and contrast evened out. Re-encoded and resized
-// copies differ by at most about 0.06 on average; different covers and crops by 0.14 or more.
-const COVER_LOOKUP_PICTURE_SIDE = 32;
+// decoded pixels: a 16x16 grey thumbnail with its brightness and contrast evened out. Measured on real covers and
+// detailed test pictures, the same file read as a pasted bitmap or as a card's <img>, and its 480 px previews and
+// re-encoded copies, differ by at most about 0.07 on average; different covers by 0.3 or more.
+const COVER_LOOKUP_PICTURE_SIDE = 16;
 const COVER_LOOKUP_SAME_PICTURE_DISTANCE = 0.1;
 const COVER_LOOKUP_SAME_PICTURE_ASPECT = 0.02;
 
-function coverLookupPictureFingerprint(picture, width, height) {
-  if (!width || !height || typeof document === 'undefined') return null;
+// Owner (sandbox2, 11-28): one large drawImage step samples a detailed cover differently from a pasted bitmap
+// than from the card's <img> (about 0.09 apart for the same file at 32x32), so a paste stopped matching its own
+// LOCAL or PASTED card. The picture is halved step by step on both paths, then sampled at twice the thumbnail
+// side and averaged 2x2, which leaves the same file 0 apart and its previews well inside the match distance.
+function coverLookupThumbnailPixels(picture, width, height) {
+  const sample = COVER_LOOKUP_PICTURE_SIDE * 2;
+  let source = picture;
+  let sourceWidth = width;
+  let sourceHeight = height;
+  while (sourceWidth > sample * 2 || sourceHeight > sample * 2) {
+    const step = document.createElement('canvas');
+    step.width = Math.max(sample, Math.round(sourceWidth / 2));
+    step.height = Math.max(sample, Math.round(sourceHeight / 2));
+    const stepContext = step.getContext('2d');
+    if (!stepContext) return null;
+    stepContext.imageSmoothingQuality = 'high';
+    stepContext.drawImage(source, 0, 0, step.width, step.height);
+    source = step;
+    sourceWidth = step.width;
+    sourceHeight = step.height;
+  }
   const canvas = document.createElement('canvas');
-  canvas.width = COVER_LOOKUP_PICTURE_SIDE;
-  canvas.height = COVER_LOOKUP_PICTURE_SIDE;
+  canvas.width = sample;
+  canvas.height = sample;
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) return null;
   context.imageSmoothingQuality = 'high';
-  try {
-    context.drawImage(picture, 0, 0, COVER_LOOKUP_PICTURE_SIDE, COVER_LOOKUP_PICTURE_SIDE);
-    const rgba = context.getImageData(0, 0, COVER_LOOKUP_PICTURE_SIDE, COVER_LOOKUP_PICTURE_SIDE).data;
-    const grey = [];
-    for (let index = 0; index < rgba.length; index += 4) {
-      grey.push(0.299 * rgba[index] + 0.587 * rgba[index + 1] + 0.114 * rgba[index + 2]);
+  context.drawImage(source, 0, 0, sample, sample);
+  const rgba = context.getImageData(0, 0, sample, sample).data;
+  const grey = (x, y) => {
+    const index = (y * sample + x) * 4;
+    return 0.299 * rgba[index] + 0.587 * rgba[index + 1] + 0.114 * rgba[index + 2];
+  };
+  const pixels = [];
+  for (let y = 0; y < sample; y += 2) {
+    for (let x = 0; x < sample; x += 2) {
+      pixels.push((grey(x, y) + grey(x + 1, y) + grey(x, y + 1) + grey(x + 1, y + 1)) / 4);
     }
+  }
+  return pixels;
+}
+
+function coverLookupPictureFingerprint(picture, width, height) {
+  if (!width || !height || typeof document === 'undefined') return null;
+  try {
+    const grey = coverLookupThumbnailPixels(picture, width, height);
+    if (!grey) return null;
     const mean = grey.reduce((sum, value) => sum + value, 0) / grey.length;
     const spread = Math.sqrt(grey.reduce((sum, value) => sum + (value - mean) ** 2, 0) / grey.length) || 1;
     return { aspect: width / height, pixels: grey.map((value) => (value - mean) / spread) };

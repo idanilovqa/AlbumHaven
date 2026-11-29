@@ -15688,6 +15688,306 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Album Types keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Album Types keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Artist Family keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Artist Family keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Library check keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Library check keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Settings keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Settings keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Sources keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Sources keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "PF filter keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PF filter keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "PF filter with a selection keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PF filter with a selection keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Appearance sections keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Appearance sections keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Log History filter after a PF filter keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Log History filter after a PF filter keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Log History calendar keeps its open ring while the trigger is hovered and focused at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Log History calendar keeps its open ring while the trigger is hovered and focused at 1440 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Album Types keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Album Types keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Artist Family keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Artist Family keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Library check keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Library check keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Settings keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Settings keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Sources keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Sources keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "PF filter keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PF filter keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "PF filter with a selection keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "PF filter with a selection keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Appearance sections keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Appearance sections keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Log History filter after a PF filter keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Log History filter after a PF filter keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchorJoinGeometry.spec.js",
+    "case": "Log History calendar keeps its open ring while the trigger is hovered and focused at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Log History calendar keeps its open ring while the trigger is hovered and focused at 375 px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artistInfoScrollAnchor.spec.js",
     "case": "the panel closes once the header moves on to the next artist",
     "profile": null,

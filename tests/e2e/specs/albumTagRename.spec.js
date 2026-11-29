@@ -1349,6 +1349,10 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
       SPLIT_ORIGINAL_ALBUM,
     );
 
+    const treeGalleryTiming = await galleryActions.startAlbumCardShownTiming(
+      NAVIGATION_FIXTURE_ARTIST,
+      NAVIGATION_FIXTURE_ALBUM,
+    );
     const treeSelectionStartedAt = performance.now();
     await navigationPanelActions.clickVisibleSidebarArtistByName(
       NAVIGATION_FIXTURE_ARTIST,
@@ -1362,12 +1366,12 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
       `Post-edit ${editNumber} artist-tree selection`,
     );
 
-    const treeGalleryStartedAt = performance.now();
     await galleryActions.waitForAlbumVisibleUnderHeading(
       NAVIGATION_FIXTURE_ARTIST,
       NAVIGATION_FIXTURE_ALBUM,
     );
-    const treeGalleryReadyMs = performance.now() - treeGalleryStartedAt;
+    // From the click to the first frame that shows the card, on the page's clock (owner option 2).
+    const treeGalleryReadyMs = await treeGalleryTiming.finish();
     expectTimingBudget(
       expect,
       treeGalleryReadyMs,

@@ -71,6 +71,15 @@ def waiting_marks(connection: Any, *, at_most: int) -> int:
     return int(dict(row)["waiting"])
 
 
+def marked_track_ids(connection: Any, *, at_most: int) -> list[int]:
+    """The tracks waiting for the drain, at most ``at_most`` of them, by key."""
+    return [int(dict(row)["track_id"]) for row in connection.execute(
+        f"""select track_id from library.non_album_track_marks
+            where library_id = {_LIBRARY_SQL} order by track_id limit %(at_most)s""",
+        {"at_most": at_most},
+    ).fetchall()]
+
+
 def _jsonable(value: object) -> object:
     return json.loads(json.dumps(value, default=str))
 

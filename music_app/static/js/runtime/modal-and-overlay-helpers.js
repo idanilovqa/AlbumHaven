@@ -236,14 +236,34 @@ function applyVersionPickerChanges(album, { current, links }, selected) {
   const albumKey = String(album.key || '');
   const added = [...selected].filter((key) => !current.has(key));
   const removed = [...current].filter((key) => !selected.has(key));
+  const changes = [
+    ...added.map((key) => () => markAlbumVersion(key, albumKey, { quiet: true })),
+    ...removed.map((key) => {
+      if (links[key]) return () => unmarkAlbumVersion(key, { quiet: true });
+      if (links[albumKey] === key) return () => unmarkAlbumVersion(albumKey, { quiet: true });
+      return () => ignoreAlbumVersion(key, { quiet: true });
+    }),
+  ];
+  // One gallery refresh and one toast for the whole Save; a failed change is named in that toast.
   void (async () => {
-    for (const key of added) await markAlbumVersion(key, albumKey);
-    for (const key of removed) {
-      if (links[key]) await unmarkAlbumVersion(key);
-      else if (links[albumKey] === key) await unmarkAlbumVersion(albumKey);
-      else await ignoreAlbumVersion(key);
+    const saved = [];
+    const failed = [];
+    for (const change of changes) {
+      try {
+        const message = await change();
+        if (message) saved.push(message);
+      } catch (error) {
+        failed.push(error);
+      }
     }
-  })().catch(() => scheduleVersionGalleryRefresh());
+    scheduleVersionGalleryRefresh();
+    if (failed.length) {
+      const reason = failed[0]?.message || 'A version change failed.';
+      showToast(changes.length === 1 ? reason : `${failed.length} of ${changes.length} version changes failed: ${reason}`, 'error', 3200);
+    } else if (saved.length) {
+      showToast(saved.length === 1 ? saved[0] : `${saved.length} version changes saved.`, 'success', 2600);
+    }
+  })();
   return true;
 }
 

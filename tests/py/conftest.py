@@ -553,6 +553,16 @@ def _close_asgi_request_loop_after_each_test():
 
 
 @pytest.fixture(autouse=True)
+def _close_connection_pools_after_each_test():
+    """A test's Postgres pools end with it. A warm pool keeps a minimum of connections, so its worker
+    threads would otherwise reconnect during a later test, even one that refuses every connection."""
+    yield
+    postgres_connections = sys.modules.get("music_app.services.postgres_connections")
+    if postgres_connections is not None:
+        postgres_connections.close_pools()
+
+
+@pytest.fixture(autouse=True)
 def _a_refused_start_fails_its_test(monkeypatch: pytest.MonkeyPatch):
     """The startup gate still refuses. In process it fails that test, with the reason, where
     the real exit would end the whole pytest run; subprocess tests cover the real exit."""

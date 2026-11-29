@@ -25,6 +25,7 @@ from isolatedPostgres import (
 )
 from phase7PlaybackFixture import (
     persist_settings_playback_inventory,
+    prepare_android_handover_media,
     prepare_settings_playback_media,
     prepare_settings_cover_specs,
 )
@@ -458,6 +459,7 @@ def main() -> None:
     parser.add_argument("--playback-media", action="store_true")
     parser.add_argument("--mobile-layout-media", action="store_true")
     parser.add_argument("--extended-mobile-media", action="store_true")
+    parser.add_argument("--android-handover-media", action="store_true")
     parser.add_argument("--provider-port", type=int)
     args = parser.parse_args()
 
@@ -495,6 +497,8 @@ def main() -> None:
             playback_inventory = prepare_mobile_layout_media(temp_root / "media", extended=args.extended_mobile_media)
         elif args.playback_media:
             playback_inventory = prepare_settings_playback_media(temp_root / "media")
+        elif args.android_handover_media:
+            playback_inventory = prepare_android_handover_media(temp_root / "media")
         prepare_isolated_database(setup_database_url, runtime_database_url)
         _bootstrap_owner(runtime_database_url)
         persist_settings_playback_inventory(

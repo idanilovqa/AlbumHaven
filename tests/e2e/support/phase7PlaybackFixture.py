@@ -53,6 +53,47 @@ def prepare_settings_playback_media(library_root: Path) -> dict[str, dict[str, o
     return inventory
 
 
+ANDROID_HANDOVER_ARTIST = "Android Handover Fixture"
+ANDROID_HANDOVER_ALBUM = "Phone Signals"
+# A short song that ends into a long one: the phone advances in the background; the long one outlasts
+# a phone that takes several minutes to install and start, and a 45 s outage.
+ANDROID_HANDOVER_TRACKS = (("Short Phone Signal", 40, 523), ("Long Phone Signal", 900, 440))
+
+
+def prepare_android_handover_media(library_root: Path) -> dict[str, dict[str, object]]:
+    """The album the emulator's real-server cases play, from the phone and from the web."""
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+
+    inventory = {}
+    for number, (title, seconds, frequency) in enumerate(ANDROID_HANDOVER_TRACKS, start=1):
+        track = generate_playback_start_fixture_audio(
+            library_root,
+            library_root / ANDROID_HANDOVER_ARTIST / ANDROID_HANDOVER_ALBUM / f"{number:02d} - {title}.mp3",
+            duration_seconds=seconds,
+            frequency_hz=frequency,
+        ).resolve()
+        stat = track.stat()
+        inventory[str(track)] = {
+            "path": str(track),
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+            "artist": ANDROID_HANDOVER_ARTIST,
+            "album_artist": ANDROID_HANDOVER_ARTIST,
+            "album": ANDROID_HANDOVER_ALBUM,
+            "title": title,
+            "year": 2026,
+            "track_number": number,
+            "disc_number": 1,
+            "disc_number_raw": "1",
+            "duration_seconds": seconds,
+            "duration_display": f"{seconds // 60}:{seconds % 60:02d}",
+            "cover_path": None,
+            "library_root_id": "isolated-e2e-root",
+            "library_root_category": "main_library",
+            "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+        }
+    return inventory
+
 
 def persist_settings_playback_inventory(
     setup_database_url: str,

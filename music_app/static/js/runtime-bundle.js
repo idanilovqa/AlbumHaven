@@ -30606,7 +30606,7 @@ function buildLibraryDataCorrectionsSection(draft) {
         ${draft.metadata_corrections === mode.value ? 'checked' : ''} ${(mode.value === 'write_tags' ? writeDisabled : disabled) ? 'disabled' : ''}><span>${mode.label}</span>
     </label>`).join('');
   return `<section class="library-settings-section" aria-labelledby="library-data-corrections-heading">
-    ${buildUtilitySubsectionLabel('Library data corrections', 'library-data-corrections-heading')}
+    ${buildUtilitySectionHeading('Library data corrections', 'library-data-corrections-heading')}
     <p class="library-settings-section-description">Corrects text metadata across your whole library.</p>
     <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-data-corrections-heading">${options}</div>
   </section>`;
@@ -30638,7 +30638,7 @@ function buildUtilityLibrarySettingsDetail() {
       ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Folders for the music you will never listen to. Probably.')}
       ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'New Releases folders.')}
       <section class="library-settings-section">
-        ${buildUtilitySubsectionLabel('Move policy')}
+        ${buildUtilitySectionHeading('Move policy')}
         <p class="library-settings-section-description">Choose where albums are moved into your libraries.</p>
         <div class="library-settings-policy-grid">
           ${buildLibraryMovePolicyRow('preferred_main_write_root', draft.main_library_roots, movePolicy.preferred_main_write_root, 'Auto Move rated albums to Main library', 'Library destination', 'main')}
@@ -30647,11 +30647,11 @@ function buildUtilityLibrarySettingsDetail() {
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
       <section class="library-settings-section">
+        ${buildUtilitySectionHeading('Album ratings')}
         <div class="library-settings-section-heading">
-          ${buildUtilitySubsectionLabel('Album ratings')}
+          <p class="library-settings-section-description">Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
           <button class="button button-secondary" type="button" data-import-album-ratings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.albumRatingImportBusy ? 'disabled' : ''}>${librarySettingsState.albumRatingImportBusy ? 'Importing ratings...' : 'Import ratings'}</button>
         </div>
-        <p class="library-settings-section-description">Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
         ${importResult ? `<div class="library-settings-import-result" data-album-rating-import-result="1">Created: ${escapeHtml(importResult.created)} \u00b7 Authority skipped: ${escapeHtml(importResult.authority_skipped)} \u00b7 Failed: ${escapeHtml(importResult.failed)}</div>` : ''}
       </section>
       <div class="confirm-modal-actions">

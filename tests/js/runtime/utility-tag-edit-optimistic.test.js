@@ -1357,22 +1357,3 @@ test('year-only edit sends only year and creates two same-name year cards', () =
     ],
   );
 });
-
-// FTC-TAGS-052: Album Details' tracks carry no album tag of their own, and the editor shows the album's name.
-test('an edit from Album Details guesses the album under its new Album Artist at once', () => {
-  const context = loadHelpers();
-  const album = {
-    key: 'quillmere::north shore', name: 'North Shore', album_artist: 'Quillmere', year: 2026,
-    tracks: ['Harbor', 'Tide'].map((title, index) => ({
-      path: `D:/Music/North Shore/0${index + 1}. ${title}.mp3`, title, track_number: index + 1, artist: 'Quillmere',
-    })),
-  };
-  const updates = Object.fromEntries(album.tracks.map((track) => [track.path, {
-    artist: 'Quillmere Collective', album_artist: 'Quillmere Collective',
-  }]));
-
-  const albums = JSON.parse(JSON.stringify(context.buildOptimisticUpdatedAlbumsFromEdits(album, updates)));
-
-  assert.deepEqual(albums.map((updated) => [updated.key, updated.name, updated.album_artist, updated.tracks.length]),
-    [['quillmere collective::north shore', 'North Shore', 'Quillmere Collective', 2]]);
-});

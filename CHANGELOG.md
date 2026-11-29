@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.55 - 2026-11-29
+
+- The unused library cache and library roots file settings (`MUSIC_CACHE_PATH`, `MUSIC_LIBRARY_ROOTS_PATH`) are removed; the app has kept that data in the database for several releases. `MUSIC_COVER_CACHE_PATH` stays for the one-time cover cache import.
+- The legacy JSON-to-Postgres import script (`scripts/migrate_app_data_to_postgres.py`) is retired. Upgrade through an earlier release first if you still have pre-Postgres JSON data.
+- Test and CI only: resetting an isolated test database first waits for background work the test queued, so a queued gallery refresh can no longer deadlock the cleanup.
+
 ## 0.11.54 - 2026-11-29
 
 - Saving a cover no longer does work across the whole library: the gallery, Problematic Files and the rules list update only the saved album, the gallery skips its rebuild check when it is already current, and the in-memory library state changes only the saved album's entries. A cover save on a large library no longer stalls the next Cover Look Up or Problematic Files open.

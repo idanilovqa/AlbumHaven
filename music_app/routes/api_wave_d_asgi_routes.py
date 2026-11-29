@@ -2149,15 +2149,15 @@ def _pasted_images_scope(request: Request, album_id: object):
     return (CoverLookupPastedImageRepository(_app_config(request)), int(account_id), resolved_album_id), None
 
 
-def _pasted_image_bytes(data_url: str) -> tuple[str, bytes]:
-    """(mime type, image bytes) of a pasted image data URL; ValueError when it is not one."""
+def _pasted_image_bytes(data_url: str) -> bytes:
+    """The bytes of a pasted image data URL; ValueError when it is not one. Its declared type is not trusted."""
     match = re.match(
         r"^data:(image/[a-z0-9.+-]+);base64,(.+)$", str(data_url or "").strip(), flags=re.IGNORECASE | re.DOTALL,
     )
     if not match:
         raise ValueError("Clipboard image format is invalid.")
     try:
-        return match.group(1).casefold(), base64.b64decode(re.sub(r"\s+", "", match.group(2)), validate=True)
+        return base64.b64decode(re.sub(r"\s+", "", match.group(2)), validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("Clipboard image data could not be decoded.") from exc
 
@@ -2185,9 +2185,9 @@ async def utilities_cover_lookup_pasted_images_add(request: Request) -> JSONResp
         return _json_response(error)
     repository, account_id, album_id = scope
     try:
-        mime_type, image = _pasted_image_bytes(str(payload.get("data_url") or ""))
+        image = _pasted_image_bytes(str(payload.get("data_url") or ""))
         added = await run_in_threadpool(
-            repository.add, account_id=account_id, album_id=album_id, image=image, mime_type=mime_type,
+            repository.add, account_id=account_id, album_id=album_id, image=image,
             filename=str(payload.get("filename") or ""), width=payload.get("width"), height=payload.get("height"),
         )
     except ValueError as exc:
@@ -2222,7 +2222,10 @@ async def utilities_cover_lookup_pasted_image(request: Request, album_id: str, i
     if stored is None:
         return _json_response(({"ok": False, "error": "This pasted image is no longer kept."}, 404))
     image, mime_type = stored
-    return Response(image, media_type=mime_type, headers={"Cache-Control": "private, max-age=86400"})
+    return Response(
+        image, media_type=mime_type,
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post("/utilities/cover-lookup/pasted-image-save")
@@ -2329,7 +2332,7 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
 def _forget_saved_pasted_image(logger, pasted_scope, data_url: str, *, attempts: int = 2) -> bool:
     """Delete the kept copy of a pasted image just saved as the cover; True once it is gone."""
     repository, account_id, album_id = pasted_scope
-    image_id = hashlib.sha256(_pasted_image_bytes(data_url)[1]).hexdigest()
+    image_id = hashlib.sha256(_pasted_image_bytes(data_url)).hexdigest()
     for attempt in range(attempts):
         try:
             repository.delete(account_id=account_id, album_id=album_id, image_id=image_id)

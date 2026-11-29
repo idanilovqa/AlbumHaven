@@ -522,9 +522,22 @@ def remember_remote_cover_image(
 # The memory above empties when the app restarts, so every card of the next Cover Look Up waited on its
 # provider again (seconds each). Card previews are also kept as one Postgres row per image (migration 0301),
 # read by key; a browse-only app reads them but never writes. A preview Pillow could not shrink (animated,
-# undecodable) is served as it came but never stored, so a row stays card-sized.
+# undecodable) is served as it came but never stored, so a row stays card-sized. Each write first deletes a
+# bounded batch of rows older than REMOTE_PREVIEW_TTL through the updated_at index (migration 0313); a
+# deleted preview is fetched from its provider again on the next open.
 _STORED_REMOTE_PREVIEW_MAX_BYTES = 1024 * 1024
+REMOTE_PREVIEW_TTL = "30 days"
+_EXPIRED_REMOTE_PREVIEWS_PER_WRITE = 100
 _SELECT_REMOTE_PREVIEW_SQL = "select payload, mime_type from library.remote_cover_previews where cache_key = %s"
+_DELETE_EXPIRED_REMOTE_PREVIEWS_SQL = """
+    delete from library.remote_cover_previews
+    where cache_key in (
+      select cache_key from library.remote_cover_previews
+      where updated_at < now() - %s::interval
+      order by updated_at
+      limit %s
+    )
+"""
 _UPSERT_REMOTE_PREVIEW_SQL = """
     insert into library.remote_cover_previews (cache_key, payload, mime_type, updated_at)
     values (%s, %s, %s, now())
@@ -553,6 +566,9 @@ def _stored_remote_cover_preview(database_url: str, image_url: str, connect) -> 
 def _store_remote_cover_preview(database_url: str, image_url: str, preview: tuple[bytes, str | None], connect) -> None:
     try:
         with connect(database_url) as connection:
+            connection.execute(
+                _DELETE_EXPIRED_REMOTE_PREVIEWS_SQL, (REMOTE_PREVIEW_TTL, _EXPIRED_REMOTE_PREVIEWS_PER_WRITE),
+            )
             connection.execute(_UPSERT_REMOTE_PREVIEW_SQL, (_remote_preview_row_key(image_url), *preview))
     except Exception:
         _LOGGER.warning("Remote cover preview write failed", exc_info=True)

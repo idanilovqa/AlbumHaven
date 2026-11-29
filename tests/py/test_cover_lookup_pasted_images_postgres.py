@@ -14,7 +14,17 @@ from music_app.services.cover_lookup_pasted_images_postgres import (
 
 
 def _image(seed: str) -> bytes:
-    return b"\xff\xd8\xff" + seed.encode("utf-8") * 8
+    """A real one-pixel PNG, distinct per seed."""
+    from io import BytesIO
+
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+
+    info = PngInfo()
+    info.add_text("seed", seed)
+    output = BytesIO()
+    Image.new("RGB", (1, 1), (20, 40, 220)).save(output, "PNG", pnginfo=info)
+    return output.getvalue()
 
 
 def _sha(data: bytes) -> str:
@@ -72,7 +82,7 @@ def test_pasted_images_are_kept_per_user_and_album_and_read_back_by_key(pasted_i
     data = _image("front")
 
     added = repository.add(
-        account_id=paster, album_id=album, image=data, mime_type="image/png",
+        account_id=paster, album_id=album, image=data,
         filename="front.png", width=1200, height=1200,
     )
 
@@ -85,7 +95,7 @@ def test_pasted_images_are_kept_per_user_and_album_and_read_back_by_key(pasted_i
     assert repository.read_image(account_id=other_user, album_id=album, image_id=_sha(data)) is None
 
     again = repository.add(
-        account_id=paster, album_id=album, image=data, mime_type="image/png",
+        account_id=paster, album_id=album, image=data,
         filename="front again.png", width=1200, height=1200,
     )
     assert again["item"]["id"] == _sha(data)
@@ -99,7 +109,7 @@ def test_an_eleventh_pasted_image_drops_the_oldest(pasted_images_database):
     import psycopg
 
     for index, data in enumerate(images[:MAX_PASTED_IMAGES_PER_ALBUM]):
-        repository.add(account_id=paster, album_id=album, image=data, mime_type="image/jpeg",
+        repository.add(account_id=paster, album_id=album, image=data,
                        filename=f"{index}.jpg", width=10, height=10)
         with psycopg.connect(setup_url) as connection:
             # Distinct, ordered paste times.
@@ -110,7 +120,7 @@ def test_an_eleventh_pasted_image_drops_the_oldest(pasted_images_database):
             )
             connection.commit()
 
-    added = repository.add(account_id=paster, album_id=album, image=images[-1], mime_type="image/jpeg",
+    added = repository.add(account_id=paster, album_id=album, image=images[-1],
                            filename="new.jpg", width=10, height=10)
 
     assert added["evicted_ids"] == [_sha(images[0])]
@@ -124,7 +134,7 @@ def test_pasted_images_leave_when_deleted_unused_for_seven_days_or_the_album_is_
     repository = _repository(runtime_url)
     kept, stale, deleted, on_removed_album = (_image(name) for name in ("kept", "stale", "deleted", "gone"))
     for data, album_id in ((kept, album), (stale, album), (deleted, album), (on_removed_album, other_album)):
-        repository.add(account_id=paster, album_id=album_id, image=data, mime_type="image/jpeg",
+        repository.add(account_id=paster, album_id=album_id, image=data,
                        filename="x.jpg", width=1, height=1)
     import psycopg
 
@@ -161,14 +171,52 @@ def test_expired_pasted_images_are_found_through_the_last_used_index(pasted_imag
     assert "cover_lookup_pasted_images_last_used_idx" in plan
 
 
-def test_pasted_images_refuse_oversized_or_non_image_payloads_before_any_write():
+@pytest.mark.parametrize("image", [
+    b"x" * (MAX_PASTED_IMAGE_BYTES + 1),
+    b"text",
+    b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    b"\xff\xd8\xff not really a jpeg",
+    b"",
+], ids=["oversized", "text", "svg", "jpeg-header-only", "empty"])
+def test_pasted_images_refuse_oversized_svg_or_non_image_payloads_before_any_write(image):
     repository = CoverLookupPastedImageRepository({}, connect=lambda _url: pytest.fail("must not connect"))
     with pytest.raises(ValueError):
-        repository.add(account_id=1, album_id=1, image=b"x" * (MAX_PASTED_IMAGE_BYTES + 1),
-                       mime_type="image/png", filename="big.png", width=1, height=1)
-    with pytest.raises(ValueError):
-        repository.add(account_id=1, album_id=1, image=b"text", mime_type="text/plain",
-                       filename="a.txt", width=1, height=1)
+        repository.add(account_id=1, album_id=1, image=image, filename="a", width=1, height=1)
+
+
+def test_a_pasted_image_is_stored_with_the_type_its_bytes_decode_as():
+    """L2: the client's declared type is never stored; Pillow names the raster format."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from music_app.services import cover_lookup_pasted_images_postgres as module
+
+    upserts = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def transaction(self):
+            return nullcontext()
+
+        def execute(self, sql, params):
+            if sql is module._UPSERT_SQL:
+                upserts.append(params)
+            row = {"content_sha256": params["content_sha256"], "mime_type": params.get("mime_type"),
+                   "created_at": 0, "size_bytes": 1}
+            return SimpleNamespace(fetchone=lambda: row, fetchall=lambda: [])
+
+    repository = CoverLookupPastedImageRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db"}, connect=lambda _url: Connection(),
+    )
+    added = repository.add(account_id=1, album_id=1, image=_image("png"), filename="a.png", width=1, height=1)
+
+    assert [params["mime_type"] for params in upserts] == ["image/png"]
+    assert added["item"]["mime_type"] == "image/png"
 
 
 def test_a_pasted_image_saved_as_the_cover_is_forgotten_and_listed_no_more(pasted_images_database):
@@ -181,9 +229,9 @@ def test_a_pasted_image_saved_as_the_cover_is_forgotten_and_listed_no_more(paste
     repository = _repository(runtime_url)
     saved, other = _image("saved-as-cover"), _image("still-pasted")
     for data in (saved, other):
-        repository.add(account_id=paster, album_id=album, image=data, mime_type="image/png",
+        repository.add(account_id=paster, album_id=album, image=data,
                        filename="image.png", width=1100, height=816)
-    repository.add(account_id=other_user, album_id=album, image=saved, mime_type="image/png",
+    repository.add(account_id=other_user, album_id=album, image=saved,
                    filename="image.png", width=1100, height=816)
     data_url = "data:image/png;base64," + base64.b64encode(saved).decode("ascii")
 

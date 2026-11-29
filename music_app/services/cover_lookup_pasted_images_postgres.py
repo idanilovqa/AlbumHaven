@@ -2,14 +2,18 @@
 
 Rows are read and written per key (account, album, content hash). Only the pasting account sees them; an album
 keeps at most ``MAX_PASTED_IMAGES_PER_ALBUM`` per account (a new one drops the oldest), and a row unused for
-``PASTED_IMAGE_TTL`` is removed through the ``last_used_at`` index.
+``PASTED_IMAGE_TTL`` is removed through the ``last_used_at`` index. Only bytes Pillow decodes as a supported
+raster format are kept, typed by that format, never by the client's declared type (SVG is refused).
 """
 
 from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
+from io import BytesIO
 from typing import Any
+
+from PIL import Image, UnidentifiedImageError
 
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 
@@ -18,6 +22,24 @@ _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 MAX_PASTED_IMAGES_PER_ALBUM = 10
 MAX_PASTED_IMAGE_BYTES = 32 * 1024 * 1024
 PASTED_IMAGE_TTL = "7 days"
+_RASTER_MIME_TYPES = {
+    "PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif", "BMP": "image/bmp",
+}
+
+
+def pasted_image_mime_type(image: bytes) -> str:
+    """The MIME type of a pasted image's decoded raster format; ValueError for anything else."""
+    if not image or len(image) > MAX_PASTED_IMAGE_BYTES:
+        raise ValueError("Images must be 32 MB or smaller.")
+    try:
+        with Image.open(BytesIO(image)) as decoded:
+            mime_type = _RASTER_MIME_TYPES.get(str(decoded.format or ""))
+            decoded.verify()
+    except (OSError, ValueError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError):
+        mime_type = None
+    if mime_type is None:
+        raise ValueError("Choose a PNG, JPEG, WebP, GIF or BMP image.")
+    return mime_type
 
 
 class CoverLookupPastedImageRepository:
@@ -45,20 +67,14 @@ class CoverLookupPastedImageRepository:
         account_id: int,
         album_id: int,
         image: bytes,
-        mime_type: str,
         filename: str,
         width: int | None,
         height: int | None,
     ) -> dict[str, object]:
-        mime_type = str(mime_type or "").strip().casefold()
-        if not mime_type.startswith("image/"):
-            raise ValueError("Choose an image file.")
-        if not image or len(image) > MAX_PASTED_IMAGE_BYTES:
-            raise ValueError("Images must be 32 MB or smaller.")
         params = {
             **_key(account_id, album_id),
             "content_sha256": hashlib.sha256(image).hexdigest(),
-            "mime_type": mime_type,
+            "mime_type": pasted_image_mime_type(image),
             "filename": str(filename or "").strip()[:255],
             "width": _dimension(width),
             "height": _dimension(height),

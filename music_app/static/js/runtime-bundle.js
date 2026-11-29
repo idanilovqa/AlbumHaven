@@ -43742,10 +43742,6 @@ const saveFoldDecisions = (() => {
       storeSaves();
       let failed = false;
       const shown = {
-        // A save that could fold but has no decision yet asks for its committed folds in its own answer.
-        get checksFold() {
-          return Boolean(question) && !save.decision;
-        },
         fail() {
           failed = true;
           this.finish();
@@ -44832,7 +44828,6 @@ async function confirmManualTagEdit() {
     updates,
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     ...(problematicMutationOriginKey ? { problematic_files_origin: true } : {}),
-    ...(saveFolds?.checksFold ? { fold_check: true } : {}),
   };
   if (typeof rememberLocallyEditedAlbum === 'function') {
     [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);

@@ -4351,16 +4351,16 @@ def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds
     reads: list[list[str]] = []
     answers = {"value": {"ok": True, "inventory_mutation_revision": 4, "albums": [fold]}}
 
-    def decide(config, paths):
+    def decide(config, updates):
         assert config == {"database": "isolated"}
-        reads.append(sorted(paths))
+        reads.append(sorted(updates))
         if answers["value"] is RuntimeError:
             raise RuntimeError("read failed")
         return answers["value"]
 
     monkeypatch.setattr(asgi_routes, "decide_committed_folds", decide)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config={"database": "isolated"}, logger=None)))
-    asked = {"fold_check": True, "updates": {path: {"album": "Twin Copy"} for path in track_paths}}
+    asked = {"updates": {path: {"album": "Twin Copy"} for path in track_paths}}
     completed = {"ok": True, "save_task_id": "task", "save_task_status": "completed"}
 
     def answer(payload, value):
@@ -4370,9 +4370,8 @@ def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds
     assert answer(asked, completed)["folds"] == {"albums": [fold]}
     assert reads == [sorted(track_paths)]
 
-    # A page that holds a decision, and a save still finishing, read nothing.
+    # A save still finishing reads nothing.
     reads.clear()
-    assert answer({**asked, "fold_check": False}, completed) == completed
     finishing = ({"ok": True, "save_task_id": "task", "save_task_status": "finishing"}, 202)
     assert answer(asked, finishing) == finishing
     assert reads == []

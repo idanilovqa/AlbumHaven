@@ -990,19 +990,19 @@ async def _with_committed_folds(
     payload: Mapping[str, object],
     value: ResponseValue,
 ) -> ResponseValue:
-    """A completed save whose page had no fold decision answers with the folds of its committed albums
-    (owner, 2026-11-29, "Fold immediately"), read by its files. Read-only; never fails the save."""
+    """A completed save answers with the folds of its committed albums, read by its files, so a page
+    whose fold decision failed or was outdated folds the copy at once (owner, 2026-11-29, "Fold
+    immediately"). Read-only; never fails the save."""
     updates = payload.get("updates")
     if (
         isinstance(value, tuple)
-        or payload.get("fold_check") is not True
         or value.get("save_task_status") != "completed"
         or not isinstance(updates, Mapping)
         or not updates
     ):
         return value
     try:
-        folds = await run_in_threadpool(decide_committed_folds, _app_config(request), list(updates))
+        folds = await run_in_threadpool(decide_committed_folds, _app_config(request), updates)
     except Exception:
         _asgi_logger(request).warning("The folds of a saved album could not be read.", exc_info=True)
         return value

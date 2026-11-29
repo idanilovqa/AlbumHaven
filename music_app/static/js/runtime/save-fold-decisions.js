@@ -189,10 +189,6 @@ const saveFoldDecisions = (() => {
       storeSaves();
       let failed = false;
       const shown = {
-        // A save that could fold but has no decision yet asks for its committed folds in its own answer.
-        get checksFold() {
-          return Boolean(question) && !save.decision;
-        },
         fail() {
           failed = true;
           this.finish();

@@ -8,7 +8,7 @@ those sharing their folded titles.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -361,8 +361,10 @@ def _proposed_tracks(edited, updated, album_of_path) -> list[dict[str, object]]:
     return tracks
 
 
-def decide_committed_folds(config: Mapping[str, object], track_paths: Iterable[str]) -> dict[str, object]:
-    """The folds publication's rule gives the albums these just-saved files are in, as they are stored.
+def decide_committed_folds(
+    config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
+    """The folds publication's rule gives the albums a just-saved edit's files are in, as they are stored.
 
     Owner (2026-11-29, "Fold immediately"): a save whose fold decision failed or was outdated folds its
     copy at once on completion. The library's own fold follows the duplicate index's background pass, so
@@ -370,7 +372,9 @@ def decide_committed_folds(config: Mapping[str, object], track_paths: Iterable[s
     """
     from psycopg import errors
 
-    paths = {str(path) for path in track_paths if str(path).strip()}
+    # Only a field the rule reads can make a save fold; any other edit answers without a read.
+    paths = {str(path) for path, values in updates.items()
+             if str(path).strip() and isinstance(values, Mapping) and _DECIDING_FIELDS & set(values)}
     if not paths:
         return {"ok": True, "albums": []}
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:

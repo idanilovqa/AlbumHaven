@@ -999,6 +999,8 @@ test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started 
             roles: Object.fromEntries(Object.entries(e?.roles || {}).map(([k, v]) => [k, v && { streamId: v.streamId, local: v.local, metadataAccepted: v.metadataAccepted, startFrame: v.startFrame, spliceFrame: v.spliceFrame }])),
             error: e?.error, snapshot: e?.snapshot && { currentTime: e.snapshot.currentTime, paused: e.snapshot.paused, renderedFrame: e.snapshot.renderedFrame },
             transport: e?.diagnostics && { detaches: e.diagnostics.transportDetaches, resumes: e.diagnostics.transportResumes, localSeeks: e.diagnostics.localSeeks, splice: e.diagnostics.lastSpliceFrame },
+            reject: e?.diagnostics?.lastProcessorReject, rejectCounts: e?.diagnostics?.processorRejectCounts,
+            failure: e?.diagnostics?.lastFailure || e?.diagnostics?.failure || null,
           };
         });
       const atRestart = await readEngine();

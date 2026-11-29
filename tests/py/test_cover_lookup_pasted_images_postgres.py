@@ -169,3 +169,27 @@ def test_pasted_images_refuse_oversized_or_non_image_payloads_before_any_write()
     with pytest.raises(ValueError):
         repository.add(account_id=1, album_id=1, image=b"text", mime_type="text/plain",
                        filename="a.txt", width=1, height=1)
+
+
+def test_a_pasted_image_saved_as_the_cover_is_forgotten_and_listed_no_more(pasted_images_database):
+    import base64
+    import logging
+
+    from music_app.routes.api_wave_d_asgi_routes import _forget_saved_pasted_image
+
+    _setup_url, runtime_url, (album, _other_album), (paster, other_user) = pasted_images_database
+    repository = _repository(runtime_url)
+    saved, other = _image("saved-as-cover"), _image("still-pasted")
+    for data in (saved, other):
+        repository.add(account_id=paster, album_id=album, image=data, mime_type="image/png",
+                       filename="image.png", width=1100, height=816)
+    repository.add(account_id=other_user, album_id=album, image=saved, mime_type="image/png",
+                   filename="image.png", width=1100, height=816)
+    data_url = "data:image/png;base64," + base64.b64encode(saved).decode("ascii")
+
+    assert _forget_saved_pasted_image(logging.getLogger(__name__), (repository, paster, album), data_url) is True
+
+    assert [item["id"] for item in repository.list_for_album(account_id=paster, album_id=album)] == [_sha(other)]
+    assert repository.read_image(account_id=paster, album_id=album, image_id=_sha(saved)) is None
+    # Another user's PASTED IMAGES are theirs: saving the cover never empties them.
+    assert [item["id"] for item in repository.list_for_album(account_id=other_user, album_id=album)] == [_sha(saved)]

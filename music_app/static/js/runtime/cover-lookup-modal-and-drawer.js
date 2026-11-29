@@ -176,6 +176,40 @@ function keptCoverLookupPastedImage(albumId, item) {
   };
 }
 
+// Kept images a running save is turning into the album cover (`<album id>:<image id>`): the server still lists
+// one until that save ends, but it is no longer one of the user's PASTED IMAGES.
+const coverLookupKeptImagesBeingSaved = new Set();
+
+// A kept image's decoded picture, or null when the server no longer has it: such an image is never a broken card.
+function loadCoverLookupKeptPicture(item) {
+  if (typeof Image !== 'function') return Promise.resolve(null);
+  const image = new Image();
+  image.src = item.preview_url;
+  return image.decode().then(() => image, () => null);
+}
+
+// The LOCAL card already showing this picture (the album's cover a kept image was saved as, for one), once the
+// LOCAL previews have loaded.
+async function findCoverLookupLocalCardShowingPicture(picture) {
+  const previews = Array.from(document.querySelectorAll?.(
+    '#cover-lookup-modal [data-cover-lookup-item-key^="local:"] img.cover-lookup-art-preview-image',
+  ) || []);
+  await Promise.all(previews.map((preview) => preview.decode?.().catch(() => {})));
+  const cardKey = findCoverLookupCardShowing(
+    coverLookupPictureFingerprint(picture, picture.naturalWidth, picture.naturalHeight),
+  );
+  return cardKey.startsWith('local:') ? cardKey : '';
+}
+
+// A kept image that is already one of the album's LOCAL images is forgotten instead of listed twice.
+function forgetCoverLookupKeptImage(albumId, imageId) {
+  fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+    album_id: albumId, image_id: imageId,
+  })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image the album already holds.', error);
+  });
+}
+
 async function loadCoverLookupPastedImages(album, session) {
   const albumId = coverLookupAlbumId(album);
   if (!albumId || typeof fetch !== 'function') return;
@@ -187,9 +221,20 @@ async function loadCoverLookupPastedImages(album, session) {
     const current = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
     const shown = new Set(current.map((item) => item.stored_id).filter(Boolean));
     // Newest first, like images pasted in this opening.
-    const kept = (Array.isArray(data.items) ? data.items : []).slice().reverse()
-      .filter((item) => !shown.has(String(item?.id || '')))
+    const listed = (Array.isArray(data.items) ? data.items : []).slice().reverse()
+      .filter((item) => !shown.has(String(item?.id || ''))
+        && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${String(item?.id || '')}`))
       .map((item) => keptCoverLookupPastedImage(albumId, item));
+    const pictures = await Promise.all(listed.map(loadCoverLookupKeptPicture));
+    const localCopies = await Promise.all(pictures.map((picture) => (
+      picture ? findCoverLookupLocalCardShowingPicture(picture) : ''
+    )));
+    if (session !== coverLookupModalSession) return;
+    listed.forEach((item, index) => {
+      if (localCopies[index]) forgetCoverLookupKeptImage(albumId, item.stored_id);
+    });
+    const kept = listed.filter((item, index) => pictures[index] && !localCopies[index]
+      && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${item.stored_id}`));
     if (!kept.length) return;
     state.coverLookup.modal.pastedImages = [...current, ...kept];
     renderCoverLookupModal();
@@ -5141,7 +5186,11 @@ async function openCoverLookupModal(album, options = {}) {
   // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
   // so its round trip overlaps that work instead of following it.
   const galleryLoaded = refreshCoverLookupGallery(false);
-  if (!state.coverLookup.modal.artboxSlot) loadCoverLookupPastedImages(album, coverLookupModalSession);
+  // Kept pasted images are listed once LOCAL is known, so one already among them is not shown twice.
+  const pastedSession = coverLookupModalSession;
+  if (!state.coverLookup.modal.artboxSlot) {
+    galleryLoaded.finally(() => loadCoverLookupPastedImages(album, pastedSession));
+  }
   renderCoverLookupModal();
   if (!awaitIdentity) options.onVisible?.();
   restoreCoverLookupDrawerScroll();
@@ -5946,6 +5995,18 @@ async function addRemoteCoverLinksFromLookup() {
   }
 }
 
+// The server could not forget a pasted image it saved as the cover: ask once more, and say so if it still fails.
+function forgetSavedCoverLookupPastedImage(album, pastedItem) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || !pastedItem.stored_id) return;
+  fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+    album_id: albumId, image_id: pastedItem.stored_id,
+  })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image saved as the cover.', error);
+    showToast('The saved image is still listed under PASTED IMAGES. Delete it there.', 'error', 4000);
+  });
+}
+
 async function savePastedCoverFromLookup(imageId) {
   const session = coverLookupModalSession;
   const album = state.coverLookup.modal.album;
@@ -6007,6 +6068,8 @@ async function savePastedCoverFromLookup(imageId) {
   }
   state.coverLookup.modal.saving = true;
   syncCoverLookupSaveButton();
+  const keptImageKey = pastedItem.stored_id ? `${coverLookupAlbumId(album)}:${pastedItem.stored_id}` : '';
+  if (keptImageKey) coverLookupKeptImagesBeingSaved.add(keptImageKey);
   try {
     showCoverLookupMutation(mutation, mutation.baseAlbum);
     if (mutation.previous && !(await waitForCoverLookupMutationTurn(mutation))) return;
@@ -6028,6 +6091,7 @@ async function savePastedCoverFromLookup(imageId) {
       throw new Error(data.error || 'Failed to save pasted image.');
     }
     allowCoverLookupArtChosen(mutation);
+    if (data.pasted_image_kept) forgetSavedCoverLookupPastedImage(album, pastedItem);
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
     const updatedAlbum = updatedAlbums[0];
     const selectedCoverPath = String(data.selected_cover_ref || updatedAlbum?.cover_ref || '').trim();
@@ -6045,7 +6109,8 @@ async function savePastedCoverFromLookup(imageId) {
       cacheReplacedLocalCoverBackup(album, selectedCoverPath, data.replaced_cover_backup);
       cacheOptimisticLocalCoverGallery(album, {
         candidate_cover_ref: selectedCoverPath,
-        preview_url: coverLookupPastedImageUrl(pastedItem),
+        // The kept copy is forgotten by this save: the card shows the saved cover itself.
+        preview_url: String(pastedItem.data_url || ''),
         // A pasted image is always saved as the album folder's cover.jpg.
         filename: 'cover.jpg',
         width: pastedItem.width,
@@ -6081,6 +6146,7 @@ async function savePastedCoverFromLookup(imageId) {
     console.error('[AlbumHaven][CoverLookup] Failed to save pasted image.', error);
     showToast(error.message || 'Failed to save pasted image.', 'error', 2800);
   } finally {
+    if (keptImageKey) coverLookupKeptImagesBeingSaved.delete(keptImageKey);
     await finishCoverLookupMutation(mutation);
   }
 }

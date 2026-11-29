@@ -15307,6 +15307,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverLookupPastedAfterSave.spec.js",
+    "case": "a kept pasted image whose picture the server no longer has never shows as a card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unreadable-kept-paste-never-renders"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedAfterSave.spec.js",
+    "case": "after saving a kept pasted image as the cover, reopening shows no PASTED card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "saved-kept-paste-leaves-pasted-images"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupPastedAfterSave.spec.js",
+    "case": "a kept pasted image that is already one of the album LOCAL images never shows and is forgotten",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "kept-paste-in-local-is-forgotten"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/sourceMarkerHover.spec.js",
     "case": "Gallery card hoard marker widens and narrows smoothly with its own width",
     "profile": null,

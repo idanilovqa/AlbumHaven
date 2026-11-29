@@ -16824,6 +16824,50 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#forgetSavedCoverLookupPastedImage",
+      "action": "Ask once more to forget a pasted image the server saved as the cover but could not forget",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#forgetSavedCoverLookupPastedImage:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/pasted-images/delete"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#forgetCoverLookupKeptImage",
+      "action": "Forget a kept pasted image that is already one of the album's LOCAL images",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#forgetCoverLookupKeptImage:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/pasted-images/delete"
+        ],
+        "forbidden": []
+      }
     }
   ]
 }

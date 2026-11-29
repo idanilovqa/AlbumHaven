@@ -6774,3 +6774,54 @@ def test_asgi_saving_a_kept_pasted_image_as_the_cover_reads_it_by_key_and_forget
     assert status == 200
     assert (track_path.parent / "cover.jpg").read_bytes() == image
     assert _FakePastedImages.rows == {}, "a pasted image saved as the cover leaves PASTED IMAGES"
+
+
+def test_asgi_a_pasted_cover_save_forgets_the_kept_copy_before_notifications_and_reports_a_failed_forget(app, monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_pasted_images_postgres as pasted_images
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Kept Paste Forget" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    _seed_album_state(app.library_state, track_path)
+    asgi_app = _with_signed_in_actor(_make_wave_d_app(app))
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    monkeypatch.setattr(asgi_routes, "apply_cover_path_for_tracks", lambda *_args, **_kwargs: ([], None))
+    monkeypatch.setattr(asgi_routes, "persist_cover_selection_for_tracks", lambda *_args, **_kwargs: None)
+    image = base64.b64decode(_jpeg_data_url((200, 20, 40)).split(",", 1)[1])
+    image_id = hashlib.sha256(image).hexdigest()
+    seen_when_notifying: list[dict] = []
+
+    def notify(*_args, **_kwargs):
+        seen_when_notifying.append(dict(_FakePastedImages.rows))
+        return []
+
+    monkeypatch.setattr(asgi_routes, "mark_cover_lookup_notifications_action_taken_for_track_paths", notify)
+    monkeypatch.setattr(_FakePastedImages, "rows", {(1, 41, image_id): (image, "image/jpeg")})
+    monkeypatch.setattr(pasted_images, "CoverLookupPastedImageRepository", _FakePastedImages)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
+        json_body={"album": {**_album_payload(track_path), "album_id": 41}, "pasted_image_id": image_id},
+    )
+    assert status == 200
+    assert seen_when_notifying == [{}], "the kept copy is gone before the save finishes its follow-up work"
+    assert "pasted_image_kept" not in _decode_json(body)
+
+    # A delete that keeps failing is retried, and the answer says the image is still kept.
+    attempts: list[str] = []
+
+    class FailingDelete(_FakePastedImages):
+        def delete(self, *, account_id, album_id, image_id):
+            attempts.append(image_id)
+            raise RuntimeError("permission denied for table cover_lookup_pasted_images")
+
+    monkeypatch.setattr(_FakePastedImages, "rows", {(1, 41, image_id): (image, "image/jpeg")})
+    monkeypatch.setattr(pasted_images, "CoverLookupPastedImageRepository", FailingDelete)
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/pasted-image-save",
+        json_body={"album": {**_album_payload(track_path), "album_id": 41}, "pasted_image_id": image_id},
+    )
+    assert status == 200
+    assert attempts == [image_id, image_id]
+    assert _decode_json(body)["pasted_image_kept"] is True

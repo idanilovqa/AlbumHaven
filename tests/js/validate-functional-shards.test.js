@@ -23,7 +23,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['cover-providers-1', 29],
   ['cover-providers-2', 20],
   ['metadata-mutations', 36],
-  ['playback-utilities-1', 19],
+  ['playback-utilities-1', 21],
   ['playback-utilities-2', 17],
   ['playback-utilities-3', 14],
 ]);
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 234-case assignment', () => {
+test('functional shard contract pins the approved eight-way 236-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 234-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 234);
+  assert.equal(total, 236);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -918,6 +918,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     waveInvocations(3).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
+      'FTC-LIBROOTS-004 / 004A / 004B / 005 Move to Hoard and Move to Library move a New Arrivals album from its context menu',
+      'FTC-LIBROOTS-008 / 008A / 012 / 013 a move is withheld without a year or for duplicate copies and a taken destination fails before anything moves',
       'FTC-UTIL-PROBLEMS-001 rolls back failed exclusion creation and reversion',
       'FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload',
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',
@@ -984,7 +986,7 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
     ['cover-providers-1', { cases: 29, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 20, waves: [1, 2] }],
     ['metadata-mutations', { cases: 36, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 19, waves: [1, 2, 3, 4] }],
+    ['playback-utilities-1', { cases: 21, waves: [1, 2, 3, 4] }],
     ['playback-utilities-2', { cases: 17, waves: [1, 2, 5] }],
     ['playback-utilities-3', { cases: 14, waves: [1, 2] }],
   ]);

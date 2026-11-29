@@ -52,6 +52,7 @@ import {
 } from '../poms/index.js';
 import { installContextRequestInterceptionGuard } from './requestInterceptionGuard.js';
 import { createManagedAppLifecycle } from '../helpers/managedAppLifecycle.js';
+import { LibraryRootsActions } from '../actions/libraryRootsActions.js';
 import { observeNonLoopbackHttpRequests } from '../helpers/thirdPartyRequestEvidence.js';
 import { observePlaybackPcmTraffic } from '../helpers/gaplessPlaybackHelpers.js';
 import { observeLastfmJourneyRequests } from '../actions/trackModalActions.js';
@@ -637,6 +638,14 @@ export const test = base.extend({
 
   libraryFilesystemWatcherActions: async ({ page }, use, testInfo) => {
     await use(new LibraryFilesystemWatcherActions(new LibraryWatchStatus(page, testInfo)));
+  },
+
+  libraryRootsActions: async ({
+    page, appBarActions, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
+  }, use) => {
+    await use(new LibraryRootsActions(page, {
+      appBarActions, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
+    }));
   },
 
   navigationPanelActions: async ({ page }, use, testInfo) => {

@@ -552,6 +552,10 @@ export class TrackModal extends BasePage {
     }, this.globalPlayerSelector);
   }
 
+  sourceMarker(category) {
+    return this.page.locator(`#track-modal .album-details-source-marker--${category}`);
+  }
+
   toastWithText(text) {
     return this.page.locator('#toast-layer .toast', { hasText: text });
   }

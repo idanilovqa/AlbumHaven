@@ -1,8 +1,8 @@
 const PLAYER_WAVEFORM_PEAK_COUNT = 280;
 const PLAYER_WAVEFORM_DETAIL_PEAK_COUNT = 720;
 const PLAYER_WAVEFORM_BUSY_RETRY_DELAYS_MS = Object.freeze([50, 100, 200, 400, 800]);
-// The server builds one waveform at a time, so peaks keep waiting out another build at this
-// pace: the player's for as long as their playback generation lasts, a saved loop's for as
+// A busy answer means the server is building other waveforms first, so peaks keep asking at
+// this pace: the player's for as long as their playback generation lasts, a saved loop's for as
 // long as a caller still shows that loop.
 const PLAYER_WAVEFORM_BUSY_RETRY_MAX_DELAY_MS = 2000;
 const playerWaveformPeakCache = new Map();

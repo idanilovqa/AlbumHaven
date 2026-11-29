@@ -227,21 +227,15 @@ def _resumable(state: Mapping[str, object] | None) -> bool:
 
 
 @contextmanager
-def _build_lock(connect: Any) -> Iterator[bool]:
-    """Whether this caller is the one builder; the lock is held on its own connection for the whole build."""
-    with connect() as connection:
-        locked = bool(dict(connection.execute(
-            f"select pg_try_advisory_lock(%s, coalesce({_LIBRARY_SQL}, 0)::integer) as locked",
-            (_BUILD_LOCK_NAMESPACE,),
-        ).fetchone())["locked"])
-        connection.commit()  # the session lock outlives the transaction; the connection then waits idle
-        try:
-            yield locked
-        finally:
-            if locked:
-                connection.execute(
-                    f"select pg_advisory_unlock(%s, coalesce({_LIBRARY_SQL}, 0)::integer)", (_BUILD_LOCK_NAMESPACE,))
-                connection.commit()
+def _build_lock(database_url: str) -> Iterator[bool]:
+    """Whether this caller is the one builder. The lock lives on a connection of its own that the build holds
+    for its whole run and closes (never a pooled lease, which would carry the lock to its next borrower)."""
+    import psycopg
+
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        yield bool(connection.execute(
+            f"select pg_try_advisory_lock(%s, coalesce({_LIBRARY_SQL}, 0)::integer)", (_BUILD_LOCK_NAMESPACE,),
+        ).fetchone()[0])
 
 
 def _seconds_until_retry(state: Mapping[str, object] | None) -> float | None:
@@ -259,7 +253,7 @@ def needs_build(state: Mapping[str, object] | None) -> bool:
     if not state or state.get("builder_version") != BUILDER_VERSION:
         return True
     if state.get("status") == "building":
-        return True  # a build interrupted by a restart
+        return True  # a build a restart stopped continues; a running one keeps the build lock
     return _seconds_until_retry(state) == 0.0
 
 
@@ -268,7 +262,7 @@ def build(inventory: Any, connect: Any, *, progress=None) -> int:
 
     Only one build runs, in any process: a caller that finds another build running returns 0 without reading
     anything. A build a restart stopped continues after its last committed batch."""
-    with _build_lock(connect) as locked:
+    with _build_lock(inventory._database_url) as locked:
         return _build_locked(inventory, connect, progress=progress) if locked else 0
 
 

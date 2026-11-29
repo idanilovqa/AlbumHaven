@@ -707,9 +707,9 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
   await second.globalPlayerActions.pauseToReleasePlaybackClaim();
 });
 
-// A pause gives the claim back (no pause hold): another browser plays at once, and the paused one's own
-// next Play asks the server before it sounds.
-test('FTC-PLAYBACK-TAKEOVER-007 after a browser pauses, one press on a song in another browser plays it within 3 s while the paused one stays silent, and Play after Pause asks the server before it sounds', {
+// A pause gives the claim back once its listen writes finish; there is no pause hold. A press elsewhere right
+// after it plays at once, and the paused browser's own next Play asks the server before it sounds.
+test('FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a song in another browser plays it at once while the paused one stays silent, and Play after Pause asks the server before it sounds', {
   tag: '@area:playback',
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   const [first, second] = playbackOwnershipSessions;
@@ -731,7 +731,7 @@ test('FTC-PLAYBACK-TAKEOVER-007 after a browser pauses, one press on a song in a
     await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
   });
 
-  await stepLogger.step('The first pauses; two seconds later one press in the second plays within 3 s; the first stays silent and shows it playing elsewhere', async () => {
+  await stepLogger.step('The first pauses; right after, one press in the second plays at once; the first stays silent and shows it playing elsewhere', async () => {
     const pausedPlayer = first.globalPlayerActions.globalPlayer;
     const player = second.globalPlayerActions.globalPlayer;
     await pausedPlayer.playButton.click();
@@ -739,7 +739,6 @@ test('FTC-PLAYBACK-TAKEOVER-007 after a browser pauses, one press on a song in a
     const pausedAt = Date.now();
     await first.globalPlayerActions.waitForPlaybackState({ paused: true });
     const claims = recordClaimAnswers(second.page);
-    await second.page.waitForTimeout(Math.max(0, 2000 - (Date.now() - pausedAt)));
     const mark = await second.playbackEvidence.playbackMark();
     const pressedAt = Date.now();
     await second.trackModalActions.playTrackByTitle(OTHER_TITLE);
@@ -747,7 +746,7 @@ test('FTC-PLAYBACK-TAKEOVER-007 after a browser pauses, one press on a song in a
       { after: mark, path: paths[OTHER_TITLE] }, { timeout: PLAYS_WITHIN_MS });
     expect(evidence.nonZeroSamples).toBeGreaterThan(0);
     expect(Date.now() - pressedAt, 'one press plays it within 3 s').toBeLessThan(PLAYS_WITHIN_MS);
-    expect(pressedAt - pausedAt, 'pressed well inside 12 s of the pause').toBeLessThan(12_000);
+    expect(pressedAt - pausedAt, 'pressed right after the pause').toBeLessThan(2000);
     await second.trackModalActions.close();
     await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
     await expect(player.title).toContainText(OTHER_TITLE);
@@ -787,7 +786,8 @@ test('FTC-PLAYBACK-TAKEOVER-007 after a browser pauses, one press on a song in a
   });
 });
 
-test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes within 12 s of its pause leaves one press in another browser playing within 2 s', {
+// A paused tab has given its claim back, so closing it holds nothing.
+test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes holds nothing: one press in another browser right after plays within 2 s', {
   tag: '@area:playback',
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   const [first, second] = playbackOwnershipSessions;
@@ -810,12 +810,11 @@ test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes within 12 s of its paus
     await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
   });
 
-  await stepLogger.step('The first pauses and its tab closes a second later', async () => {
+  await stepLogger.step('The first pauses and its tab closes right after', async () => {
     const player = first.globalPlayerActions.globalPlayer;
     await player.playButton.click();
     await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 1000 });
     pausedAt = Date.now();
-    await first.page.waitForTimeout(1000);
     const closed = first.page.waitForEvent('close');
     await first.page.close({ runBeforeUnload: true });
     await closed;
@@ -832,7 +831,7 @@ test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes within 12 s of its paus
       { after: mark, path: paths[OTHER_TITLE] }, { timeout: PLAYS_WITHIN_MS });
     expect(evidence.nonZeroSamples).toBeGreaterThan(0);
     expect(Date.now() - pressedAt, 'one press plays it within 2 s').toBeLessThan(PLAYS_WITHIN_MS);
-    expect(pressedAt - pausedAt, 'pressed within 12 s of the pause').toBeLessThan(12_000);
+    expect(pressedAt - pausedAt, 'pressed right after the pause').toBeLessThan(3000);
     await second.trackModalActions.close();
     await expectStillPlaying(second, OTHER_TITLE);
     claims.stop();
@@ -842,16 +841,19 @@ test('FTC-PLAYBACK-TAKEOVER-008 a paused tab that closes within 12 s of its paus
 });
 
 // A real crash: the playing browser's process is killed, with no page event or beacon, just after its claim
-// was renewed. A device that cannot be reached holds no turn: the first press elsewhere plays.
-test('FTC-PLAYBACK-TAKEOVER-009 after a playing browser\'s process is killed, one press in another browser right after plays the song within seconds and never stops it', {
+// was renewed. A holder with no socket is gone once its claim was last granted 3 s ago (the server's socket
+// grace for a client that has just claimed); before that a press is refused, never started and stopped.
+test('FTC-PLAYBACK-TAKEOVER-009 after a playing browser\'s process is killed, a press elsewhere while its claim was granted under 3 s ago sounds nothing and shows it playing elsewhere, and one press once that grant is 3 s old plays at once and never stops', {
   tag: '@area:playback',
 }, async ({ crashablePlaybackSession, page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }) => {
   const crashing = crashablePlaybackSession;
-  const second ={ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, trackModalActions };
+  const second = { page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, trackModalActions };
   const OTHER_TITLE = 'Medium Cold Signal 07';
   const PLAYS_WITHIN_MS = 5000;
+  // SOCKET_GRACE_SECONDS in playback_claims_postgres.py.
+  const GRANT_GRACE_MS = 3000;
   let paths = {};
-  let killedAt = 0;
+  let renewedAt = 0;
 
   await stepLogger.step('A browser in a process of its own plays a song; the other shows it playing elsewhere and opens the album', async () => {
     await crashing.galleryActions.goto();
@@ -872,12 +874,30 @@ test('FTC-PLAYBACK-TAKEOVER-009 after a playing browser\'s process is killed, on
   await stepLogger.step('Its process is killed right after its claim was renewed', async () => {
     const renewed = await crashing.page.waitForResponse((response) => (
       response.request().method() === 'PUT' && new URL(response.url()).pathname === '/playback/state'), { timeout: 15_000 });
+    renewedAt = Date.now();
     expect(renewed.ok()).toBe(true);
     await crashing.crash();
-    killedAt = Date.now();
   });
 
-  await stepLogger.step('At once, one press in the other browser plays the song within seconds and keeps playing', async () => {
+  await stepLogger.step('A press while the claim was granted under 3 s ago sounds nothing and shows the song playing elsewhere', async () => {
+    const player = second.globalPlayerActions.globalPlayer;
+    const claims = recordClaimAnswers(page);
+    const silentFrom = await second.playbackEvidence.playbackMark();
+    await second.trackModalActions.playTrackByTitle(OTHER_TITLE);
+    const pressedAt = Date.now();
+    await expect.poll(() => claims.answers, { timeout: 5000 }).toEqual([409]);
+    expect(pressedAt - renewedAt, 'pressed inside the 3 s after the grant').toBeLessThan(2000);
+    await expect(player.blockedStartToast).toBeVisible();
+    await second.trackModalActions.close();
+    await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: TITLE });
+    expect((await second.playbackEvidence.playbackMark()).renderedFrame, 'nothing started here').toBe(silentFrom.renderedFrame);
+    claims.stop();
+  });
+
+  await stepLogger.step('Once the grant is 3 s old, one press plays the song at once and keeps playing', async () => {
+    await second.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
+    await second.trackModalActions.waitForInteractiveSummary();
+    await page.waitForTimeout(Math.max(0, GRANT_GRACE_MS + 500 - (Date.now() - renewedAt)));
     const claims = recordClaimAnswers(page);
     const mark = await second.playbackEvidence.playbackMark();
     const pressedAt = Date.now();
@@ -885,11 +905,11 @@ test('FTC-PLAYBACK-TAKEOVER-009 after a playing browser\'s process is killed, on
     const evidence = await second.playbackEvidence.waitForTrackPlaybackEvidence(
       { after: mark, path: paths[OTHER_TITLE] }, { timeout: PLAYS_WITHIN_MS });
     expect(evidence.nonZeroSamples).toBeGreaterThan(0);
-    expect(pressedAt - killedAt, 'pressed right after the crash').toBeLessThan(3000);
-    expect(Date.now() - pressedAt, 'the first press plays it').toBeLessThan(PLAYS_WITHIN_MS);
+    expect(Date.now() - pressedAt, 'one press plays it at once').toBeLessThan(PLAYS_WITHIN_MS);
     await second.trackModalActions.close();
     await expectStillPlaying(second, OTHER_TITLE);
     claims.stop();
+    expect(claims.answers.length, 'the press asked for playback').toBeGreaterThan(0);
     expect(claims.answers.filter((status) => status !== 200), 'no claim was refused').toEqual([]);
   });
 });

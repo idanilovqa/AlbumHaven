@@ -19,12 +19,12 @@ const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-1', 32],
-  ['gallery-search-visual-2', 47],
+  ['gallery-search-visual-2', 50],
   ['cover-providers-1', 22],
-  ['cover-providers-2', 16],
+  ['cover-providers-2', 18],
   ['metadata-mutations', 16],
-  ['playback-utilities-1', 21],
-  ['playback-utilities-2', 22],
+  ['playback-utilities-1', 22],
+  ['playback-utilities-2', 23],
   ['playback-utilities-3', 20],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 196-case assignment', () => {
+test('functional shard contract pins the approved eight-way 203-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 196-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 196);
+  assert.equal(total, 203);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -831,7 +831,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 43);
+  assert.equal(sharedReaderNames.length, 44);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
@@ -940,6 +940,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     'FTC-PLAYBACK-TITLE-001 pressing another song while one plays never shows the playing song again once the pressed one shows',
   ]);
   assert.deepEqual(waveInvocations(6).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
+    'FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering',
+    'FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows',
     "FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues the other device's song here at its place and stops the other device",
   ]);
   const overflow = matrix.map(row => row.case.startsWith('FTC-SETTINGS-I01 ') ? { ...row, executionWave: 7 } : row);
@@ -993,12 +995,12 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
     ['gallery-search-visual-1', { cases: 32, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 47, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 50, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 22, waves: [1, 2, 4] }],
-    ['cover-providers-2', { cases: 16, waves: [1, 2] }],
+    ['cover-providers-2', { cases: 18, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 16, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 21, waves: [1, 2, 3, 4, 5] }],
-    ['playback-utilities-2', { cases: 22, waves: [1, 2, 3, 4, 5] }],
+    ['playback-utilities-1', { cases: 22, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-2', { cases: 23, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-3', { cases: 20, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));

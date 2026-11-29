@@ -5,7 +5,7 @@
 // loads again within the budget, without a reload and without anyone clicking again.
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
-import { setAppPageHold } from '../helpers/instantReturnHelpers.js';
+import { startNetworkRelay } from '../helpers/networkRelay.js';
 
 // A short page, so the root gallery has more albums to load below the first ones.
 test.use({ serviceWorkers: 'allow', viewport: { width: 1024, height: 480 } });
@@ -14,10 +14,11 @@ test.use({ serviceWorkers: 'allow', viewport: { width: 1024, height: 480 } });
 const RECOVERY_BUDGET = defineTimingBudget({ metricId: 'instant-return.recoveryMs', targetMaximum: 5000, graceMs: 400 });
 
 // Each surface says Offline while [cutOff] is in force, then loads again by itself after [restore].
-async function provesRecovery({ page, galleryActions, navigationPanelActions, trackModalActions }, cutOff, restore) {
+// [origin] is where the browser reaches the app.
+async function provesRecovery({ page, galleryActions, navigationPanelActions, trackModalActions }, cutOff, restore, origin = '') {
   const { galleryPage } = galleryActions;
   const { trackModal } = trackModalActions;
-  await galleryActions.goto('/');
+  await galleryActions.goto(`${origin}/`);
   await galleryActions.waitForGalleryReady();
   // Full page loads: recovering must never reload the page.
   let loads = 0;
@@ -64,7 +65,7 @@ async function provesRecovery({ page, galleryActions, navigationPanelActions, tr
   expect(loads, 'the artist recovers without a reload').toBe(loadsBefore);
 
   // The end of the gallery.
-  await galleryActions.goto('/');
+  await galleryActions.goto(`${origin}/`);
   await galleryActions.waitForGalleryReady();
   await cutOff();
   const loadedBefore = await galleryPage.albumCards.count();
@@ -93,13 +94,17 @@ test('FTC-IAR-W15 offline, album details, an artist and more albums say Offline,
 test('FTC-IAR-W16 with the server down behind its tunnel (502), album details, an artist and more albums say Offline, and each loads again by itself within 5 s of the server answering, without a reload', {
   tag: '@area:gallery-search',
 }, async ({ page, galleryActions, navigationPanelActions, trackModalActions }, testInfo) => {
+  // The browser reaches the app through a real relay, which then answers as the tunnel of a stopped server.
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
   try {
     await provesRecovery(
       { page, galleryActions, navigationPanelActions, trackModalActions },
-      () => setAppPageHold(testInfo, 'down'),
-      () => setAppPageHold(testInfo, 'up'),
+      () => relay.gateway(502),
+      () => relay.restore(),
+      relay.origin,
     );
   } finally {
-    await setAppPageHold(testInfo, 'up');
+    await relay.restore();
+    relay.close();
   }
 });

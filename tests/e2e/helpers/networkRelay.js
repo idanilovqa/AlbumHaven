@@ -9,6 +9,9 @@ import { Transform } from 'node:stream';
  *
  * `playbackBytesPerSecond` caps what the playback socket (`/playback/pcm`) delivers, as a slow
  * mobile network does, so only part of a song has arrived when the network goes.
+ *
+ * Behind a tunnel whose server stopped, `hang()` takes every connection and answers none, and
+ * `gateway(status)` answers every request with the tunnel's own error page.
  */
 export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0 } = {}) {
   const sockets = new Set();
@@ -24,8 +27,12 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
   };
   let server = null;
   let port = 0;
-  let tunnelDown = false;
+  // The status a tunnel answers every request with while its server is away (0: it is there).
+  let tunnelStatus = 0;
   let stalled = false;
+  // Connections taken while the server holds them, each waiting to reach the app once it answers.
+  let hanging = false;
+  const held = new Set();
   // Connections whose other side broke while the network was gone: they are reset once it is back.
   const brokenInOutage = new Set();
   // Connections left dead by a network that returned as another one: nothing reaches the page on
@@ -72,17 +79,38 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     });
   };
 
-  // Cloudflare's answer while its tunnel has no server: an HTML error page with status 530.
+  // Cloudflare's answers while its tunnel has no server: an HTML error page with status 530 when no
+  // connector is there, 502 when the connector cannot reach the server behind it.
+  const tunnelPages = {
+    502: ['HTTP/1.1 502 Bad Gateway', '<!DOCTYPE html><title>502 Bad gateway</title><h1>Bad gateway</h1>'],
+    530: ['HTTP/1.1 530 <none>', '<!DOCTYPE html><title>Error 1033</title><h1>Cloudflare Tunnel error</h1>'],
+  };
   const answerTunnelDown = (client) => {
+    const [statusLine, page] = tunnelPages[tunnelStatus];
     client.on('error', () => {});
     client.once('data', () => client.end([
-      'HTTP/1.1 530 <none>', 'Content-Type: text/html; charset=UTF-8', 'Connection: close', '',
-      '<!DOCTYPE html><title>Error 1033</title><h1>Cloudflare Tunnel error</h1>',
+      statusLine, 'Content-Type: text/html; charset=UTF-8', 'Connection: close', '', page,
     ].join('\r\n')));
+  };
+  // Holds [client] unread until the server answers again.
+  const hold = (client) => {
+    client.on('error', () => {});
+    held.add(client);
+    client.once('close', () => held.delete(client));
+  };
+  // Freezes every open connection without closing it: nothing more is delivered either way.
+  const freeze = () => {
+    stalled = true;
+    for (const entry of links) {
+      entry.source.unpipe(entry.destination);
+      frozenLinks.add(entry);
+    }
+    for (const socket of sockets) socket.pause?.();
   };
 
   const accept = (client) => {
-    if (tunnelDown) return answerTunnelDown(client);
+    if (tunnelStatus) return answerTunnelDown(client);
+    if (hanging) return hold(client);
     const upstream = net.connect(targetPort, '127.0.0.1');
     for (const socket of [client, upstream]) {
       sockets.add(socket);
@@ -119,14 +147,30 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
      * going off does: the page sees no close, its sockets just stop delivering.
      */
     stall() {
-      stalled = true;
       server?.close();
       server = null;
-      for (const entry of links) {
-        entry.source.unpipe(entry.destination);
-        frozenLinks.add(entry);
-      }
-      for (const socket of sockets) socket.pause?.();
+      freeze();
+    },
+    /**
+     * The tunnel holds every connection for its stopped server: new ones are taken and never
+     * answered, open ones freeze without closing. `restore()` lets each held request reach the app,
+     * as the tunnel passes them on once the server is back.
+     */
+    hang: async () => {
+      hanging = true;
+      freeze();
+      if (!server) await listen();
+    },
+    /**
+     * The tunnel answers every request with its [status] error page, as Cloudflare does for a stopped
+     * server: the connections open to the server break, so each request after this gets the page.
+     * `restore()` ends it.
+     */
+    gateway: async (status) => {
+      if (!tunnelPages[status]) throw new Error(`no tunnel page for status ${status}`);
+      tunnelStatus = status;
+      for (const socket of sockets) reset(socket);
+      if (!server) await listen();
     },
     /**
      * Accepts connections again on the same port. Stalled ones carry on where they stopped (one whose
@@ -135,14 +179,19 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
      * returns is not the one they were made on: only new connections work.
      */
     restore: async ({ revive = true } = {}) => {
-      tunnelDown = false;
+      tunnelStatus = 0;
       stalled = false;
+      hanging = false;
       const paused = [...sockets];
       const frozen = [...frozenLinks];
       const broken = [...brokenInOutage];
       frozenLinks.clear();
       brokenInOutage.clear();
       if (!server) await listen();
+      for (const client of [...held]) {
+        held.delete(client);
+        if (!client.destroyed) accept(client);
+      }
       if (!revive) {
         for (const socket of paused) orphaned.add(socket);
         return;
@@ -159,14 +208,15 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
      * the laptop that serves it gets its Wi-Fi back. `restore()` ends it.
      */
     serverUnreachable: async () => {
-      tunnelDown = true;
+      tunnelStatus = 530;
       if (!server) await listen();
     },
     close() {
       server?.close();
       server = null;
-      for (const socket of sockets) socket.destroy();
+      for (const socket of [...sockets, ...held]) socket.destroy();
       sockets.clear();
+      held.clear();
     },
   };
 }

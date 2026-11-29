@@ -62,6 +62,71 @@ function framesAfterPress({ started, frames, events }) {
     afterClick: frame.at > clickEnded }));
 }
 
+// Opens the long song's album through [origin] and leaves its details open: the paths of TITLE and OTHER_TITLE.
+async function openPlaybackAlbum({ page, galleryActions, navigationPanelActions, trackModalActions }, origin) {
+  await page.goto(`${origin}/?surface=albums`);
+  await galleryActions.waitForGalleryReady();
+  await navigationPanelActions.selectSidebarArtistByName(ARTIST);
+  await navigationPanelActions.waitForSidebarSelection(ARTIST);
+  await galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
+  await trackModalActions.waitForInteractiveSummary();
+  const paths = {};
+  for (const title of [TITLE, OTHER_TITLE]) {
+    paths[title] = String(await trackModalActions.trackModal.trackRowByTitle(title).getAttribute('data-track-row-path') || '');
+    expect(paths[title]).not.toBe('');
+  }
+  return paths;
+}
+
+async function expectAudibleWithin(playbackEvidence, mark, path, timeout) {
+  const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path }, { timeout });
+  expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+  expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
+}
+
+// Reads the player every 250 ms until the returned stop is awaited: every label the play button had,
+// every place the head went back to (more than a second before the furthest it had shown), and any
+// moment the player said playback was unavailable or elsewhere.
+function watchPlayer(page, player) {
+  let stopped = false;
+  const seen = { labels: new Set(), wentBack: [], blocked: [] };
+  // A failed read ends the watch and fails the test when it is stopped.
+  let failure = null;
+  const loop = (async () => {
+    let furthest = Number.NEGATIVE_INFINITY;
+    while (!stopped && !failure) {
+      let label;
+      let time;
+      try {
+        label = await player.playButton.getAttribute('aria-label');
+        time = await player.time.textContent();
+      } catch (error) {
+        failure = error;
+        break;
+      }
+      if (label) seen.labels.add(label);
+      for (const text of [label, time]) if (/unavailable|another tab/iu.test(String(text))) seen.blocked.push(text);
+      const shown = displayedSeconds(time);
+      if (shown < furthest - 1) seen.wentBack.push({ from: furthest, to: shown });
+      if (Number.isFinite(shown)) furthest = Math.max(furthest, shown);
+      await page.waitForTimeout(250);
+    }
+  })();
+  return async () => {
+    stopped = true;
+    await loop;
+    if (failure) throw failure;
+    return { ...seen, labels: [...seen.labels] };
+  };
+}
+
+async function seekTo(player, target, durationSeconds) {
+  const bounds = await player.timeline.boundingBox();
+  await player.timeline.click({ position: { x: bounds.width * (target / durationSeconds), y: bounds.height / 2 } });
+  await expect.poll(async () => displayedSeconds(await player.time.textContent()), { timeout: 2000 })
+    .toBeGreaterThanOrEqual(target - 1);
+}
+
 // A seek past the received audio keeps the player on play, as on mobile, silent until the network is
 // back; then it plays on by itself, and Play works with one press.
 test('FTC-PLAYBACK-OFFLINE-001 a seek past the received audio offline stays playing silently, resumes by itself when the network returns, and one Play press continues a paused one', {
@@ -829,6 +894,316 @@ test('FTC-PLAYBACK-OFFLINE-006 offline, seeks forward and back inside the receiv
     });
   } finally {
     await page.context().setOffline(false);
+    await relay.restore();
+    await globalPlayerActions.pauseToReleasePlaybackClaim();
+    relay.close();
+  }
+});
+
+// The laptop that serves the app stops its server process and starts it again mid-song: the page
+// keeps what arrived, waits on Pause at the head, never says playback is unavailable, and plays on by
+// itself once the server answers. The song reaches the page slowly, so only part of it has arrived.
+test('FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering', {
+  tag: '@area:playback',
+}, async ({ page, galleryActions, globalPlayerActions, managedAppLifecycle, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }, testInfo) => {
+  test.setTimeout(8 * 60 * 1000);
+  const SERVER_DOWN_MS = 20_000;
+  const AUDIBLE_WITHIN_MS = 3000;
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port), { playbackBytesPerSecond: PLAYBACK_BYTES_PER_SECOND });
+  const player = globalPlayerActions.globalPlayer;
+  const shownSeconds = async () => displayedSeconds(await player.time.textContent());
+  let paths = {};
+  let stopWatching = null;
+  let serverStopped = false;
+  let heldAt = 0;
+
+  try {
+    await stepLogger.step('The long song plays through a network that delivers it slowly', async () => {
+      paths = await openPlaybackAlbum({ page, galleryActions, navigationPanelActions, trackModalActions }, relay.origin);
+      const mark = await playbackEvidence.playbackMark();
+      await trackModalActions.playTrackByTitle(TITLE);
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], 60_000);
+      await trackModalActions.close();
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 8 });
+    });
+
+    await stepLogger.step('The server process stops: what arrived plays out, then the head waits silently on Pause', async () => {
+      const stoppedAt = await shownSeconds();
+      stopWatching = watchPlayer(page, player);
+      serverStopped = true;
+      await managedAppLifecycle.stop();
+      await page.waitForTimeout(SERVER_DOWN_MS);
+      const silentFrom = await playbackEvidence.playbackMark();
+      heldAt = await shownSeconds();
+      await page.waitForTimeout(3000);
+      expect((await playbackEvidence.playbackMark()).renderedFrame, 'silent once what arrived has played').toBe(silentFrom.renderedFrame);
+      expect(await shownSeconds(), 'the head waits where the audio ran out').toBe(heldAt);
+      expect(heldAt).toBeGreaterThanOrEqual(stoppedAt);
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+      await expect(player.playButton).toBeEnabled();
+    });
+
+    await stepLogger.step('The server starts again: the song plays on from the head by itself within 3 s', async () => {
+      await managedAppLifecycle.restart();
+      serverStopped = false;
+      const mark = await playbackEvidence.playbackMark();
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], AUDIBLE_WITHIN_MS);
+      await expect.poll(shownSeconds, { timeout: 5000 }).toBeGreaterThan(heldAt);
+      expect(await shownSeconds()).toBeLessThan(heldAt + 20);
+      await page.waitForTimeout(2000);
+      const seen = await stopWatching();
+      stopWatching = null;
+      expect(seen.wentBack, 'the head never went back').toEqual([]);
+      expect(seen.labels, 'the button stayed Pause all along').toEqual(['Pause']);
+      expect(seen.blocked, 'never "Playback unavailable"').toEqual([]);
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    });
+  } finally {
+    await stopWatching?.();
+    if (serverStopped) await managedAppLifecycle.restart();
+    await relay.restore();
+    await globalPlayerActions.pauseToReleasePlaybackClaim();
+    relay.close();
+  }
+});
+
+// A tunnel can hold every request for a server that went away instead of refusing it: nothing is
+// answered, nothing is closed. A seek past the received audio waits on Pause and plays on once the
+// server answers; a song pressed in such a hang starts with that one press once it answers.
+test('FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows', {
+  tag: '@area:playback',
+}, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }, testInfo) => {
+  test.setTimeout(8 * 60 * 1000);
+  const AUDIBLE_WITHIN_MS = 3000;
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port), { playbackBytesPerSecond: PLAYBACK_BYTES_PER_SECOND });
+  const player = globalPlayerActions.globalPlayer;
+  const shownSeconds = async () => displayedSeconds(await player.time.textContent());
+  let paths = {};
+  let stopWatching = null;
+  let durationSeconds = 0;
+  let heldAt = 0;
+
+  try {
+    await stepLogger.step('The long song plays through a network that delivers it slowly', async () => {
+      paths = await openPlaybackAlbum({ page, galleryActions, navigationPanelActions, trackModalActions }, relay.origin);
+      const mark = await playbackEvidence.playbackMark();
+      await trackModalActions.playTrackByTitle(TITLE);
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], 60_000);
+      await trackModalActions.close();
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 8 });
+      durationSeconds = (await player.readPlaybackTiming()).duration;
+      expect(durationSeconds).toBeGreaterThan(120);
+    });
+
+    await stepLogger.step('The tunnel holds every connection: a seek past the received audio waits silently at its place on Pause', async () => {
+      stopWatching = watchPlayer(page, player);
+      await relay.hang();
+      const target = Math.floor(durationSeconds * 0.85);
+      await seekTo(player, target, durationSeconds);
+      await page.waitForTimeout(1500);
+      const silentFrom = await playbackEvidence.playbackMark();
+      for (let waited = 0; waited < 8000; waited += 1000) {
+        await page.waitForTimeout(1000);
+        const shown = await shownSeconds();
+        expect(shown, 'the head stays where it was put').toBeGreaterThanOrEqual(target - 1);
+        expect(shown).toBeLessThanOrEqual(target + 1);
+        await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+        await expect(player.playButton).toBeEnabled();
+      }
+      expect((await playbackEvidence.playbackMark()).renderedFrame, 'silent while it waits').toBe(silentFrom.renderedFrame);
+      heldAt = await shownSeconds();
+    });
+
+    await stepLogger.step('The server answers: the song plays on from the place by itself within 3 s', async () => {
+      const mark = await playbackEvidence.playbackMark();
+      await relay.restore();
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], AUDIBLE_WITHIN_MS);
+      await expect.poll(shownSeconds, { timeout: 5000 }).toBeGreaterThan(heldAt);
+      expect(await shownSeconds()).toBeLessThan(heldAt + 20);
+      const seen = await stopWatching();
+      stopWatching = null;
+      expect(seen.wentBack, 'the head never went back').toEqual([]);
+      expect(seen.labels, 'the button stayed Pause all along').toEqual(['Pause']);
+      expect(seen.blocked, 'never "Playback unavailable"').toEqual([]);
+    });
+
+    await stepLogger.step('In another hang, one press on another song shows Pause, and it starts within 3 s of the server answering', async () => {
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
+      await trackModalActions.waitForInteractiveSummary();
+      stopWatching = watchPlayer(page, player);
+      await relay.hang();
+      const mark = await playbackEvidence.playbackMark();
+      await trackModalActions.playTrackByTitle(OTHER_TITLE);
+      for (let waited = 0; waited < 10_000; waited += 1000) {
+        await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+        await page.waitForTimeout(1000);
+      }
+      await relay.restore();
+      await expectAudibleWithin(playbackEvidence, mark, paths[OTHER_TITLE], AUDIBLE_WITHIN_MS);
+      await expect(player.title).toContainText(OTHER_TITLE);
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+      // The head moves to the pressed song's start here, so only the button and the status are read.
+      const seen = await stopWatching();
+      stopWatching = null;
+      expect(seen.labels, 'the button stayed Pause all along').toEqual(['Pause']);
+      expect(seen.blocked, 'never "Playback unavailable"').toEqual([]);
+    });
+  } finally {
+    await stopWatching?.();
+    await relay.restore();
+    await globalPlayerActions.pauseToReleasePlaybackClaim();
+    relay.close();
+  }
+});
+
+// Pausing with the network gone: Play shows at once and no "Listening history could not be saved"
+// alert ever appears; one Play continues from the audio that arrived; and once the network is back
+// the listen is saved, counted in the playback statistics.
+test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns", {
+  tag: '@area:playback',
+}, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, settingsModalAppBarActions, stepLogger, trackModalActions, utilityIntegrationsActions, utilityTabBarActions }, testInfo) => {
+  test.setTimeout(6 * 60 * 1000);
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
+  const player = globalPlayerActions.globalPlayer;
+  const { localPlaycount } = utilityIntegrationsActions.utilityIntegrationsTab;
+  const historyAlert = player.listenHistoryAlert;
+  const shownSeconds = async () => displayedSeconds(await player.time.textContent());
+  let paths = {};
+  let playcountBefore = 0;
+  let alertsSeen = 0;
+  let watchingAlerts = false;
+  let alertWatch = null;
+
+  const wifiOff = async () => {
+    await page.context().setOffline(true);
+    relay.stall();
+  };
+  const wifiOn = async () => {
+    await relay.restore();
+    await page.context().setOffline(false);
+  };
+  const openPlaybackStatistics = async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('integrations');
+    await utilityIntegrationsActions.waitForReady();
+    await utilityIntegrationsActions.utilityIntegrationsTab.scrobbling.click();
+    await expect(localPlaycount).toBeVisible();
+  };
+
+  try {
+    await stepLogger.step('The playback statistics before, then the long song plays', async () => {
+      await page.goto(`${relay.origin}/?surface=albums`);
+      await galleryActions.waitForGalleryReady();
+      await openPlaybackStatistics();
+      playcountBefore = Number(await localPlaycount.textContent());
+      expect(Number.isInteger(playcountBefore)).toBe(true);
+      await settingsModalAppBarActions.closeSettings();
+      paths = await openPlaybackAlbum({ page, galleryActions, navigationPanelActions, trackModalActions }, relay.origin);
+      const mark = await playbackEvidence.playbackMark();
+      await trackModalActions.playTrackByTitle(TITLE);
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], 60_000);
+      await trackModalActions.close();
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 8 });
+    });
+
+    await stepLogger.step('Wi-Fi off: Pause shows Play within 500 ms, and no alert about listening history ever appears', async () => {
+      // Watched every 100 ms from here until the listen is saved.
+      watchingAlerts = true;
+      alertWatch = (async () => {
+        while (watchingAlerts) {
+          alertsSeen = Math.max(alertsSeen, await historyAlert.count());
+          await page.waitForTimeout(100);
+        }
+      })();
+      await wifiOff();
+      await page.waitForTimeout(1500);
+      await player.playButton.click();
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
+      const pausedAt = await shownSeconds();
+      await page.waitForTimeout(8000);
+      expect(await shownSeconds(), 'paused where it was').toBe(pausedAt);
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Play');
+      await expect(historyAlert).toHaveCount(0);
+    });
+
+    await stepLogger.step('Still offline: one Play continues the song from the audio that arrived', async () => {
+      const pausedAt = await shownSeconds();
+      const mark = await playbackEvidence.playbackMark();
+      await player.playButton.click();
+      await expectAudibleWithin(playbackEvidence, mark, paths[TITLE], 3000);
+      await expect.poll(shownSeconds, { timeout: 5000 }).toBeGreaterThan(pausedAt);
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+      await expect(historyAlert).toHaveCount(0);
+    });
+
+    await stepLogger.step('Wi-Fi on: the song plays on, Pause shows Play, and the listen is saved, counted once in the statistics', async () => {
+      await wifiOn();
+      await page.waitForTimeout(3000);
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+      await player.playButton.click();
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
+      await openPlaybackStatistics();
+      await expect(localPlaycount).toHaveText(String(playcountBefore + 1), { timeout: 15_000 });
+      await settingsModalAppBarActions.closeSettings();
+      watchingAlerts = false;
+      await alertWatch;
+      expect(alertsSeen, "'Listening history could not be saved' never appeared").toBe(0);
+    });
+  } finally {
+    watchingAlerts = false;
+    await alertWatch;
+    await wifiOn();
+    await globalPlayerActions.pauseToReleasePlaybackClaim();
+    relay.close();
+  }
+});
+
+// A song pressed with the network gone waits on Pause and starts by itself once the network is back:
+// the listener never has to press it again. This laptop never reports `offline`.
+test('FTC-PLAYBACK-OFFLINE-010 a song pressed while the network is gone shows Pause and starts by itself within 2 s of the network returning, with no second press', {
+  tag: '@area:playback',
+}, async ({ page, galleryActions, globalPlayerActions, navigationPanelActions, playbackEvidence, stepLogger, trackModalActions }, testInfo) => {
+  test.setTimeout(6 * 60 * 1000);
+  const AUDIBLE_WITHIN_MS = 2000;
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
+  const player = globalPlayerActions.globalPlayer;
+  let paths = {};
+  let stopWatching = null;
+  let mark = null;
+
+  try {
+    await stepLogger.step('The long song plays, with its album open', async () => {
+      paths = await openPlaybackAlbum({ page, galleryActions, navigationPanelActions, trackModalActions }, relay.origin);
+      const playing = await playbackEvidence.playbackMark();
+      await trackModalActions.playTrackByTitle(TITLE);
+      await expectAudibleWithin(playbackEvidence, playing, paths[TITLE], 60_000);
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+    });
+
+    await stepLogger.step('The network goes; one press on another song shows Pause and waits', async () => {
+      stopWatching = watchPlayer(page, player);
+      relay.stall();
+      await page.waitForTimeout(1000);
+      mark = await playbackEvidence.playbackMark();
+      await trackModalActions.playTrackByTitle(OTHER_TITLE);
+      for (let waited = 0; waited < 8000; waited += 1000) {
+        await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+        await page.waitForTimeout(1000);
+      }
+    });
+
+    await stepLogger.step('The network returns: the pressed song sounds within 2 s, nothing pressed again', async () => {
+      await relay.restore({ revive: false });
+      await expectAudibleWithin(playbackEvidence, mark, paths[OTHER_TITLE], AUDIBLE_WITHIN_MS);
+      await expect(player.title).toContainText(OTHER_TITLE);
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+      const seen = await stopWatching();
+      stopWatching = null;
+      expect(seen.labels, 'the button stayed Pause all along').toEqual(['Pause']);
+      expect(seen.blocked, 'never "Playback unavailable"').toEqual([]);
+    });
+  } finally {
+    await stopWatching?.();
     await relay.restore();
     await globalPlayerActions.pauseToReleasePlaybackClaim();
     relay.close();

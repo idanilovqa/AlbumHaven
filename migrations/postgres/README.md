@@ -369,6 +369,12 @@ tracks through indexes (0045, 0294 and this one) and reads only those, never eve
 It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
 the index and columns can stay unused.
 
+Migration `0313_index_remote_cover_previews_by_age.sql` adds an index on
+`library.remote_cover_previews (updated_at)`. Before storing a Cover Look Up card preview, the application
+deletes at most 100 previews written more than 30 days earlier, found through this index; a deleted preview
+is fetched again from its provider on the next open. Previews are derived provider data with no user choice.
+It changes no rows itself. For rollback, roll back the application first; the index can stay unused.
+
 Migration `0086_create_root_gallery_projection.sql` adds the derived,
 library-scoped Gallery projection and its transactional invalidation boundary.
 Rollback first disables projection readers and writers, then removes its triggers,

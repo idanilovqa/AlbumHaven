@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-121:] == [
+    assert migration_names[-122:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -599,7 +599,18 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0309_create_cover_lookup_pasted_images.sql",
         "0310_key_problematic_items_by_track_path.sql",
         "0311_index_album_cover_min_edge.sql",
+        "0313_index_remote_cover_previews_by_age.sql",
     ]
+
+
+def test_remote_cover_preview_age_migration_adds_only_the_updated_at_index():
+    """M8: stored previews are deleted by age through this index, never by a table sweep."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0313_index_remote_cover_previews_by_age.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists remote_cover_previews_updated_at_idx "
+        "on library.remote_cover_previews (updated_at);"
+    )
 
 
 def test_user_cover_choice_migration_adds_three_checked_partial_indexes_and_documents_its_restore_order():

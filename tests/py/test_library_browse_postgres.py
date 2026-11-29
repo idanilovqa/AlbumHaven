@@ -2430,6 +2430,64 @@ def test_selected_collaboration_artist_keeps_distinct_family_chip_outside_primar
     )
 
 
+@pytest.mark.parametrize("stale_reason,family", [
+    ("missing_readiness_metadata", []),
+    ("builder_version_changed", []),
+    ("projection_not_ready", ["Neal Morse & The Resonance"]),
+    ("", ["Neal Morse & The Resonance"]),
+])
+def test_selected_artist_shows_no_family_while_its_published_relations_are_gone(
+    monkeypatch,
+    committed_inventory_queries_for_legacy_browse_fakes,
+    stale_reason,
+    family,
+):
+    """FTC-GALLERY-STARTUP-005Q: until start-up rebuilds a projection whose readiness is gone or from an older
+    builder, the selected view shows only the artist; a journaled staleness keeps its last published family."""
+    from music_app.services import artist_family_postgres
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(
+            committed_inventory_queries_for_legacy_browse_fakes
+        ),
+        album_ratings_service=_EmptyAlbumRatingsService(),
+    )
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: {
+        "alias_to_canonical": {"Neal Morse": "Neal Morse"},
+        "canonical_to_aliases": {"Neal Morse": ["Neal Morse"]},
+        "projection_stale_reason": stale_reason,
+        "projection_structure_complete": True,
+    })
+    monkeypatch.setattr(
+        artist_family_postgres,
+        "load_selected_artist_family_projection",
+        lambda *_args, **_kwargs: {"loaded": True, "family_artists": ["Neal Morse & The Resonance"]},
+    )
+    monkeypatch.setattr(
+        repository,
+        "_load_selected_artist_rows",
+        lambda _artists, _state, **_kwargs: [
+            _browse_album_row(artist="Neal Morse", album_id=1, album_key="neal-solo", title="Neal Solo")
+        ],
+    )
+    monkeypatch.setattr(
+        repository,
+        "_load_artist_preview_rows",
+        lambda *_args, **_kwargs: [
+            _browse_album_row(
+                artist="Neal Morse & The Resonance", album_id=2, album_key="no-hill", title="No Hill For A Climber",
+            )
+        ],
+    )
+
+    payload = repository.build_selected_artist_payload(query_params={"artist": "Neal Morse"})
+
+    assert payload["related_artists"] == family
+    assert [group["artist"] for group in payload["family_artist_groups"]] == family
+
+
 def test_inventory_backed_search_keeps_existing_selection_semantics_without_n_plus_one(
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,

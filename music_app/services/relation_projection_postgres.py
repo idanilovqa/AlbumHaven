@@ -39,8 +39,9 @@ _ARTIST_SEARCH_PROJECTION_ROWS_KEY = "_artist_search_projection_rows"
 _COOPERATIVE_YIELD_INTERVAL = 256
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
 # Whole-projection staleness that no journal replay can repair: the published readiness is gone or came from an
-# older builder. Start-up rebuilds it once in the background, with progress; requests keep serving the stored rows.
-_UNPUBLISHED_PROJECTION_REASONS = frozenset({"missing_readiness_metadata", "builder_version_changed"})
+# older builder. Start-up rebuilds it once in the background, with progress; meanwhile requests serve the stored rows
+# for grouping but no family (FTC-GALLERY-STARTUP-005Q).
+UNPUBLISHED_PROJECTION_REASONS = frozenset({"missing_readiness_metadata", "builder_version_changed"})
 # Reading, fingerprinting, building and publishing the whole library's relations.
 FULL_BUILD_STEPS = 4
 
@@ -596,7 +597,7 @@ def _ensure_relation_projection_ready(
     scan_cache = _relation_projection_scan_cache_from_row(snapshot_row)
     # Neither a journal replay nor the stored rows can stand in for a published readiness that is gone.
     allow_initialized_rebuild = allow_initialized_rebuild or (
-        rebuild_unpublished and relation_projection_stale_reason(scan_cache) in _UNPUBLISHED_PROJECTION_REASONS)
+        rebuild_unpublished and relation_projection_stale_reason(scan_cache) in UNPUBLISHED_PROJECTION_REASONS)
     if scan_cache.get('normalized_relation_dirty') and not allow_initialized_rebuild:
         from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
         try:

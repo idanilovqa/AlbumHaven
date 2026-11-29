@@ -1792,6 +1792,11 @@ class PostgresLibraryBrowseRepository:
             canonical_to_aliases=canonical_to_aliases,
             connection=_connection,
         )
+        from music_app.services.relation_projection_postgres import UNPUBLISHED_PROJECTION_REASONS
+
+        if relation_alias_maps.get("projection_stale_reason") in UNPUBLISHED_PROJECTION_REASONS:
+            # The published relations are gone or from an older builder: no family until start-up rebuilds them.
+            family_context = {**family_context, "family_artists": []}
         if selected_subphase_ms is not None:
             selected_subphase_ms["selected_family_context"] = (
                 perf_counter() - family_context_started_at

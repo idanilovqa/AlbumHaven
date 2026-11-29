@@ -2,8 +2,8 @@ import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 
-// Read-only synthetic controls near the top of the fixture's alphabetical Problematic Files list.
-const PROBLEMATIC_ALBUMS = ['Missing Cover Control 01', 'Missing Cover Control 02'];
+// Read-only sidebar fixtures at the top of the fixture's alphabetical Problematic Files list.
+const PROBLEMATIC_ALBUMS = ['Comfortably Numb Sidebar Fixture 01', 'Comfortably Numb Sidebar Fixture 02'];
 // Library-wide pollers that run on every page; everything else after the Home tap must be Home's own data.
 const GLOBAL_POLL_PATHS = new Set(['/status', '/playback/state']);
 const HOME_SETTLE_MS = 3000;

@@ -41,9 +41,7 @@
 .album-track-table__disc--collapsible > summary::before { align-self: center; color: var(--appearance-ink, var(--text)); }
 .album-track-table__disc-title { font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
 .album-track-table__disc-count { color: var(--appearance-muted, var(--muted)); font-size: .78rem; }
-.album-track-table__disc-length { margin-left: auto; color: var(--appearance-muted, var(--muted)); font-size: .78rem; font-variant-numeric: tabular-nums; }
 .album-track-table__disc--collapsible:not([open]) > summary { border-bottom: 1px solid color-mix(in srgb, var(--appearance-line, var(--border)) 80%, transparent); }
-.album-track-table__disc--collapsible:not([open]) .album-track-table__disc-length { display: none; }
 .album-track-table__title[data-title-prefix]::before { content: attr(data-title-prefix); }
 /* Loading skeleton rows sized like real rows. */
 @keyframes album-track-table-skeleton { to { background-position: -200% 0; } }

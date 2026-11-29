@@ -1507,9 +1507,12 @@ export class GalleryActions {
     const responsePromise = this.galleryPage.page.waitForResponse((response) => {
       if (response.request().method() !== 'GET' || !response.ok()) return false;
       const url = new URL(response.url());
+      // The search starts its library-wide Loose Tracks request alongside the gallery
+      // request (same q, no payload tier); only the gallery request answers the search.
       return url.pathname === '/view-data'
         && String(url.searchParams.get('q') || '').trim() === expectedQuery
-        && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full';
+        && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full'
+        && !url.searchParams.has('include_library_wide_non_album');
     }, { timeout });
     let submittedAtMs = 0;
     await searchToolbarActions.submitPreparedQueryWithEnter(expectedQuery, {

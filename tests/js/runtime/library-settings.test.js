@@ -34,6 +34,7 @@ function loadHelpers(overrides = {}) {
     },
     // Owned by utility-list-builders.js; only the title and id matter here.
     buildUtilitySectionHeading: (title, id = '') => `<h4${id ? ` id="${id}"` : ''}>${title}</h4>`,
+    buildUtilitySubsectionLabel: (title, id = '') => `<h5${id ? ` id="${id}"` : ''}>${title}</h5>`,
     escapeHtml(value) {
       return String(value ?? '')
         .replaceAll('&', '&amp;')
@@ -843,7 +844,7 @@ test('Library Data Corrections sits above Album ratings, defaults to Display onl
   context.state.utility.librarySettings.loaded = true;
   context.state.utility.librarySettings.allowedActions['library.files.edit_tags'] = true;
   const markup = context.buildUtilityLibrarySettingsDetail();
-  const corrections = markup.indexOf('Library Data Corrections');
+  const corrections = markup.indexOf('Library data corrections');
   assert.ok(corrections > 0 && corrections < markup.indexOf('Album ratings'));
   assert.ok(markup.indexOf('Album ratings') < markup.indexOf('data-save-library-settings'));
   assert.match(markup, /<p[^>]*>Corrects text metadata across your whole library\.<\/p>/);

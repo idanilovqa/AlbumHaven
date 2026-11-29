@@ -3,14 +3,16 @@ const { test, expect } = require('@playwright/test');
 const { applyFixtureAppearance } = require('./appearanceFixture');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
-const STYLES = ['runtime/base-layout.css', 'button-component.css', 'runtime/utilities.css', 'gallery-main.css', 'appearance-backgrounds.css', 'mobile-layout.css'];
+const STYLES = ['runtime/base-layout.css', 'button-component.css', 'runtime/utilities.css', 'runtime/non-album-and-player.css', 'gallery-main.css', 'appearance-backgrounds.css', 'mobile-layout.css'];
 const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-helpers.js', 'runtime/gallery-main-components.js', 'button-component.js', 'path-input.js', 'runtime/utility-list-builders.js', 'runtime/library-settings.js'];
+// Each tab opens with its first section heading; the tab name is never a separate title line.
 const TABS = {
-  library: ['Main Library', 'Hoard', 'New Arrivals', 'Move policy', 'Library Data Corrections', 'Album ratings'],
-  lastfm: ['Scrobbling', 'Playback statistics'],
-  foobar: ['Foobar', 'Import playback history'],
-  local_playlist_import: [],
+  library: { headings: ['Library'], labels: ['Main Library', 'Hoard', 'New Arrivals', 'Move policy', 'Library data corrections', 'Album ratings'] },
+  lastfm: { headings: ['Scrobbling', 'Playback statistics'], labels: [] },
+  foobar: { headings: ['Foobar2000', 'Import playback history'], labels: [] },
+  local_playlist_import: { headings: ['Import Local Playlist'], labels: [] },
 };
+const LIBRARY_COPY = ['Folders for the music you will never listen to. Probably.', 'New Releases folders.'];
 const TYPE_PROPERTIES = ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'textTransform', 'color'];
 
 async function mountIntegrations(page, width, palette) {
@@ -18,6 +20,8 @@ async function mountIntegrations(page, width, palette) {
   await page.setContent(`<div class="utility-modal" id="utility-modal" data-active-tab="integrations"><div class="utility-modal-dialog">
     <section class="utility-detail" id="detail" style="width:100%;box-sizing:border-box"></section>
     <span class="utility-detail-section-title" id="pf-title">Duplicate files</span><span class="gallery-divider__line" id="gallery-line"></span>
+    <div id="gallery-group" style="width:300px"><div class="artist-subsection-label" id="gallery-label"><span>Studio Albums</span><span class="gallery-divider__line"></span><span>3 albums</span></div></div>
+    <span id="token-probe" style="color:var(--subsection-label-color)">token</span>
   </div></div>`);
   for (const name of STYLES) await page.addStyleTag({ path: path.join(staticRoot, 'css', name) });
   await page.evaluate(() => {
@@ -45,37 +49,68 @@ async function renderTab(page, key) {
   }, key);
 }
 
-// Reads the detail's headings, the PF/gallery references and any leftover one-sided rules.
+// Reads the detail's headings and subsection labels, the PF/gallery references and any leftover one-sided rules.
 function measure(page) {
   return page.evaluate((properties) => {
     const pick = (element) => Object.fromEntries(properties.map(name => [name, getComputedStyle(element)[name]]));
     const detail = document.getElementById('detail');
     const detailBox = detail.getBoundingClientRect();
-    const contentRight = detailBox.left + detail.clientLeft + detail.clientWidth - parseFloat(getComputedStyle(detail).paddingRight);
-    const headings = Array.from(detail.querySelectorAll('h4')).map((heading) => {
+    const detailStyle = getComputedStyle(detail);
+    const contentLeft = detailBox.left + detail.clientLeft + parseFloat(detailStyle.paddingLeft);
+    const contentRight = detailBox.left + detail.clientLeft + detail.clientWidth - parseFloat(detailStyle.paddingRight);
+    const describe = (heading) => {
       const title = Array.from(heading.querySelectorAll('*')).find(element => element.children.length === 0 && element.textContent.trim()) || heading;
       const line = heading.lastElementChild && heading.lastElementChild !== title ? heading.lastElementChild : null;
       const titleBox = title.getBoundingClientRect();
       const lineBox = line?.getBoundingClientRect();
       return {
-        text: heading.textContent.trim(), style: pick(title), visibleText: title.innerText.trim(),
+        text: heading.textContent.trim(), style: pick(title), visibleText: title.innerText.trim(), left: heading.getBoundingClientRect().left,
         titleBox: { left: titleBox.left, right: titleBox.right, top: titleBox.top, bottom: titleBox.bottom },
         line: line && { left: lineBox.left, right: lineBox.right, height: lineBox.height, middle: lineBox.top + lineBox.height / 2, background: getComputedStyle(line).backgroundColor },
       };
-    });
+    };
     const plainRules = Array.from(detail.querySelectorAll('*')).filter((element) => {
       if (element.matches('hr, .utility-divider')) return true;
       const style = getComputedStyle(element);
       const side = edge => parseFloat(style[`border${edge}Width`]) > 0 && style[`border${edge}Style`] !== 'none';
       return (side('Top') || side('Bottom')) && !side('Left') && !side('Right');
     }).map(element => element.outerHTML.slice(0, 120));
+    const firstHeading = detail.querySelector('h4');
+    const galleryLabel = document.getElementById('gallery-label');
+    const lastfmIdentity = detail.querySelector('.settings-lastfm-identity');
+    const scrobbled = detail.querySelector('[data-lastfm-scrobbled]');
     return {
-      contentRight, headings, plainRules,
+      contentLeft, contentRight, plainRules,
+      headings: Array.from(detail.querySelectorAll('h4')).map(describe),
+      labels: Array.from(detail.querySelectorAll('h5')).map(describe),
+      titleLines: detail.querySelectorAll('h1, h2, h3').length,
+      opensWithHeading: Boolean(firstHeading) && detail.textContent.trim().startsWith(firstHeading.textContent.trim()),
+      text: detail.textContent.replace(/\s+/g, ' '),
+      lastfm: lastfmIdentity && {
+        text: lastfmIdentity.textContent.replace(/\s+/g, ' ').trim(),
+        inFirstSection: firstHeading.closest('section')?.contains(lastfmIdentity) === true,
+        top: lastfmIdentity.getBoundingClientRect().top,
+        bottom: lastfmIdentity.getBoundingClientRect().bottom,
+        headingBottom: firstHeading.getBoundingClientRect().bottom,
+        scrobbledTop: scrobbled?.getBoundingClientRect().top,
+      },
       pf: pick(document.getElementById('pf-title')),
+      gallery: { style: pick(galleryLabel.firstElementChild), indent: galleryLabel.getBoundingClientRect().left - galleryLabel.parentElement.getBoundingClientRect().left },
+      token: getComputedStyle(document.getElementById('token-probe')).color,
       galleryLine: getComputedStyle(document.getElementById('gallery-line')).backgroundColor,
       overflow: detail.scrollWidth - detail.clientWidth,
     };
   }, TYPE_PROPERTIES);
+}
+
+function expectRuleToBodyEdge(result, key, heading) {
+  expect(heading.line, `${key} ${heading.text} divider`).not.toBeNull();
+  expect(heading.line.height, `${key} ${heading.text} divider thickness`).toBeCloseTo(1, 0);
+  expect(heading.line.background, `${key} ${heading.text} divider colour`).toBe(result.galleryLine);
+  expect(heading.line.left, `${key} ${heading.text} divider follows the title`).toBeGreaterThan(heading.titleBox.right);
+  expect(heading.line.middle, `${key} ${heading.text} divider shares the title line`).toBeGreaterThan(heading.titleBox.top);
+  expect(heading.line.middle, `${key} ${heading.text} divider shares the title line`).toBeLessThan(heading.titleBox.bottom);
+  expect(Math.abs(heading.line.right - result.contentRight), `${key} ${heading.text} divider reaches the body edge`).toBeLessThanOrEqual(1);
 }
 
 for (const [label, width] of [['desktop', 1000], ['phone', 375]]) {
@@ -85,19 +120,33 @@ for (const [label, width] of [['desktop', 1000], ['phone', 375]]) {
       for (const [key, expected] of Object.entries(TABS)) {
         await renderTab(page, key);
         const result = await measure(page);
-        expect(result.headings.map(heading => heading.text), key).toEqual(expected);
+        expect(result.headings.map(heading => heading.text), key).toEqual(expected.headings);
+        expect(result.titleLines, `${key} has no tab title line besides its headings`).toBe(0);
+        expect(result.opensWithHeading, `${key} opens with its first section heading`).toBe(true);
         expect(result.plainRules, `${key} keeps no standalone plain divider`).toEqual([]);
         expect(result.overflow, `${key} does not scroll sideways`).toBeLessThanOrEqual(1);
         for (const heading of result.headings) {
           expect(heading.style, `${key} ${heading.text} typography`).toEqual(result.pf);
           expect(heading.visibleText, `${key} ${heading.text} renders in capitals`).toBe(heading.text.toUpperCase());
-          expect(heading.line, `${key} ${heading.text} divider`).not.toBeNull();
-          expect(heading.line.height, `${key} ${heading.text} divider thickness`).toBeCloseTo(1, 0);
-          expect(heading.line.background, `${key} ${heading.text} divider colour`).toBe(result.galleryLine);
-          expect(heading.line.left, `${key} ${heading.text} divider follows the title`).toBeGreaterThan(heading.titleBox.right);
-          expect(heading.line.middle, `${key} ${heading.text} divider shares the title line`).toBeGreaterThan(heading.titleBox.top);
-          expect(heading.line.middle, `${key} ${heading.text} divider shares the title line`).toBeLessThan(heading.titleBox.bottom);
-          expect(Math.abs(heading.line.right - result.contentRight), `${key} ${heading.text} divider reaches the body edge`).toBeLessThanOrEqual(1);
+          expect(Math.abs(heading.left - result.contentLeft), `${key} ${heading.text} starts at the body edge`).toBeLessThanOrEqual(1);
+          expectRuleToBodyEdge(result, key, heading);
+        }
+        expect(result.labels.map(item => item.text), `${key} subsection labels`).toEqual(expected.labels);
+        expect(result.gallery.indent, 'gallery release-type labels are indented').toBeGreaterThan(0);
+        for (const item of result.labels) {
+          expect(item.style, `${key} ${item.text} uses the gallery release-type label style`).toEqual(result.gallery.style);
+          expect(item.style.color, `${key} ${item.text} uses the shared golden token`).toBe(result.token);
+          expect(item.visibleText, `${key} ${item.text} renders in capitals`).toBe(item.text.toUpperCase());
+          expect(Math.abs(item.left - result.contentLeft - result.gallery.indent), `${key} ${item.text} indent`).toBeLessThanOrEqual(1);
+          expectRuleToBodyEdge(result, key, item);
+        }
+        if (key === 'library') for (const copy of LIBRARY_COPY) expect(result.text, `library copy ${copy}`).toContain(copy);
+        if (key === 'lastfm') {
+          expect(result.lastfm, 'Last.FM status line').not.toBeNull();
+          expect(result.lastfm.text, 'Last.FM status line').toBe('Last.FM ✓ Connected');
+          expect(result.lastfm.inFirstSection, 'Last.FM status belongs to Scrobbling').toBe(true);
+          expect(result.lastfm.top, 'Last.FM status sits under the Scrobbling heading').toBeGreaterThanOrEqual(result.lastfm.headingBottom);
+          expect(result.lastfm.bottom, 'Last.FM status is the first line, above Scrobbled').toBeLessThanOrEqual(result.lastfm.scrobbledTop);
         }
       }
     });

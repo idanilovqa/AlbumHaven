@@ -1952,7 +1952,7 @@
 }
 .library-settings-root-row { grid-template-columns: minmax(0, 1fr); }
 .settings-integration-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 12px; }
-.settings-scrobbling-heading { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; }
+.settings-lastfm-identity { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; margin: 0; font-size: 1.05rem; font-weight: 700; }
 .settings-connected-status { display: inline-flex; align-items: center; gap: 8px; font-size: .9rem; color: var(--success, var(--accent)); }
 .lastfm-scrobble-status { display: grid; gap: 6px; }
 .lastfm-scrobble-status p { margin: 0; }

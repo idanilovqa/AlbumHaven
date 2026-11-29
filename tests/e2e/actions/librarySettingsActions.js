@@ -17,14 +17,14 @@ export class LibrarySettingsActions {
       const section = document.querySelector('[aria-labelledby="library-data-corrections-heading"]');
       const order = (text) => document.querySelector('.utility-rule-detail')?.textContent.indexOf(text) ?? -1;
       return {
-        heading: section?.querySelector('h4')?.textContent.trim() || '',
+        heading: document.getElementById('library-data-corrections-heading')?.textContent.trim() || '',
         description: section?.querySelector('p')?.textContent.trim() || '',
         options: Array.from(section?.querySelectorAll('input[type="radio"]') || []).map((input) => ({
           label: input.closest('label')?.textContent.trim() || '',
           checked: input.checked,
           disabled: input.disabled,
         })),
-        aboveAlbumRatings: order('Library Data Corrections') >= 0 && order('Library Data Corrections') < order('Album ratings'),
+        aboveAlbumRatings: order('Library data corrections') >= 0 && order('Library data corrections') < order('Album ratings'),
       };
     });
   }

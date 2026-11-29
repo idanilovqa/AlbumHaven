@@ -1926,7 +1926,9 @@ const applyMissingAlbumRemovalToViewDefault = function applyMissingAlbumRemovalT
       ? state.utility.problematicFiles
       : []).filter((album) => String(album?.key || '').trim() !== normalizedKey);
     if (String(state.utility.selectedProblematicKey || '').trim() === normalizedKey) {
+      // Nothing stays selected; the list does not pick another album (clearProblematicSelection).
       state.utility.selectedProblematicKey = '';
+      state.utility.problematicSelectionCleared = true;
     }
   }
   if (typeof renderView === 'function') {

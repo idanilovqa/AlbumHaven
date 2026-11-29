@@ -10378,6 +10378,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/problematicListSelectionLeaves.spec.js",
+    "case": "desktop › the selected album leaving mid-list selects nothing and keeps the rows above where they were",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop: the selected album leaving mid-list selects nothing and keeps the rows above where they were"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicListSelectionLeaves.spec.js",
+    "case": "phone › the selected album leaving mid-list selects nothing and keeps the rows above where they were",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone: the selected album leaving mid-list selects nothing and keeps the rows above where they were"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/problemExclusionRuleOrder.spec.js",
     "case": "a queued and then saved Ignore shows each rule at its reload position",
     "profile": null,

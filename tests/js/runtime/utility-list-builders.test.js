@@ -4448,18 +4448,18 @@ test('watchSaveTask does not claim a Problematic Files view opened after a tag e
 test('watchSaveTask owns Problematic Files mutation state until its matching terminal task reconciles selection and scroll', async () => {
   const scenarios = [
     {
-      name: 'removed middle album selects the nearest previous survivor',
+      name: 'a removed middle album leaves nothing selected',
       beforeKeys: ['album-first', 'album-removed', 'album-last'],
       selectedKey: 'album-removed',
       afterKeys: ['album-first', 'album-last'],
-      expectedSelectedKey: 'album-first',
+      expectedSelectedKey: '',
     },
     {
-      name: 'removed first album falls forward to the first survivor',
+      name: 'a removed first album leaves nothing selected',
       beforeKeys: ['album-removed', 'album-last'],
       selectedKey: 'album-removed',
       afterKeys: ['album-last'],
-      expectedSelectedKey: 'album-last',
+      expectedSelectedKey: '',
     },
     {
       name: 'surviving album retains selection',
@@ -4504,7 +4504,6 @@ test('watchSaveTask owns Problematic Files mutation state until its matching ter
       mutationAtPolls.push(mutation ? {
         taskId: mutation.taskId,
         albumKey: mutation.albumKey,
-        priorKeys: Array.from(mutation.priorKeys || []),
         priorScrollTop: mutation.priorScrollTop,
       } : null);
       const responseTaskId = pollIndex === 0 ? 'unrelated-save-task' : taskId;
@@ -4538,7 +4537,6 @@ test('watchSaveTask owns Problematic Files mutation state until its matching ter
       [0, 1].map(() => ({
         taskId,
         albumKey: scenario.selectedKey,
-        priorKeys: scenario.beforeKeys,
         priorScrollTop,
       })),
       `${scenario.name}: mutation ownership must exist before polling and survive an unrelated terminal payload`,
@@ -4618,7 +4616,7 @@ test('Problematic Files mutation follows the retained source album when a struct
   );
 });
 
-test('a save entry settles a filtered Problematic Files mutation at once: the album leaves and the row above is selected', async () => {
+test('a save entry settles a filtered Problematic Files mutation at once: the album leaves and nothing is selected', async () => {
   const context = loadHelpers();
   const album = (key, name, reasons) => ({
     key,
@@ -4658,7 +4656,8 @@ test('a save entry settles a filtered Problematic Files mutation at once: the al
     ['album-a', 'album-b', 'album-c-1999', 'album-d'],
   );
   assert.deepEqual(Array.from(context.getFilteredProblematicAlbums(), (item) => item.key), ['album-a', 'album-d']);
-  assert.equal(context.state.utility.selectedProblematicKey, 'album-a', 'the nearest row above that is still shown');
+  assert.equal(context.state.utility.selectedProblematicKey, '', 'no other album is selected in its place');
+  assert.equal(context.state.utility.problematicSelectionCleared, true);
   assert.deepEqual(loadedDetails, []);
 
   context.state.utility.selectedProblematicKey = below.key;
@@ -4669,7 +4668,7 @@ test('a save entry settles a filtered Problematic Files mutation at once: the al
     ['album-a', 'album-b', 'album-c-1999'],
     'an album with no problem left leaves the list',
   );
-  assert.equal(context.state.utility.selectedProblematicKey, 'album-a');
+  assert.equal(context.state.utility.selectedProblematicKey, '');
 });
 
 test('pending Problematic Files mutation preserves explicit sidebar navigation and its newer scroll position', async () => {
@@ -4799,7 +4798,7 @@ test('final-row mutation retains enough list geometry to restore scrollTop 659 a
   assert.equal(contentHeight - 200, 572, 'the final row removal must reduce the natural max scroll');
   assert.equal(listElement.scrollTop, 659, 'temporary retained geometry must allow exact scroll restoration');
   assert.equal(retainedNodes.length, 1, 'retained geometry must be scrollable content, not container min-height');
-  assert.equal(context.state.utility.selectedProblematicKey, survivingAlbum.key);
+  assert.equal(context.state.utility.selectedProblematicKey, '');
 });
 
 test('Problematic Files mutation restores sidebar scroll after deferred browser anchoring', async () => {
@@ -7874,7 +7873,7 @@ test('structural reconciliation removes every obsolete problematic identity afte
   assert.equal(context.state.utility.selectedProblematicKey, '');
 });
 
-test('removing the selected problematic row silently selects the nearest previous survivor', () => {
+test('removing the selected problematic row leaves nothing selected', () => {
   const { context } = loadProblematicTrackNavigationHelpers();
   const first = { key: 'album-first', track_paths: ['C:\\Music\\First\\01.flac'] };
   const removed = { key: 'album-removed', track_paths: ['C:\\Music\\Removed\\01.flac'] };
@@ -7884,7 +7883,6 @@ test('removing the selected problematic row silently selects the nearest previou
   context.state.utility.problematicMutation = {
     taskId: 'task-17',
     albumKey: removed.key,
-    priorKeys: [first.key, removed.key, last.key],
     priorScrollTop: 237,
   };
 
@@ -7894,7 +7892,8 @@ test('removing the selected problematic row silently selects the nearest previou
     Array.from(context.state.utility.problematicFiles, (album) => album.key),
     [first.key, last.key],
   );
-  assert.equal(context.state.utility.selectedProblematicKey, first.key);
+  assert.equal(context.state.utility.selectedProblematicKey, '');
+  assert.equal(context.state.utility.problematicSelectionCleared, true);
   assert.equal(context.state.utility.problematicMutation?.priorScrollTop, 237);
 });
 

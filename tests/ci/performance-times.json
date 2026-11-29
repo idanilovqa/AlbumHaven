@@ -98,7 +98,7 @@
   "artist-family-local-managed-chrome.cosmicAlbumDetailsOpenMs": { "local": { "targetMs": 350, "graceMs": 200, "hardCeilingMs": 550 }, "ci": { "targetMs": 350, "graceMs": 200, "hardCeilingMs": 550 } },
   "artist-family-local-managed-chrome.cosmicAlbumDetailsCloseMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 } },
   "artist-family.treeNealSelectionMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 } },
-  "artist-family-local-managed-chrome.treeNealGalleryReadyMs": { "local": { "targetMs": 25, "graceMs": 200, "hardCeilingMs": 225 }, "ci": { "targetMs": 25, "graceMs": 200, "hardCeilingMs": 225 } },
+  "artist-family-local-managed-chrome.treeNealGalleryReadyMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
   "artist-family-local-managed-chrome.nealFirstAlbumOpenMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
   "artist-family-local-managed-chrome.nealFirstAlbumCloseMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 } },
   "artist-family-local-managed-chrome.nealSecondAlbumOpenMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },

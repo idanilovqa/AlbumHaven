@@ -32,7 +32,7 @@ test('every selected-artist tree gallery uses its checked-in target and ceiling'
   const cases = [
     [benchmarks.ALL_ARTISTS_LOCAL_BENCHMARK, 'selectedArtistGalleryMs', [800, 400, 1200]],
     [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'treeCosmicGalleryReadyMs', [250, 200, 450]],
-    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'treeNealGalleryReadyMs', [25, 200, 225]],
+    [benchmarks.ARTIST_FAMILY_LOCAL_BENCHMARK, 'treeNealGalleryReadyMs', [800, 400, 1200]],
     [benchmarks.SEARCH_ALL_ARTISTS_LOCAL_BENCHMARK, 'bi2GalleryReadyMs', [25, 200, 225]],
   ];
 

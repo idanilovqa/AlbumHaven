@@ -2392,13 +2392,6 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
   let deletedPath = '';
   let ownedPath = '';
   let taskId = '';
-  const readLocalSectionState = () => coverLookupActions.coverLookup.localSectionCoverCards.evaluateAll((cards, resolutionSelector) => (
-    cards.map((card) => ({
-      sourcePath: String(card.getAttribute('data-select-local-cover') || '').trim(),
-      resolution: String(card.querySelector(resolutionSelector)?.textContent || '').trim(),
-      isActive: card.getAttribute('data-cover-lookup-local-active') === '1',
-    }))
-  ), coverLookupActions.coverLookup.localCoverResolutionWithinCardSelector);
   const orderedPaths = (candidates) => candidates.slice().sort((left, right) => {
     const sortKey = (candidate) => {
       const [, width = '0', height = '0'] = candidate.resolution.match(/(\d+)\s*[x×]\s*(\d+)/i) || [];
@@ -2469,7 +2462,7 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       await coverLookupActions.openDrawer();
       await coverLookupActions.openTaskById(taskId);
       await coverLookupActions.waitForModalReady();
-      const selectedReopen = await readLocalSectionState();
+      const selectedReopen = await coverLookupActions.readLocalSectionCoverCandidates();
       const selectedReopenPaths = selectedReopen.map((item) => item.sourcePath);
       // Promotion may collapse an identical generated cover.jpg; surviving LOCAL art must already be final.
       expect(selectedReopenPaths).toEqual(orderedPaths(selectedReopen));
@@ -3997,7 +3990,8 @@ test('FTC-COVERS-048 every Cover Look Up opening shows all of its cards at once'
       await coverLookupActions.selectLocalCoverBySourcePathAndSave(ownedPath);
       const samples = await observeOpening(() => trackModalActions.openCoverLookup());
       const { first } = expectLocalCardsAtOnce(samples, 'reopening after a cover change');
-      expect(first).toMatchObject({ activeLocal: ownedPath, selectedImageComplete: true });
+      // A card names its image by its opaque cover reference, never its path.
+      expect(first).toMatchObject({ activeLocal: await coverReferenceForPath(ownedPath), selectedImageComplete: true });
       expect(samples.filter(sample => sample.loadingLines), 'no placeholder cards after a change').toEqual([]);
     });
 

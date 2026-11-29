@@ -597,6 +597,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0301_create_remote_cover_previews.sql",
         "0309_create_cover_lookup_pasted_images.sql",
         "0310_key_problematic_items_by_track_path.sql",
+        "0311_index_album_cover_min_edge.sql",
     ]
 
 

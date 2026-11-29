@@ -740,6 +740,7 @@ def refresh_cover_artwork_request(
     log_cover_refresh_completion: CoverRefreshLogger,
     bulk_negative_cache_ttl_seconds: float,
     job_workers: int,
+    force_search: bool = False,
 ) -> dict[str, object]:
     context = build_cover_refresh_context(get_state=get_state, config=config)
     jobs = select_background_cover_refresh_jobs(
@@ -766,6 +767,7 @@ def refresh_cover_artwork_request(
         logger=logger,
         log_app_event=log_app_event,
         mode="background",
+        force_search=force_search,
         allow_apple_web_fallback=False,
         allow_apple_web_fallback_when_has_cover=False,
         negative_cache_ttl_seconds=bulk_negative_cache_ttl_seconds,

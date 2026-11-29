@@ -333,9 +333,10 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     const renamed = `Quillmere Collective ${suffix}`;
     const moved = 'North Shore';
     const kept = 'South Shore';
+    // Filed as FTC-TAGS-051's band is: today's folder rule makes an artist filed in the band's folder its family.
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
-      ...albumTracks(band, moved, ['Harbor', 'Tide', 'Lantern']),
-      ...albumTracks(band, kept, ['Gull', 'Pier']),
+      ...albumTracks(band, moved, ['Harbor', 'Tide', 'Lantern'], { folder: `${band}/Albums/${moved}` }),
+      ...albumTracks(band, kept, ['Gull', 'Pier'], { folder: `${band}/Albums/${kept}` }),
     ]);
     await openArtist(galleryActions, band);
     await galleryActions.selectAlbumDetailsByIdentity({ artist: band, album: moved, year: '2026' });
@@ -345,10 +346,11 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.selectAllTracks();
     await tagEditorActions.setArtist(renamed);
     await tagEditorActions.setAlbumArtist(renamed);
-    // At the click: the tree lists the new artist, Album Details names it, and the band's page lets the album go.
+    // At the click: the tree lists the new artist, Album Details names it, and the band's page shows the album
+    // as its new artist's, a family member's.
     await saveAndExpectOneRender(page, tagEditorActions,
-      frame => ({ page: frame.context, albums: sectionsOf(frame).flatMap(({ blocks }) => blocks.flatMap(({ albums }) => albums)) }),
-      { page: band, albums: [[kept, 2]] }, { adds: renamed, details: renamed });
+      frame => sectionsOf(frame).map(({ name, blocks }) => [name, blocks.flatMap(({ albums }) => albums)]),
+      [[band, [[kept, 2]]], [renamed, [[moved, 3]]]], { adds: renamed, details: renamed });
     expect(await navigationPanelActions.readSidebarArtistAlbumCount(renamed)).toBe(1);
     await trackModalActions.close();
     await openArtist(galleryActions, renamed);

@@ -646,7 +646,8 @@ def test_live_the_owners_drain_realigns_every_header_and_empties_the_journal(lib
 # 6.5's conditions on R1 and R5.
 
 # A guard, not a red: the journaled drain was already single-flight at 5ffbaba62. It holds R1's
-# deferral to that one owner.
+# deferral to that one owner. The writes queued during a failed drain coalesce into one follow-up, which runs
+# even though the drain before it failed (PR #159 review H4); a failure itself never schedules another.
 def test_repeated_publication_failures_make_no_back_to_back_drains(library, monkeypatch):
     import threading
 
@@ -668,7 +669,7 @@ def test_repeated_publication_failures_make_no_back_to_back_drains(library, monk
         _CACHE_WRITE_EXECUTOR.submit(lambda: None).result(timeout=30)
     time.sleep(0.5)
 
-    assert len(drains) == 1, f"Failures were retried back to back: {len(drains)} drains."
+    assert len(drains) == 2, f"Expected the failed drain and one coalesced follow-up: {len(drains)} drains."
 
 
 # A guard, not a red: no ordinary event started the one-time build at 5ffbaba62 (R5).

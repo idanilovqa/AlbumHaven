@@ -5964,8 +5964,9 @@
     },
     {
       "id": "js:runtime/player-streaming-engine.js#waitOutStreamingOutputLatency",
-      "action": "setTimeout timers installed by waitOutStreamingOutputLatency (hand-written: --sync was not run)",
+      "action": "One timer and one statechange listener per wait for the output's latency, removed when the wait ends",
       "entrypoints": [
+        "js:music_app/static/js/runtime/player-streaming-engine.js#waitOutStreamingOutputLatency:event:statechange",
         "js:music_app/static/js/runtime/player-streaming-engine.js#waitOutStreamingOutputLatency:timer:setTimeout"
       ],
       "owners": [

@@ -200,12 +200,26 @@ function createEngineHarness(options = {}) {
 
     async suspend() {
       this.state = 'suspended';
+      this.changedState();
     }
 
     async close() {
       this.closeCalls += 1;
       if (options.closeContext) await options.closeContext(this);
       this.state = 'closed';
+      this.changedState();
+    }
+
+    addEventListener(type, listener) {
+      if (type === 'statechange') (this.stateListeners ??= new Set()).add(listener);
+    }
+
+    removeEventListener(type, listener) {
+      if (type === 'statechange') this.stateListeners?.delete(listener);
+    }
+
+    changedState() {
+      for (const listener of [...(this.stateListeners || [])]) listener();
     }
   }
 
@@ -7053,7 +7067,8 @@ test('a tab asked by Play here answers only when its output is silent, at the la
   harness.context.state.player.current = track;
   harness.context.getPlayerPlaybackSnapshot = () => harness.api.snapshot();
   await harness.api.start(track);
-  Object.assign(harness.contexts[0], { baseLatency: 0.02, outputLatency: 0.3 });
+  // Its context keeps running: the audio thread's frame count is what ends the wait.
+  Object.assign(harness.contexts[0], { baseLatency: 0.02, outputLatency: 0.3, suspend: async () => {} });
   const open = harness.sent('open')[0];
   acceptMetadata(harness, open);
   for (const sequence of [0, 1]) {
@@ -7095,6 +7110,56 @@ test('a tab asked by Play here answers only when its output is silent, at the la
   await answered;
 
   assert.equal(answer().position.ms, Math.round((103 * 128) / 48), 'nothing repeated, nothing skipped');
+});
+
+test('a tab asked by Play here answers as soon as its audio context stops, not after a held timer', async (t) => {
+  const timers = [];
+  const harness = createEngineHarness({
+    realProcessor: true,
+    getPlaybackOwnershipTabId: () => '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70',
+    setTimeout: (callback, delay) => timers.push({ callback, delay }),
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; },
+  });
+  t.after(() => harness.api.stop());
+  const ownershipPath = path.join(path.dirname(enginePath), 'playback-ownership-helpers.js');
+  vm.runInContext(fs.readFileSync(ownershipPath, 'utf8'), harness.context, { filename: ownershipPath });
+  const track = makeTrack();
+  harness.context.state.player.ownership = {
+    tabId: '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70', lockStatus: 'unlocked', blockedReason: '', mirroredTrack: null,
+    heartbeatTimer: 1, initialized: true,
+    activeClaim: { claimToken: 'holder-claim', leaseDeadline: Infinity, path: track.path,
+      soundDeadline: Number.MAX_SAFE_INTEGER, soundUntilWallMs: Number.MAX_SAFE_INTEGER,
+      referenceExpiresAt: '2099-01-01T00:00:00Z', track: { playbackRef: 'holder-ref' } },
+  };
+  harness.context.state.player.current = track;
+  harness.context.getPlayerPlaybackSnapshot = () => harness.api.snapshot();
+  await harness.api.start(track);
+  let releaseSuspend;
+  const suspending = new Promise((resolve) => { releaseSuspend = resolve; });
+  const audio = harness.contexts[0];
+  Object.assign(audio, { baseLatency: 0.02, outputLatency: 0.3,
+    suspend: async () => { await suspending; audio.state = 'suspended'; audio.changedState(); } });
+  const open = harness.sent('open')[0];
+  acceptMetadata(harness, open);
+  receivePcmAndAssertEnqueue(harness, {
+    generation: open.generation, streamId: open.streamId, sequence: 0, samples: new Array(48_000 * 2).fill(0.25),
+  });
+  const node = harness.nodes[0];
+  for (let quantum = 0; quantum < 10; quantum += 1) node.render();
+  node.deliverEvents();
+
+  const answered = harness.context.answerPlaybackHandover('request-1');
+  await harness.settle();
+  for (let quantum = 0; quantum < 3; quantum += 1) node.render();
+  node.deliverEvents();
+  await harness.settle();
+  const answer = () => harness.sockets[0].sent.find(({ type }) => type === 'handover-answer');
+  assert.equal(answer(), undefined, 'it waits while the context still plays its output out');
+  // A suspended context has nothing left to play out: no frame more is rendered and no timer fires.
+  releaseSuspend();
+  await answered;
+  assert.ok(answer(), 'answered without waiting for the timer');
+  assert.equal(timers.filter(({ delay }) => delay >= 320 && delay < 1000).length, 1, 'the timer was only the fallback');
 });
 
 // Play here starts in tab 2 without a glitch.

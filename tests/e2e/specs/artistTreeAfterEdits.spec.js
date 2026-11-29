@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '../support/baseFixtures.js';
 import { createArtistTreeFixture, removeArtistTreeFixture } from '../helpers/artistTreeEditFixture.js';
+import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
 
 let ownedFixture;
 

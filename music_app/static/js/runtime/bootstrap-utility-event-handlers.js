@@ -826,7 +826,10 @@ async function handleUtilityBootstrapClick(event) {
       state.coverLookup.drawerScrollTop = Number(
         document.getElementById?.('cover-lookup-drawer-body')?.scrollTop || 0,
       );
-      openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true });
+      const finishOpening = showCoverLookupTaskOpening(openCoverLookupTaskButton);
+      Promise.resolve(openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true, onVisible: finishOpening }))
+        .catch((error) => console.error('[AlbumHaven][CoverLookup] Opening failed.', error))
+        .finally(finishOpening);
     }
     return;
   }

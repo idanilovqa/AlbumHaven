@@ -788,6 +788,19 @@ export class CoverLookup extends BasePage {
     return this.taskCardById(taskId).locator('.cover-lookup-task-open');
   }
 
+  // The shared spinner a card's artbox shows from its click until Cover Look Up is on screen.
+  taskOpeningSpinnerById(taskId) {
+    return this.taskOpenButtonById(taskId).locator('.ui-spinner');
+  }
+
+  localCoverPreviewImage(index) {
+    return this.localCoverCards.nth(index).locator('img.cover-lookup-art-preview-image');
+  }
+
+  localCoverPreview(index) {
+    return this.localCoverCards.nth(index).locator('.cover-lookup-art-preview');
+  }
+
   readVisibleTaskIds() {
     // parity-check: allow-read-only-measurement-evaluate -- read the rendered notification order from POM-owned task controls
     return this.taskOpenButtons.evaluateAll((elements) => elements

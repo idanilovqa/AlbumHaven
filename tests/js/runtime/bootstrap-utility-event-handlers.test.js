@@ -377,6 +377,7 @@ test('Cover Lookup opens from the current album without waiting for hydration', 
   context.resolveHydratedTrackModalActionAlbum = async () => {
     assert.fail('the modal shell must not wait for Album Details hydration');
   };
+  context.showCoverLookupTaskOpening = () => () => {};
   context.openCoverLookupModal = (album) => {
     openedAlbum = album;
   };
@@ -1193,6 +1194,7 @@ test('opening a cover lookup task keeps the drawer open behind the task modal', 
   context.renderCoverLookupDrawer = () => {
     transitions.push(`render:${context.state.coverLookup.drawerOpen}`);
   };
+    context.showCoverLookupTaskOpening = () => () => {};
     context.openCoverLookupModal = (album, options) => {
     transitions.push(
         `open:${context.state.coverLookup.drawerOpen}:${album.artist}:${album.album}:${options.taskId}:${options.mobileSheet}`,
@@ -1322,6 +1324,7 @@ test('drag-selecting cover lookup task text suppresses only its immediate click 
     return scheduledCallbacks.length;
   };
   let modalOpenCount = 0;
+  context.showCoverLookupTaskOpening = () => () => {};
   context.openCoverLookupModal = () => {
     modalOpenCount += 1;
   };
@@ -1389,6 +1392,7 @@ test('an ordinary click opens a cover lookup task when its preexisting text sele
   };
   context.scheduleBrowserTimeout = () => 1;
   let modalOpenCount = 0;
+  context.showCoverLookupTaskOpening = () => () => {};
   context.openCoverLookupModal = () => {
     modalOpenCount += 1;
   };
@@ -1443,6 +1447,7 @@ test('a moved notification-title drag suppresses its immediate card click when m
   };
   context.scheduleBrowserTimeout = () => 1;
   let modalOpenCount = 0;
+  context.showCoverLookupTaskOpening = () => () => {};
   context.openCoverLookupModal = () => {
     modalOpenCount += 1;
   };
@@ -1493,6 +1498,7 @@ test('keyboard activation opens a cover lookup task while unrelated page text re
     },
   };
   let modalOpenCount = 0;
+  context.showCoverLookupTaskOpening = () => () => {};
   context.openCoverLookupModal = () => {
     modalOpenCount += 1;
   };

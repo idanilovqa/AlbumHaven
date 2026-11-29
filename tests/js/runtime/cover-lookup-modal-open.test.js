@@ -2413,3 +2413,167 @@ test('the card fallback image every Cover Look Up card carries is card-sized', (
   const height = 1 + bytes.readUIntLE(27, 3);
   assert.ok(width <= 480 && height <= 480, `${width}x${height}`);
 });
+
+// Owner (round 13, COVER-LOOKUP-FIRST-OPEN): a notification card waited 1-2 s for Cover Look Up while the same
+// album opened at once from Album Details: the lookup stayed invisible until its gallery answered (or 1.2 s).
+test('a notification opening shows Cover Look Up at once, before its gallery answers', async () => {
+  class TestButton {}
+  const attributes = new Set();
+  const overlay = {
+    hidden: true,
+    classList: { toggle() {} },
+    toggleAttribute(name, force) { if (force) attributes.add(name); else attributes.delete(name); },
+    removeAttribute(name) { attributes.delete(name); },
+  };
+  let answerGallery;
+  const context = {
+    ButtonComponent,
+    window: {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    state: {
+      coverLookup: {
+        tasks: [{ id: 'notification-task', album_payload: { album_artist: 'Artist', name: 'Album' } }],
+        modal: { pastedImages: [] },
+      },
+    },
+    HTMLButtonElement: TestButton,
+    URLSearchParams,
+    console: { ...console, log() {} },
+    showToast: () => {},
+    fetch: () => new Promise((resolve) => { answerGallery = resolve; }),
+    document: {
+      body: { classList: { add() {} } },
+      getElementById: id => (id === 'cover-lookup-modal' ? overlay : null),
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.renderCoverLookupModal = () => {};
+  context.ensureCoverLookupPolling = () => {};
+  context.applyCoverLookupGalleryPayload = () => {};
+  context.loadCoverLookupPastedImages = () => {};
+  context.markCoverLookupAutomaticImprovementSeen = async () => {};
+  const shown = [];
+
+  const opening = context.openCoverLookupModal(
+    { album_artist: 'Artist', name: 'Album' },
+    { taskId: 'notification-task', mobileSheet: true, onVisible: () => shown.push(overlay.hidden) },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(answerGallery, 'the gallery request is pending');
+  assert.equal(overlay.hidden, false);
+  assert.equal(attributes.size, 0, `the lookup is visible, not held back: ${[...attributes]}`);
+  assert.deepEqual(shown, [false], 'the opener hears once that the lookup is on screen');
+  answerGallery({ ok: true, json: async () => ({ ok: true }) });
+  await opening;
+  assert.deepEqual(shown, [false]);
+});
+
+// Owner (round 13): only a card that may open the release chooser (its tracks now belong to two or more
+// albums) waits for the gallery answer, without a timeout, so the lookup never flashes before the chooser.
+for (const answer of ['same-album', 'split']) {
+  test(`a possible-split notification stays invisible until its gallery answers (${answer})`, async () => {
+    class TestButton {}
+    const attributes = new Set();
+    const overlay = {
+      hidden: true,
+      classList: { toggle() {}, contains: () => false },
+      toggleAttribute(name, force) { if (force) attributes.add(name); else attributes.delete(name); },
+      removeAttribute(name) { attributes.delete(name); },
+      hasAttribute(name) { return attributes.has(name); },
+      setAttribute() {},
+    };
+    const album = { album_artist: 'ДДТ', name: 'Ремиксы', tracks: [{ path: 'N:/DDT/01.flac' }, { path: 'N:/DDT/02.flac' }] };
+    let answerGallery;
+    const timers = [];
+    const context = {
+      ButtonComponent,
+      window: {},
+      setTimeout: (callback, ms) => { timers.push(ms); return timers.length; },
+      clearTimeout: () => {},
+      state: {
+        coverLookup: {
+          tasks: [{ id: 'split-card', possible_split: true, album_payload: album }],
+          modal: { pastedImages: [] },
+        },
+      },
+      HTMLButtonElement: TestButton,
+      URLSearchParams,
+      console: { ...console, log() {} },
+      showToast: () => {},
+      getAlbumTrackPaths: value => new Set((value?.tracks || []).map(track => track.path)),
+      fetch: () => new Promise((resolve) => { answerGallery = resolve; }),
+      document: {
+        body: { classList: { add() {}, remove() {} } },
+        getElementById: id => (id === 'cover-lookup-modal' ? overlay : null),
+      },
+    };
+    vm.createContext(context);
+    vm.runInContext(helperSource, context, { filename: helperPath });
+    context.renderCoverLookupModal = () => {};
+    context.ensureCoverLookupPolling = () => {};
+    context.applyCoverLookupGalleryPayload = () => {};
+    context.loadCoverLookupPastedImages = () => {};
+    context.markCoverLookupAutomaticImprovementSeen = async () => {};
+    const choosers = [];
+    context.presentCoverLookupSplitChoice = async (releases) => { choosers.push(releases.length); };
+    context.closeCoverLookupModal = () => { overlay.hidden = true; };
+    const shown = [];
+
+    const opening = context.openCoverLookupModal(album, {
+      taskId: 'split-card', mobileSheet: true, onVisible: () => shown.push(attributes.has('data-awaiting-identity')),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(attributes.has('data-awaiting-identity'), 'the possible split waits for its gallery answer');
+    assert.deepEqual(shown, []);
+    assert.deepEqual(timers.filter(ms => ms >= 1000), [], 'no fallback timer shows the lookup before the answer');
+
+    answerGallery(answer === 'split'
+      ? { ok: false, json: async () => ({ ok: false, resolution_kind: 'album_split', current_releases: [{ album_id: 1 }, { album_id: 2 }] }) }
+      : { ok: true, json: async () => ({ ok: true }) });
+    await opening;
+
+    if (answer === 'split') {
+      assert.deepEqual(choosers, [2], 'the split goes straight to the release chooser');
+      assert.equal(overlay.hidden, true, 'the lookup was never shown');
+      assert.deepEqual(shown, []);
+    } else {
+      assert.equal(attributes.has('data-awaiting-identity'), false);
+      assert.equal(overlay.hidden, false);
+      assert.deepEqual(shown, [false], 'the opener hears once, when the lookup is visible');
+    }
+  });
+}
+
+test('a known split notification goes straight to the release chooser without opening the lookup', async () => {
+  class TestButton {}
+  const overlay = { hidden: true, classList: { toggle() {} }, toggleAttribute() {}, removeAttribute() {} };
+  const album = { album_id: 40, tracks: [{ path: 'N:/A/01.flac' }, { path: 'N:/A/02.flac' }] };
+  const context = {
+    window: {},
+    state: { coverLookup: { tasks: [{ id: 'known-split', album_payload: album }], modal: { pastedImages: [] } } },
+    HTMLButtonElement: TestButton,
+    URLSearchParams,
+    console,
+    getAlbumTrackPaths: value => new Set((value?.tracks || []).map(track => track.path)),
+    fetch: () => { throw new Error('a known split asks for no gallery'); },
+    document: { body: { classList: { add() {} } }, getElementById: id => (id === 'cover-lookup-modal' ? overlay : null) },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  const choosers = [];
+  context.presentCoverLookupSplitChoice = async (releases) => { choosers.push(releases.length); };
+  context.recordCoverLookupOptimisticSplit(album, [
+    { key: 'a::one', tracks: [{ path: 'N:/A/01.flac' }] },
+    { key: 'a::two', tracks: [{ path: 'N:/A/02.flac' }] },
+  ]);
+  const shown = [];
+
+  await context.openCoverLookupModal(album, { taskId: 'known-split', onVisible: () => shown.push(true) });
+
+  assert.deepEqual(choosers, [2]);
+  assert.equal(overlay.hidden, true);
+  assert.deepEqual(shown, []);
+});

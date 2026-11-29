@@ -381,7 +381,7 @@ function blockProblematicListWhileIndexing(els, indexing, mobile) {
 function mountProblematicMutationOverlay(detail) {
   const overlayMarkup = `
     <div class="problematic-mutation-overlay" role="status" aria-live="polite">
-      <span class="problematic-mutation-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--overlay problematic-mutation-spinner" aria-hidden="true"></span>
       <span>Hold on. Your changes are being applied</span>
     </div>
   `;
@@ -404,7 +404,7 @@ function mountProblematicMutationOverlay(detail) {
     overlay.setAttribute('role', 'status');
     overlay.setAttribute('aria-live', 'polite');
     const spinner = ownerDocument.createElement('span');
-    spinner.className = 'problematic-mutation-spinner';
+    spinner.className = 'ui-spinner ui-spinner--overlay problematic-mutation-spinner';
     spinner.setAttribute('aria-hidden', 'true');
     const message = ownerDocument.createElement('span');
     message.textContent = 'Hold on. Your changes are being applied';

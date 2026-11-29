@@ -204,6 +204,44 @@ def test_live_album_identity_lineage_survives_rename_split_merge_and_restart(
     assert merged["album"]["album_id"] == fixture.album_ids["merged"]
 
 
+def test_live_notification_summary_flags_a_card_whose_tracks_now_belong_to_two_albums(
+    album_identity_lineage_inventory,
+):
+    """Owner (round 13): only a card that may open the release chooser waits for its gallery answer."""
+    from music_app.services.cover_lookup_tasks_postgres import CoverLookupTasksPostgresAdapter
+
+    fixture = album_identity_lineage_inventory
+    adapter = CoverLookupTasksPostgresAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": fixture.runtime_url}, connect=isolatedPostgres._connect,
+    )
+    paths = sorted(fixture.paths.values())
+    adapter.upsert_notifications([({
+        "id": "split-flag-card",
+        "status": "completed",
+        "source_family": "cover_lookup",
+        "album_payload": {"album_id": fixture.album_ids["old"], "key": "lineage::old", "name": "Old"},
+        "track_paths": paths,
+    }, None)])
+
+    def flag():
+        page = adapter.load_notification_summary_page(limit=50, cursor=None, active_only=False)
+        return {item["id"]: item.get("possible_split") for item in page["items"]}.get("split-flag-card")
+
+    assert flag() is False, "one album holds every track: the card opens at once"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        tracks = connection.execute("select id from library.local_tracks order by track_key").fetchall()
+        connection.execute(
+            "update library.local_tracks set album_id = %s where id in (%s, %s)",
+            (fixture.album_ids["left"], tracks[0]["id"], tracks[1]["id"]),
+        )
+        connection.execute(
+            "update library.local_tracks set album_id = %s where id = %s",
+            (fixture.album_ids["right"], tracks[2]["id"]),
+        )
+        connection.commit()
+    assert flag() is True, "two albums now hold the card's tracks: it may open the release chooser"
+
+
 def test_live_album_identity_lineage_rejects_cycles_and_cross_library_moves(
     album_identity_lineage_inventory,
 ):

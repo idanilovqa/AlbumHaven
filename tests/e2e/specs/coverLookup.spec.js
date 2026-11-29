@@ -2079,6 +2079,91 @@ test('FTC-COVERS-041 unhydrated notification opens the optimistic split chooser 
 
 // UI-5 (owner, 11-17): search the album, trigger a cover search, split it in Edit Tags, open the notification:
 // the split chooser must show, not Cover Look Up. The owner repeats it after merging the split back.
+// Owner (round 13): opened on a page that does not know its album was split, a card whose tracks now belong to
+// two albums waits for its gallery answer and goes straight to the release chooser: Cover Look Up never shows.
+test('FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  tagEditorActions,
+  trackModalActions,
+}) => {
+  test.setTimeout(300_000);
+  const lookup = coverLookupActions.coverLookup;
+  const splitFilenames = [12, 13, 14, 15, 16].map(
+    (number) => `${String(number).padStart(2, '0')}. Студийная запись ${number}.mp3`,
+  );
+  const searchUrl = `/?surface=albums&q=${encodeURIComponent(SPLIT_FIXTURE.album)}`;
+  const identity = { album: SPLIT_FIXTURE.album, artist: SPLIT_FIXTURE.artist, year: SPLIT_FIXTURE.year };
+  const editAlbum = async ({ album, trackCount, filenames, newName }) => {
+    await tagEditorActions.openForAlbum({
+      ...identity, album, expectedTrackCount: trackCount, galleryActions, trackModalActions,
+    });
+    if (filenames) await tagEditorActions.selectTracksByFilenames(filenames);
+    else await tagEditorActions.selectAllTracks();
+    await tagEditorActions.setAlbumName(newName);
+    await tagEditorActions.applyAndWaitForSavedFiles();
+    await trackModalActions.closeIfOpen();
+  };
+  let split = false;
+  let taskId = '';
+  try {
+    await galleryActions.goto(searchUrl);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.selectAlbumDetailsByIdentity(identity);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    await coverLookupActions.setProviderFixtureMode('split-identity');
+    const task = await coverLookupActions.startSearch();
+    taskId = String(task.task?.id || '').trim();
+    expect(taskId).not.toBe('');
+    await coverLookupActions.waitForModalSearchCompleted();
+    await coverLookupActions.closeModal();
+    await trackModalActions.closeIfOpen();
+    await editAlbum({
+      album: SPLIT_FIXTURE.album, trackCount: 16, filenames: splitFilenames, newName: SPLIT_FIXTURE.splitAlbum,
+    });
+    split = true;
+
+    // A fresh page knows nothing of the split; only the card's summary says its tracks now span two albums.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await galleryActions.waitForGalleryReady();
+    await coverLookupActions.openDrawer();
+    const opening = await lookup.startOpeningObservation();
+    let shown;
+    try {
+      await coverLookupActions.openTaskById(taskId);
+      await expect(lookup.splitReleaseChooser).toBeVisible({ timeout: 10_000 });
+      await expect(lookup.splitReleaseChoices).toHaveCount(2);
+    } finally {
+      shown = await lookup.finishOpeningObservation(opening);
+    }
+    expect(shown, `Cover Look Up showed before the chooser: ${JSON.stringify(shown.slice(0, 3))}`).toEqual([]);
+    await expect(lookup.modal).toBeHidden();
+    await expect(lookup.taskOpeningSpinnerById(taskId)).toHaveCount(0);
+    await lookup.splitReleaseChooser.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(lookup.splitReleaseChooser).toBeHidden();
+  } finally {
+    if (await lookup.splitReleaseChooser.isVisible()) {
+      await lookup.splitReleaseChooser.getByRole('button', { name: 'Close', exact: true }).click();
+    }
+    if (await lookup.modal.isVisible()) await coverLookupActions.closeModal();
+    await coverLookupActions.closeDrawer();
+    await trackModalActions.closeIfOpen();
+    if (split) {
+      await editAlbum({
+        album: SPLIT_FIXTURE.splitAlbum, trackCount: splitFilenames.length, newName: SPLIT_FIXTURE.album,
+      });
+    }
+    if (taskId) {
+      await coverLookupActions.openDrawer();
+      await coverLookupActions.clearTask(SPLIT_FIXTURE.album);
+      await coverLookupActions.closeDrawer();
+    }
+  }
+});
+
 test('FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,

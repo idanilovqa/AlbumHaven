@@ -616,7 +616,7 @@ export class CoverLookup extends BasePage {
       const observation = { samples: [] };
       const count = selector => body.querySelectorAll(selector).length;
       const sample = () => {
-        if (!modal || modal.hidden || !body.getClientRects().length) return;
+        if (!modal || modal.hidden || modal.hasAttribute('data-awaiting-identity') || !body.getClientRects().length) return;
         const selectedImage = body.querySelector('[data-cover-lookup-local-active] img.cover-lookup-art-preview-image');
         observation.samples.push({
           atMs: Math.round(performance.now() - startedAt),

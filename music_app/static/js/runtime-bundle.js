@@ -42059,9 +42059,16 @@ async function openCoverLookupModal(album, options = {}) {
     || !(cachedGallery.local_covers?.length || cachedGallery.other_art?.length);
   state.coverLookup.modal.saving = false;
   if (cachedGallery) applyCoverLookupGalleryPayload(cachedGallery, { confirmLocalInventory: false });
-  // Owner (round 13): a notification opens like Album Details, at once with what is known; holding it
-  // invisible until the gallery answered cost 1-2 s. A split the answer reveals still replaces it with the
-  // release chooser (handleCoverLookupSplitResponse); a split known here never opens it (above).
+  // Owner (round 13): a notification opens like Album Details, at once with what is known. Only a card whose
+  // tracks now belong to two or more albums (the summary's possible_split) stays invisible until the gallery
+  // answers, so a split goes straight to the release chooser without a flash of the lookup; that wait has no
+  // timeout, because showing the lookup and then removing it is the flash. A split known here never opens it.
+  const awaitIdentity = Boolean(requestedTaskId)
+    && matchingTask?.possible_split === true
+    && !cachedGallery
+    && album.identity_resolution !== 'album_split_choice';
+  els.overlay.toggleAttribute?.('data-awaiting-identity', awaitIdentity);
+  const openSession = coverLookupModalSession;
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (els.saveRemote instanceof HTMLButtonElement) {
@@ -42073,9 +42080,13 @@ async function openCoverLookupModal(album, options = {}) {
   const galleryLoaded = refreshCoverLookupGallery(false);
   if (!state.coverLookup.modal.artboxSlot) loadCoverLookupPastedImages(album, coverLookupModalSession);
   renderCoverLookupModal();
-  options.onVisible?.();
+  if (!awaitIdentity) options.onVisible?.();
   restoreCoverLookupDrawerScroll();
   await galleryLoaded;
+  if (awaitIdentity && openSession === coverLookupModalSession) {
+    els.overlay.removeAttribute?.('data-awaiting-identity');
+    if (!els.overlay.hidden) options.onVisible?.();
+  }
   if (!els.overlay.hidden) {
     restoreCoverLookupDrawerScroll();
     ensureCoverLookupPolling();

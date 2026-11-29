@@ -1048,6 +1048,13 @@
         "config": "playwright.config.js",
         "project": "functional",
         "test": "tests/e2e/specs/coverLookup.spec.js",
+        "case": "FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up",
+        "area": "cover-providers"
+      },
+      {
+        "config": "playwright.config.js",
+        "project": "functional",
+        "test": "tests/e2e/specs/coverLookup.spec.js",
         "case": "FTC-COVERS-047 split re-merge redirects chosen split release notification to the survivor",
         "area": "cover-providers"
       },

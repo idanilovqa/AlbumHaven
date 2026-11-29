@@ -822,3 +822,5 @@
 .cover-lookup-art-card.is-disabled { opacity: .38; filter: grayscale(1); cursor: not-allowed; }
 .cover-lookup-art-card.is-disabled .cover-lookup-art-delete { display: none; }
 
+/* Owner (UI-5, round 13): a card that may open the release chooser stays invisible until its gallery answers. */
+#cover-lookup-modal[data-awaiting-identity] { visibility: hidden; }

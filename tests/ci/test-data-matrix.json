@@ -2040,6 +2040,31 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "cover-lookup:split-notification-fresh-page"
+    ],
+    "filesystemScenarios": [
+      "media-copy:split-notification-fresh-page"
+    ],
+    "expectedContracts": [
+      "possible-split-notification-waits-for-its-gallery-answer",
+      "split-notification-opens-release-chooser-without-showing-cover-lookup"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:split-notification-fresh-page",
+      "filesystemCopy": "media/cases/split-notification-fresh-page"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification",
     "profile": "functional-core",
     "setupScope": "isolated",

@@ -64,6 +64,14 @@ jobs:
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain assembleStableDebug assembleSandboxDebug assembleStableRelease assembleSandboxRelease assembleStableDebugAndroidTest assembleSandboxDebugAndroidTest
 
+      # Only a debug build given albumHavenTestServerCa trusts the emulator test server's throwaway CA.
+      - name: Release APKs trust no test CA, even when the build is given one
+        working-directory: apps/android-shell
+        run: |
+          bash ../../scripts/ci/make-test-server-certificate.sh "$RUNNER_TEMP/test-server-tls"
+          ./gradlew --no-daemon --console=plain assembleStableRelease assembleSandboxRelease -PalbumHavenDevOrigin=https://127.0.0.1:18765 "-PalbumHavenTestServerCa=$RUNNER_TEMP/test-server-tls/ca.pem"
+          bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk/*/release/*.apk
+
       - name: Lint
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain lintStableRelease lintSandboxRelease :playback-engine:lintRelease
@@ -239,12 +247,16 @@ jobs:
           printf '%s\n' '127.0.0.1:5432:album_haven_fake_e2e:album_haven_migrator:isolated-android-setup' '127.0.0.1:5432:album_haven_fake_e2e:album_haven_app:isolated-android-app' > "$pgpass"
           printf 'PGPASSFILE=%s\n' "$pgpass" >> "$GITHUB_ENV"
 
+      # HTTPS with a CA made here and never kept: Android's WebView keeps the server's Secure cookies
+      # only from a secure origin. Only the debug build the real-server cases install trusts the CA.
       # The emulator reaches it at 10.0.2.2:18765 (RealServerPhone), the web side at 127.0.0.1:18765.
       - name: Start the real server with the synthetic handover library
         run: |
-          nohup python tests/e2e/support/phase7AuthApp.py --port 18765 --smtp-port 18767 --control-port 18768 --android-handover-media > "$RUNNER_TEMP/real-server.log" 2>&1 &
+          tls="$RUNNER_TEMP/test-server-tls"
+          bash scripts/ci/make-test-server-certificate.sh "$tls"
+          nohup python tests/e2e/support/phase7AuthApp.py --port 18765 --smtp-port 18767 --control-port 18768 --android-handover-media --tls-cert "$tls/server.pem" --tls-key "$tls/server.key" > "$RUNNER_TEMP/real-server.log" 2>&1 &
           for _ in $(seq 1 180); do
-            if curl -fsS http://127.0.0.1:18765/health > /dev/null; then exit 0; fi
+            if curl -fsS --cacert "$tls/ca.pem" https://127.0.0.1:18765/health > /dev/null; then exit 0; fi
             sleep 1
           done
           cat "$RUNNER_TEMP/real-server.log"
@@ -267,7 +279,7 @@ jobs:
             adb shell settings put global hide_error_dialogs 1
             ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ShellSmokeTest#handshakeNegotiatesOverRealBridge,org.albumhaven.shell.ShellSmokeTest#incompatibleWebShowsUpdateRequired,org.albumhaven.shell.ShellSmokeTest#connectionFailureRecoversThroughRetry,org.albumhaven.shell.ShellSmokeTest#activityRecreationKeepsThePageAndRenegotiates,org.albumhaven.shell.ShellSmokeTest#savedStateStaysSmallAfterALongHistory,org.albumhaven.shell.ShellSmokeTest#externalNavigationLeavesTheWebViewOnItsOrigin,org.albumhaven.shell.LeaveForSettingsTest,org.albumhaven.shell.BatteryPromptTest
             python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"
-            bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server"
+            bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem"
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}

@@ -78,6 +78,8 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'tests/e2e/android-handover/**',
   'playwright.android-handover.config.js',
   'scripts/ci/android-real-server-e2e.sh',
+  'scripts/ci/make-test-server-certificate.sh',
+  'scripts/ci/check-release-network-security.sh',
 ]);
 // A release bump (scripts/prepare_release.py always writes version.py) names the version stable
 // promotion builds and the changelog it requires; promotion accepts only a head whose own run

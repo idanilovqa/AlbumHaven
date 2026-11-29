@@ -460,6 +460,10 @@ def main() -> None:
     parser.add_argument("--mobile-layout-media", action="store_true")
     parser.add_argument("--extended-mobile-media", action="store_true")
     parser.add_argument("--android-handover-media", action="store_true")
+    # HTTPS, as the public base URL says: a client that keeps Secure cookies only from a secure
+    # origin (Android's WebView) can then sign in. The certificate is the caller's throwaway one.
+    parser.add_argument("--tls-cert")
+    parser.add_argument("--tls-key")
     parser.add_argument("--provider-port", type=int)
     args = parser.parse_args()
 
@@ -580,7 +584,10 @@ def main() -> None:
             ),
             flush=True,
         )
-        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        uvicorn.run(
+            app, host="127.0.0.1", port=args.port, log_level="warning",
+            ssl_certfile=args.tls_cert, ssl_keyfile=args.tls_key,
+        )
     except BaseException as exc:
         original_failure = exc
         raise

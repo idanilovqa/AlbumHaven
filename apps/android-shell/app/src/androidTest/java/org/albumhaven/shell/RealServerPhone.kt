@@ -40,7 +40,10 @@ import java.util.concurrent.TimeUnit
  * The app's own origin, 127.0.0.1:[DeviceOrigin.DEV_PORT] on the device, is relayed over the
  * emulator's network to the host's loopback (10.0.2.2), so turning the emulator's network off cuts
  * the app off from the server as it would a phone; the page, its sign-in and its player are the
- * server's own, used through real taps on the WebView.
+ * server's own, used through real taps on the WebView. The server is HTTPS, as the WebView keeps its
+ * Secure cookies only from a secure origin: this build is made with
+ * `-PalbumHavenDevOrigin=https://127.0.0.1:18765` and `-PalbumHavenTestServerCa=<the job's throwaway CA>`,
+ * which only this debug build trusts.
  */
 class RealServerPhone : AutoCloseable {
     val instrumentation = InstrumentationRegistry.getInstrumentation()

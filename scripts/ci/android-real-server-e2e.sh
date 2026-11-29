@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# The emulator's real-server cases, against the server the CI job started on the host
-# (tests/e2e/support/phase7AuthApp.py --android-handover-media on port $1). The phone alone first;
+# The emulator's real-server cases, against the HTTPS server the CI job started on the host
+# (tests/e2e/support/phase7AuthApp.py --android-handover-media on port $1, its certificate signed by
+# the throwaway CA $3, which only the debug build installed here trusts). The phone alone first;
 # then the phone and the web together: the web plays first, and the phone's run starts once it does.
 # Reports of each run are kept under $2.
 set -euo pipefail
 
 port="$1"
 reports="$2"
+ca="$3"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 shell_dir="$root/apps/android-shell"
 
 run_phone() {
   local class="$1" status=0
   (cd "$shell_dir" && ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest \
-    -PalbumHavenDevOrigin=http://127.0.0.1:18765 \
+    -PalbumHavenDevOrigin=https://127.0.0.1:18765 "-PalbumHavenTestServerCa=$ca" \
     "-Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.$class" \
     "-Pandroid.testInstrumentationRunnerArguments.albumHavenRealServerPort=$port") || status=$?
   mkdir -p "$reports/$class"

@@ -410,7 +410,8 @@ test('Android paths cover native and hybrid playback owners, shared fixtures, An
     'music_app/routes/playback_control_asgi.py', 'music_app/routes/playback_stream_asgi.py',
     'tests/e2e/support/phase7AuthApp.py', 'tests/e2e/support/phase7PlaybackFixture.py',
     'tests/e2e/android-handover/phoneWebHandover.spec.js', 'playwright.android-handover.config.js',
-    'scripts/ci/android-real-server-e2e.sh',
+    'scripts/ci/android-real-server-e2e.sh', 'scripts/ci/make-test-server-certificate.sh',
+    'scripts/ci/check-release-network-security.sh',
   ]) assert.equal(isAndroidPath(filePath), true, filePath);
   for (const filePath of [
     'apps/android-shell/README.md', 'docs/android-update-artifacts.md',

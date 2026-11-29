@@ -57,6 +57,9 @@ export class MobileLayoutPage {
     this.signOut = page.getByRole('menuitem', { name: 'Sign Out', exact: true });
     this.utilitiesButton = page.locator('#app-shell [data-open-utilities]');
     this.utilitiesPage = page.locator('#mobile-page-outlet #utility-modal');
+    this.albumDetails = page.locator('#track-modal');
+    this.utilities = page.locator('#utility-modal');
+    this.problematicAlbumDetailsLink = this.utilitiesPage.locator('[data-open-problematic-album-details="1"]');
     this.utilitiesDialogs = page.locator('#utility-modal [role="dialog"]');
     this.pageTitle = page.locator('#mobile-page-title');
     this.pageSummary = page.locator('#mobile-page-summary');
@@ -396,6 +399,21 @@ export class MobileLayoutPage {
     await this.settingsSectionsButton.click();
     await this.settingsDrawer.locator(`[data-mobile-settings-choice="${section}"]`).click();
     await expect(this.settingsDrawer).not.toBeVisible();
+  }
+
+  problematicAlbum(title) {
+    return this.utilitiesPage.locator('[data-problematic-album-key]').filter({ hasText: title }).first();
+  }
+
+  // Problematic Files -> album -> its name, which opens that album's Album Details page.
+  async openProblematicAlbumDetails(title) {
+    await this.openSettings();
+    await this.selectUtility('problematic-files');
+    await this.problematicAlbum(title).tap();
+    await expect(this.problematicAlbumDetailsLink).toHaveText(title);
+    await this.problematicAlbumDetailsLink.tap();
+    await expect(this.albumPage).toBeVisible();
+    await expect(this.pageTitle).toHaveText(title);
   }
 
   async selectSubsection(key) {

@@ -1,5 +1,16 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
+
+// Read-only sidebar fixtures at the top of the fixture's alphabetical Problematic Files list.
+const PROBLEMATIC_ALBUMS = ['Comfortably Numb Sidebar Fixture 01', 'Comfortably Numb Sidebar Fixture 02'];
+// Library-wide background work that runs on every page whatever was tapped: the status and playback
+// pollers, and the Sources totals prefetch's bounded startup retry. Everything else after Home is Home's own.
+const isLibraryBackgroundRequest = ({ path, url }) => path === '/status' || path === '/playback/state'
+  || url === '/home-data?source_totals=1';
+const HOME_SETTLE_MS = 3000;
+// Main-thread task time from the Home tap until Home settles: target plus grace is the hard ceiling.
+const HOME_MAIN_THREAD = { targetMs: 1000, graceMs: 400 };
 
 const treeArtists = (mobileLayout) => mobileLayout.artistTreeEntries.evaluateAll(
   (nodes) => nodes.map((node) => node.getAttribute('data-sidebar-artist')),
@@ -87,6 +98,58 @@ test.describe('mobile Home reset', () => {
       await expect(nonAlbumPage).toBeHidden();
       await expect(page.locator('#mobile-page-outlet > #non-album-modal')).toHaveCount(0);
       await expect(page.getByRole('heading', { name: 'Loose Tracks', exact: true })).toBeHidden();
+    });
+  });
+
+  test('FTC-MOBILE-HOME-003 mobile Home from Problematic Files Album Details loads only Home, once', { tag: '@area:gallery-search' }, async ({
+    galleryActions,
+    page,
+    stepLogger,
+  }) => {
+    const mobileLayout = new MobileLayoutPage(page);
+    const cycles = [];
+
+    for (const [cycle, title] of PROBLEMATIC_ALBUMS.entries()) {
+      await stepLogger.step(`Cycle ${cycle + 1}: open ${title} Album Details from Problematic Files`, async () => {
+        if (cycle === 0) {
+          await galleryActions.goto('/');
+          await expect(mobileLayout.home).toBeVisible();
+        }
+        await mobileLayout.openProblematicAlbumDetails(title);
+      });
+
+      await stepLogger.step(`Cycle ${cycle + 1}: the app brand retires Album Details and Problematic Files and shows Home`, async () => {
+        const trace = await observeNavigationWork(page);
+        await mobileLayout.homeLink.tap();
+        await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+        await expect(mobileLayout.home).toBeVisible();
+        await expect(mobileLayout.albumPage).toHaveCount(0);
+        await expect(mobileLayout.utilitiesPage).toHaveCount(0);
+        await expect(mobileLayout.albumDetails).toBeHidden();
+        await expect(mobileLayout.utilities).toBeHidden();
+        await expect(mobileLayout.pageTitle).toBeHidden();
+        await expect.poll(() => trace.requests.filter(request => !isLibraryBackgroundRequest(request)
+          && request.path === '/home-data').length).toBe(1);
+        // Nothing Problematic Files or Album Details started may reload or reopen after Home renders.
+        await page.waitForTimeout(HOME_SETTLE_MS);
+        await expect(mobileLayout.home).toBeVisible();
+        await expect(mobileLayout.albumDetails).toBeHidden();
+        const work = await trace.finish();
+        const ownRequests = work.requests.filter(request => !isLibraryBackgroundRequest(request));
+        expect(ownRequests.map(request => `${request.method} ${request.path}`), JSON.stringify(work.requests))
+          .toEqual(['GET /home-data']);
+        const verdict = work.mainThreadMs <= HOME_MAIN_THREAD.targetMs ? 'target-met'
+          : work.mainThreadMs <= HOME_MAIN_THREAD.targetMs + HOME_MAIN_THREAD.graceMs ? 'grace-used' : 'hard-fail';
+        console.log(`[FTC-MOBILE-HOME-003] cycle ${cycle + 1} Home main thread ${work.mainThreadMs} ms (${verdict}); nodes ${work.nodes}; listeners ${work.listeners}`);
+        expect(verdict, `Home main-thread task time ${work.mainThreadMs} ms`).not.toBe('hard-fail');
+        cycles.push(work);
+      });
+    }
+
+    await stepLogger.step('Repeating the path leaves no Problematic Files or Album Details work behind', async () => {
+      const [first, second] = cycles;
+      expect(second.listeners, 'event listeners after the second Home').toBeLessThanOrEqual(first.listeners + 10);
+      expect(second.nodes, 'DOM nodes after the second Home').toBeLessThanOrEqual(first.nodes * 1.02 + 50);
     });
   });
 });

@@ -36,6 +36,7 @@ class FakeConnection:
     def __init__(self, cursors):
         self.cursors = list(cursors)
         self.calls = []
+        self.settings = []
 
     def __enter__(self):
         return self
@@ -43,7 +44,10 @@ class FakeConnection:
     def __exit__(self, _exc_type, _exc, _traceback):
         return False
 
-    def execute(self, sql, params):
+    def execute(self, sql, params=None):
+        if params is None:  # a planner setting around a keyed read
+            self.settings.append(sql)
+            return None
         self.calls.append((sql, dict(params)))
         return self.cursors.pop(0)
 
@@ -205,6 +209,8 @@ def test_candidate_filters_are_batched_deduplicated_bounded_and_parameterized(
     )
 
     assert len(connection.calls) == 1
+    # A keyed read runs with sequential scans off, for itself only.
+    assert connection.settings == ["SET LOCAL enable_seqscan = off", "SET LOCAL enable_seqscan TO DEFAULT"]
     sql, params = connection.calls[0]
     assert "override_payload ? 'exception_type'" in sql
     assert "as exception_override_present" in sql
@@ -667,3 +673,77 @@ def test_a_drain_batch_reads_overrides_in_materialized_steps_that_no_outer_row_c
     outer = set(re.findall(r"\b([a-z_]+)\.(?:private_path|track_id|library_id)\b", hits)) - {"overrides"}
     assert outer <= {"batch_keys", "bootstrap_context"}, f"override_hits refers to an outer row: {outer}"
     assert "lateral" not in hits, "a set join of the batch keys, never a per-key lateral"
+
+
+def test_the_loose_tracks_build_page_bounds_every_branch_and_takes_each_branches_first_tracks():
+    """Review L3: the one-time build pages its candidate tracks by id. The bound after the union made every
+    page read and de-duplicate every eligible file after it (quadratic over the build). Each branch now reads
+    only its first ``limit`` distinct tracks after the bound, so a page never reads the tracks after it."""
+    sql = " ".join(inventory_module._non_album_candidate_track_ids_sql(count=False).split())
+    branches = sql.split(" union ")
+    assert len(branches) == 5
+    for branch in branches:
+        assert re.search(r"select distinct \S*track_id ", branch), branch
+        assert re.search(r"and \S*track_id > %\(after\)s order by \S*track_id limit %\(limit\)s", branch), branch
+    assert sql.endswith("from candidate_tracks order by track_id limit %(limit)s")
+    count_sql = " ".join(inventory_module._non_album_candidate_track_ids_sql(count=True).split())
+    assert "%(after)s" not in count_sql and "%(limit)s" not in count_sql
+    assert "count(distinct track_id) as candidate_tracks" in count_sql
+
+
+def test_a_failed_keyed_candidate_read_raises_its_own_error_not_the_seqscan_reset():
+    """Review L4: a failed statement aborts the transaction, so resetting enable_seqscan afterwards raised
+    "current transaction is aborted" and hid the original error. The failed read raises its own error and
+    sends nothing more; its rollback undoes the SET LOCAL."""
+    statements = []
+
+    class AbortingConnection:
+        aborted = False
+
+        def execute(self, sql, params=None):
+            statements.append(" ".join(str(sql).split()))
+            if self.aborted:
+                raise RuntimeError("current transaction is aborted")
+            if "SET LOCAL" not in sql:
+                self.aborted = True
+                raise RuntimeError("the keyed candidate read failed")
+            return FakeCursor(rows=[])
+
+    repository = PostgresLibraryInventoryRepository({"ALBUM_HAVEN_APP_DATABASE_URL": DATABASE_URL})
+    with pytest.raises(RuntimeError, match="keyed candidate read failed"):
+        repository.load_non_album_candidates(track_ids=[1, 2], connection=AbortingConnection())
+    assert statements[0] == "SET LOCAL enable_seqscan = off"
+    assert len(statements) == 2
+
+
+def test_a_keyed_candidate_read_resets_seqscan_once_it_succeeds():
+    statements = []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            statements.append(" ".join(str(sql).split()))
+            return FakeCursor(rows=[])
+
+    repository = PostgresLibraryInventoryRepository({"ALBUM_HAVEN_APP_DATABASE_URL": DATABASE_URL})
+    assert repository.load_non_album_candidates(track_ids=[1, 2], connection=Connection()) == []
+    assert statements[0] == "SET LOCAL enable_seqscan = off"
+    assert statements[-1] == "SET LOCAL enable_seqscan TO DEFAULT"
+    assert len(statements) == 3
+
+
+@pytest.mark.parametrize("flags", [
+    {"keyed_tracks": True},
+    {"membership_folders": True, "membership_problems_only": True, "unassigned_only": True},
+    {"keyed_tracks": True, "filter_artists": True, "filter_query": True, "all_roots": True},
+])
+def test_a_batch_main_select_reads_only_its_keyed_relations(flags):
+    """Review L5: a batch's main select (case 55, case 64) is built with the keyed lookups' aliases, not by
+    rewriting the shared SQL's text: below its CTEs, no library table is named outside a keyed lookup."""
+    sql = " ".join(inventory_module._non_album_candidates_sql(**flags).split())
+    main = sql[sql.index("select batch_tracks.id as track_id,"):]
+    lookups = re.findall(r"select (\w+)\.\* from library\.(\w+) \1 where \1\.id = ", main)
+    assert sorted(table for _alias, table in lookups) == [
+        "library_roots", "local_albums", "local_artists", "local_track_files", "local_tracks"]
+    outside = re.sub(r"select (\w+)\.\* from library\.\w+ \1 where", "", main)
+    assert not re.search(r"library\.(local_tracks|local_track_files|local_artists|local_albums|library_roots)\b",
+                         outside), "the main select names a library table outside a keyed lookup"

@@ -2567,7 +2567,6 @@ def test_postgres_partial_album_move_publishes_only_destination_cover_authority(
     publication_sql, publication_params = cover_publications[0]
     normalized_publication_sql = _normalized_sql(publication_sql)
     assert publication_params == {
-        "album_ids": [41],
         "active_paths": [paths[0]],
         "cover_inherited_from_structural_edit": True,
     }
@@ -2607,14 +2606,13 @@ def test_postgres_partial_album_move_cover_sync_follows_post_reconciliation_owne
     )
     normalized_publication_sql = _normalized_sql(publication_sql)
     assert publication_params == {
-        "album_ids": [41],
         "active_paths": [paths[0]],
         "cover_inherited_from_structural_edit": True,
     }
     assert "selected_files.private_path = any(%(active_paths)s::text[])" in normalized_publication_sql
     # Only the files the save moves are written; the album's untouched files keep their folder cache.
     assert "and files.private_path = any(%(active_paths)s::text[])" in normalized_publication_sql
-    # The moved files' album is read after reconciliation, from their own tracks, not the ids passed in.
+    # The moved files' album is read after reconciliation, from their own tracks: no album ids are passed in.
     assert "album.id in ( select selected_tracks.album_id" in normalized_publication_sql
     assert "unnest(%(album_ids)s::bigint[])" not in normalized_publication_sql
 

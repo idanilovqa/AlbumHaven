@@ -1387,6 +1387,13 @@
               "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
               "case": "FTC-TAGS-045 an Album Artist edit of some tracks shows the new artist with its album, and restoring it leaves no empty artist behind",
               "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/editTagsLayoutVisibility.spec.js",
+              "case": "FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it",
+              "area": "tag-edit"
             }
           ]
         }

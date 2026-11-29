@@ -16465,34 +16465,6 @@
     "ownerApproval": "approved"
   },
   {
-    "config": "playwright.config.js",
-    "project": "functional",
-    "test": "tests/e2e/specs/relationReconciliationEdit.spec.js",
-    "case": "FTC-TAGS-045 saves edits while relations await reconciliation and parks the replay for initialization",
-    "profile": "functional-core",
-    "setupScope": "isolated",
-    "stateMode": "owned-mutation",
-    "appProcessScope": "isolated",
-    "appProcessOrder": "after-shared",
-    "executionWave": 3,
-    "databaseScenarios": [
-      "relations:compatibility-evidence-removed"
-    ],
-    "filesystemScenarios": [
-      "media-copy:relation-reconciliation-edit"
-    ],
-    "expectedContracts": [
-      "edit-saves-while-reconciliation-due",
-      "gallery-follows-saved-edit-at-once",
-      "replay-parked-for-initialization-saves-continue"
-    ],
-    "mutationOwnership": {
-      "databaseIdentity": "case:relation-reconciliation-edit",
-      "filesystemCopy": "media/cases/relation-reconciliation-edit"
-    },
-    "ownerApproval": "approved"
-  },
-  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/integrationsSectionHeadings.spec.js",
@@ -16549,6 +16521,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/editTagsLayoutVisibility.spec.js",
+    "case": "a desktop window shows and opens Edit Tags on Album Details",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edit-tags-follows-phone-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/editTagsLayoutVisibility.spec.js",
+    "case": "a page loaded at 800 px hides Edit Tags, and widening it to 1440 px shows and opens it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edit-tags-follows-phone-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/editTagsLayoutVisibility.spec.js",
+    "case": "touch tablet and phone › the phone-layout rule leaves Edit Tags shown and usable in a wide touch tablet window",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edit-tags-follows-phone-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/editTagsLayoutVisibility.spec.js",
+    "case": "touch tablet and phone › the phone layout hides Edit Tags and the folder button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edit-tags-follows-phone-layout"
     ],
     "ownerApproval": "approved"
   }

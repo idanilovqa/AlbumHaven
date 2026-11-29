@@ -193,15 +193,16 @@ test.describe('Cards change at Save', () => {
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER, 'Third Release']);
     const alert = tagEditorActions.tagEditor.repairAlert;
-    for (const [album, renamed, holdDecision, outdated] of [
-      // Never answered: the decision's own time limit fails it.
-      [OTHER, COPY, holdFoldDecision, false],
-      ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true],
+    const cardTitles = async () => (await galleryActions.galleryPage.albumCard.cards.locator(
+      galleryActions.galleryPage.albumCard.titleButtonSelector,
+    ).allTextContents()).map(name => name.trim()).sort();
+    for (const [album, renamed, holdDecision, outdated, afterSave] of [
+      // Never answered: the decision's own time limit fails it. Once saved, the copy folds into TWIN.
+      [OTHER, COPY, holdFoldDecision, false, [TWIN, 'Third Release']],
+      ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true, null],
     ]) {
       await holdSave();
-      const before = await galleryActions.galleryPage.albumCard.cards.locator(
-        galleryActions.galleryPage.albumCard.titleButtonSelector,
-      ).allTextContents();
+      const before = await cardTitles();
       const frames = await clickSave({ page, galleryActions, tagEditorActions }, album, renameTo(renamed), {
         holdOnceOpen: holdDecision,
       });
@@ -217,6 +218,8 @@ test.describe('Cards change at Save', () => {
       decisionGate = null;
       await finishSave(page);
       await frames.stop();
+      // The next save's cards are judged against the gallery this save leaves, not one it is still changing.
+      if (afterSave) await expect.poll(cardTitles).toEqual([...afterSave].sort());
     }
   });
 

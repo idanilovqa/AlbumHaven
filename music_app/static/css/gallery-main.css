@@ -13,7 +13,7 @@
 /* The second line keeps one height, so the header never moves while scrolling. */
 .gallery-bar__summary { box-sizing: border-box; min-height: 20px; margin: 2px 0 0; display: flex; align-items: center; color: var(--muted); font-size: .72rem; line-height: 20px; white-space: nowrap; overflow: hidden; }
 .gallery-bar__artist-mobile-summary { display: none; }
-.gallery-bar__artist-metadata { display: flex; flex: 0 1 auto; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap; }
+.gallery-bar__artist-metadata { display: flex; flex: 0 0 auto; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap; }
 .gallery-bar__artist-country { display: inline-flex; align-items: center; min-width: 0; overflow: hidden; }
 .gallery-bar__artist-genres { display: flex; min-width: 0; overflow: hidden; }
 .gallery-bar__artist-genre { display: inline-flex; flex: 0 0 auto; align-items: center; min-width: 0; overflow: hidden; }

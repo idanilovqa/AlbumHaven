@@ -674,7 +674,6 @@ html[data-client-profile="mobile"] :is([data-open-track-modal-duplicate-folder],
      country, centred on one line. Line two: the count under the name, a fat dot and only the top genre. Controls move
      to line two before the name is ellipsized; a genre that does not fit is dropped whole, never cut. */
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] { grid-template-rows: 24px auto; }
-  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-metadata { flex: 0 0 auto; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary {
     /* Owner (2026-11-18): labels stop before the title-line buttons; they never run underneath them. */
     display: flex; grid-column: text / actions; grid-row: 2; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0;

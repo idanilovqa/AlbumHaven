@@ -14376,6 +14376,126 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "desktop 1440px: artist header long labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "desktop 1440px: artist header many labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "desktop 1000px: artist header long labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "desktop 1000px: artist header many labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "phone 375px: artist header long labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "phone 375px: artist header many labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "phone 320px: artist header long labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
+    "case": "phone 320px: artist header many labels end before the buttons and are never cut",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-header-labels-before-actions"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/settingsHeaderSurface.spec.js",
     "case": "the Settings bar stays above its scrolling body, with no gap showing it (360px)",
     "profile": null,

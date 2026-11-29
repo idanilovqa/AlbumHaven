@@ -21,10 +21,16 @@ export class AlbumTrackTable {
 
   async readPlayingSpectra(rowIndex = 0) {
     // parity-check: allow-read-only-measurement-evaluate -- inspect both rendered spectra without changing playback or preferences
-    return this.rows.nth(rowIndex).evaluate((row) => ['::before', '::after'].map((pseudo) => {
-      const style = getComputedStyle(row, pseudo);
-      return { animation: style.animationName, display: style.display, opacity: style.opacity };
-    }));
+    // The spectra are the playing row's perimeter-spectrum element's pseudo-elements (4e4d0b36b).
+    return this.rows.nth(rowIndex).evaluate((row) => {
+      const spectrum = row.querySelector('.album-track-table__spectrum');
+      if (!spectrum) throw new Error('Expected the playing row to carry its perimeter spectrum.');
+      const hidden = getComputedStyle(spectrum).display === 'none';
+      return ['::before', '::after'].map((pseudo) => {
+        const style = getComputedStyle(spectrum, pseudo);
+        return { animation: style.animationName, display: hidden ? 'none' : style.display, opacity: style.opacity };
+      });
+    });
   }
 
   async readFinalEdgeHandoff() {

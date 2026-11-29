@@ -428,7 +428,7 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     // Retain the original combined disabled-setting and reduced-motion check.
     await page.emulateMedia({ reducedMotion: 'reduce' });
     // parity-check: allow-read-only-measurement-evaluate -- reduced motion must remove moving spectra while preserving the real row
-    expect(await playingRow.evaluate((row) => getComputedStyle(row, '::before').display)).toBe('none');
+    expect(await playingRow.evaluate((row) => getComputedStyle(row.querySelector('.album-track-table__spectrum')).display)).toBe('none');
   });
 
   await stepLogger.step('Honor OS reduced motion independently while the saved animation setting is enabled', async () => {

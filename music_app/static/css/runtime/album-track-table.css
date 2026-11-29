@@ -137,6 +137,11 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .album-track-table[data-playing-animation="enabled"] .album-track-table__row--playing.album-track-table__row--animated .album-track-table__spectrum { display: block; }
+  .album-track-table[data-playing-animation="enabled"] .album-track-table__row--playing.album-track-table__row--animated .album-track-table__spectrum::before,
+  .album-track-table[data-playing-animation="enabled"] .album-track-table__row--playing.album-track-table__row--animated .album-track-table__spectrum::after {
+    opacity: .84;
+    animation: album-track-perimeter-spectrum var(--album-track-playing-period) linear infinite;
+  }
 }
 .album-track-table__spectrum::before,
 .album-track-table__spectrum::after {
@@ -150,8 +155,8 @@
   aspect-ratio: 1;
   translate: -50% -50%;
   background: conic-gradient(from var(--album-track-spectrum-offset), transparent 0turn, transparent .018turn, color-mix(in srgb, var(--album-track-accent) 10%, transparent) .045turn, color-mix(in srgb, var(--album-track-accent) 48%, transparent) .074turn, var(--album-track-accent) .096turn, color-mix(in srgb, white 78%, var(--album-track-accent)) .104turn, var(--album-track-accent) .112turn, color-mix(in srgb, var(--album-track-accent) 34%, transparent) .14turn, transparent .19turn, transparent 1turn);
-  opacity: .84;
-  animation: album-track-perimeter-spectrum var(--album-track-playing-period) linear infinite;
+  /* Still unless the row's motion is on (above): disabled or reduced motion leaves no spectrum. */
+  opacity: 0;
 }
 .album-track-table__spectrum::after { --album-track-spectrum-offset: 0.5turn; }
 @keyframes album-track-perimeter-spectrum { from { rotate: 0turn; } to { rotate: 1turn; } }

@@ -3334,3 +3334,27 @@ test('pointer menus with room below keep opening at the pointer', () => {
   assert.equal(menu.style.left, '120px');
   assert.equal(menu.style.top, '300px');
 });
+
+// FTC-LOOSE-SEARCH-001 (owner, 11-29): a search whose only matches are loose tracks opens Loose Tracks by itself.
+for (const [label, view, opens] of [
+  ['with no album matching opens Loose Tracks once', { album_count: 0, artist_groups: [] }, 1],
+  ['with albums matching leaves Loose Tracks closed', { album_count: 1, artist_groups: [{ albums: [{ key: 'a' }] }] }, 0],
+]) {
+  test(`a search whose loose tracks match ${label}`, async () => {
+    const page = loadDeferredNonAlbumPage();
+    const tracks = [{ path: 'D:/Music/Eva.flac', title: 'Eva' }];
+    page.context.fetch = async () => ({ ok: true, status: 200, json: async () => ({ library_non_album_tracks: tracks }) });
+    page.context.buildApiUrl = (current) => `/view-data?q=${encodeURIComponent(current.query || '')}`;
+    page.context.state.view = { ...page.context.state.view, selected_artist: '', query: 'Eva', ...view };
+    const opened = [];
+    page.context.openNonAlbumModal = (options) => opened.push(options);
+    page.context.scheduleBrowserAnimationFrame = () => 0;
+
+    await page.context.hydrateLibraryNonAlbumTracks();
+    page.context.state.view.library_non_album_tracks_hydrated_scope = '';
+    await page.context.hydrateLibraryNonAlbumTracks();
+
+    assert.equal(opened.length, opens);
+    if (opens) assert.deepEqual(JSON.parse(JSON.stringify(opened[0])), { libraryWide: true });
+  });
+}

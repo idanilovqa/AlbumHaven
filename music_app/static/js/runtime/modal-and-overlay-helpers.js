@@ -466,6 +466,24 @@ function rerenderOpenLibraryNonAlbumModal() {
   }
 }
 
+// Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
+// which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
+let looseOnlySearchOpenedScope = '';
+function openLooseTracksForLooseOnlySearch(scopeKey) {
+  const view = state.view || {};
+  if (!String(view.query || '').trim() || looseOnlySearchOpenedScope === scopeKey) return;
+  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) return;
+  looseOnlySearchOpenedScope = scopeKey;
+  openNonAlbumModal({ libraryWide: true });
+  // After the page's own two-frame enhancement, which lays out its sections.
+  scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => {
+    const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
+    const section = match?.closest('.album-track-table__disc');
+    if (section) revealAlbumTrackTableDisc(section);
+    else match?.scrollIntoView({ block: 'center' });
+  })));
+}
+
 function hasNonAlbumSearchMatches(options = {}) {
   const view = state.view || {};
   if (!String(view.query || '').trim()) return false;
@@ -665,6 +683,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
+    if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
     return tracks;
   })().finally(() => {
     if (libraryNonAlbumHydrationRequest !== request) return;

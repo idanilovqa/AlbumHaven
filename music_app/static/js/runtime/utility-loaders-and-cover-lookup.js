@@ -2761,7 +2761,9 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
     const albumArtist = String(track?.album_artist || album?.album_artist || '').trim();
     const inferredAlbumName = inferOptimisticBlankAlbumMembership(track, updatedTracks);
     if (inferredAlbumName) track.is_problematic = true;
-    const albumName = String(track?.album || inferredAlbumName).trim();
+    // A track of Album Details carries no album tag of its own: the editor shows the album's, so does the guess.
+    const ownAlbum = Object.prototype.hasOwnProperty.call(track || {}, 'album') ? track.album : (album?.raw_name || album?.name);
+    const albumName = String(ownAlbum || inferredAlbumName).trim();
     if (!albumName) return;
     const edits = updates?.[String(track?.path || '')];
     const hasEditionEdit = Boolean(

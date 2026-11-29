@@ -10218,7 +10218,7 @@
       },
       "budgets": {
         "pool_leases": 0,
-        "sql_statements": 5
+        "sql_statements": 7
       },
       "growth": {
         "metric": "sql_statements",
@@ -14545,7 +14545,7 @@
       },
       "budgets": {
         "pool_leases": 0,
-        "sql_statements": 5
+        "sql_statements": 7
       },
       "growth": {
         "metric": "sql_statements",

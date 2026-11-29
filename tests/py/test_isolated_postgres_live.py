@@ -808,8 +808,12 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
                   generate_series(1, %(stored)s) n
             """, {"base": synthetic_base, "stored": stored})
             # Setup only: fresh statistics for the seeded store, so the planner never judges 20,000 rows by
-            # an empty table's estimates before autovacuum gets to it.
+            # an empty table's estimates before autovacuum gets to it; at the larger size also for the library
+            # tables the drain's keyed load joins, as autovacuum gives them, so no plan can scan them.
             connection.execute("analyze library.non_album_track_rows")
+            if stored > 20:
+                connection.execute("analyze library.local_tracks, library.local_artists, library.local_albums,"
+                                   " library.local_track_files, library.library_roots")
         phase("seed done", stored)
         before = _store_rows(fixture)
         assert len(before) == stored + waiting
@@ -914,23 +918,61 @@ def test_live_loose_track_read_drains_fifty_waiting_marks_by_key_at_any_store_si
     assert (small_drain["statements"], small_drain["returned_rows"]) == (
         large_drain["statements"], large_drain["returned_rows"]), f"the drain grew with the store: {drains}"
     # The table rows the drain reads, not just the rows it returns: a drain that scans the store reads 20,000
-    # more rows at scale even when it returns the same 50. The store's own tables are read identically at both
-    # sizes. The library's tables hold the same 55 tracks at both sizes: for a one-page table the planner may
-    # scan it once per marked track instead of looking each key up (which it chose depended on when autovacuum
-    # had analyzed them), so each is read at most once per marked track, never in proportion to the store.
-    store_tables = ("non_album_track_rows", "non_album_track_marks")
-    assert [small_drain["per_table"].get(table) for table in store_tables] == [
-        large_drain["per_table"].get(table) for table in store_tables], (
-        f"the drain's store reads grew with the store: {small_drain['per_table']} vs {large_drain['per_table']}")
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        library_rows = {row["relname"]: int(row["rows"]) for row in connection.execute(
-            "select relname, n_live_tup as rows from pg_stat_user_tables where schemaname = 'library'").fetchall()}
-    for drain_reads in (small_drain, large_drain):
-        for table, read in drain_reads["per_table"].items():
-            if table not in store_tables:
-                assert read <= waiting * max(library_rows.get(table, 0), 1) + _DRAIN_ROWS_READ_SLACK, (
-                    f"the drain read {read} rows of {table} at {drain_reads['stored']} stored: {drain_reads}")
+    # more rows at scale even when it returns the same 50.
+    assert large_drain["rows_read"] - small_drain["rows_read"] <= _DRAIN_ROWS_READ_SLACK, (
+        f"the drain read {small_drain['rows_read']} table rows at 20 stored and {large_drain['rows_read']} at "
+        f"20,000: {small_drain['per_table']} vs {large_drain['per_table']}"
+    )
 
+
+
+def test_live_loose_track_drain_load_reaches_library_tables_only_by_key(watcher_repair_inventory):
+    """Case 64 (affected-set drain, plan shape): the drain's keyed candidate load, run exactly as the drain runs it
+    (on its connection and session state) with the library tables analyzed, reaches every library table only by
+    its key. With the statistics of a small library the planner scanned a one-page table once per marked track
+    instead (5,859 table rows read for 50 marks on run 46212860478), a read that grows with the library."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+
+    fixture = watcher_repair_inventory
+    _entries, loose_entries = _loose_library(fixture, 5, loose=loose_track_store.INLINE_DRAIN_LIMIT)
+    repository = _prepare_store(fixture)
+    library_tables = {"local_tracks", "local_artists", "local_albums", "local_track_files", "library_roots"}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze " + ", ".join(f"library.{table}" for table in sorted(library_tables)))
+        track_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_tracks order by id desc limit %s",
+            (loose_track_store.INLINE_DRAIN_LIMIT,)).fetchall()]
+
+    plans = []
+
+    class Explaining:
+        """The drain's connection: each candidate statement is also explained in the same session state."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, params=None, *args, **kwargs):
+            if "local_track_files" in str(sql) and str(sql).lstrip().lower().startswith("with"):
+                plans.append(self._inner.execute("explain (format json) " + str(sql), params).fetchone())
+            return self._inner.execute(sql, params, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        rows = loose_track_store._load_candidates(repository._inventory_repository, Explaining(connection), track_ids)
+    assert len({row["track_id"] for row in rows}) == len(track_ids)
+    assert len(plans) == 1, "one keyed candidate statement"
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", ()):
+            yield from nodes(child)
+
+    plan = list(plans[0].values())[0][0]["Plan"]
+    scanned = sorted({node.get("Relation Name") for node in nodes(plan)
+                      if node["Node Type"] == "Seq Scan" and node.get("Relation Name") in library_tables})
+    assert scanned == [], f"the keyed load scanned library tables {scanned}"
 
 def test_live_loose_track_drain_reads_only_its_marked_tracks_at_any_library_size(watcher_repair_inventory):
     """Case 64 (affected-set drain): draining INLINE_DRAIN_LIMIT marked loose tracks reads the same table rows

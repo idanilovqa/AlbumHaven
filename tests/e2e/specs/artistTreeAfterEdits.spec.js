@@ -317,7 +317,8 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       expect(await navigationPanelActions.readSidebarArtistAlbumCount(band)).toBe(2);
     }
     await searchToolbarActions.search(renamed, { submitWithEnter: true });
-    await searchToolbarActions.waitForQuery(renamed);
+    // Search finds nothing under the undone artist's name, and the tree keeps no row for it.
+    await expect(galleryPage.libraryLoaderTitle).toHaveText('Nothing found');
     expect(await navigationPanelActions.readHydratedSidebarArtistNames()).not.toContain(renamed);
   });
 });

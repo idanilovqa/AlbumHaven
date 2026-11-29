@@ -546,19 +546,28 @@ def _device_profile_preferences(row: object) -> dict[str, object]:
     return {
         **base,
         "device_profiles": normalize_appearance_device_profiles(
-            _known_device_profile_values(values.get("device_section_profiles")), base_preferences=base,
+            _known_device_profile_values(values.get("device_section_profiles"), base), base_preferences=base,
         ),
     }
 
 
-def _known_device_profile_values(payload: object) -> object:
-    """Stored profiles without values a newer build added.
+def _known_device_profile_values(payload: object, base_preferences: Mapping[str, object]) -> object:
+    """Stored profiles without fields or choices a newer build added.
 
     Saving stays strict, but a stored profile is read by every deployed build:
     sandbox3 saved Album "album_art_quality_alert", and builds without that
     field rejected the whole appearance, so every page fell back to the default
-    blue theme with no source frames.
+    blue theme with no source frames. A newer build can equally add a choice to
+    a field this build knows, so a stored value this build rejects is dropped too.
     """
+    def readable(section: str, name: str, value: object) -> bool:
+        probe = {"mobile": {section: {"mode": "custom", "values": {name: value}}}}
+        try:
+            normalize_appearance_device_profiles(probe, base_preferences=base_preferences)
+        except ValueError:
+            return False
+        return True
+
     if not isinstance(payload, Mapping):
         return payload
     known: dict[str, object] = {}
@@ -575,7 +584,9 @@ def _known_device_profile_values(payload: object) -> object:
                 continue
             if isinstance(candidate, Mapping) and isinstance(candidate.get("values"), Mapping):
                 keep = allowed | ({"loop_control_style"} if section == "player" else set())
-                candidate = {**candidate, "values": {k: v for k, v in candidate["values"].items() if k in keep}}
+                candidate = {**candidate, "values": {
+                    k: v for k, v in candidate["values"].items() if k in keep and readable(section, k, v)
+                }}
             filtered[section] = candidate
         known[profile] = {"sections": filtered} if wrapped else filtered
     return known

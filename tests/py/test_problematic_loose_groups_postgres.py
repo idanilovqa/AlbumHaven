@@ -135,7 +135,7 @@ def _rows_read_for_a_page(fixture, limit):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         plan = connection.execute(
             "explain (analyze, format json) " + problematic_index._READ_PAGE_SQL,
-            {"after": None, "needle": "", "limit": limit + 1},
+            {"after": None, "needle": "", "reasons": [], "with_reason_types": False, "limit": limit + 1},
         ).fetchone()
     plan = plan[0] if isinstance(plan, (list, tuple)) else next(iter(plan.values()))
     plan = json.loads(plan) if isinstance(plan, str) else plan

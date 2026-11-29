@@ -117,7 +117,7 @@ def test_phase7_retains_database_fixture_and_ownership_when_secondary_shutdown_i
     monkeypatch.setattr(launcher, "IsolatedDatabaseOwnershipLock", Lock)
     for name in ["_SMTPServer", "_ControlServer"]:
         monkeypatch.setattr(launcher, name, CaptureServer)
-    for name in ["_configure_environment", "prepare_isolated_database", "_bootstrap_owner", "persist_settings_playback_inventory", "_start_thread"]:
+    for name in ["_configure_environment", "prepare_isolated_database", "_bootstrap_owner", "persist_settings_playback_inventory", "prepare_app_to_serve", "_start_thread"]:
         monkeypatch.setattr(launcher, name, lambda *_args, **_kwargs: None)
     monkeypatch.setattr(launcher, "threading", SimpleNamespace(Thread=Thread, Lock=lambda: None, Event=lambda: SimpleNamespace(set=lambda: None)))
     monkeypatch.setattr(music_app, "create_asgi_app", lambda: object())
@@ -222,7 +222,7 @@ def test_phase7_drains_control_requests_before_database_release(tmp_path, monkey
     monkeypatch.setattr(launcher, "IsolatedDatabaseOwnershipLock", Lock)
     monkeypatch.setattr(launcher, "_SMTPServer", lambda address, state: construct(smtp_factory, address, state))
     monkeypatch.setattr(launcher, "_ControlServer", lambda address, state: construct(control_factory, address, state))
-    for name in ["_configure_environment", "prepare_isolated_database", "_bootstrap_owner", "persist_settings_playback_inventory"]:
+    for name in ["_configure_environment", "prepare_isolated_database", "_bootstrap_owner", "persist_settings_playback_inventory", "prepare_app_to_serve"]:
         monkeypatch.setattr(launcher, name, lambda *_args, **_kwargs: None)
     monkeypatch.setattr(launcher, "CAPTURE_HANDLER_DRAIN_TIMEOUT_SECONDS", 0.05 if outcome in {"timeout", "primary_failure"} else 2, raising=False)
     monkeypatch.setattr(launcher.threading, "Thread", make_thread)

@@ -477,7 +477,7 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
     and no other album: the same counts at both sizes. Case 65 (6.5): a queued root-change scan, a Library
     Settings save's scan, and a watcher addition that meets a running scan never reach the whole-library
     manual cover refresh."""
-    from music_app.services import library_settings, scan_state
+    from music_app.services import cover_provider_cache, library_settings, scan_state
     from music_app.services import state as state_service
     from music_app.services.library import album_to_dict, build_albums_from_file_cache
 
@@ -490,7 +490,8 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
     def run(album_count: int) -> OperationCounts:
         searches.clear()
         counts = OperationCounts()
-        config["COVER_CACHE_PATH"] = tmp_path / f"cover-cache-{album_count}.json"
+        # Each library size starts with an empty provider cache, so its own searches are counted.
+        monkeypatch.setattr(cover_provider_cache, "_PROCESS_CACHES", {})
         added = _cover_library(tmp_path / f"added-{album_count}", covered=0, missing=_SCAN_ADDED_ALBUMS)
         existing = {
             path: {"path": path, "title": "One", "album": "Album", "album_artist": f"Library Artist {index:05d}"}
@@ -568,12 +569,16 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
                     library_state, config, logger, force=True, scan_mode="library_settings_update",
                 )
             elif trigger == "settings-save-scan":
+                # The save changes the roots, so it starts a scan of its own.
+                started_scans = []
                 library_settings.save_library_settings_and_start_refresh(
-                    config, {}, library_state=library_state,
-                    start_background_refresh=lambda **_kwargs: True,
+                    config, {"main_library_roots": [{"path": "roots-after"}]}, library_state=library_state,
+                    start_background_refresh=lambda **kwargs: started_scans.append(kwargs) or True,
                     build_status_payload=lambda: {},
                     save_root_settings=lambda _config, payload: payload,
+                    load_root_settings=lambda _config: {"main_library_roots": [{"path": "roots-before"}]},
                 )
+                assert started_scans == [{"force": True, "scan_mode": "library_settings_update"}]
             finish_scan(existing_keys)
         executor.run_all()
         assert sorted(album for _artist, album in searches) == sorted(album.name for album in added_albums), (

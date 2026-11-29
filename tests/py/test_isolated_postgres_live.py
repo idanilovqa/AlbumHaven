@@ -8646,12 +8646,15 @@ def test_live_accent_folding_migration_recomputes_stored_album_identity(monkeypa
             "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title) values (%s, %s, %s, 't', 'T') returning id",
             (library_id, album_id, artist_id),
         ).fetchone()["id"]
-        # The pre-0118 identity kept accents; store a row under it.
-        connection.execute("""
+        # The pre-0118 identity kept accents; store a row under it. 0093 defined it with casefold() on
+        # PostgreSQL 18 and lower() before it (casefold does not exist there).
+        server_version = int(connection.execute("show server_version_num").fetchone()["server_version_num"])
+        fold = "casefold" if server_version >= 180000 else "lower"
+        connection.execute(f"""
             create or replace function library.duplicate_identity_text(value text)
             returns text language sql immutable parallel safe strict
             set search_path = pg_catalog, pg_temp
-            as $$ select btrim(regexp_replace(normalize(casefold(value collate "und-x-icu"), NFC), '[[:space:]]+', ' ', 'g')) $$
+            as $$ select btrim(regexp_replace(normalize({fold}(value collate "und-x-icu"), NFC), '[[:space:]]+', ' ', 'g')) $$
         """)
         connection.execute(
             """insert into library.local_track_files (track_id, private_path, metadata)

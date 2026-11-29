@@ -3,13 +3,39 @@
 Since the warm pools keep a minimum of connections (0e94e587f), a pool's worker threads reconnect in
 the background. A pool left open by one test then connected during a later test that refuses every
 connection (CI run 46212860478: test_cover_worker_bounded_contracts.py saw 'pool-1-worker-2').
-Port 1 is closed, so the workers only fail to connect; the guard admits it and no server is reached.
+The workers only fail to connect: the address is a local listener that drops every connection at once, so
+no server is reached. A closed port is not enough on Windows, where a connection to it waits out the pool's
+15 s connect timeout, longer than a pool's close waits for its workers.
 """
+import socket
 import threading
+
+import pytest
 
 from music_app.services import postgres_connections
 
-_UNREACHABLE = "postgresql://pool_isolation@127.0.0.1:1/pool_isolation"
+
+@pytest.fixture(scope="module")
+def unreachable():
+    """Outlives each test's pool teardown, so a closing pool's workers still fail fast."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.2)
+    stopped = threading.Event()
+
+    def refuse():
+        while not stopped.is_set():
+            try:
+                connection, _address = listener.accept()
+            except OSError:
+                continue
+            connection.close()
+
+    thread = threading.Thread(target=refuse, name="refusing-listener", daemon=True)
+    thread.start()
+    yield f"postgresql://pool_isolation@127.0.0.1:{listener.getsockname()[1]}/pool_isolation"
+    stopped.set()
+    thread.join()
+    listener.close()
 
 
 def _pool_threads() -> list[str]:
@@ -17,10 +43,10 @@ def _pool_threads() -> list[str]:
                   if thread.name.startswith("pool-") and thread.is_alive())
 
 
-def test_a_warm_pool_keeps_reconnecting_workers_while_its_test_runs():
+def test_a_warm_pool_keeps_reconnecting_workers_while_its_test_runs(unreachable):
     # What a warm workload's first lease does: open the pool, then keep its minimum of connections.
-    postgres_connections.pooled_connection(_UNREACHABLE, workload="browse")
-    pool = postgres_connections._pools[(_UNREACHABLE, "browse")]
+    postgres_connections.pooled_connection(unreachable, workload="browse")
+    pool = postgres_connections._pools[(unreachable, "browse")]
     pool.resize(postgres_connections.POOL_MIN_CONNECTIONS, pool.max_size)
 
     assert not pool.closed

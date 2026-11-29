@@ -3280,6 +3280,24 @@ test('Settings keeps its body hidden until the requested section renders (no Pro
   context.openUtilityModal({ forceLoad: false });
   assert.equal(attributes.has('data-utility-tab-pending'), false, 'reopening the same section shows it at once');
 
+  // FTC-TAGS-020 (run 46225873887): Problematic Files reopened for another album first painted the previous
+  // search's album until its after-paint render.
+  attributes.set('data-active-tab', 'problematic-files');
+  context.state.utility.activeTab = 'problematic-files';
+  context.state.utility.selectedProblematicKey = 'ddt::studio4';
+  context.state.utility.searchQuery = 'studio4';
+  attributes.set('data-rendered-problematic-view', context.renderedProblematicViewKey());
+  context.closeUtilityModal();
+  context.state.utility.selectedProblematicKey = 'ddt::studio5';
+  context.openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: false });
+  assert.equal(attributes.has('data-utility-tab-pending'), true, 'the previous album is not shown');
+
+  attributes.delete('data-utility-tab-pending');
+  attributes.set('data-rendered-problematic-view', context.renderedProblematicViewKey());
+  context.closeUtilityModal();
+  context.openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: false });
+  assert.equal(attributes.has('data-utility-tab-pending'), false, 'reopening the same album shows it at once');
+
   const runtime = require('node:path').join(__dirname, '../../../music_app');
   const fs = require('node:fs');
   assert.match(fs.readFileSync(require('node:path').join(runtime, 'static/js/runtime/utility-renderers-and-actions.js'), 'utf8'),

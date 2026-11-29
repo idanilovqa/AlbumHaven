@@ -995,6 +995,11 @@ class PostgresLibraryBrowseRepository:
                         or hydrated.get(occurrence["album_key"])
                     )
                     if album is None:
+                        # A stale projection is served until its refresh publishes and can
+                        # still list an album deleted since; drop it instead of a restart the
+                        # same stale page would repeat.
+                        if gallery_page.get("projection_stale"):
+                            continue
                         raise ValueError("Gallery changed; restart required.")
                     album = _copy_album_for_artist_occurrence(album, occurrence)
                     group = groups.setdefault(occurrence["artist_id"], dict(artist=artist,
@@ -3682,8 +3687,9 @@ class PostgresLibraryBrowseRepository:
             str(identity_payload.get("relation_alias_fingerprint") or ""),
         )
         cacheable = bool(fingerprint[0] and fingerprint[1])
+        # Every caller reads these library-sized maps and none changes them, so a hit shares them.
         cached = (
-            self._get_cached_utility_projection("relation-alias-maps")
+            self._get_cached_utility_projection("relation-alias-maps", copy_payload=False)
             if cacheable
             else None
         )

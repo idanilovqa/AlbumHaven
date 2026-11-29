@@ -870,11 +870,12 @@
     },
     {
       "id": "js:login.js#<top-level>",
-      "action": "click/pageshow/submit listeners installed by <top-level>",
+      "action": "click/pageshow/submit/visibilitychange listeners installed by <top-level>",
       "entrypoints": [
         "js:music_app/static/js/login.js#<top-level>:event:click",
         "js:music_app/static/js/login.js#<top-level>:event:pageshow",
-        "js:music_app/static/js/login.js#<top-level>:event:submit"
+        "js:music_app/static/js/login.js#<top-level>:event:submit",
+        "js:music_app/static/js/login.js#<top-level>:event:visibilitychange"
       ],
       "owners": [
         "music_app/static/js/login.js"
@@ -5435,32 +5436,25 @@
     },
     {
       "id": "js:runtime/player-waveform-peaks.js#loadWaveformPeaks",
-      "action": "fetch requests, setTimeout timers installed by loadWaveformPeaks",
+      "action": "abort listener installed by loadWaveformPeaks",
       "entrypoints": [
-        "js:music_app/static/js/runtime/player-waveform-peaks.js#loadWaveformPeaks:request:fetch",
-        "js:music_app/static/js/runtime/player-waveform-peaks.js#loadWaveformPeaks:timer:setTimeout"
+        "js:music_app/static/js/runtime/player-waveform-peaks.js#loadWaveformPeaks:event:abort"
       ],
       "owners": [
         "music_app/static/js/runtime/player-waveform-peaks.js"
       ],
       "rules": [
-        "BI-03",
-        "BI-13"
+        "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/playback/waveform"
-        ],
-        "forbidden": []
-      }
+      "proof": "static"
     },
     {
-      "id": "js:runtime/player-waveform-peaks.js#probeCachedWaveformPeaks",
-      "action": "fetch requests installed by probeCachedWaveformPeaks",
+      "id": "js:runtime/player-waveform-peaks.js#fetchWaveformPeaks",
+      "action": "fetch requests, setTimeout timers installed by fetchWaveformPeaks",
       "entrypoints": [
-        "js:music_app/static/js/runtime/player-waveform-peaks.js#probeCachedWaveformPeaks:request:fetch"
+        "js:music_app/static/js/runtime/player-waveform-peaks.js#fetchWaveformPeaks:request:fetch",
+        "js:music_app/static/js/runtime/player-waveform-peaks.js#fetchWaveformPeaks:timer:setTimeout"
       ],
       "owners": [
         "music_app/static/js/runtime/player-waveform-peaks.js"
@@ -7577,8 +7571,9 @@
     },
     {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement",
-      "action": "scheduleBrowserTimeout timers installed by VirtualArtistGrid.scheduleSettledMeasurement",
+      "action": "scheduleBrowserTimeout/scheduleBrowserAnimationFrame timers installed by VirtualArtistGrid.scheduleSettledMeasurement",
       "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement:timer:scheduleBrowserAnimationFrame",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement:timer:scheduleBrowserTimeout"
       ],
       "owners": [
@@ -8388,6 +8383,7 @@
       ],
       "owners": [
         "music_app/routes/android_artifacts_asgi.py",
+        "music_app/services/android_artifact_access.py",
         "music_app/services/android_key_attestation.py"
       ],
       "rules": [
@@ -8404,15 +8400,18 @@
       "budgets": {
         "filesystem_enumerations": 0,
         "stat_calls": 0,
-        "open_calls": 1
+        "open_calls": 1,
+        "sql_statements": 8,
+        "returned_rows": 6,
+        "pool_leases": 4
       },
       "growth": {
-        "metric": "open_calls",
+        "metric": "sql_statements",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_android_key_attestation.py::test_attestation_roots_contract_reads_the_bundled_roots_once_per_process",
-      "testIdentity": "test_attestation_roots_contract_reads_the_bundled_roots_once_per_process",
-      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+      "command": "python -m pytest tests/py/test_android_attestation_revocations.py::test_attest_contract_reads_roots_once_and_revocations_with_one_keyed_select",
+      "testIdentity": "test_attest_contract_reads_roots_once_and_revocations_with_one_keyed_select",
+      "rollback": "Revert the revocation-rows commit; attest then reads the status file again."
     },
     {
       "id": "py:routes/android_artifacts_asgi.py#android_artifact_challenge",
@@ -11816,6 +11815,54 @@
       "proof": "static"
     },
     {
+      "id": "py:services/child_process.py#ChildProcess._supervise",
+      "action": "Wait for one child process to exit on its own thread",
+      "entrypoints": [
+        "py:music_app/services/child_process.py#ChildProcess._supervise:background:thread"
+      ],
+      "owners": [
+        "music_app/services/child_process.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/child_process.py#ChildProcess.launch",
+      "action": "Start one child process off the event loop",
+      "entrypoints": [
+        "py:music_app/services/child_process.py#ChildProcess.launch:background:executor"
+      ],
+      "owners": [
+        "music_app/services/child_process.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/child_process.py#_PipeReader.pump",
+      "action": "Read one child pipe while its reader has room",
+      "entrypoints": [
+        "py:music_app/services/child_process.py#_PipeReader.pump:background:thread"
+      ],
+      "owners": [
+        "music_app/services/child_process.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/compressed_static_files.py#_GzipCache.warm",
       "action": "Pre-compress the app's own static assets once per process, off the request path",
       "entrypoints": [
@@ -13551,6 +13598,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/private_route_boundary.py#_PrivateCachePolicy.__call__",
+      "action": "Set the cache policy on each private answer's headers from its own Cache-Control and its address, reading no body",
+      "entrypoints": [
+        "py:music_app/services/private_route_boundary.py#_PrivateCachePolicy.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/private_route_boundary.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/private_route_boundary.py#_refresh_session_csrf_cookie",
       "action": "Run refresh _refresh_session_csrf_cookie",
       "entrypoints": [
@@ -14368,10 +14431,10 @@
       "proof": "static"
     },
     {
-      "id": "py:services/waveform_peaks.py#WaveformPeaksRegistry._schedule_completed_task_release",
-      "action": "Run scheduler WaveformPeaksRegistry._schedule_completed_task_release",
+      "id": "py:services/waveform_peaks.py#_BuildJob.publish",
+      "action": "Run publisher _BuildJob.publish",
       "entrypoints": [
-        "py:music_app/services/waveform_peaks.py#WaveformPeaksRegistry._schedule_completed_task_release:scheduler:name"
+        "py:music_app/services/waveform_peaks.py#_BuildJob.publish:publisher:name"
       ],
       "owners": [
         "music_app/services/waveform_peaks.py"

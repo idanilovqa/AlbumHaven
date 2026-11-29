@@ -1042,6 +1042,8 @@ def test_relation_alias_cache_identity_tracks_only_relation_projection_state():
     assert "{scan_cache,relation_projection}" in sql
     assert "md5(jsonb_build_array(" not in sql
     assert "md5(coalesce( library.libraries.metadata #> '{scan_cache,relation_projection}'" in sql
+    # 0312: a scoped publication leaves the marker as it was; its publication xid changes the identity.
+    assert "state.last_publication_xid::text from library.local_relation_projection_state state" in sql
 
 
 def test_relation_alias_query_distinguishes_missing_snapshot_from_malformed_projection():

@@ -1924,6 +1924,15 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         (artist) => artist !== selectedArtist,
         false,
       );
+    // Some of the artist's album went to another Album Artist and stays in its folder: whether the folder now
+    // makes that artist family is the server's folder rule, which the page cannot read. The page stays as it
+    // is while the save is written and draws the server's answer once (owner, 11-29).
+    const selectedKey = selectedArtist.toLocaleLowerCase();
+    const albumArtistKeys = new Set(candidates.map((album) => String(album?.album_artist || '').trim().toLocaleLowerCase()));
+    if (String(originalAlbum?.album_artist || '').trim().toLocaleLowerCase() === selectedKey
+        && albumArtistKeys.has(selectedKey) && albumArtistKeys.size > 1) {
+      return candidates;
+    }
     // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
     const lostOwnAlbums = hasMountedRoleGroups
       && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0

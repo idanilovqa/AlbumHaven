@@ -1288,10 +1288,8 @@ test('applyUpdatedAlbumsToCurrentView normalizes an explicitly blank album artis
     ],
   };
   const sourceGroup = { artist: 'Artist', albums: [originalAlbum] };
-  context.state.view.selected_artist = 'Artist';
-  context.state.view.selected_artist_family_display_mode = 'grouped';
-  context.state.view.primary_artist_groups = [sourceGroup];
-  context.state.view.family_artist_groups = [];
+  // The whole Gallery: on the artist's own page a split to another Album Artist waits for the server's family.
+  context.state.view.selected_artist = '';
   context.state.view.artist_groups = [sourceGroup];
 
   context.applyUpdatedAlbumsToCurrentView([
@@ -1309,10 +1307,7 @@ test('applyUpdatedAlbumsToCurrentView normalizes an explicitly blank album artis
     tagEdits: { [movedPath]: { album: 'Destination', album_artist: '' } },
   });
 
-  assert.equal(
-    context.state.view.family_artist_groups[0]?.artist,
-    'Unknown Artist',
-  );
+  assert.deepEqual(context.state.view.artist_groups.map((group) => group.artist).sort(), ['Artist', 'Unknown Artist']);
 });
 
 test('applyUpdatedAlbumsToCurrentView keeps every candidate when no semantic groups are mounted', () => {
@@ -9370,7 +9365,7 @@ test('FTC-TAGS-051 a save that takes the last credit of the page\'s artist keeps
   assert.deepEqual(opened, ['Dark Moor']);
 });
 
-test('FTC-TAGS-051 an album split off to a new album artist that still credits the page\'s artist shows under its Featured On, not as family', () => {
+test("FTC-TAGS-051 a split of the artist's album to another Album Artist keeps the page until the server answers", () => {
   const context = loadHelpers();
   const { path, own, merged, discography } = darkMoorShadowland();
   const remaining = { ...merged, tracks: merged.tracks.slice(1), track_count_preview: 9 };
@@ -9383,6 +9378,7 @@ test('FTC-TAGS-051 an album split off to a new album artist that still credits t
     primary_artist_groups: [primary],
     family_artist_groups: [],
   };
+  const before = JSON.stringify(context.state.view);
 
   context.applyUpdatedAlbumsToCurrentView([remaining, own], {
     originalAlbum: merged,
@@ -9390,12 +9386,36 @@ test('FTC-TAGS-051 an album split off to a new album artist that still credits t
     tagEdits: { [path(1)]: { album_artist: 'Dark Moor2' } },
   });
 
+  assert.equal(JSON.stringify(context.state.view), before);
+});
+
+test("FTC-TAGS-051 a family member's album that comes to credit the page's artist shows under its Featured On", () => {
+  const context = loadHelpers();
+  const { discography } = darkMoorShadowland();
+  const [tarot] = discography;
+  const demo = { key: 'dark moor2::demo', name: 'Demo', album_artist: 'Dark Moor2', year: 2020,
+    tracks: [{ path: 'D:/Music/Metal/Dark Moor/2020 - Demo/01.flac', artist: 'Dark Moor2', album_artist: 'Dark Moor2' }] };
+  const primary = { artist: 'Dark Moor2', albums: [demo] };
+  const family = { artist: 'Dark Moor', albums: [tarot] };
+  context.state.view = {
+    ...context.state.view,
+    selected_artist: 'Dark Moor2',
+    related_artists: ['Dark Moor'],
+    artist_groups: [primary, family],
+    primary_artist_groups: [primary],
+    family_artist_groups: [family],
+  };
+  const credited = { ...tarot, tracks: tarot.tracks.map((track) => ({ ...track, artist: 'Dark Moor2' })) };
+
+  context.applyUpdatedAlbumsToCurrentView([credited], {
+    originalAlbum: tarot,
+    skipRender: true,
+    tagEdits: { [tarot.tracks[0].path]: { artist: 'Dark Moor2' } },
+  });
+
   const view = JSON.parse(JSON.stringify(context.state.view));
   assert.deepEqual(view.family_artist_groups, []);
+  assert.deepEqual(view.related_artists, ['Dark Moor']);
   assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
-    album.name, album.album_artist, album.artist_relationship || 'owned', album.tracks.length]).sort()]),
-  [['Dark Moor', [
-    ['Ars Musica', 'Dark Moor', 'owned', 1], ['Shadowland', 'Dark Moor', 'owned', 9],
-    ['Shadowland', 'Dark Moor2', 'featured', 1], ['Tarot', 'Dark Moor', 'owned', 1],
-  ]]]);
+    album.name, album.artist_relationship || 'owned'])]), [['Dark Moor2', [['Demo', 'owned'], ['Tarot', 'featured']]]]);
 });

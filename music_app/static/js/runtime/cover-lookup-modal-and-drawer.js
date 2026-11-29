@@ -176,6 +176,40 @@ function keptCoverLookupPastedImage(albumId, item) {
   };
 }
 
+// Kept images a running save is turning into the album cover (`<album id>:<image id>`): the server still lists
+// one until that save ends, but it is no longer one of the user's PASTED IMAGES.
+const coverLookupKeptImagesBeingSaved = new Set();
+
+// A kept image's decoded picture, or null when the server no longer has it: such an image is never a broken card.
+function loadCoverLookupKeptPicture(item) {
+  if (typeof Image !== 'function') return Promise.resolve(null);
+  const image = new Image();
+  image.src = item.preview_url;
+  return image.decode().then(() => image, () => null);
+}
+
+// The LOCAL card already showing this picture (the album's cover a kept image was saved as, for one), once the
+// LOCAL previews have loaded.
+async function findCoverLookupLocalCardShowingPicture(picture) {
+  const previews = Array.from(document.querySelectorAll?.(
+    '#cover-lookup-modal [data-cover-lookup-item-key^="local:"] img.cover-lookup-art-preview-image',
+  ) || []);
+  await Promise.all(previews.map((preview) => preview.decode?.().catch(() => {})));
+  const cardKey = findCoverLookupCardShowing(
+    coverLookupPictureFingerprint(picture, picture.naturalWidth, picture.naturalHeight),
+  );
+  return cardKey.startsWith('local:') ? cardKey : '';
+}
+
+// A kept image that is already one of the album's LOCAL images is forgotten instead of listed twice.
+function forgetCoverLookupKeptImage(albumId, imageId) {
+  fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+    album_id: albumId, image_id: imageId,
+  })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image the album already holds.', error);
+  });
+}
+
 async function loadCoverLookupPastedImages(album, session) {
   const albumId = coverLookupAlbumId(album);
   if (!albumId || typeof fetch !== 'function') return;
@@ -187,9 +221,20 @@ async function loadCoverLookupPastedImages(album, session) {
     const current = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
     const shown = new Set(current.map((item) => item.stored_id).filter(Boolean));
     // Newest first, like images pasted in this opening.
-    const kept = (Array.isArray(data.items) ? data.items : []).slice().reverse()
-      .filter((item) => !shown.has(String(item?.id || '')))
+    const listed = (Array.isArray(data.items) ? data.items : []).slice().reverse()
+      .filter((item) => !shown.has(String(item?.id || ''))
+        && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${String(item?.id || '')}`))
       .map((item) => keptCoverLookupPastedImage(albumId, item));
+    const pictures = await Promise.all(listed.map(loadCoverLookupKeptPicture));
+    const localCopies = await Promise.all(pictures.map((picture) => (
+      picture ? findCoverLookupLocalCardShowingPicture(picture) : ''
+    )));
+    if (session !== coverLookupModalSession) return;
+    listed.forEach((item, index) => {
+      if (localCopies[index]) forgetCoverLookupKeptImage(albumId, item.stored_id);
+    });
+    const kept = listed.filter((item, index) => pictures[index] && !localCopies[index]
+      && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${item.stored_id}`));
     if (!kept.length) return;
     state.coverLookup.modal.pastedImages = [...current, ...kept];
     renderCoverLookupModal();
@@ -214,7 +259,12 @@ async function keepCoverLookupPastedImages(album, items) {
         }),
       ));
     } catch (error) {
+      // The picture stays on screen for this opening; say it will not come back instead of failing silently.
       console.warn('[AlbumHaven][CoverLookup] Failed to keep a pasted image.', error);
+      if (session !== coverLookupModalSession) return;
+      state.coverLookup.modal.manualStatusText = "This pasted image couldn't be kept for later openings.";
+      state.coverLookup.modal.manualStatusTone = 'error';
+      renderCoverLookupModal();
       continue;
     }
     if (session !== coverLookupModalSession) return;
@@ -270,27 +320,60 @@ function fileToDataUrl(file) {
 }
 
 // Owner (sandbox2): a pasted copy of a local image is that image, whatever its format. Pictures compare by their
-// decoded pixels: a 32x32 grey thumbnail with its brightness and contrast evened out. Re-encoded and resized
-// copies differ by at most about 0.06 on average; different covers and crops by 0.14 or more.
-const COVER_LOOKUP_PICTURE_SIDE = 32;
+// decoded pixels: a 16x16 grey thumbnail with its brightness and contrast evened out. Measured on real covers and
+// detailed test pictures, the same file read as a pasted bitmap or as a card's <img>, and its 480 px previews and
+// re-encoded copies, differ by at most about 0.07 on average; different covers by 0.3 or more.
+const COVER_LOOKUP_PICTURE_SIDE = 16;
 const COVER_LOOKUP_SAME_PICTURE_DISTANCE = 0.1;
 const COVER_LOOKUP_SAME_PICTURE_ASPECT = 0.02;
 
-function coverLookupPictureFingerprint(picture, width, height) {
-  if (!width || !height || typeof document === 'undefined') return null;
+// Owner (sandbox2, 11-28): one large drawImage step samples a detailed cover differently from a pasted bitmap
+// than from the card's <img> (about 0.09 apart for the same file at 32x32), so a paste stopped matching its own
+// LOCAL or PASTED card. The picture is halved step by step on both paths, then sampled at twice the thumbnail
+// side and averaged 2x2, which leaves the same file 0 apart and its previews well inside the match distance.
+function coverLookupThumbnailPixels(picture, width, height) {
+  const sample = COVER_LOOKUP_PICTURE_SIDE * 2;
+  let source = picture;
+  let sourceWidth = width;
+  let sourceHeight = height;
+  while (sourceWidth > sample * 2 || sourceHeight > sample * 2) {
+    const step = document.createElement('canvas');
+    step.width = Math.max(sample, Math.round(sourceWidth / 2));
+    step.height = Math.max(sample, Math.round(sourceHeight / 2));
+    const stepContext = step.getContext('2d');
+    if (!stepContext) return null;
+    stepContext.imageSmoothingQuality = 'high';
+    stepContext.drawImage(source, 0, 0, step.width, step.height);
+    source = step;
+    sourceWidth = step.width;
+    sourceHeight = step.height;
+  }
   const canvas = document.createElement('canvas');
-  canvas.width = COVER_LOOKUP_PICTURE_SIDE;
-  canvas.height = COVER_LOOKUP_PICTURE_SIDE;
+  canvas.width = sample;
+  canvas.height = sample;
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) return null;
   context.imageSmoothingQuality = 'high';
-  try {
-    context.drawImage(picture, 0, 0, COVER_LOOKUP_PICTURE_SIDE, COVER_LOOKUP_PICTURE_SIDE);
-    const rgba = context.getImageData(0, 0, COVER_LOOKUP_PICTURE_SIDE, COVER_LOOKUP_PICTURE_SIDE).data;
-    const grey = [];
-    for (let index = 0; index < rgba.length; index += 4) {
-      grey.push(0.299 * rgba[index] + 0.587 * rgba[index + 1] + 0.114 * rgba[index + 2]);
+  context.drawImage(source, 0, 0, sample, sample);
+  const rgba = context.getImageData(0, 0, sample, sample).data;
+  const grey = (x, y) => {
+    const index = (y * sample + x) * 4;
+    return 0.299 * rgba[index] + 0.587 * rgba[index + 1] + 0.114 * rgba[index + 2];
+  };
+  const pixels = [];
+  for (let y = 0; y < sample; y += 2) {
+    for (let x = 0; x < sample; x += 2) {
+      pixels.push((grey(x, y) + grey(x + 1, y) + grey(x, y + 1) + grey(x + 1, y + 1)) / 4);
     }
+  }
+  return pixels;
+}
+
+function coverLookupPictureFingerprint(picture, width, height) {
+  if (!width || !height || typeof document === 'undefined') return null;
+  try {
+    const grey = coverLookupThumbnailPixels(picture, width, height);
+    if (!grey) return null;
     const mean = grey.reduce((sum, value) => sum + value, 0) / grey.length;
     const spread = Math.sqrt(grey.reduce((sum, value) => sum + (value - mean) ** 2, 0) / grey.length) || 1;
     return { aspect: width / height, pixels: grey.map((value) => (value - mean) / spread) };
@@ -3661,12 +3744,32 @@ async function loadCoverLookupTasksForPolling(options = {}) {
   }
 }
 
+// Only a running lookup task earns the fast poll, since the task list is all the poll reads. A stored candidate
+// snapshot can still read "running" days after its search ended (sandbox2, 11-28: a /tasks request every
+// 100 ms for as long as that album's Cover Look Up stayed open); the stalled-snapshot refresh below handles it.
 function hasActiveCoverLookupWork() {
   const active = (status) => ['pending', 'running'].includes(String(status || ''));
   // Constant answers first: this runs every 100 ms, and the loaded list can hold 1,000 tasks.
   return Number(state.coverLookup.notificationCounts?.active_count || 0) > 0
-    || active(state.coverLookup.modal?.candidateSnapshot?.status)
     || (state.coverLookup.tasks || []).some((task) => active(task?.status));
+}
+
+// A persisted snapshot can claim "running" after its task ended. Its gallery is refreshed once per distinct
+// snapshot, not on every tick, so a stale status cannot drive endless gallery reloads.
+function takeStalledCoverLookupSnapshotRefresh(modalOpen) {
+  const snapshot = state.coverLookup.modal.candidateSnapshot;
+  const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
+  const stalledSnapshotToken = ['pending', 'running'].includes(String(snapshot?.status || ''))
+    ? `${state.coverLookup.modal.taskId}|${snapshot?.search_generation || ''}|${snapshot?.revision || ''}|${snapshot?.updated_at || ''}`
+    : '';
+  if (
+    !modalOpen
+    || ['pending', 'running'].includes(String(modalTask?.status || ''))
+    || !stalledSnapshotToken
+    || stalledSnapshotToken === state.coverLookup.modal.refreshedStalledSnapshotToken
+  ) return false;
+  state.coverLookup.modal.refreshedStalledSnapshotToken = stalledSnapshotToken;
+  return true;
 }
 
 function ensureCoverLookupPolling() {
@@ -3675,30 +3778,21 @@ function ensureCoverLookupPolling() {
     if (coverLookupPollInFlight) return;
     const modalOpen = !document.getElementById('cover-lookup-modal')?.hidden;
     // Owner (11-16): only running work needs the fast poll; back-to-back polls slowed every open lookup.
+    let pollTasks = true;
     if (!modalOpen || !hasActiveCoverLookupWork()) {
       coverLookupBackgroundPollTicks += 1;
-      if (coverLookupBackgroundPollTicks < 25) return;
-      coverLookupBackgroundPollTicks = 0;
+      pollTasks = coverLookupBackgroundPollTicks >= 25;
+      if (pollTasks) coverLookupBackgroundPollTicks = 0;
     } else {
       coverLookupBackgroundPollTicks = 0;
     }
+    // A stalled snapshot's one gallery refresh does not wait for the task poll's cadence.
+    const refreshStalledSnapshot = takeStalledCoverLookupSnapshotRefresh(modalOpen);
+    if (!pollTasks && !refreshStalledSnapshot) return;
     coverLookupPollInFlight = true;
     try {
-      await loadCoverLookupTasksForPolling({ toast: false });
-      const snapshot = state.coverLookup.modal.candidateSnapshot;
-      const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
-      // A persisted snapshot can claim "running" after its task ended. Refresh once per distinct
-      // snapshot, not on every tick, so a stale status cannot drive endless gallery reloads.
-      const stalledSnapshotToken = ['pending', 'running'].includes(String(snapshot?.status || ''))
-        ? `${state.coverLookup.modal.taskId}|${snapshot?.search_generation || ''}|${snapshot?.revision || ''}|${snapshot?.updated_at || ''}`
-        : '';
-      if (
-        modalOpen
-        && !['pending', 'running'].includes(String(modalTask?.status || ''))
-        && stalledSnapshotToken
-        && stalledSnapshotToken !== state.coverLookup.modal.refreshedStalledSnapshotToken
-      ) {
-        state.coverLookup.modal.refreshedStalledSnapshotToken = stalledSnapshotToken;
+      if (pollTasks) await loadCoverLookupTasksForPolling({ toast: false });
+      if (refreshStalledSnapshot || takeStalledCoverLookupSnapshotRefresh(modalOpen)) {
         await refreshCoverLookupGallery(false);
       }
     } finally {
@@ -4960,6 +5054,22 @@ function restoreCoverLookupDrawerScroll() {
   window.requestAnimationFrame?.(restore);
 }
 
+// Owner (round 13): from the click on a notification card until Cover Look Up is on screen, the card's artbox
+// shows the shared spinner. Returns the function that removes it (on open, failure or no opening at all).
+function showCoverLookupTaskOpening(opener) {
+  const cover = opener?.querySelector?.('.cover-lookup-task-cover');
+  if (!cover) return () => {};
+  const busy = document.createElement('span');
+  busy.className = 'cover-lookup-task-cover-busy';
+  busy.innerHTML = '<span class="ui-spinner" role="status" aria-label="Opening Cover Look Up"></span>';
+  cover.after(busy);
+  opener.setAttribute('aria-busy', 'true');
+  return () => {
+    busy.remove();
+    opener.removeAttribute('aria-busy');
+  };
+}
+
 async function openCoverLookupModal(album, options = {}) {
   if (window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allows('library.covers.lookup')) return;
   coverLookupModalSession += 1;
@@ -5057,15 +5167,16 @@ async function openCoverLookupModal(album, options = {}) {
     || !(cachedGallery.local_covers?.length || cachedGallery.other_art?.length);
   state.coverLookup.modal.saving = false;
   if (cachedGallery) applyCoverLookupGalleryPayload(cachedGallery, { confirmLocalInventory: false });
-  // UI-5 (owner, 11-09): a notification may belong to an album that was split; until its first gallery answer
-  // says otherwise, the lookup stays invisible so a split goes straight to the chooser without a flash of it.
+  // Owner (round 13): a notification opens like Album Details, at once with what is known. Only a card whose
+  // tracks now belong to two or more albums (the summary's possible_split) stays invisible until the gallery
+  // answers, so a split goes straight to the release chooser without a flash of the lookup; that wait has no
+  // timeout, because showing the lookup and then removing it is the flash. A split known here never opens it.
   const awaitIdentity = Boolean(requestedTaskId)
+    && matchingTask?.possible_split === true
     && !cachedGallery
     && album.identity_resolution !== 'album_split_choice';
   els.overlay.toggleAttribute?.('data-awaiting-identity', awaitIdentity);
-  const revealSession = coverLookupModalSession;
-  const reveal = () => { if (revealSession === coverLookupModalSession) els.overlay.removeAttribute?.('data-awaiting-identity'); };
-  if (awaitIdentity && typeof setTimeout === 'function') setTimeout(reveal, 1200);
+  const openSession = coverLookupModalSession;
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (els.saveRemote instanceof HTMLButtonElement) {
@@ -5075,11 +5186,19 @@ async function openCoverLookupModal(album, options = {}) {
   // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
   // so its round trip overlaps that work instead of following it.
   const galleryLoaded = refreshCoverLookupGallery(false);
-  if (!state.coverLookup.modal.artboxSlot) loadCoverLookupPastedImages(album, coverLookupModalSession);
+  // Kept pasted images are listed once LOCAL is known, so one already among them is not shown twice.
+  const pastedSession = coverLookupModalSession;
+  if (!state.coverLookup.modal.artboxSlot) {
+    galleryLoaded.finally(() => loadCoverLookupPastedImages(album, pastedSession));
+  }
   renderCoverLookupModal();
+  if (!awaitIdentity) options.onVisible?.();
   restoreCoverLookupDrawerScroll();
   await galleryLoaded;
-  reveal();
+  if (awaitIdentity && openSession === coverLookupModalSession) {
+    els.overlay.removeAttribute?.('data-awaiting-identity');
+    if (!els.overlay.hidden) options.onVisible?.();
+  }
   if (!els.overlay.hidden) {
     restoreCoverLookupDrawerScroll();
     ensureCoverLookupPolling();
@@ -5876,6 +5995,18 @@ async function addRemoteCoverLinksFromLookup() {
   }
 }
 
+// The server could not forget a pasted image it saved as the cover: ask once more, and say so if it still fails.
+function forgetSavedCoverLookupPastedImage(album, pastedItem) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || !pastedItem.stored_id) return;
+  fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+    album_id: albumId, image_id: pastedItem.stored_id,
+  })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image saved as the cover.', error);
+    showToast('The saved image is still listed under PASTED IMAGES. Delete it there.', 'error', 4000);
+  });
+}
+
 async function savePastedCoverFromLookup(imageId) {
   const session = coverLookupModalSession;
   const album = state.coverLookup.modal.album;
@@ -5937,6 +6068,8 @@ async function savePastedCoverFromLookup(imageId) {
   }
   state.coverLookup.modal.saving = true;
   syncCoverLookupSaveButton();
+  const keptImageKey = pastedItem.stored_id ? `${coverLookupAlbumId(album)}:${pastedItem.stored_id}` : '';
+  if (keptImageKey) coverLookupKeptImagesBeingSaved.add(keptImageKey);
   try {
     showCoverLookupMutation(mutation, mutation.baseAlbum);
     if (mutation.previous && !(await waitForCoverLookupMutationTurn(mutation))) return;
@@ -5958,6 +6091,7 @@ async function savePastedCoverFromLookup(imageId) {
       throw new Error(data.error || 'Failed to save pasted image.');
     }
     allowCoverLookupArtChosen(mutation);
+    if (data.pasted_image_kept) forgetSavedCoverLookupPastedImage(album, pastedItem);
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
     const updatedAlbum = updatedAlbums[0];
     const selectedCoverPath = String(data.selected_cover_ref || updatedAlbum?.cover_ref || '').trim();
@@ -5975,7 +6109,8 @@ async function savePastedCoverFromLookup(imageId) {
       cacheReplacedLocalCoverBackup(album, selectedCoverPath, data.replaced_cover_backup);
       cacheOptimisticLocalCoverGallery(album, {
         candidate_cover_ref: selectedCoverPath,
-        preview_url: coverLookupPastedImageUrl(pastedItem),
+        // The kept copy is forgotten by this save: the card shows the saved cover itself.
+        preview_url: String(pastedItem.data_url || ''),
         // A pasted image is always saved as the album folder's cover.jpg.
         filename: 'cover.jpg',
         width: pastedItem.width,
@@ -6011,6 +6146,7 @@ async function savePastedCoverFromLookup(imageId) {
     console.error('[AlbumHaven][CoverLookup] Failed to save pasted image.', error);
     showToast(error.message || 'Failed to save pasted image.', 'error', 2800);
   } finally {
+    if (keptImageKey) coverLookupKeptImagesBeingSaved.delete(keptImageKey);
     await finishCoverLookupMutation(mutation);
   }
 }

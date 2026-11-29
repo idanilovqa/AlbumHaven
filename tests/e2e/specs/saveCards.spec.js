@@ -193,15 +193,18 @@ test.describe('Cards change at Save', () => {
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER, 'Third Release']);
     const alert = tagEditorActions.tagEditor.repairAlert;
-    for (const [album, renamed, holdDecision, outdated] of [
-      // Never answered: the decision's own time limit fails it.
-      [OTHER, COPY, holdFoldDecision, false],
-      ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true],
+    const cardTitles = async () => (await galleryActions.galleryPage.albumCard.cards.locator(
+      galleryActions.galleryPage.albumCard.titleButtonSelector,
+    ).allTextContents()).map(name => name.trim()).sort();
+    for (const [album, renamed, holdDecision, outdated, afterSave, owner] of [
+      // Never answered: the decision's own time limit fails it. Once written, the saved copy folds into TWIN.
+      [OTHER, COPY, holdFoldDecision, false, [TWIN, 'Third Release'], TWIN],
+      // The renamed album is the older of the equal-size pair, so the library keeps its card (hosted run
+      // 46234986735: the save's committed folds put Twin Release and its copy into Twin Rélease).
+      ['Third Release', 'Twin Rélease', holdFoldDecisionThenOutdateIt, true, ['Twin Rélease'], 'Twin Rélease'],
     ]) {
       await holdSave();
-      const before = await galleryActions.galleryPage.albumCard.cards.locator(
-        galleryActions.galleryPage.albumCard.titleButtonSelector,
-      ).allTextContents();
+      const before = await cardTitles();
       const frames = await clickSave({ page, galleryActions, tagEditorActions }, album, renameTo(renamed), {
         holdOnceOpen: holdDecision,
       });
@@ -216,6 +219,13 @@ test.describe('Cards change at Save', () => {
       await decisionGate?.dispose();
       decisionGate = null;
       await finishSave(page);
+      if (afterSave) {
+        // Owner (2026-11-29): once the save is written, its copy folds into its original at once, without a reload.
+        const savedAt = (await frames.read()).at(-1).at;
+        await expectFromTheClick(frames, afterSave, { within: savedAt + BUDGET_MS });
+        await expect(galleryActions.galleryPage.albumCard.duplicateMarkerByAlbumName(owner)).toBeVisible();
+        expect(await cardTitles()).toEqual([...afterSave].sort());
+      }
       await frames.stop();
     }
   });

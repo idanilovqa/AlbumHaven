@@ -243,6 +243,24 @@ test('waitForAlbumVisibleUnderHeading mounts a canonical album detached by virtu
   assert.ok(scrollCalls[0][2].timeout > 0);
 });
 
+test('waitForAlbumVisibleUnderHeading reads the target only once the observed view request has answered', async () => {
+  const { GalleryActions } = await import(galleryActionsUrl);
+  let activeRequestCount = 1;
+  const reads = [];
+  const actions = new GalleryActions({
+    productionViewObserver: { read: () => ({ activeRequestCount }) },
+    async readAlbumTargetState() {
+      reads.push(activeRequestCount);
+      return settledSnapshot({ canonicalMatch: true, attachedMatch: true });
+    },
+  });
+  setTimeout(() => { activeRequestCount = 0; }, 30);
+
+  await actions.waitForAlbumVisibleUnderHeading('Neal Morse', 'Neal Morse Plays Pink Floyd', { timeout: 1000 });
+
+  assert.deepEqual(reads, [0]);
+});
+
 test('gallery target classification rejects an attached DOM match without canonical response evidence', async () => {
   const { classifyGalleryAlbumTargetState } = await import(galleryActionsUrl);
   const snapshot = settledSnapshot({

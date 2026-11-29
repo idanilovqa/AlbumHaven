@@ -493,8 +493,12 @@ def _configure_asgi_app(app, runtime) -> None:
             response.headers["Expires"] = "0"
         return response
 
-    # Outermost, so it compresses the final JSON body after every other middleware.
+    # Outside every middleware that changes a body, so it compresses the final JSON body.
     app.add_middleware(JsonGzipMiddleware)
+    # Around everything: background warm-up steps aside from a request's arrival until its response starts.
+    from music_app.services.foreground_requests import ForegroundRequestMiddleware
+
+    app.add_middleware(ForegroundRequestMiddleware)
     app.mount("/static", CompressedStaticFiles(directory=str(static_dir)), name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)
@@ -695,6 +699,31 @@ def create_asgi_app():
 
         _app.state.loose_track_store_owner = LooseTrackStoreOwner(runtime.config, logger=runtime.logger)
         _app.state.loose_track_store_owner.start()
+        # 005Q: start-up readiness starts it when tag edits would refuse for want of reconciliation.
+        from music_app.services.relation_reconciliation import RelationReconciliationOwner
+        from music_app.services.relation_reconciliation import history_writer as relation_history_writer
+        from music_app.services.relation_reconciliation import relations_status_fields
+
+        runtime.relation_reconciliation = RelationReconciliationOwner(
+            runtime.config,
+            reconciled=lambda: ensure_runtime_relation_projection_ready(runtime),
+            # A replay that keeps failing shows in /status (relation_projection.rebuild_reason, last_error).
+            failed=lambda message: runtime.library_state.update({
+                "relation_projection_rebuild_reason": "reconciliation_retrying",
+                "last_error": message,
+            }),
+            # Parked for the explicit initialization: browsing and saves go on; tag edits' relation updates
+            # stay journaled until then.
+            parked=lambda message: runtime.library_state.update({
+                "relation_projection_rebuild_reason": "needs_initialization",
+                "last_error": "Library relationships need the explicit initialization: " + message,
+            }),
+            # The automatic artist-relations setup's progress shows in the Library status page's relations step.
+            progress=lambda update: runtime.library_state.update(relations_status_fields(update)),
+            history=relation_history_writer(runtime.config, runtime.logger),
+            logger=runtime.logger,
+        )
+        _app.state.relation_reconciliation = runtime.relation_reconciliation
         configure_shared_cover_search_cache(runtime.config)
         _app.state.library_warmup_thread = _start_library_warmup(
             runtime,
@@ -733,6 +762,11 @@ def create_asgi_app():
                     "loose track store owner",
                     lambda: asyncio.to_thread(getattr(_app.state, "loose_track_store_owner", None).stop)
                     if getattr(_app.state, "loose_track_store_owner", None) is not None else None,
+                ),
+                (
+                    "relation reconciliation",
+                    lambda: asyncio.to_thread(runtime.relation_reconciliation.stop)
+                    if getattr(runtime, "relation_reconciliation", None) is not None else None,
                 ),
                 (
                     "generated preview relocation",

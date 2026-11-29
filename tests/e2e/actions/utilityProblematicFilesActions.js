@@ -1192,6 +1192,9 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         previousTitle: String(items[removedIndex - 1].querySelector(selectors.titleSelector)?.textContent || '').trim(),
         previousMeta: [selectors.subtitleSelector, selectors.yearSelector]
           .map(selector => String(items[removedIndex - 1].querySelector(selector)?.textContent || '').trim()).filter(Boolean).join(' · '),
+        // Where the row above sits in the list's viewport; it must stay there once the album leaves.
+        previousTop: Number(items[removedIndex - 1].getBoundingClientRect?.().top ?? 0)
+          - Number(list.getBoundingClientRect?.().top ?? 0),
         order: items.map((item) => String(item.getAttribute('data-problematic-album-key') || '')),
         text: items.map((item) => String(item.textContent || '').trim()),
         nodes: items,
@@ -1242,6 +1245,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       previousKey: snapshot.previousKey,
       previousTitle: snapshot.previousTitle,
       previousMeta: snapshot.previousMeta,
+      previousTop: snapshot.previousTop,
       scrollTop: snapshot.scrollTop,
     }));
   }
@@ -1254,21 +1258,27 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return this.mutationObservation.evaluate(snapshot => ({ ...snapshot.atOverlay }));
   }
 
-  async waitForMutationRemovalAndPreviousSelection(expected, options = {}) {
-    await this.utilityProblematicFilesTab.waitForMutationRemovalAndPreviousSelection(
-      expected,
-      options,
-    );
-    const result = await this.readActiveListItem();
+  // The selected album has left the list: nothing is selected, the detail pane says so, and the list stays
+  // where it was (owner, round 12).
+  async waitForMutationRemovalWithoutSelection(expected, options = {}) {
+    await this.utilityProblematicFilesTab.waitForMutationRemovalWithoutSelection(expected, options);
+    const tab = this.utilityProblematicFilesTab;
+    const result = {
+      activeCount: await tab.activeListItem.count(),
+      detailText: ((await tab.detailEmptyState.textContent()) || '').trim(),
+    };
     await this.mutationObservation?.dispose();
     this.mutationObservation = null;
     return result;
   }
 
-  async startNavigationRenderObservation() {
+  // options.includeOpening also records the moment Settings shows (or unhides) its body, so the first frame a
+  // user sees is checked even when no render follows it.
+  async startNavigationRenderObservation(options = {}) {
     this.navigationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const records = [];
       const capture = (mutations) => {
+        const overlay = document.querySelector(selectors.modalSelector);
         const detail = document.querySelector(selectors.detailSelector);
         const active = document.querySelector(selectors.activeListItemSelector);
         const selectedKey = String(state.utility?.selectedProblematicKey || '');
@@ -1290,6 +1300,8 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
           listKeys: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])
             .map(row => String(row.getAttribute('data-problematic-album-key') || '')),
           mutationOverlayVisible: Boolean(document.querySelector(selectors.mutationOverlaySelector)),
+          // What the user can see: Settings open with its body shown (not held for a pending section).
+          visible: Boolean(overlay && !overlay.hidden && !overlay.hasAttribute('data-utility-tab-pending')),
         });
       };
       const targets = [
@@ -1298,8 +1310,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       ].filter(Boolean);
       const observer = new MutationObserver(capture);
       targets.forEach((target) => observer.observe(target, { childList: true, characterData: true, subtree: true, attributes: true }));
+      const overlay = document.querySelector(selectors.modalSelector);
+      if (selectors.includeOpening && overlay) {
+        observer.observe(overlay, { attributes: true, attributeFilter: ['hidden', 'data-utility-tab-pending'] });
+      }
       return { records, observer };
     }, {
+      includeOpening: options.includeOpening === true,
+      modalSelector: this.utilityProblematicFilesTab.modalSelector,
       detailSelector: this.utilityProblematicFilesTab.detailScrollerSelector,
       detailTitleSelector: this.utilityProblematicFilesTab.detailTitleSelector,
       activeListItemSelector: this.utilityProblematicFilesTab.activeListItemSelector,

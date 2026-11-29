@@ -1,6 +1,6 @@
   <div class="repair-progress-overlay" id="repair-progress-overlay" hidden>
     <div class="repair-progress-card" role="status" aria-live="polite">
-      <div class="repair-progress-spinner" aria-hidden="true"></div>
+      <div class="ui-spinner ui-spinner--large repair-progress-spinner" aria-hidden="true"></div>
       <div class="repair-progress-title" id="repair-progress-title">Repairing tags</div>
       <div class="repair-progress-text" id="repair-progress-text">Applying selected repairs to local files...</div>
     </div>
@@ -13,7 +13,7 @@
     </nav>
     {% call action_button('Close full-screen cover', class_name='image-lightbox-close', id='image-lightbox-close', presentation='bare') %}<svg class="ui-icon action-button__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>{% endcall %}
     <div class="image-lightbox-loading" id="image-lightbox-loading" role="status" aria-label="Loading full-size album cover" hidden>
-      <span class="image-lightbox-loading-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--lightbox image-lightbox-loading-spinner" aria-hidden="true"></span>
     </div>
     <div class="image-lightbox-error" id="image-lightbox-error" role="status" hidden>
       <span id="image-lightbox-status">Cover could not be loaded.</span>

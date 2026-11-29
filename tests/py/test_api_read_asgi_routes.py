@@ -2206,7 +2206,58 @@ def test_asgi_selected_artist_root_sidebar_composes_only_root_sidebar_fields(
     assert payload["view_data_source"] == "postgres_library_browse"
 
 
-def _selected_artist_request_with_pending_root_header(monkeypatch, direct_root_sidebar):
+def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebuilding(
+    monkeypatch,
+):
+    """The selected artist's gallery never waits for the root sidebar header: while that header is being
+    rebuilt, the response carries the gallery and names the sidebar request the page makes next."""
+    from starlette.datastructures import QueryParams
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    class PendingRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_selected_artist_payload(self, **_kwargs):
+            return {
+                "selected_artist": "Broadcast",
+                "artist_groups": [{"artist": "Broadcast", "albums": [{"key": "broadcast-tender-buttons"}]}],
+            }
+
+        def build_projected_root_sidebar_payload(self, **_kwargs):
+            raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.")
+
+    request = SimpleNamespace(
+        query_params=QueryParams(
+            "surface=albums&artist=Broadcast&root_sidebar=1&payload_tier=gallery_summary"
+            "&gallery_scope=new_arrivals&gallery_display=list&category=main_library&category=hoard"
+        ),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})),
+    )
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", PendingRepository)
+    monkeypatch.setattr(asgi_read_routes, "_is_postgres_root_album_browse_request", lambda _request: False)
+    monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
+    monkeypatch.setattr(asgi_read_routes, "_is_postgres_root_sidebar_request", lambda _request: False)
+    monkeypatch.setattr(asgi_read_routes, "_is_postgres_selected_artist_request", lambda _request: True)
+    monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
+
+    response = asgi_read_routes.view_data(request)
+
+    assert response.status_code == 200
+    payload = json.loads(response.body)
+    assert payload["selected_artist"] == "Broadcast"
+    assert payload["artist_groups"][0]["albums"] == [{"key": "broadcast-tender-buttons"}]
+    assert "artists_sidebar" not in payload
+    # Only the root sidebar's own parameters: the selection and payload tier stay with this response.
+    assert payload["root_sidebar_followup_endpoint"] == (
+        "/view-data?surface=albums&payload_tier=sidebar&gallery_scope=new_arrivals"
+        "&gallery_display=list&category=main_library&category=hoard"
+    )
+
+
+def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
+    """The selected artist's gallery request while the root header rebuilds, then the sidebar follow-up it names,
+    both through the real route selection. ``root_sidebar`` answers the root sidebar route's own builder."""
     from starlette.datastructures import QueryParams
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
@@ -2224,51 +2275,61 @@ def _selected_artist_request_with_pending_root_header(monkeypatch, direct_root_s
             raise asgi_read_routes.GalleryProjectionPending("Gallery is being prepared.")
 
         def build_root_sidebar_payload(self, *, query_params=None):
-            assert query_params.getlist("category") == ["main_library"]
-            return direct_root_sidebar()
+            assert query_params.getlist("category") == ["main_library"], "the page's own root view"
+            assert "artist" not in query_params, "the root sidebar, never the selected artist's"
+            return root_sidebar()
 
-    request = SimpleNamespace(
-        query_params=QueryParams("surface=albums&artist=Broadcast&root_sidebar=1&category=main_library"),
-        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})),
-    )
+    def request(query):
+        return SimpleNamespace(query_params=QueryParams(query),
+                               app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})))
+
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", PendingHeaderRepository)
-    monkeypatch.setattr(asgi_read_routes, "_is_postgres_root_album_browse_request", lambda _request: False)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", lambda *_args: SimpleNamespace(
+        effective_backend=asgi_read_routes.PERSISTENCE_BACKEND_POSTGRES))
     monkeypatch.setattr(asgi_read_routes, "_should_use_transient_scan_browse_state", lambda *_args: False)
-    monkeypatch.setattr(asgi_read_routes, "_is_postgres_root_sidebar_request", lambda _request: False)
-    monkeypatch.setattr(asgi_read_routes, "_is_postgres_selected_artist_request", lambda _request: True)
     monkeypatch.setattr(asgi_read_routes, "_project_missing_album_actions_for_request", lambda *_args: None)
-    return asgi_read_routes.view_data(request)
+    selected = asgi_read_routes.view_data(request("surface=albums&artist=Broadcast&root_sidebar=1&category=main_library"))
+    followup = json.loads(selected.body)["root_sidebar_followup_endpoint"] if selected.status_code == 200 else None
+    sidebar = asgi_read_routes.view_data(request(followup.split("?", 1)[1])) if followup else None
+    return selected, sidebar
 
 
-def test_asgi_selected_artist_serves_its_gallery_and_sidebar_while_the_root_header_is_rebuilding(monkeypatch):
-    """A pending root header doesn't hold the selected gallery: the sidebar route's own builder answers."""
-    response = _selected_artist_request_with_pending_root_header(monkeypatch, lambda: {
+def test_asgi_selected_artist_page_ends_with_the_complete_root_sidebar_after_its_follow_up(monkeypatch):
+    """A pending root header doesn't hold the selected gallery, and the sidebar request the page makes next
+    answers with the complete root sidebar of the page's own view."""
+    selected, sidebar = _selected_page_with_pending_root_header(monkeypatch, lambda: {
         "artist_groups": [{"artist": "Root preview", "albums": []}],
         "artists_sidebar": [{"artist": "Broadcast", "count": 1}, {"artist": "Mono", "count": 2}],
         "artist_count": 2,
         "show_all_artists_sidebar_link": True,
     })
 
-    assert response.status_code == 200
-    payload = json.loads(response.body)
+    assert selected.status_code == 200
+    payload = json.loads(selected.body)
     assert payload["selected_artist"] == "Broadcast"
     assert payload["artist_groups"] == [{"artist": "Broadcast", "albums": [{"key": "broadcast-tender-buttons"}]}]
-    assert payload["artists_sidebar"] == [{"artist": "Broadcast", "count": 1}, {"artist": "Mono", "count": 2}]
-    assert payload["artist_count"] == 2
-    assert payload["show_all_artists_sidebar_link"] is True
+    assert sidebar.status_code == 200
+    root_sidebar = json.loads(sidebar.body)
+    assert root_sidebar["artists_sidebar"] == [{"artist": "Broadcast", "count": 1}, {"artist": "Mono", "count": 2}]
+    assert root_sidebar["artist_count"] == 2
+    assert root_sidebar["show_all_artists_sidebar_link"] is True
 
 
-def test_asgi_selected_artist_still_retries_when_no_root_sidebar_can_be_built(monkeypatch):
+def test_asgi_selected_artist_gallery_never_waits_and_its_sidebar_follow_up_retries_until_built(monkeypatch):
+    """Even when no root sidebar can be built yet, the gallery answers at once; the follow-up answers the
+    retryable pending response the page repeats, never an error."""
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     def relations_pending():
         raise asgi_read_routes.SearchProjectionPending("Artist relationships are being prepared.")
 
-    response = _selected_artist_request_with_pending_root_header(monkeypatch, relations_pending)
+    selected, sidebar = _selected_page_with_pending_root_header(monkeypatch, relations_pending)
 
-    assert response.status_code == 503
-    assert json.loads(response.body)["code"] == "gallery_projection_pending"
-    assert response.headers["Retry-After"] == "1"
+    assert selected.status_code == 200
+    assert json.loads(selected.body)["artist_groups"][0]["albums"] == [{"key": "broadcast-tender-buttons"}]
+    assert sidebar.status_code == 503
+    assert json.loads(sidebar.body)["code"] == "gallery_projection_pending"
+    assert sidebar.headers["Retry-After"] == "1"
 
 
 def test_asgi_selected_artist_query_context_uses_postgres_browse(app, asgi_app, monkeypatch):
@@ -5145,7 +5206,7 @@ def test_asgi_utility_read_routes_preserve_payloads_statuses_and_problematic_fal
         "ok": True,
         "items": [{"id": "entry-1", "message": "Refresh started"}],
         "revision": "test-process:4",
-        "allowed_actions": {"library.logs.read": True, "library.logs.export": True},
+        "allowed_actions": {"library.logs.read": True, "library.logs.export": True, "library.relations.retry": True},
     }
     assert log_headers["cache-control"] == "no-store"
     assert detail_calls == ["artist/album", "query-album", "missing"]
@@ -5212,7 +5273,7 @@ def test_asgi_loops_and_log_history_use_asgi_config_without_flask_bridge(app, as
         "ok": True,
         "items": [{"id": "entry-1", "message": "Refresh started"}],
         "revision": "test-process:4",
-        "allowed_actions": {"library.logs.read": True, "library.logs.export": True},
+        "allowed_actions": {"library.logs.read": True, "library.logs.export": True, "library.relations.retry": True},
     }
     assert log_headers["cache-control"] == "no-store"
     assert seen_config_markers == ["from-request-app-state", "from-request-app-state"]
@@ -5242,7 +5303,7 @@ def test_asgi_log_history_returns_non_cacheable_empty_transient_snapshot(
     assert headers["cache-control"] == "no-store"
     assert _decode_json(body) == {
         "ok": True, "items": [], "revision": "test-process:0",
-        "allowed_actions": {"library.logs.read": True, "library.logs.export": True},
+        "allowed_actions": {"library.logs.read": True, "library.logs.export": True, "library.relations.retry": True},
     }
 
 
@@ -6235,8 +6296,8 @@ def _problematic_detail_with_copies():
 
 @pytest.mark.parametrize("can_read_paths", [False, True])
 def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_app, monkeypatch, can_read_paths):
-    """Owner (2026-11-25): an open entry shows its album folder(s) and, with a duplicate problem, the unique
-    folders its duplicates live in; the server sends no path to anyone without library.paths.read."""
+    """Owner (2026-11-25, round 12): an open entry shows one Paths list, every unique folder of the entry and
+    its duplicates once each; the server sends no path to anyone without library.paths.read."""
     from pathlib import Path
     from types import SimpleNamespace
 
@@ -6263,9 +6324,10 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
             assert "album_folders" not in detail and "duplicate_folders" not in detail
             assert "Real Album" not in json.dumps(detail.get("duplicate_sources"))
             continue
-        assert detail["album_folders"] == [str(Path("D:/Music/Real Album"))]
-        assert detail["duplicate_folders"] == [str(Path(folder)) for folder in (
-            "D:/Music/Complete copy", "D:/Music/Orphan", "D:/Music/Random songs")]
+        # Owner (round 12): one Paths list holds every unique folder of the entry and its duplicates, once.
+        assert detail["album_folders"] == [str(Path(folder)) for folder in (
+            "D:/Music/Complete copy", "D:/Music/Orphan", "D:/Music/Random songs", "D:/Music/Real Album")]
+        assert "duplicate_folders" not in detail
 
 
 def test_problematic_detail_folders_name_no_duplicate_folder_without_a_duplicate_problem():

@@ -1,8 +1,9 @@
 """The reads a request runs first after a start, run on every warm pool connection before any request.
 
 A fresh Postgres backend loads its catalog and statistics while it plans its first statements (0.4-2.7 s for
-the search query), so each warm connection runs the gallery, search and Cover Look Up reads once, through
-the same repositories, with values that match nothing. The pool runs them read-only and rolls them back.
+the search query), so each warm connection runs the selected-artist, search and Cover Look Up reads once,
+through the same repositories, with values that match nothing. The pool runs them read-only, one connection
+at a time and never beside a request, and rolls them back.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 _LOGGER = logging.getLogger(__name__)
-# No library holds this path, folder, task or reference.
+# No library holds this path, folder, task, reference or artist.
 _NO_PATH = "/album-haven-warm-up/none"
 _NO_REFERENCE = "AlbumHavenWarmUpNone00"
 _NO_MATCH_QUERY = "albumhavenwarmupnone"
@@ -40,15 +41,14 @@ def _browse_reads(config, connect):
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     repository = PostgresLibraryBrowseRepository(config, connect=connect)
+    # Only reads that match nothing: Cover Look Up's track cover states, a selected artist's page and a search.
+    # Never the root gallery page or the whole artist sidebar, which are real work on a large library (11-28).
     return (
-        # The gallery's first page and artist list, a search, and Cover Look Up's track cover states.
-        lambda: repository.build_root_startup_preview_payload(
-            query_params={"surface": "albums", "gallery_page_size": "50"}, queue_projection_refresh=False,
-        ),
-        lambda: repository.build_root_sidebar_payload(query_params={}),
-        # A query nothing matches still plans every search read; a common one would be seconds of work.
-        lambda: repository.build_search_payload(query_params={"q": _NO_MATCH_QUERY}),
         lambda: repository.build_cover_state_entries_by_paths({_NO_PATH}),
+        lambda: repository.build_selected_artist_payload(
+            query_params={"artist": _NO_MATCH_QUERY, "payload_tier": "gallery_summary"},
+        ),
+        lambda: repository.build_search_payload(query_params={"q": _NO_MATCH_QUERY}),
     )
 
 

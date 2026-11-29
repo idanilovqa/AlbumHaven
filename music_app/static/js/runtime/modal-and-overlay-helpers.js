@@ -568,7 +568,12 @@ function hydrateArtistNonAlbumAvailability() {
   const request = { key: scopeKey, promise: null };
   request.promise = fetchNonAlbumPayload(url).then((payload) => {
     if (getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) !== scopeKey) {
-      return Number(state.view?.non_album_track_count) || 0;
+      // The scope moved while this answer was on its way (the status poll raised the inventory revision):
+      // ask again for the current scope rather than drop the answer with nothing asking again.
+      return artistNonAlbumAvailabilityRequest === request
+        && String(state.view?.selected_artist || '').trim() === selectedArtist
+        ? hydrateArtistNonAlbumAvailability()
+        : Number(state.view?.non_album_track_count) || 0;
     }
     state.view.non_album_track_count = Number(payload?.non_album_track_count) || 0;
     if (payload?.non_album_tracks_deferred) {
@@ -704,9 +709,14 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
       : new URL(buildApiUrl(currentView, { omitSidebar: true }), 'http://localhost');
     if (!currentFamilyOnly) currentScopeUrl.searchParams.set('include_non_album', '1');
     const currentScopeKey = getDeferredNonAlbumScopeKey(currentScopeUrl);
-    if (String(currentView.selected_artist || '') !== requestedArtist
-        || currentScopeKey !== requestScopeKey) {
+    if (String(currentView.selected_artist || '') !== requestedArtist) {
       return state.view?.non_album_tracks || [];
+    }
+    if (currentScopeKey !== requestScopeKey) {
+      // Same artist, newer scope (the status poll raised the inventory revision): ask again for it.
+      return deferredNonAlbumHydrationRequest === request
+        ? hydrateDeferredNonAlbumTracks(options)
+        : state.view?.non_album_tracks || [];
     }
     state.view.non_album_tracks = Array.isArray(payload.non_album_tracks)
       ? payload.non_album_tracks
@@ -1092,7 +1102,7 @@ function openNonAlbumModal(options = {}) {
 }
 
 function openNonAlbumTagEditor() {
-  if (typeof isMobileClient === 'function' && isMobileClient()) return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
   const tracks = getVisibleNonAlbumTracks({
     libraryWide: state.ui?.nonAlbumLibraryWide === true,
   });

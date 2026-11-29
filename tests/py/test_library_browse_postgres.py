@@ -14116,6 +14116,10 @@ def test_selected_artist_non_album_read_is_scoped_before_candidate_payloads_are_
         "load_non_album_candidates",
         lambda **kwargs: calls.append(kwargs) or [],
     )
+    from music_app.services import loose_track_store
+
+    # No Loose Tracks store yet: scoped reads go through the loader.
+    monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: None)
 
     repository._load_non_album_entries(
         view_state={},
@@ -14155,6 +14159,69 @@ def test_selected_artist_non_album_read_is_scoped_before_candidate_payloads_are_
             "connection": calls[2]["connection"],
         },
     ]
+    browse.invalidate_postgres_utility_projection_cache()
+
+
+@pytest.mark.parametrize("case", ["current", "marks waiting", "too many marks", "no store yet", "still building"])
+def test_selected_artist_non_album_read_uses_the_loose_track_store_by_artist_key(monkeypatch, case):
+    import music_app.services.library_browse_postgres as browse
+    from music_app.services import loose_track_store
+    from music_app.services.library_inventory_postgres import local_inventory_identity_key
+
+    repository = browse.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "non-album-selected-store-test"}
+    )
+    browse.invalidate_postgres_utility_projection_cache()
+    monkeypatch.setattr(
+        browse,
+        "_duplicate_inventory_fingerprint",
+        lambda _connection: {"fingerprint": (1, 1, 1, 1, 1, 1, 1), "observed_at": 1},
+    )
+    monkeypatch.setattr(browse, "_non_album_entries_from_inventory_candidates", lambda rows, **_kwargs: list(rows))
+    stored = [{"track_id": 7, "artist_name": "Broadcast"}]
+    loader_calls, drains, keyed_reads = [], [], []
+    monkeypatch.setattr(
+        repository._inventory_repository,
+        "load_non_album_candidates",
+        lambda **kwargs: loader_calls.append(kwargs) or [{"track_id": 8}],
+    )
+    monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: None if case == "no store yet" else {
+        "status": "building" if case == "still building" else "ready",
+        "builder_version": loose_track_store.BUILDER_VERSION,
+    })
+    marked = {"marks waiting": [8], "too many marks": list(range(1, loose_track_store.INLINE_DRAIN_LIMIT + 2))}.get(case, [])
+    monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: marked)
+    monkeypatch.setattr(loose_track_store, "read_candidates", lambda *_args, **_kwargs: pytest.fail("whole-store read"))
+    monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, keys, **kwargs: (
+        keyed_reads.append((sorted(keys), kwargs)) or stored
+    ))
+    monkeypatch.setattr(repository, "queue_utility_projection_prewarm", drains.append)
+
+    entries = repository._load_non_album_entries(
+        view_state={}, alias_to_canonical={}, canonical_to_aliases={},
+        visible_artist_names=["Broadcast"], query="", connection=_NoLooseRulesConnection(),
+    )
+
+    if case in {"no store yet", "still building", "too many marks"}:
+        # Until the store is ready at its builder version (a build or backfill has not keyed every track), or
+        # while more tracks wait for the drain than one inline drain takes, the loader answers: a partial list
+        # is never shown as complete.
+        assert entries == [{"track_id": 8}] and keyed_reads == []
+        assert [call["artist_names"] for call in loader_calls] == [["Broadcast"]]
+        assert drains == (["loose-tracks"] if case == "too many marks" else [])
+        return
+    # The artist's own rows by their scope keys, and the tracks waiting for the drain fresh by key in place of
+    # their stored rows (a track that has just become loose has none); the loader's path scan never runs.
+    if case == "marks waiting":
+        assert entries == [*stored, {"track_id": 8}]
+        assert [call["track_ids"] for call in loader_calls] == [[8]]
+    else:
+        assert entries == stored and loader_calls == []
+    assert keyed_reads == [(
+        ["a:" + local_inventory_identity_key("Broadcast"), "p:broadcast"],
+        {"limit": browse.MAX_NON_ALBUM_CANDIDATE_LIMIT},
+    )]
+    assert drains == (["loose-tracks"] if case == "marks waiting" else [])
     browse.invalidate_postgres_utility_projection_cache()
 
 
@@ -19559,13 +19626,14 @@ def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
     assert not projections.relation_projection_stale_reason(patched)
     assert patched['relation_projection']['targeted_patch_reason'] == 'targeted_reconciliation'
     # A later readiness check finds nothing to rebuild; a damaged search projection
-    # still needs explicit startup reconciliation instead of a background rebuild.
+    # still needs explicit startup reconciliation instead of a background rebuild: readiness
+    # serves the stored relation rows meanwhile (FTC-GALLERY-STARTUP-005Q) and rebuilds nothing.
     if search_state == 'ready':
         refreshed = projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
         assert refreshed['rebuild_reason'] == 'healthy'
     else:
-        with pytest.raises(RuntimeError, match='requires explicit startup reconciliation'):
-            projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+        served = projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+        assert served['rebuild_reason'] == 'reconciliation_required'
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         after = projections._relation_projection_scan_cache_from_row(
             connection.execute(projections._load_relation_projection_sql()).fetchone()

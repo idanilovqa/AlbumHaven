@@ -970,7 +970,7 @@ async function confirmManualTagEdit() {
       window.AlbumHavenPendingTagEdits.addFinishing({ id: clientRequestId, payload: requestPayload, album });
     }
     // Before anything is awaited: a page left during the refresh must not leave the save as pending.
-    if (responseIsTerminal) saveFolds?.finish();
+    if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
     const terminalResponseNeedsCanonicalRefresh = responseIsTerminal
       && Boolean(data.requires_view_refresh);
     const committedValues = data.committed_values
@@ -1926,7 +1926,9 @@ const applyMissingAlbumRemovalToViewDefault = function applyMissingAlbumRemovalT
       ? state.utility.problematicFiles
       : []).filter((album) => String(album?.key || '').trim() !== normalizedKey);
     if (String(state.utility.selectedProblematicKey || '').trim() === normalizedKey) {
+      // Nothing stays selected; the list does not pick another album (clearProblematicSelection).
       state.utility.selectedProblematicKey = '';
+      state.utility.problematicSelectionCleared = true;
     }
   }
   if (typeof renderView === 'function') {

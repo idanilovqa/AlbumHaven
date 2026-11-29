@@ -2250,6 +2250,11 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
     if isinstance(outcome, Response):
         return outcome
     saved_cover_path, created_backup_path, cover_revision, updated_albums, updated_problematic_album = outcome
+    # Saved as the album cover, the pasted image is no longer one of the user's PASTED IMAGES: forget it at once,
+    # so a lookup reopened meanwhile does not list it, and say so when it could not be forgotten.
+    pasted_image_kept = pasted_scope is not None and not await run_in_threadpool(
+        _forget_saved_pasted_image, logger, pasted_scope, data_url,
+    )
     written_paths = [saved_cover_path, *([created_backup_path] if created_backup_path else [])]
     inventory_worker = getattr(request.app.state, "local_cover_inventory", None)
     if inventory_worker is not None:
@@ -2271,16 +2276,6 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
                     logger.exception(
                         "Failed to schedule local cover inventory invalidation retry"
                     )
-    if pasted_scope is not None:
-        # Saved as the album cover, the pasted image is no longer one of the user's PASTED IMAGES.
-        repository, account_id, album_id = pasted_scope
-        try:
-            await run_in_threadpool(
-                repository.delete, account_id=account_id, album_id=album_id,
-                image_id=hashlib.sha256(_pasted_image_bytes(data_url)[1]).hexdigest(),
-            )
-        except Exception:
-            logger.exception("Failed to forget a pasted image saved as the album cover")
     task_id = str(payload.get("task_id") or "").strip()
     try:
         if task_id:
@@ -2317,8 +2312,22 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
             "notification_action_taken_task_ids": [
                 str(task.get("id") or "") for task in actioned_tasks
             ],
+            **({"pasted_image_kept": True} if pasted_image_kept else {}),
         }
     )
+
+
+def _forget_saved_pasted_image(logger, pasted_scope, data_url: str, *, attempts: int = 2) -> bool:
+    """Delete the kept copy of a pasted image just saved as the cover; True once it is gone."""
+    repository, account_id, album_id = pasted_scope
+    image_id = hashlib.sha256(_pasted_image_bytes(data_url)[1]).hexdigest()
+    for attempt in range(attempts):
+        try:
+            repository.delete(account_id=account_id, album_id=album_id, image_id=image_id)
+            return True
+        except Exception:
+            logger.exception("Failed to forget a pasted image saved as the album cover (attempt %s)", attempt + 1)
+    return False
 
 
 def _save_pasted_cover(

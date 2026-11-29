@@ -195,9 +195,10 @@ button.alert-label:disabled { cursor: default; opacity: .72; }
 .small-alert .small-alert__dismiss svg { width: 12px; height: 12px; }
 .small-alert:is(:hover, :focus-visible, :has(.small-alert__dismiss:focus-visible)) .small-alert__dismiss { display: inline-grid; }
 .small-alert:has(.small-alert__dismiss) .small-alert__text { padding-right: 6px; }
-/* An interactive SmallAlert (it opens its exact problem) is the same compact alert. */
+/* An interactive SmallAlert (it opens its exact problem, or a Gallery card's album) is the same compact alert. An
+   artist's MusicBrainz problem opens to a fixed width; a source badge opens to its own label like Album Details. */
 button.small-alert { padding: 0; font: inherit; cursor: pointer; }
-button.small-alert:is(:hover, :focus-visible) { width: 200px; }
+button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visible) { width: 200px; }
 .small-alert svg,
 .on-page-alert svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 

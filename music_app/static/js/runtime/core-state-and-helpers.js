@@ -166,6 +166,7 @@ const state = {
     repairDragClearOnClick: false,
     repairSuppressClick: false,
     deferProblematicAutoSelection: false,
+    problematicSelectionCleared: false,
     separateReleaseSelections: {},
     searchQuery: '',
     selectedProblemFilters: [],
@@ -707,6 +708,9 @@ function resolveLibraryScanPhaseStates(data = {}) {
     return { discover: 'inactive', metadata: 'inactive', relations: 'inactive',
       covers: data.covers_in_progress ? 'current' : data.covers_outcome === 'completed' ? 'complete' : 'future' };
   }
+  if (isRelationsOnlyRun(data)) {
+    return { discover: 'inactive', metadata: 'inactive', covers: 'inactive', relations: 'current' };
+  }
   let currentStage = '';
   if (data.relations_in_progress || (data.scan_in_progress && phase === 'finalizing')) currentStage = 'relations';
   else if (data.covers_in_progress) currentStage = 'covers';
@@ -908,7 +912,8 @@ function renderLibraryLoader(data = {}, options = {}) {
   title.textContent = ready
     ? 'Your local library is ready.'
     : (scanPageVisible && (Boolean(data.scan_in_progress) || relBusy || coverBusy)
-      ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers') : 'Scanning the library')
+      ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
+        : isRelationsOnlyRun(data) ? 'Refreshing artist relations' : 'Scanning the library')
       : (lines[0]?.title || 'Loading library'));
   status.textContent = lines[0]?.detail || 'Preparing scan...';
   if (scanSummary) scanSummary.textContent = status.textContent;
@@ -927,8 +932,10 @@ function renderLibraryLoader(data = {}, options = {}) {
         item.classList.remove('is-complete');
       } else if (stage === 'covers' && (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished'))) {
         detail = buildCoverProgressDetail(data);
+      } else if (stage !== 'relations' && isRelationsOnlyRun(data)) {
+        detail = 'Not needed for this relations update';
       } else if (stage === 'relations' && data.relations_in_progress) {
-        detail = `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} artists`;
+        detail = relationsProgressDetail(data);
       } else if (stage === 'discover' && data.scan_in_progress && stateName === 'current') {
         detail = `${Number(data.scan_total || 0)} files found`;
       } else if (stage === 'metadata' && data.scan_in_progress && stateName === 'current') {

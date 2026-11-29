@@ -101,7 +101,7 @@
             <span class="cover-lookup-drawer-badge" id="cover-lookup-drawer-badge" hidden></span>
           {% endcall %}
           {% call action_button('Library status', class_name='status-indicator is-idle', id='scan-indicator', title='Library ready', attributes={'aria-controls': 'status-context-menu', 'aria-expanded': 'false'}) %}
-            <span class="status-spinner" aria-hidden="true"></span>
+            <span class="ui-spinner ui-spinner--small status-spinner" aria-hidden="true"></span>
             <span class="status-check" aria-hidden="true">&#10003;</span>
             <span class="status-refresh" aria-hidden="true">&#10227;</span>
             <span class="status-progress" id="scan-indicator-progress" aria-hidden="true" style="display:none"></span>
@@ -207,7 +207,7 @@
             <h2 class="library-status-section-title" id="library-state-title">Library State</h2>
             <div class="library-loader-state-heading">
               <span class="library-loader-ready-check" id="library-loader-ready-check" hidden aria-hidden="true">&#10003;</span>
-              <div class="library-loader-spinner" aria-hidden="true"></div>
+              <div class="ui-spinner library-loader-spinner" aria-hidden="true"></div>
               <h2 class="library-loader-title" id="library-loader-title">Loading library</h2>
             </div>
             <div class="library-loader-status" id="library-loader-status">

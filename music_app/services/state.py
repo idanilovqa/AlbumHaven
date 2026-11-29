@@ -3,6 +3,7 @@ from __future__ import annotations
 from music_app.services.log_history import resolve_media_host_history_scope
 
 import os
+from contextlib import nullcontext
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -66,6 +67,7 @@ from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     _raise_if_projection_cancelled,
+    RelationReconciliationRequired,
     ensure_relation_projection_ready,
 )
 
@@ -783,6 +785,14 @@ def ensure_runtime_relation_projection_ready(
         )
     except InterruptedError:
         raise
+    except RelationReconciliationRequired as refusal:
+        # No stored relation rows to serve: the replay owner reconciles, then readiness runs again.
+        library_state["last_error"] = str(refusal)
+        library_state["relation_projection_rebuild_reason"] = "reconciliation_required"
+        owner = getattr(app, "relation_reconciliation", None)
+        if owner is not None:
+            owner.request()
+        raise
     except Exception as exc:
         library_state["last_error"] = str(exc)
         library_state["relation_projection_rebuild_reason"] = "startup_rebuild_failed"
@@ -801,6 +811,9 @@ def ensure_runtime_relation_projection_ready(
         result["rebuild_reason"] = str(
             result.get("last_rebuild_reason") or result.get("rebuild_reason") or "healthy"
         )
+    reconciliation_due = bool(result.get("ready")) and _relation_reconciliation_due(app, result)
+    if reconciliation_due:
+        result["rebuild_reason"] = "reconciliation_required"
     library_state["relation_views"] = dict(result.get("relation_views") or {})
     library_state["relation_projection_ready"] = bool(result.get("ready"))
     library_state["relation_projection_builder_version"] = str(
@@ -815,6 +828,10 @@ def ensure_runtime_relation_projection_ready(
     library_state["relation_projection_duration_ms"] = float(
         result.get("duration_ms") or 0.0
     )
+    # Requested only after the state above is written, so the owner's own status (retrying, parked) wins.
+    owner = getattr(app, "relation_reconciliation", None)
+    if reconciliation_due and owner is not None:
+        owner.request()
     if not (result.get("ready") and str(app.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
         return result
     if app.config.get("SHARED_LIBRARY_BROWSE_ONLY"):
@@ -834,6 +851,20 @@ def ensure_runtime_relation_projection_ready(
     return result
 
 
+def _relation_reconciliation_due(app, result: Mapping[str, object]) -> bool:
+    """Start-up only: whether tag edits would wait for reconciliation (start-up then starts its owner).
+    Browsing keeps serving the stored relation rows meanwhile."""
+    from music_app.services.scoped_relation_projection import relation_reconciliation_due
+
+    if result.get("rebuild_reason") == "reconciliation_required":
+        return True
+    try:
+        return relation_reconciliation_due(app.config)
+    except Exception:
+        app.logger.exception("Relation reconciliation check failed; tag edits report their own refusal.")
+        return False
+
+
 def _run_scheduled_relation_projection_rebuild(
     config: dict[str, object],
     logger: object | None,
@@ -843,13 +874,23 @@ def _run_scheduled_relation_projection_rebuild(
     while True:
         with _RELATION_REBUILD_LOCK:
             requested_generation = _RELATION_REBUILD_REQUEST_GENERATION
+        from music_app.services.relation_reconciliation import request_relation_reconciliation
+        from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
         try:
             if logger is not None:
-                logger.info("Deferred relation projection rebuild started: %s", reason)
-            ensure_relation_projection_ready(config, logger=logger)
+                logger.info("Deferred relation replay started: %s", reason)
+            # The save's journaled albums replay by key (no whole relation snapshot). An index never initialized
+            # keeps them journaled: its initialization belongs to start-up and the owner, never to a save.
+            if not ensure_pending_relation_projection_ready(config).get("initialized") and logger is not None:
+                logger.warning(
+                    "Relation index is not initialized; the save's albums stay journaled until initialization: %s",
+                    reason,
+                )
         except Exception:
             if logger is not None:
-                logger.exception("Deferred relation projection rebuild failed: %s", reason)
+                logger.exception("Deferred relation replay failed; the reconciliation owner retries it: %s", reason)
+            request_relation_reconciliation(config)
         with _RELATION_REBUILD_LOCK:
             if requested_generation != _RELATION_REBUILD_REQUEST_GENERATION:
                 continue
@@ -1456,93 +1497,97 @@ def refresh_library_for_state(
             **options,
         )
 
-    refresh_library_state(
-        library_state,
-        config=config,
-        logger=logger,
-        force=force,
-        cache_lock=_CACHE_LOCK,
-        scan_music_incremental=lambda **kwargs: scan_music_incremental(
+    # Card reads leave the marks this scan makes to the background pass until it ends.
+    scan = (problematic_index.library_scan(PostgresLibraryBrowseRepository(config))
+            if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else nullcontext())
+    with scan:
+        refresh_library_state(
+            library_state,
             config=config,
             logger=logger,
-            library_state=library_state,
-            **kwargs,
-        ),
-        refresh_relation_views=refresh_relation_views,
-        start_manual_cover_refresh=lambda *, force_search=False: start_manual_cover_refresh_request(
+            force=force,
             cache_lock=_CACHE_LOCK,
-            config=config,
-            logger=logger,
-            get_state=lambda: library_state,
-            start_background_refresh=lambda force=False, scan_mode="background": start_background_refresh_for_state(
-                library_state,
-                config,
-                logger,
-                force=force,
-                scan_mode=scan_mode,
+            scan_music_incremental=lambda **kwargs: scan_music_incremental(
+                config=config,
+                logger=logger,
+                library_state=library_state,
+                **kwargs,
             ),
-            get_file_cache_snapshot=lambda: cover_file_cache_snapshot_for_state(library_state),
-            submit_cover_job=_COVER_EXECUTOR.submit,
-            refresh_unsuccessful_cover_artwork=lambda *, force_search=False, prepared=None: refresh_unsuccessful_cover_artwork_for_state(
-                library_state,
-                config,
-                logger,
-                force_search=force_search,
-                prepared=prepared,
-            ),
-            force_search=force_search,
-        ),
-        start_background_cover_refresh=lambda: start_background_cover_refresh_request(
-            get_state=lambda: library_state,
-            cache_lock=_CACHE_LOCK,
-            submit_cover_job=_COVER_EXECUTOR.submit,
-            refresh_cover_artwork=lambda: refresh_cover_artwork_request(
-                get_state=lambda: library_state,
+            refresh_relation_views=refresh_relation_views,
+            start_manual_cover_refresh=lambda *, force_search=False: start_manual_cover_refresh_request(
                 cache_lock=_CACHE_LOCK,
                 config=config,
                 logger=logger,
-                log_app_event=log_app_event,
-                select_background_cover_refresh_jobs=select_background_cover_refresh_jobs,
-                build_cover_jobs=build_cover_refresh_jobs,
-                run_cover_jobs=run_cover_jobs,
-                log_cover_refresh_completion=log_cover_refresh_completion,
-                bulk_negative_cache_ttl_seconds=background_cover_negative_cache_ttl_seconds(
-                    library_state, config,
+                get_state=lambda: library_state,
+                start_background_refresh=lambda force=False, scan_mode="background": start_background_refresh_for_state(
+                    library_state,
+                    config,
+                    logger,
+                    force=force,
+                    scan_mode=scan_mode,
                 ),
-                job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+                get_file_cache_snapshot=lambda: cover_file_cache_snapshot_for_state(library_state),
+                submit_cover_job=_COVER_EXECUTOR.submit,
+                refresh_unsuccessful_cover_artwork=lambda *, force_search=False, prepared=None: refresh_unsuccessful_cover_artwork_for_state(
+                    library_state,
+                    config,
+                    logger,
+                    force_search=force_search,
+                    prepared=prepared,
+                ),
+                force_search=force_search,
             ),
-        ),
-        start_added_album_cover_lookup=lambda albums: queue_cover_lookup_for_added_albums_for_state(
-            library_state, config, logger, albums,
-        ),
-        queue_problematic_albums_prewarm=lambda: _queue_problematic_albums_prewarm_for_state(
-            library_state,
-            config,
-            logger,
-        ),
-        queue_utility_rules_prewarm=lambda: _queue_utility_rules_prewarm_for_state(
-            library_state,
-            config,
-            logger,
-        ),
-        queue_mbid_assertion_follow_up=lambda library_state, *, previous_albums: queue_post_scan_artist_mbid_assertion_follow_up(
-            library_state,
-            previous_albums=previous_albums,
-            config=config,
-            submit_follow_up=lambda **kwargs: _MBID_ASSERTION_EXECUTOR.submit(
-                _run_mbid_assertion_follow_up,
-                logger,
-                kwargs,
+            start_background_cover_refresh=lambda: start_background_cover_refresh_request(
+                get_state=lambda: library_state,
+                cache_lock=_CACHE_LOCK,
+                submit_cover_job=_COVER_EXECUTOR.submit,
+                refresh_cover_artwork=lambda: refresh_cover_artwork_request(
+                    get_state=lambda: library_state,
+                    cache_lock=_CACHE_LOCK,
+                    config=config,
+                    logger=logger,
+                    log_app_event=log_app_event,
+                    select_background_cover_refresh_jobs=select_background_cover_refresh_jobs,
+                    build_cover_jobs=build_cover_refresh_jobs,
+                    run_cover_jobs=run_cover_jobs,
+                    log_cover_refresh_completion=log_cover_refresh_completion,
+                    bulk_negative_cache_ttl_seconds=background_cover_negative_cache_ttl_seconds(
+                        library_state, config,
+                    ),
+                    job_workers=config.get("BULK_COVER_JOB_WORKERS", _BULK_COVER_JOB_WORKERS),
+                ),
+            ),
+            start_added_album_cover_lookup=lambda albums: queue_cover_lookup_for_added_albums_for_state(
+                library_state, config, logger, albums,
+            ),
+            queue_problematic_albums_prewarm=lambda: _queue_problematic_albums_prewarm_for_state(
+                library_state,
                 config,
+                logger,
             ),
-        ),
-        queue_musicbrainz_enrichment=config.get(
-            "_MUSICBRAINZ_ENRICHMENT_SCHEDULER"
-        ),
-        recover_library_watch_health=config.get(
-            "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
-        ),
-    )
+            queue_utility_rules_prewarm=lambda: _queue_utility_rules_prewarm_for_state(
+                library_state,
+                config,
+                logger,
+            ),
+            queue_mbid_assertion_follow_up=lambda library_state, *, previous_albums: queue_post_scan_artist_mbid_assertion_follow_up(
+                library_state,
+                previous_albums=previous_albums,
+                config=config,
+                submit_follow_up=lambda **kwargs: _MBID_ASSERTION_EXECUTOR.submit(
+                    _run_mbid_assertion_follow_up,
+                    logger,
+                    kwargs,
+                    config,
+                ),
+            ),
+            queue_musicbrainz_enrichment=config.get(
+                "_MUSICBRAINZ_ENRICHMENT_SCHEDULER"
+            ),
+            recover_library_watch_health=config.get(
+                "_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"
+            ),
+        )
 
 
 def start_background_refresh_for_state(

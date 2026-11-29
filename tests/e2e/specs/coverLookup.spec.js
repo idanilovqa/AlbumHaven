@@ -8,12 +8,14 @@ import {
   COVER_LOOKUP_TEST_TARGETS,
   findFixtureCoverBySubtitle,
 } from '../helpers/coverLookupFixtureData.js';
-import { setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
+import { setCoverLookupGalleryHeld, setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
+import { measureInteractionToPaint } from '../helpers/performanceHelpers.js';
+import { performanceTimingBudget } from '../helpers/timingBudget.js';
 
 const {
   cancelClear: CANCEL_CLEAR_TARGET,
@@ -2077,6 +2079,91 @@ test('FTC-COVERS-041 unhydrated notification opens the optimistic split chooser 
 
 // UI-5 (owner, 11-17): search the album, trigger a cover search, split it in Edit Tags, open the notification:
 // the split chooser must show, not Cover Look Up. The owner repeats it after merging the split back.
+// Owner (round 13): opened on a page that does not know its album was split, a card whose tracks now belong to
+// two albums waits for its gallery answer and goes straight to the release chooser: Cover Look Up never shows.
+test('FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  tagEditorActions,
+  trackModalActions,
+}) => {
+  test.setTimeout(300_000);
+  const lookup = coverLookupActions.coverLookup;
+  const splitFilenames = [12, 13, 14, 15, 16].map(
+    (number) => `${String(number).padStart(2, '0')}. Студийная запись ${number}.mp3`,
+  );
+  const searchUrl = `/?surface=albums&q=${encodeURIComponent(SPLIT_FIXTURE.album)}`;
+  const identity = { album: SPLIT_FIXTURE.album, artist: SPLIT_FIXTURE.artist, year: SPLIT_FIXTURE.year };
+  const editAlbum = async ({ album, trackCount, filenames, newName }) => {
+    await tagEditorActions.openForAlbum({
+      ...identity, album, expectedTrackCount: trackCount, galleryActions, trackModalActions,
+    });
+    if (filenames) await tagEditorActions.selectTracksByFilenames(filenames);
+    else await tagEditorActions.selectAllTracks();
+    await tagEditorActions.setAlbumName(newName);
+    await tagEditorActions.applyAndWaitForSavedFiles();
+    await trackModalActions.closeIfOpen();
+  };
+  let split = false;
+  let taskId = '';
+  try {
+    await galleryActions.goto(searchUrl);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.selectAlbumDetailsByIdentity(identity);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    await coverLookupActions.setProviderFixtureMode('split-identity');
+    const task = await coverLookupActions.startSearch();
+    taskId = String(task.task?.id || '').trim();
+    expect(taskId).not.toBe('');
+    await coverLookupActions.waitForModalSearchCompleted();
+    await coverLookupActions.closeModal();
+    await trackModalActions.closeIfOpen();
+    await editAlbum({
+      album: SPLIT_FIXTURE.album, trackCount: 16, filenames: splitFilenames, newName: SPLIT_FIXTURE.splitAlbum,
+    });
+    split = true;
+
+    // A fresh page knows nothing of the split; only the card's summary says its tracks now span two albums.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await galleryActions.waitForGalleryReady();
+    await coverLookupActions.openDrawer();
+    const opening = await lookup.startOpeningObservation();
+    let shown;
+    try {
+      await coverLookupActions.openTaskById(taskId);
+      await expect(lookup.splitReleaseChooser).toBeVisible({ timeout: 10_000 });
+      await expect(lookup.splitReleaseChoices).toHaveCount(2);
+    } finally {
+      shown = await lookup.finishOpeningObservation(opening);
+    }
+    expect(shown, `Cover Look Up showed before the chooser: ${JSON.stringify(shown.slice(0, 3))}`).toEqual([]);
+    await expect(lookup.modal).toBeHidden();
+    await expect(lookup.taskOpeningSpinnerById(taskId)).toHaveCount(0);
+    await lookup.splitReleaseChooser.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(lookup.splitReleaseChooser).toBeHidden();
+  } finally {
+    if (await lookup.splitReleaseChooser.isVisible()) {
+      await lookup.splitReleaseChooser.getByRole('button', { name: 'Close', exact: true }).click();
+    }
+    if (await lookup.modal.isVisible()) await coverLookupActions.closeModal();
+    await coverLookupActions.closeDrawer();
+    await trackModalActions.closeIfOpen();
+    if (split) {
+      await editAlbum({
+        album: SPLIT_FIXTURE.splitAlbum, trackCount: splitFilenames.length, newName: SPLIT_FIXTURE.album,
+      });
+    }
+    if (taskId) {
+      await coverLookupActions.openDrawer();
+      await coverLookupActions.clearTask(SPLIT_FIXTURE.album);
+      await coverLookupActions.closeDrawer();
+    }
+  }
+});
+
 test('FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,
@@ -3678,6 +3765,77 @@ test('FTC-COVERS-019 manual lookup leaves the user-owned cover unchanged before 
 // once; only an image still loading inside its own card may blink, and an album without art never blinks.
 // Owner (COVER-LOOKUP-FIRST-OPEN): the first opening after a page load must paint the album's own images, not
 // a loading or storage-unavailable state, for an album whose files exist on disk.
+// Owner (round 13, COVER-LOOKUP-FIRST-OPEN): Album Details opened Cover Look Up at once, a notification card
+// 1-2 s later: the lookup stayed invisible until its gallery answered (or a 1.2 s fallback). The gallery answer
+// is held on the server, so the card must open on screen within the Album Details budget without it.
+test('FTC-COVERS-059 a notification card opens Cover Look Up within the Album Details budget before its gallery answers', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}, testInfo) => {
+  const lookup = coverLookupActions.coverLookup;
+  const budget = performanceTimingBudget('cover-lookup.modalVisibleMs');
+  let taskId = '';
+  try {
+    await stepLogger.step('Finish a lookup so its notification card exists', async () => {
+      await galleryActions.goto('/');
+      await galleryActions.waitForGalleryReady();
+      expect(await galleryActions.selectAlbumDetailsByIdentity(PROVIDER_STORAGE_POLICY_TARGET))
+        .toEqual(PROVIDER_STORAGE_POLICY_TARGET);
+      await trackModalActions.waitForLoadedSummary();
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalReady();
+      await coverLookupActions.setProviderFixtureMode('normal');
+      taskId = String((await coverLookupActions.startSearch()).task?.id || '').trim();
+      expect(taskId).not.toBe('');
+      await coverLookupActions.waitForModalSearchCompleted();
+      await coverLookupActions.closeModal();
+      await trackModalActions.close();
+    });
+
+    await stepLogger.step('On a fresh page, open the card while its gallery answer is held', async () => {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await galleryActions.waitForGalleryReady();
+      await coverLookupActions.openDrawer();
+      const gallery = { requested: 0, answered: 0 };
+      const isGallery = url => new URL(url).pathname === '/utilities/cover-lookup/gallery';
+      const countRequest = (request) => { if (isGallery(request.url())) gallery.requested += 1; };
+      const countAnswer = (response) => { if (isGallery(response.url())) gallery.answered += 1; };
+      page.on('request', countRequest);
+      page.on('response', countAnswer);
+      await setCoverLookupGalleryHeld(testInfo, true);
+      try {
+        const opening = await measureInteractionToPaint(
+          page,
+          () => coverLookupActions.openTaskById(taskId),
+          () => expect(lookup.modalDialog).toBeVisible({ timeout: budget.hardCeiling }),
+        );
+        expect(gallery, 'the card asked for its gallery and showed Cover Look Up before the answer')
+          .toEqual({ requested: 1, answered: 0 });
+        expect(opening.durationMs, `card opening took ${Math.round(opening.durationMs)} ms`)
+          .toBeLessThanOrEqual(budget.targetMaximum);
+        await expect(lookup.taskOpeningSpinnerById(taskId)).toHaveCount(0);
+      } finally {
+        await setCoverLookupGalleryHeld(testInfo, false);
+        page.off('request', countRequest);
+        page.off('response', countAnswer);
+      }
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.closeModal();
+    });
+  } finally {
+    if (taskId) {
+      await coverLookupActions.openDrawer();
+      const taskCard = lookup.taskCardById(taskId);
+      await taskCard.getByRole('button', { name: 'Delete notification', exact: true }).click();
+      await expect(taskCard).toHaveCount(0);
+      await coverLookupActions.closeDrawer();
+    }
+  }
+});
+
 test('FTC-COVERS-058 a cold Album Details opening paints every LOCAL image of an album with files', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,
@@ -3705,11 +3863,12 @@ test('FTC-COVERS-058 a cold Album Details opening paints every LOCAL image of an
     for (let index = 0; index < cardCount; index += 1) {
       const card = lookup.localCoverCards.nth(index);
       await card.scrollIntoViewIfNeeded();
-      const evidence = await card.locator('img.cover-lookup-art-preview-image').evaluate(waitForDisplayedImageDecode);
+      // parity-check: allow-read-only-measurement-evaluate -- wait for and read the displayed image's decode state
+      const evidence = await lookup.localCoverPreviewImage(index).evaluate(waitForDisplayedImageDecode);
       expect(isDisplayedImageEvidenceReady(evidence), JSON.stringify(evidence)).toBe(true);
       expect(evidence.currentSrc, 'the card shows its own image, not the unavailable-preview fallback')
         .not.toContain('remote-preview-unavailable');
-      await expect(card.locator('.cover-lookup-art-preview')).not.toHaveClass(/has-load-error|is-loading/);
+      await expect(lookup.localCoverPreview(index)).not.toHaveClass(/has-load-error|is-loading/);
     }
     await coverLookupActions.closeModal();
     await trackModalActions.close();

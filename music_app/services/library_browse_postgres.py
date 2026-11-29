@@ -911,6 +911,49 @@ class PostgresLibraryBrowseRepository:
             }
 
 
+    def _stored_loose_candidates_in_scope(
+        self,
+        connection: Any,
+        visible_artist_names: Iterable[object],
+        alias_to_canonical: Mapping[str, object],
+        canonical_to_aliases: Mapping[str, object],
+    ) -> list[dict[str, object]] | None:
+        """The artist's own Loose Tracks store rows (case 64), read by their scope keys (0300), or None while
+        the store is not ready at its current builder version: a build or backfill has not stored every
+        track's keys yet, so the loader answers rather than show a partial list as complete.
+
+        The query keys are the matcher's keys of the family, expanded through the aliases, so a track whose
+        own name is an alias of a family artist is found as the matcher finds it by its canonical name.
+        Read on the caller's connection, which may hold a snapshot, so nothing is drained or committed here.
+        The tracks marked for the drain are read fresh by key instead of as stored (a track that has just become
+        loose has no stored row yet); with more marked than one inline drain takes, the loader answers too.
+        """
+        from music_app.services import loose_track_store
+
+        if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
+            return None
+        marked = loose_track_store.marked_track_ids(connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1)
+        if marked and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
+            self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
+        if len(marked) > loose_track_store.INLINE_DRAIN_LIMIT:
+            return None
+        names = list(visible_artist_names)
+        artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
+        artist_keys |= {
+            local_inventory_identity_key(name)
+            for name in _expanded_artist_name_list(names, alias_to_canonical or {}, canonical_to_aliases or {})
+        }
+        stored = loose_track_store.read_scoped_candidates(
+            connection, _non_album_scope_query_keys(artist_keys, path_parts), limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+        )
+        if not marked:
+            return stored
+        fresh = self._inventory_repository.load_non_album_candidates(
+            track_ids=marked, connection=connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+        )
+        waiting = set(marked)
+        return [row for row in stored if _coerce_int(row.get("track_id")) not in waiting] + list(fresh)
+
     def _load_non_album_entries(
         self,
         *,
@@ -942,11 +985,25 @@ class PostgresLibraryBrowseRepository:
         options = {"track_ids": cached["track_ids"]} if reuse else {}
         if scope_inventory_query:
             options["artist_names"] = scoped_artist_names
+        # An artist's loose tracks come from the case 64 store's rows read by their scope keys: the loader's
+        # artist filter matches every track file's path, a whole-library scan on each request.
+        stored = (
+            self._stored_loose_candidates_in_scope(
+                connection, scoped_artist_names, alias_to_canonical, canonical_to_aliases,
+            )
+            if scope_inventory_query and connection is not None
+            else None
+        )
         # Exact SQL text filtering can discard fuzzy and canonical-alias matches.
         # Keep bounded eligibility/artist reads; the Python matcher owns text search.
-        rows = [] if reuse and not options["track_ids"] else self._inventory_repository.load_non_album_candidates(
-            limit=MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **options,
-        )
+        if stored is not None:
+            rows = stored
+        elif reuse and not options["track_ids"]:
+            rows = []
+        else:
+            rows = self._inventory_repository.load_non_album_candidates(
+                limit=MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **options,
+            )
         if fingerprint and not scope_inventory_query and not reuse:
             _cache_compact_inventory_payload(connection, self, kind, fingerprint, {
                 "track_ids": sorted({_coerce_int(row.get("track_id")) for row in rows} - {0}),
@@ -5033,22 +5090,37 @@ def _non_album_artist_scope(
     return visible_artist_keys, visible_path_parts
 
 
+def non_album_scope_keys(artist_names: Iterable[object], path: object) -> set[str]:
+    """Every key the artist scope matches a loose track on: 'a:' + each tested name's identity key and
+    'p:' + each folder of its path (normalized as search text). The matcher and the Loose Tracks store's
+    stored keys (0300) both come from here."""
+    from music_app.services.view_search import normalize_search_text
+
+    keys = {"a:" + key for key in (local_inventory_identity_key(name) for name in artist_names) if key}
+    keys.update(
+        "p:" + part
+        for part in (normalize_search_text(name) for name in Path(str(path or "")).parts[:-1])
+        if part
+    )
+    return keys
+
+
+def _non_album_scope_query_keys(visible_artist_keys: Iterable[str], visible_path_parts: Iterable[str]) -> set[str]:
+    return {"a:" + key for key in visible_artist_keys if key} | {"p:" + part for part in visible_path_parts if part}
+
+
 def _non_album_entry_is_in_artist_scope(
     artist_names: Iterable[object],
     path: object,
     visible_artist_keys: set[str],
     visible_path_parts: set[str],
 ) -> bool:
-    from music_app.services.view_search import normalize_search_text
-
     if not visible_artist_keys:
         return True
-    artist_keys = {local_inventory_identity_key(artist) for artist in artist_names} - {""}
-    path_parts = {
-        normalize_search_text(part)
-        for part in Path(str(path or "")).parts[:-1]
-    } - {""}
-    return bool(artist_keys & visible_artist_keys or path_parts & visible_path_parts)
+    return bool(
+        non_album_scope_keys(artist_names, path)
+        & _non_album_scope_query_keys(visible_artist_keys, visible_path_parts)
+    )
 
 
 def _filter_non_album_snapshot_tracks(
@@ -7563,33 +7635,24 @@ def _text_correction_problem_reasons(corrections: object) -> Iterable[str]:
 
 
 def problematic_detail_folders(detail: Mapping[str, object]) -> dict[str, list[str]]:
-    """The folders an open Problematic Files entry names, from its own payload (owner, 2026-11-25): the
-    album's folder or folders, and, with a duplicate problem, each folder its duplicates live in, once.
-    Paths are private: callers add these only for path readers."""
+    """The folders an open Problematic Files entry names, from its own payload (owner, 2026-11-25, round 12):
+    one list of every unique folder of the entry's tracks and, with a duplicate problem, of its duplicate
+    sources, once each. Paths are private: callers add these only for path readers."""
     from music_app.services.library import _track_album_container
 
-    def folders(paths: Iterable[object]) -> list[str]:
-        unique: dict[str, str] = {}
-        for path in paths:
-            if folder := _track_album_container(str(path or "")):
-                unique.setdefault(normcase(folder), folder)
-        return sorted(unique.values(), key=str.casefold)
-
-    rows = [row for row in detail.get("track_problem_rows") or [] if isinstance(row, Mapping)]
-    copies = {str(row.get("path") or "") for row in rows if _OUTSIDE_COPY_REASON in (row.get("reasons") or ())}
-    tracks = [str(track.get("path") or "") for track in detail.get("tracks") or [] if isinstance(track, Mapping)]
-    result = {"album_folders": folders(path for path in tracks if path not in copies)}
-    reasons = set(detail.get("problem_reasons") or ())
-    if reasons & {_OUTSIDE_COPY_REASON, "Duplicate files"}:
-        held_twice = {str(row.get("path") or "") for row in rows if "Duplicate files" in (row.get("reasons") or ())}
-        sources = (
+    paths = [track.get("path") for track in detail.get("tracks") or [] if isinstance(track, Mapping)]
+    paths += [row.get("path") for row in detail.get("track_problem_rows") or [] if isinstance(row, Mapping)]
+    if set(detail.get("problem_reasons") or ()) & {_OUTSIDE_COPY_REASON, "Duplicate files"}:
+        paths += [
             track.get("path")
             for source in detail.get("duplicate_sources") or () if isinstance(source, Mapping)
             for track in source.get("tracks") or () if isinstance(track, Mapping)
-        )
-        if duplicate_folders := folders([*copies, *held_twice, *sources]):
-            result["duplicate_folders"] = duplicate_folders
-    return result
+        ]
+    unique: dict[str, str] = {}
+    for path in paths:
+        if folder := _track_album_container(str(path or "")):
+            unique.setdefault(normcase(folder), folder)
+    return {"album_folders": sorted(unique.values(), key=str.casefold)}
 
 
 def _album_problem_tracks(

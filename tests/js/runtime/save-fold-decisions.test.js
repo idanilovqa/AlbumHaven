@@ -128,3 +128,51 @@ test('a save in this page outlasts another save committing before it', () => {
 
   assert.equal(view.applied.length, 1);
 });
+
+// Owner (2026-11-29, "Fold immediately"): FTC-TAGS-039 kept the copy's card after its save completed until the
+// duplicate index's background pass (hosted run 46234264853: the completion refresh still listed it).
+test('FTC-TAGS-039 a save whose fold decision failed folds its copy at once from its committed folds', async () => {
+  const twin = card('Twin', ['t1']);
+  const copy = card('Copy', ['c1']);
+  const view = page({ cards: [], overrides: {
+    fetch: () => Promise.resolve({ ok: false, json: async () => ({ ok: false, code: 'timed_out' }) }),
+  } });
+  const groups = () => [{ artist: 'Artist', albums: [twin, copy] }];
+  view.state.view = { artist_groups: groups() };
+  view.context.mergeViewPayload = (patch) => Object.assign(view.state.view, patch);
+  const shownAlbums = () => view.state.view.artist_groups.flatMap((group) => group.albums.map((item) => item.name));
+  const save = view.start(album('Copy', ['c1']), { c1: { album: 'Twin Copy' } });
+  save.follow();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shownAlbums(), ['Twin', 'Copy'], 'a failed decision keeps the copy while the save runs');
+
+  const folded = save.finish({ albums: [{
+    album_key: copy.key, track_paths: ['c1'], folds_into_key: twin.key, folds_into: ['t1'],
+  }] });
+
+  assert.equal(folded, true);
+  assert.deepEqual(shownAlbums(), ['Twin'], 'the copy folds into its original at once');
+  // The save's own render of the folded view (hosted run 46234982074) must not read as the library's fold.
+  view.show();
+  view.state.view = { artist_groups: groups() };
+  view.show();
+  assert.deepEqual(shownAlbums(), ['Twin'], 'the completion refresh does not bring the folded copy back');
+});
+
+test('a save with a decision keeps it over committed folds', async () => {
+  const twin = card('Twin', ['t1']);
+  const copy = card('Copy', ['c1']);
+  const decided = { ok: true, albums: [] };
+  const view = page({ cards: [], overrides: {
+    fetch: () => Promise.resolve({ ok: true, json: async () => decided }),
+  } });
+  view.state.view = { artist_groups: [{ artist: 'Artist', albums: [twin, copy] }] };
+  view.context.mergeViewPayload = (patch) => Object.assign(view.state.view, patch);
+  const save = view.start(album('Copy', ['c1']), { c1: { album: 'Copy' } });
+  save.follow();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(save.finish({ albums: [{
+    album_key: copy.key, track_paths: ['c1'], folds_into_key: twin.key, folds_into: ['t1'],
+  }] }), false);
+  assert.deepEqual(view.state.view.artist_groups[0].albums.map((item) => item.name), ['Twin', 'Copy']);
+});

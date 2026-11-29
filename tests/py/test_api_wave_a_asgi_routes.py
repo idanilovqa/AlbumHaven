@@ -4341,6 +4341,48 @@ def test_problematic_files_origin_media_write_answers_with_its_album_entry(monke
     assert "updated_problematic_album" not in failed
 
 
+def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds(monkeypatch):
+    """Owner (2026-11-29, "Fold immediately"): FTC-TAGS-039's saved copy folds at once on completion."""
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+
+    track_paths = ["C:/Music/Artist/Copy/01.mp3", "C:/Music/Artist/Copy/02.mp3"]
+    fold = {"album_key": "artist::copy", "track_paths": track_paths, "folds_into_key": "artist::twin",
+            "folds_into": ["C:/Music/Artist/Twin/01.mp3"]}
+    reads: list[list[str]] = []
+    answers = {"value": {"ok": True, "inventory_mutation_revision": 4, "albums": [fold]}}
+
+    def decide(config, updates):
+        assert config == {"database": "isolated"}
+        reads.append(sorted(updates))
+        if answers["value"] is RuntimeError:
+            raise RuntimeError("read failed")
+        return answers["value"]
+
+    monkeypatch.setattr(asgi_routes, "decide_committed_folds", decide)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config={"database": "isolated"}, logger=None)))
+    asked = {"updates": {path: {"album": "Twin Copy"} for path in track_paths}}
+    completed = {"ok": True, "save_task_id": "task", "save_task_status": "completed"}
+
+    def answer(payload, value):
+        return asyncio.run(asgi_routes._with_committed_folds(request, payload, value))
+
+    # The folds are read by the save's own files, once it completed.
+    assert answer(asked, completed)["folds"] == {"albums": [fold]}
+    assert reads == [sorted(track_paths)]
+
+    # A save still finishing reads nothing.
+    reads.clear()
+    finishing = ({"ok": True, "save_task_id": "task", "save_task_status": "finishing"}, 202)
+    assert answer(asked, finishing) == finishing
+    assert reads == []
+
+    # No fold, or a failed read, leaves the answer as it was; the save itself stands.
+    answers["value"] = {"ok": True, "albums": []}
+    assert answer(asked, completed) == completed
+    answers["value"] = RuntimeError
+    assert answer(asked, completed) == completed
+
+
 def test_postgres_exception_edit_state_hydrates_requested_paths_without_replacing_full_runtime_cache(
     app, asgi_app, monkeypatch
 ):

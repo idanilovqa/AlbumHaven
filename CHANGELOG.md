@@ -1,7 +1,11 @@
 # Changelog
 
-## 0.11.54 - 2026-11-25
+## 0.11.54 - 2026-11-29
 
+- After a restart, an MP3's first play no longer reads the whole file again to find its frames: frame maps are kept in the database, one row per file, valid while the file's size and modified time are unchanged. Preparing a queue reads the whole batch's maps at once. Nothing is filled at start-up; any database failure falls back to scanning the file, so playback never depends on the table.
+- Start-up logs the time each stage took, from imports to the background warm-up steps.
+- Scrolling the gallery right after a restart no longer gets stuck when an album was deleted since the gallery was last published: until the startup rebuild finishes, pages skip albums that no longer exist instead of failing in a loop.
+- A gallery scroll that was still in progress while the page was busy merging new results now keeps its position: the gesture is treated as settled only after queued input has been handled.
 - The unused library cache and library roots file settings (`MUSIC_CACHE_PATH`, `MUSIC_LIBRARY_ROOTS_PATH`) are removed; the app has kept that data in the database for several releases. `MUSIC_COVER_CACHE_PATH` stays for the one-time cover cache import.
 - The legacy JSON-to-Postgres import script (`scripts/migrate_app_data_to_postgres.py`) is retired. Upgrade through an earlier release first if you still have pre-Postgres JSON data.
 

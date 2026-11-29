@@ -8271,8 +8271,9 @@
     },
     {
       "id": "js:runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement",
-      "action": "scheduleBrowserTimeout timers installed by VirtualArtistGrid.scheduleSettledMeasurement",
+      "action": "scheduleBrowserTimeout/scheduleBrowserAnimationFrame timers installed by VirtualArtistGrid.scheduleSettledMeasurement",
       "entrypoints": [
+        "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement:timer:scheduleBrowserAnimationFrame",
         "js:music_app/static/js/runtime/virtual-artist-grid.js#VirtualArtistGrid.scheduleSettledMeasurement:timer:scheduleBrowserTimeout"
       ],
       "owners": [

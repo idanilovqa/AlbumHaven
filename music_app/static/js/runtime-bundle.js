@@ -45936,6 +45936,9 @@ const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
+const VIRTUAL_GRID_SCROLL_SETTLE_MS = 96;
+// How late the settle timer may fire before a blocked main thread is assumed.
+const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
 const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
@@ -46061,6 +46064,7 @@ class VirtualArtistGrid {
     this._albumCardPointerReleaseRaf = 0;
     this._deferredPointerGestureRender = null;
     this._measureTimeout = 0;
+    this._settleRecheckFrame = 0;
     this._touchScrollGestureActive = false;
     this._touchScrollGestureHadScroll = false;
     this._touchScrollGestureTarget = null;
@@ -46206,6 +46210,7 @@ class VirtualArtistGrid {
       clearBrowserTimeout(this._measureTimeout);
       this._measureTimeout = 0;
     }
+    this.cancelSettleRecheck();
     this.resumeSelectedArtistCoverLoadsAfterUserAction(0, { force: true });
     this.albumCardNodeCache.clear();
     if (typeof galleryCoverPreviewCache !== 'undefined' && typeof galleryCoverPreviewCache.destroy === 'function') {
@@ -47470,11 +47475,20 @@ class VirtualArtistGrid {
     }
   }
 
+  cancelSettleRecheck() {
+    if (!this._settleRecheckFrame) return;
+    cancelBrowserAnimationFrame(this._settleRecheckFrame);
+    this._settleRecheckFrame = 0;
+  }
+
   scheduleSettledMeasurement() {
     if (this._measureTimeout) clearBrowserTimeout(this._measureTimeout);
-    this._measureTimeout = scheduleBrowserTimeout(() => {
-      this._measureTimeout = 0;
-      if (this._touchScrollGestureActive) return;
+    this.cancelSettleRecheck();
+    const readNow = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? () => performance.now()
+      : null;
+    const dueAt = readNow ? readNow() + VIRTUAL_GRID_SCROLL_SETTLE_MS : 0;
+    const settle = () => {
       this.isScrollSettled = true;
       const deferredSetGroups = this._deferredSetGroups;
       const deferredAppends = this._deferredAppends;
@@ -47514,7 +47528,22 @@ class VirtualArtistGrid {
       }
       if (deferredSetGroups) return;
       this.scheduleMeasureRows(true);
-    }, 96);
+    };
+    this._measureTimeout = scheduleBrowserTimeout(() => {
+      this._measureTimeout = 0;
+      if (this._touchScrollGestureActive) return;
+      // A settle timer that fires late means the main thread was blocked, and the input of a
+      // continuing gesture may still be queued behind it. Queued input is dispatched before the
+      // next frame's callbacks, so settle there unless that input restarts the window.
+      if (readNow && readNow() - dueAt > VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS) {
+        this._settleRecheckFrame = scheduleBrowserAnimationFrame(() => {
+          this._settleRecheckFrame = 0;
+          if (!this._touchScrollGestureActive) settle();
+        });
+        return;
+      }
+      settle();
+    }, VIRTUAL_GRID_SCROLL_SETTLE_MS);
   }
 
   stabilizeReflowAnchor(anchor) {

@@ -392,7 +392,7 @@ def test_settings_navigation_selects_only_the_current_page(render, template, sec
 
 
 @pytest.mark.parametrize("template", ["admin-members.html", "admin-server.html", "account.html"])
-def test_settings_pages_share_the_gallery_header_geometry_without_desktop_library_back(render, template):
+def test_settings_pages_share_the_gallery_header_geometry(render, template):
     document = render(template, extra_actions=("system.preview_storage.read",))
     owners = [section for section in document.find_all("section") if "settings-main" in (section.attrs.get("class") or "").split()]
     assert len(owners) == 1, "Every Settings page uses the shared settings-main surface"
@@ -402,8 +402,22 @@ def test_settings_pages_share_the_gallery_header_geometry_without_desktop_librar
     assert header.parent is surface and owners[0].parent is surface, "The bar is outside the scrolling body"
     assert surface.children.index(header) < surface.children.index(owners[0])
     assert "albums-scroll" in owners[0].attrs["class"].split(), "Settings scroll as the Gallery does"
+
+
+@pytest.mark.parametrize("template", ["admin-server.html", "account.html"])
+def test_server_and_account_settings_keep_library_back_narrow_only(render, template):
+    header = render(template, extra_actions=("system.preview_storage.read",)).one("header", **{"data-gallery-bar-instance": "page"})
     back = header.one("a", **{"data-settings-parent": None})
     assert "page-gallery-bar__back--narrow-only" in back.attrs["class"].split()
+
+
+def test_members_page_shows_back_to_library_on_desktop(render):
+    # Owner-approved admin-members mockup v010 shows Back to library on desktop.
+    header = render("admin-members.html").one("header", **{"data-gallery-bar-instance": "page"})
+    back = header.one("a", **{"data-settings-parent": None})
+    assert back.attrs["href"] == "/"
+    assert back.attrs["aria-label"] == "Back to library"
+    assert "page-gallery-bar__back--narrow-only" not in back.attrs["class"].split()
 
 
 def test_account_detail_keeps_its_desktop_back_to_users(render):

@@ -32,7 +32,7 @@
     {% include "partials/admin-settings-nav.html" %}
     <div class="settings-outlet shell-main-surface" data-settings-outlet>
     <script id="admin-allowed-actions" type="application/json">{{ allowed_actions.as_payload() | tojson }}</script>
-    {% call page_gallery_bar('Users & access', roster.library_name, settings_navigation=true) %}
+    {% call page_gallery_bar('Users & access', roster.library_name, settings_navigation=true, desktop_back=true) %}
       {% if allowed_actions.allows('accounts.create') %}{{ ui_link('Add user', '/admin/accounts/new', variant='primary') }}{% endif %}
     {% endcall %}
     <section class="albums-scroll settings-main" data-admin-roster data-csrf-token="{{ csrf_token }}">

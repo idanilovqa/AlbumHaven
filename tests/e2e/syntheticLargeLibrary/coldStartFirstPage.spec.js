@@ -9,13 +9,12 @@ import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js
 
 const CASE_ID = 'FTC-GALLERY-STARTUP-008P';
 const FIRST_PAGE_BUDGET = Object.freeze(performanceTimingBudget('cold-start.firstPageReadyMs'));
-const STATUS_SAMPLE_INTERVAL_MS = 200;
+const STATUS_SAMPLE_INTERVAL_MS = 500;
 const FIRST_START_BUILD_TIMEOUT_MS = 180000;
 
 // Read-only /status samples while the first start builds: whether the one-time work showed its progress.
-function sampleStatus(galleryActions) {
+function sampleStatus(galleryActions, startedAt) {
   const samples = [];
-  const startedAt = performance.now();
   let stopped = false;
   const done = (async () => {
     while (!stopped) {
@@ -62,12 +61,12 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       }
     });
 
-    const status = sampleStatus(galleryActions);
+    const startedAt = performance.now();
+    const status = sampleStatus(galleryActions, startedAt);
     const timings = {};
     let firstArtist = '';
     let startupDiagnostics = null;
     try {
-      const startedAt = performance.now();
       await stepLogger.step('Open the app and wait for the populated gallery', async () => {
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForInitialAllArtistsSections({
@@ -107,11 +106,13 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       });
     }
 
-    const firstPageSample = status.samples.find((sample) => !sample.error);
+    const relationsReadyAtMs = status.samples.find((sample) => sample.relationsReady)?.atMs;
     const progressSamples = status.samples.filter((sample) => sample.relationsInProgress);
     await stepLogger.step('The first page did not wait for the one-time build, which showed its progress', async () => {
-      expect(firstPageSample?.relationsReady, 'The first page was served before the relationships were built')
-        .toBe(false);
+      expect(
+        timings.firstPageReadyMs,
+        `The first artist opened (${Math.round(timings.firstPageReadyMs)} ms) before the relationship build finished`,
+      ).toBeLessThan(relationsReadyAtMs);
       expect(progressSamples.length, 'The relationship build reported its progress in /status').toBeGreaterThan(0);
       expect(progressSamples.every((sample) => sample.relationsTotal > 0 && sample.relationsPhase)).toBe(true);
     });
@@ -126,6 +127,7 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       ...timings,
       firstArtist,
       startupDiagnostics,
+      relationsReadyAtMs,
       relationBuildProgressSamples: progressSamples.length,
       relationBuildObservedMs: progressSamples.length
         ? progressSamples.at(-1).atMs - progressSamples[0].atMs

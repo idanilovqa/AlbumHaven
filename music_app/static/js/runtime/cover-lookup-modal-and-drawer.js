@@ -3108,7 +3108,10 @@ function renderCoverLookupModal() {
   if (preserveManualInput && typeof els.pastedUrls.value === 'string') {
     modalState.manualUrlText = els.pastedUrls.value;
   }
-  const scrollAnchor = modalState.loading
+  // The first render of an opening goes to the top, so it measures nothing: it runs inside the opening click,
+  // where reading the previous opening's cards forced a page layout (owner, 11-29).
+  const openingFirstRender = modalState.initialScrollPending === true && modalState.initialScrollTop == null;
+  const scrollAnchor = modalState.loading || openingFirstRender
     ? null
     : captureCoverLookupModalScrollAnchor(els.body);
   const album = modalState.album;

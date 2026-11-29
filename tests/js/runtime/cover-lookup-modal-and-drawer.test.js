@@ -9811,3 +9811,46 @@ require('node:test')('Cover Look Up and its notification card read one suggestio
     assert.equal(context.state.coverLookup.modal.suggestedRemoteId, suggestion?.id || '');
   }
 });
+
+require('node:test')('the first render of an opening measures nothing: it opens at the top (owner, 11-29)', () => {
+  // A traced hosted run showed this render, inside the opening click, measuring the previous opening's cards
+  // (captureCoverLookupModalScrollAnchor) and so forcing a page layout there.
+  const bodyElement = {
+    innerHTML: '',
+    scrollTop: 400,
+    clientHeight: 500,
+    getBoundingClientRect: () => ({ top: 80 }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const context = loadHelper({
+    escapeHtml: (value) => String(value || ''),
+    usesMobilePageLayout: () => false,
+    document: {
+      activeElement: null,
+      getElementById: (id) => ({
+        'cover-lookup-modal': { hidden: false },
+        'cover-lookup-modal-body': bodyElement,
+        'cover-lookup-modal-subtitle': { innerHTML: '' },
+        'cover-lookup-modal-status': { textContent: '', classList: { toggle() {} } },
+      }[id] || null),
+    },
+  });
+  let anchorCaptures = 0;
+  context.captureCoverLookupModalScrollAnchor = () => { anchorCaptures += 1; return null; };
+  context.restoreCoverLookupModalScrollAnchor = () => {};
+  context.state.coverLookup.modal = {
+    album: { album_artist: 'Artist', name: 'Album' },
+    loading: false, initialScrollPending: true, initialScrollTop: null,
+    localCovers: [], pastedImages: [], otherArt: [], possibleMatches: [],
+  };
+
+  context.renderCoverLookupModal();
+  assert.equal(anchorCaptures, 0);
+  assert.equal(bodyElement.scrollTop, 0);
+
+  // Once the opening has rendered, later renders keep the user's place as before.
+  bodyElement.scrollTop = 120;
+  context.renderCoverLookupModal();
+  assert.equal(anchorCaptures, 1);
+});

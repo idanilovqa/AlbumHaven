@@ -160,3 +160,12 @@ def test_a_fixture_script_installs_the_guard_in_its_own_process(script):
 
     assert result.returncode == 0, result.stderr[-1500:]
     assert result.stdout.strip() == "True"
+
+
+def test_the_bootstrap_names_the_jobs_own_service_for_the_pytest_guard():
+    # A dispatch runs main's workflow file against the tested ref, so a workflow-level variable can be
+    # missing while the tested guard requires it (heavy-gates runs 46216886397, 46213076396). The
+    # bootstrap runs from the tested ref and provisions the service itself, so it exports the name.
+    source = BOOTSTRAP.read_text(encoding="utf-8")
+    exports = source.split("githubEnvExports = [ordered]@{", 1)[1].split("}", 1)[0]
+    assert "ALBUM_HAVEN_CI_POSTGRES_SERVICE = \"$HostName`:$Port\"" in exports

@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from threading import Lock
-from typing import Any
+from typing import Any, NoReturn
 
 from music_app.services.runtime_shutdown import create_daemon_executor
 
@@ -74,10 +74,6 @@ RETRY_AFTER_FAILURE_SECONDS = 300
 # runs it again for that version: the explicit retry is the owner's prepare step (PREPARE_COMMAND) or a restart.
 # /status shows it. Never a timed rerun of the whole library.
 _PARKED_BACKFILLS: dict[str, tuple[str, str]] = {}
-
-
-class _BackfillFailed(RuntimeError):
-    """A whole-library backfill failed (not a transient conflict): it parks instead of backing off."""
 # Databases whose first-page detail this process has already built once.
 _WARMED: set[str] = set()
 # Databases this process has seen with a ready index, and those with a pass running.
@@ -725,12 +721,18 @@ def _backfill_duplicate_results(repository: Any, connection: Any, library_id: in
     }))
 
 
-def _raise_backfill_failure(error: Exception) -> None:
+class _BackfillFailed(RuntimeError):
+    """A whole-library backfill failed (not a transient conflict): it parks instead of backing off."""
+
+
+def _raise_backfill_failure(error: Exception) -> NoReturn:
     """A conflict with a concurrent writer (serialization failure, deadlock) or a vanished table stays a
-    transient failure; anything else fails the backfill itself, which parks."""
-    if getattr(error, "sqlstate", None) in {"40001", "40P01"} or _is_undefined_table(error):
+    transient failure; anything else fails the backfill itself, which parks. Its message names the failure
+    only: a driver's message can quote the connection string or a library path, and /status shows it."""
+    sqlstate = getattr(error, "sqlstate", None)
+    if sqlstate in {"40001", "40P01"} or _is_undefined_table(error):
         raise error
-    raise _BackfillFailed(f"{type(error).__name__}: {error}") from error
+    raise _BackfillFailed(type(error).__name__ + (f" (SQLSTATE {sqlstate})" if sqlstate else "")) from error
 
 
 def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebuild_duplicates: bool = False,
@@ -833,8 +835,11 @@ def prepare_for_serving(repository: Any, *, rebuild_duplicates: bool = False,
             raise PreparationError("No Local Library exists in this database.")
         if not locked:
             raise PreparationError("Another process is evaluating the index: stop every writer first.")
-        held, _free = _bring_up_to_date(repository, connection, library_id, rebuild_duplicates=rebuild_duplicates,
-                                        report=report, walks=OUTRUN_RETRIES + 1)
+        try:
+            held, _free = _bring_up_to_date(repository, connection, library_id, rebuild_duplicates=rebuild_duplicates,
+                                            report=report, walks=OUTRUN_RETRIES + 1)
+        except _BackfillFailed as failure:
+            raise failure.__cause__  # the step reports the original failure; parking is maintenance's
     if held:
         raise PreparationError(
             f"{held} changed album(s) were held or marked again by a writer during this pass: stop every writer first.")

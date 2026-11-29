@@ -474,8 +474,7 @@ def test_live_the_touch_lookups_of_a_deleted_file_are_indexed(inventory):
     album = _album(inventory, "Indexed Touches")
     with isolatedPostgres._connect(inventory.setup_url) as connection:
         connection.execute("set enable_seqscan = off")
-        plan = "
-".join(row["QUERY PLAN"] for row in connection.execute(
+        plan = chr(10).join(row["QUERY PLAN"] for row in connection.execute(
             "explain " + _UNTOUCHED_DELETED_SQL, {"file_ids": [album.file_id]}).fetchall())
     for table in ("track_preferences", "listen_history", "pending_scrobbles", "lastfm_loved_tracks",
                   "saved_loop_orders", "tag_edit_intents", "exception_overrides"):

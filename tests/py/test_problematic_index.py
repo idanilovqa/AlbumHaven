@@ -350,7 +350,7 @@ def test_a_failed_backfill_parks_for_its_builder_version_until_an_explicit_retry
 
         parked = problematic_index.parked_backfill(repository)
         assert parked == {"builder_version": problematic_index.BUILDER_VERSION,
-                          "error": "PermissionError: permission denied for table problematic_index_items"}
+                          "error": "PermissionError"}, "the failure is named only, never a driver's message"
         clock[0] += problematic_index.RETRY_AFTER_FAILURE_SECONDS * 10
         assert problematic_index.in_progress(repository) is False, "a parked backfill is not running work"
         problematic_index.queue_maintenance(repository)

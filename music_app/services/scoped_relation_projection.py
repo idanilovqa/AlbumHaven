@@ -778,7 +778,7 @@ def publish_affected_relation_projection_or_defer(connection, **options):
     except Exception as error:
         # A gone connection or a cancelled statement is not an indexing state; a lock or deadlock timeout is:
         # another writer holds these albums, and the savepoint has rolled back.
-        if isinstance(error, (psycopg.OperationalError, psycopg.errors.QueryCanceled)) and not isinstance(
+        if isinstance(error, psycopg.OperationalError) and not isinstance(
                 error, (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected)):
             raise
         logging.getLogger(__name__).warning(

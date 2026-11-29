@@ -2212,6 +2212,8 @@ async def utilities_cover_lookup_pasted_images_delete(request: Request) -> JSONR
 
 @router.get("/utilities/cover-lookup/pasted-images/{album_id}/{image_id}")
 async def utilities_cover_lookup_pasted_image(request: Request, album_id: str, image_id: str) -> Response:
+    from music_app.services.cover_lookup_pasted_images_postgres import PASTED_IMAGE_MIME_TYPES
+
     scope, error = _pasted_images_scope(request, album_id)
     if error is not None:
         return _json_response(error)
@@ -2219,7 +2221,7 @@ async def utilities_cover_lookup_pasted_image(request: Request, album_id: str, i
     stored = await run_in_threadpool(
         repository.read_image, account_id=account_id, album_id=resolved_album_id, image_id=image_id,
     )
-    if stored is None:
+    if stored is None or stored[1] not in PASTED_IMAGE_MIME_TYPES:
         return _json_response(({"ok": False, "error": "This pasted image is no longer kept."}, 404))
     image, mime_type = stored
     return Response(

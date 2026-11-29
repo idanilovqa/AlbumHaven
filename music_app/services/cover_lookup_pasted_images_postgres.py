@@ -25,6 +25,9 @@ PASTED_IMAGE_TTL = "7 days"
 _RASTER_MIME_TYPES = {
     "PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif", "BMP": "image/bmp",
 }
+# The only types a kept pasted image is ever served as; a row of any other type (kept before bytes were
+# checked) is never sent.
+PASTED_IMAGE_MIME_TYPES = frozenset(_RASTER_MIME_TYPES.values())
 
 
 def pasted_image_mime_type(image: bytes) -> str:

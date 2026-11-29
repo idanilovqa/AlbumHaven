@@ -6775,6 +6775,23 @@ def test_asgi_pasted_images_keep_only_decoded_raster_images_typed_by_their_bytes
     assert dict(headers).get("x-content-type-options") == "nosniff"
 
 
+def test_asgi_a_stored_pasted_image_of_a_non_raster_type_is_never_served(app, monkeypatch):
+    """L2: a row kept before bytes were checked (an SVG) is refused, not sent from the app origin."""
+    from music_app.services import cover_lookup_pasted_images_postgres as pasted_images
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    image_id = hashlib.sha256(svg).hexdigest()
+    monkeypatch.setattr(_FakePastedImages, "rows", {(1, 41, image_id): (svg, "image/svg+xml")})
+    monkeypatch.setattr(pasted_images, "CoverLookupPastedImageRepository", _FakePastedImages)
+    asgi_app = _with_signed_in_actor(_make_wave_d_app(app))
+
+    status, headers, body = _run_asgi_request(asgi_app, "GET", f"/utilities/cover-lookup/pasted-images/41/{image_id}")
+
+    assert status == 404
+    assert svg not in body
+    assert not dict(headers).get("content-type", "").startswith("image/")
+
+
 def test_asgi_pasted_image_routes_require_cover_upload_permission():
     from music_app.services.private_route_boundary import _PRIVATE_ROUTE_ACTIONS
 

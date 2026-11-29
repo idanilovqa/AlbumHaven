@@ -406,9 +406,11 @@ def test_startup_queues_settings_prewarm_after_gallery_ready(monkeypatch):
 
 @pytest.mark.parametrize("failure", [RuntimeError, InterruptedError])
 def test_startup_gallery_failure_falls_back_but_cancellation_propagates(monkeypatch, failure):
-    from music_app.services import state, gallery_projection_postgres as projection
+    from music_app.services import state, gallery_projection_postgres as projection, scoped_relation_projection
     app = SimpleNamespace(config={"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}, library_state={}, logger=Mock())
     monkeypatch.setattr(state, "ensure_relation_projection_ready", lambda *args, **kwargs: {"ready": True})
+    # "owned-test" names no database; the start-up reconciliation check (6fd54d8b4) is not this test's subject.
+    monkeypatch.setattr(scoped_relation_projection, "relation_reconciliation_due", lambda *_args, **_kwargs: False)
 
     def ensure(*args, **kwargs):
         raise failure("owned test")
@@ -421,16 +423,21 @@ def test_startup_gallery_failure_falls_back_but_cancellation_propagates(monkeypa
             state.ensure_runtime_relation_projection_ready(app)
     else:
         assert state.ensure_runtime_relation_projection_ready(app)["ready"]
-        app.logger.exception.assert_called_once()
+        app.logger.exception.assert_called_once_with(
+            "Gallery summary preparation failed; computed browse remains available"
+        )
     repository_type.assert_not_called()
 
 
 def test_startup_without_database_does_not_attempt_gallery_preparation(monkeypatch):
-    from music_app.services import state, gallery_projection_postgres as projection
+    from music_app.services import state, gallery_projection_postgres as projection, scoped_relation_projection
     app = SimpleNamespace(config={}, library_state={}, logger=Mock())
     monkeypatch.setattr(state, "ensure_relation_projection_ready", lambda *args, **kwargs: {"ready": True})
     ensure = Mock()
     monkeypatch.setattr(projection, "ensure_gallery_projection_ready", ensure)
+    # Real readiness refuses without a database; this stub's ready result stands in for it, so the
+    # reconciliation check (6fd54d8b4) answers as reconciled rather than failing on the missing URL.
+    monkeypatch.setattr(scoped_relation_projection, "relation_reconciliation_due", lambda *_args, **_kwargs: False)
     repository_type = Mock()
     monkeypatch.setattr(state, "PostgresLibraryBrowseRepository", repository_type)
     assert state.ensure_runtime_relation_projection_ready(app)["ready"]

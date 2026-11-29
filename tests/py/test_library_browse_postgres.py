@@ -1845,11 +1845,14 @@ def test_artist_loose_tracks_use_snapshot_for_count_and_family_fetch(
     )
     tracks = [
         {"title": "Family loose", "artist": "Broadcast", "album_artist": "Broadcast",
+         "path": "/music/Broadcast/Loose/family.flac",
          "display_path": "Broadcast/Loose/family.flac", "library_root_category": "main_library"},
         {"title": "Other loose", "artist": "Other", "album_artist": "Other",
+         "path": "/music/Other/Loose/other.flac",
          "display_path": "Other/Loose/other.flac", "library_root_category": "main_library"},
         {"title": "Alias loose", "artist": "Morse, Portnoy & George",
          "album_artist": "Morse, Portnoy & George",
+         "path": "/music/Morse, Portnoy & George/Loose/alias.flac",
          "display_path": "Morse, Portnoy & George/Loose/alias.flac",
          "library_root_category": "main_library"},
     ]
@@ -1912,6 +1915,7 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         ),
     )
     tracks = [{"title": "Stored loose", "artist": "Broadcast", "album_artist": "Broadcast",
+               "path": "/music/Broadcast/Loose/stored.flac",
                "display_path": "Broadcast/Loose/stored.flac", "library_root_category": "main_library"}]
     _ready_loose_track_store(
         monkeypatch, browse, tracks,
@@ -11278,7 +11282,8 @@ def test_album_detail_sql_scopes_ignored_repairs_to_requested_album_paths():
     assert "group by library.ignored_repairs.library_id" not in ignored_rollup
 
     structural_sql = " ".join(_album_rows_by_track_paths_sql().split()).lower()
-    structural_rollup = structural_sql.split("ignored_repair_rollup as (", 1)[1].split(
+    # Materialized (d96ee54cc): inlined, the planner reran the rollup per track row (140 s for one cover batch).
+    structural_rollup = structural_sql.split("ignored_repair_rollup as materialized (", 1)[1].split(
         ") separate_release_rollup", 1
     )[0]
     assert "library.ignored_repairs.repair_key ~ '::problem-album::[^:]+$'" in structural_rollup

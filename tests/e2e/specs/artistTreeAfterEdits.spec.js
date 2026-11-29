@@ -52,24 +52,40 @@ function sectionOf(frame, artist) {
     || (frame?.context === artist ? sections.find(section => section.kind.includes('primary')) : undefined);
 }
 
+// Optimistic edits change what they change within 150 ms of the Save click, with 200 ms of grace (FTC-TAGS-034).
+const OPTIMISTIC_BUDGET_MS = 150 + 200;
+
 // From the Save click the page keeps what it showed, or shows the saved result, and draws nothing between.
-async function saveAndExpectOneRender(page, tagEditorActions, expectFinal) {
+// ``describe`` reads a frame as ``expected`` shows it. ``tree``: an artist the tree gains (``adds``) or loses
+// (``removes``) at the click, and keeps so.
+async function saveAndExpectOneRender(page, tagEditorActions, describe, expected, tree = {}) {
   const frames = new GalleryStructureFrames(page);
   await frames.start();
   expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
-  let settledAt = null;
+  const wanted = JSON.stringify(expected);
+  let shownAt = null;
   await expect.poll(async () => {
-    const { elapsed, frames: seen } = await frames.read();
-    try {
-      expectFinal(seen.at(-1));
-    } catch {
-      settledAt = null;
-      return 'not shown';
+    const { elapsed, frames: recorded } = await frames.read();
+    const last = recorded.at(-1);
+    if (JSON.stringify(describe(last)) !== wanted) {
+      shownAt = null;
+      return describe(last);
     }
-    settledAt ??= elapsed;
-    return elapsed - settledAt > 1500 ? 'shown and kept' : 'shown';
-  }, { message: 'The saved result shows and stays.', timeout: 30000 }).toBe('shown and kept');
-  const seen = await frames.stop();
+    shownAt ??= last.at;
+    return elapsed - shownAt > 1500 ? expected : 'shown, not yet kept for 1.5 s';
+  }, { message: 'The saved result shows and stays.', timeout: 30000 }).toEqual(expected);
+  const { frames: seen, trees } = await frames.stop();
+  expect(describe(seen.at(-1))).toEqual(expected);
+  for (const [artist, listed] of [[tree.adds, true], [tree.removes, false]]) {
+    if (!artist) continue;
+    const shows = ({ names }) => names.includes(artist) === listed;
+    const first = trees.findIndex(shows);
+    expect(first, `The tree never ${listed ? 'listed' : 'dropped'} ${artist}.`).toBeGreaterThanOrEqual(0);
+    expect(trees[first].at, `The tree ${listed ? 'listed' : 'dropped'} ${artist} too long after the Save click.`)
+      .toBeLessThanOrEqual(OPTIMISTIC_BUDGET_MS);
+    expect(trees.slice(first).filter(frame => !shows(frame)).map(({ at }) => Math.round(at)),
+      `A later tree went back on ${artist}.`).toEqual([]);
+  }
   const between = seen.slice(1, -1).map(frame => ({ at: Math.round(frame.at), context: frame.context, sections: sectionsOf(frame) }));
   expect(between, 'The page drew another structure between what it showed and the saved result.').toEqual([]);
   return seen.at(-1);
@@ -209,6 +225,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     const firstTrack = ['01. Shadowland.mp3'];
     const featuring = ['02. Hand of Doom.mp3', '03. Calling.mp3'];
     const bandAlbums = shadowland => [{ title: null, albums: [[album, shadowland], [otherAlbum, 2]].sort() }];
+    const bandBlocks = frame => sectionOf(frame, band)?.blocks ?? null;
     // The band's folder holds its albums one level down, one of them in a disc folder, as a library filed by
     // genre does: today's folder rule makes the band and any artist filed in that folder one family.
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
@@ -235,7 +252,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     // 1: two tracks credit the new artist; the album stays the band's own.
     await openArtist(galleryActions, band);
     await editShadowland(featuring, 10, actions => actions.setArtist(renamed));
-    await saveAndExpectOneRender(page, tagEditorActions, frame => expect(sectionOf(frame, band)?.blocks).toEqual(bandAlbums(10)));
+    await saveAndExpectOneRender(page, tagEditorActions, bandBlocks, bandAlbums(10), { adds: renamed });
     await openArtist(galleryActions, renamed);
     await expect.poll(readRenamedPage, { message: 'The new artist shows the album under Featured On only.', timeout: 30000 })
       .toEqual([{ title: 'Featured On', albums: [album] }]);
@@ -245,7 +262,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
 
     // 2: the first track's Album Artist is the new artist, which now owns a one-track album in the band's folder.
     await editShadowland(firstTrack, 10, actions => actions.setAlbumArtist(renamed));
-    await saveAndExpectOneRender(page, tagEditorActions, frame => expect(sectionOf(frame, band)?.blocks).toEqual(bandAlbums(9)));
+    await saveAndExpectOneRender(page, tagEditorActions, bandBlocks, bandAlbums(9));
     await expectBandShadowland(9);
     await openArtist(galleryActions, renamed);
     await expect.poll(readRenamedPage, { message: 'The new artist owns its one-track album and is featured on the band\'s.', timeout: 30000 })
@@ -268,20 +285,18 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await openArtist(galleryActions, renamed);
     await navigationPanelActions.waitForSidebarSelection(renamed);
     await editShadowland(null, 1, actions => actions.setAlbumArtist(band));
-    await saveAndExpectOneRender(page, tagEditorActions, (frame) => {
-      expect(frame.context).toBe(renamed);
-      expect(sectionsOf(frame).map(({ blocks }) => blocks)).toEqual([[{ title: 'Featured On', albums: [[album, 10]] }]]);
-    });
+    await saveAndExpectOneRender(page, tagEditorActions,
+      frame => ({ page: frame.context, sections: sectionsOf(frame).map(({ blocks }) => blocks) }),
+      { page: renamed, sections: [[{ title: 'Featured On', albums: [[album, 10]] }]] });
     await expectBandShadowland(10);
 
     // 5: from the new artist's page the two tracks credit the band again: nothing credits the new artist, so
     // the app lands on the band with the whole album and the tree and search no longer hold the new artist.
     await openArtist(galleryActions, renamed);
     await editShadowland(featuring, 10, actions => actions.setArtist(band));
-    await saveAndExpectOneRender(page, tagEditorActions, (frame) => {
-      expect(frame.context).toBe(band);
-      expect(sectionOf(frame, band)?.blocks).toEqual(bandAlbums(10));
-    });
+    await saveAndExpectOneRender(page, tagEditorActions,
+      frame => ({ page: frame.context, blocks: bandBlocks(frame) }),
+      { page: band, blocks: bandAlbums(10) }, { removes: renamed });
     for (const reload of [false, true]) {
       if (reload) await page.reload();
       await expect.poll(() => navigationPanelActions.readHydratedSidebarArtistNames(), {

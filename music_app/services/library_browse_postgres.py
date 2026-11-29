@@ -229,8 +229,7 @@ def invalidate_postgres_utility_projection_cache(
 
 
 _UTILITY_PROJECTION_KINDS = (
-    "rules", "duplicate-absence",
-    "non-album-candidates", "relation-alias-maps", "loose-tracks",
+    "rules", "duplicate-absence", "relation-alias-maps", "loose-tracks",
 )
 
 
@@ -913,26 +912,35 @@ class PostgresLibraryBrowseRepository:
 
     def _stored_loose_candidates_in_scope(
         self,
-        connection: Any,
-        visible_artist_names: Iterable[object],
+        connection: Any | None,
+        visible_artist_names: Iterable[object] | None,
         alias_to_canonical: Mapping[str, object],
         canonical_to_aliases: Mapping[str, object],
     ) -> list[dict[str, object]] | None:
-        """The artist's own Loose Tracks store rows (case 64), read by their scope keys (0300), or None while
-        the store is not ready at its current builder version: a build or backfill has not stored every
-        track's keys yet, so the loader answers rather than show a partial list as complete.
+        """The Loose Tracks store rows (case 64): the artist's own rows read by their scope keys (0300), or
+        with ``visible_artist_names`` None every stored row. None while the store is not ready at its current
+        builder version: a request never computes loose tracks itself, the store's start-up owner prepares
+        them.
 
         The query keys are the matcher's keys of the family, expanded through the aliases, so a track whose
         own name is an alias of a family artist is found as the matcher finds it by its canonical name.
-        Read on the caller's connection, which may hold a snapshot, so nothing is drained or committed here:
-        rows of marked tracks are served as stored while the background drain catches up.
+        Read on the caller's connection (a browse lease without one), which may hold a snapshot, so nothing is
+        drained or committed here: rows of marked tracks are served as stored while the background drain
+        catches up.
         """
+        if connection is None:
+            with self._browse_connection_context() as leased:
+                return self._stored_loose_candidates_in_scope(
+                    leased, visible_artist_names, alias_to_canonical, canonical_to_aliases,
+                )
         from music_app.services import loose_track_store
 
         if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
             return None
         if loose_track_store.waiting_marks(connection, at_most=1) and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
             self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
+        if visible_artist_names is None:
+            return loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
         names = list(visible_artist_names)
         artist_keys, path_parts = _non_album_artist_scope(names, alias_to_canonical, canonical_to_aliases)
         artist_keys |= {
@@ -954,51 +962,17 @@ class PostgresLibraryBrowseRepository:
         connection: Any | None = None,
         include_library_wide: bool = False,
     ) -> list[dict[str, object]] | tuple[list[dict[str, object]], list[dict[str, object]]]:
-        kind = "non-album-candidates"
-        fingerprint = _duplicate_inventory_fingerprint(connection) if connection is not None else {}
+        """Loose-track entries from the Loose Tracks store only: the loader's whole-library scan never runs on
+        a request. An artist reads its own rows by their scope keys; the library-wide list reads every row."""
         scoped_artist_names = [
             str(value).strip()
             for value in visible_artist_names
             if str(value or "").strip()
         ]
-        scope_inventory_query = bool(scoped_artist_names) and not include_library_wide
-        cached = (
-            self._get_cached_utility_projection(kind)
-            if fingerprint and not scope_inventory_query
-            else None
-        )
-        reuse = bool(cached and cached.get("fingerprint") == fingerprint.get("fingerprint"))
-        cache_key = self._utility_projection_cache_key(kind)
-        with _UTILITY_PROJECTION_CACHE_LOCK:
-            generation = _UTILITY_PROJECTION_GENERATIONS.setdefault(cache_key, 0) if cache_key else 0
-        options = {"track_ids": cached["track_ids"]} if reuse else {}
-        if scope_inventory_query:
-            options["artist_names"] = scoped_artist_names
-        # An artist's loose tracks come from the case 64 store's rows read by their scope keys: the loader's
-        # artist filter matches every track file's path, a whole-library scan on each request.
-        stored = (
-            self._stored_loose_candidates_in_scope(
-                connection, scoped_artist_names, alias_to_canonical, canonical_to_aliases,
-            )
-            if scope_inventory_query and connection is not None
-            else None
-        )
-        # Exact SQL text filtering can discard fuzzy and canonical-alias matches.
-        # Keep bounded eligibility/artist reads; the Python matcher owns text search.
-        if stored is not None:
-            rows = stored
-        elif reuse and not options["track_ids"]:
-            rows = []
-        else:
-            rows = self._inventory_repository.load_non_album_candidates(
-                limit=MAX_NON_ALBUM_CANDIDATE_LIMIT, connection=connection, **options,
-            )
-        if fingerprint and not scope_inventory_query and not reuse:
-            _cache_compact_inventory_payload(connection, self, kind, fingerprint, {
-                "track_ids": sorted({_coerce_int(row.get("track_id")) for row in rows} - {0}),
-            }, generation)
+        scope = scoped_artist_names if scoped_artist_names and not include_library_wide else None
+        rows = self._stored_loose_candidates_in_scope(connection, scope, alias_to_canonical, canonical_to_aliases)
         return _non_album_entries_from_inventory_candidates(
-            rows,
+            rows or [],
             visible_library_categories=list(
                 view_state.get("visible_library_categories") or []
             ),
@@ -2407,12 +2381,8 @@ class PostgresLibraryBrowseRepository:
         if not normalized_album_key.startswith("non-album::"):
             return None
         relation_alias_maps = self._load_relation_alias_maps()
-        rows = self._inventory_repository.load_non_album_candidates(
-            limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
-        )
-        entries = _non_album_entries_from_inventory_candidates(
-            rows,
-            visible_library_categories=[],
+        entries = self._load_non_album_entries(
+            view_state={},
             alias_to_canonical=relation_alias_maps["alias_to_canonical"],
             canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
         )
@@ -4918,12 +4888,12 @@ class PostgresLibraryBrowseRepository:
             if kind == "rules":
                 self.build_utility_rules_payload()
             elif kind == "loose-tracks":
-                # Case 64: the store's own owner. It builds only for start-up preparation (no store, a builder
-                # change, a failed build whose retry time came) and otherwise drains waiting marks. Nothing is
-                # cached, so a later queue always reaches the drain.
+                # Case 64: drains a ready store's waiting marks, never builds it: a request or a write queues
+                # this, and only the start-up owner (LooseTrackStoreOwner) builds. Nothing is cached, so a
+                # later queue always reaches the drain.
                 from music_app.services import loose_track_store
 
-                loose_track_store.prepare(self._inventory_repository, self._owned_connection_context)
+                loose_track_store.drain_waiting(self._inventory_repository, self._owned_connection_context)
         finally:
             with _UTILITY_PROJECTION_CACHE_LOCK:
                 _UTILITY_PROJECTION_PREWARM_INFLIGHT.discard(cache_key)

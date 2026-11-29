@@ -27,7 +27,7 @@ def owners(monkeypatch):
         events.append(("owner", config, options))
 
     monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh", owner)
-    monkeypatch.setattr(state, "schedule_full_gallery_projection_refresh", owner)
+    monkeypatch.setattr(state, "queue_journaled_relation_drain", lambda config, **options: owner(config, incremental_membership=True, **options))
     return events
 
 

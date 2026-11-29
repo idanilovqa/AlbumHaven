@@ -412,10 +412,10 @@ def test_live_targeted_invalidation_publishes_new_album_to_gallery(
     )
 
     scheduled = []
-    original_schedule = state.schedule_full_gallery_projection_refresh
+    original_schedule = state.queue_journaled_relation_drain
     monkeypatch.setattr(
         state,
-        "schedule_full_gallery_projection_refresh",
+        "queue_journaled_relation_drain",
         lambda config: scheduled.append(
             original_schedule(config, connect=isolatedPostgres._connect)
         ),
@@ -517,7 +517,7 @@ def test_live_gallery_refresh_builds_no_scope_for_a_search_or_browse_read_while_
         return scheduled[-1]
 
     monkeypatch.setattr(gallery_projection_postgres, "_schedule_gallery_projection_refresh", schedule_with_test_connection)
-    monkeypatch.setattr(state, "schedule_full_gallery_projection_refresh", schedule_with_test_connection)
+    monkeypatch.setattr(state, "queue_journaled_relation_drain", lambda config, **options: schedule_with_test_connection(config, incremental_membership=True, **options))
 
     def scopes_built_by(action):
         built.clear()

@@ -4188,6 +4188,31 @@ test('watcher health ordering is stable and simultaneous inventory changes refre
   assert.equal(fixture.calls.hydratedAlbumDetailInvalidations, 1);
 });
 
+test('a finished Problematic Files index pass refreshes the loaded list once', async () => {
+  // FTC-UTIL-PROBLEMS-014: the refresh for a watcher addition read the index while its pass still ran,
+  // and nothing reloaded the list once the pass had written the album.
+  const fixture = watcherRefreshFixture();
+  const healthy = { state: 'healthy', problems: [] };
+  const observe = async (inventoryRevision, indexBusy) => {
+    const requestIndex = fixture.pendingRequests.length;
+    const pending = fixture.context.pollStatus();
+    fixture.pendingRequests[requestIndex].resolveWith({
+      inventory_mutation_revision: inventoryRevision,
+      watcher_health: healthy,
+      problematic_index_in_progress: indexBusy,
+    });
+    await pending;
+  };
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'the inventory change refreshes at once');
+  await observe(13, true);
+  assert.deepEqual(fixture.refreshes, [true], 'a running pass does not reload again');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true], 'the finished pass reloads the list');
+  await observe(13, false);
+  assert.deepEqual(fixture.refreshes, [true, true]);
+});
+
 test('watcher health changes do not load an unused utility', async () => {
   const fixture = watcherRefreshFixture();
   fixture.context.state.utility.loaded = false;

@@ -15604,6 +15604,12 @@ function handleAndroidNativeLoopWrapped() {
 
 function handleAndroidNativeOwnership(payload) {
   const native = androidNativePlayback;
+  // Another client of this account took playback, as the browser engine hears on its socket: what plays is
+  // read now, not at the next heartbeat. The native client's own claim is told by its own events.
+  if (payload.ownership === 'claimed') {
+    if (typeof handlePlaybackOwnershipEvent === 'function') void handlePlaybackOwnershipEvent();
+    return;
+  }
   native.ownership = payload.ownership === 'owned' ? 'owned' : 'none';
   if (payload.ownership === 'owned') {
     if (typeof clearBlockedPlaybackState === 'function') clearBlockedPlaybackState();

@@ -708,6 +708,34 @@ class NativePlaybackControllerTest {
         assertEquals(listOf("owned", "released", "owned"), harness.ownership())
     }
 
+    /**
+     * Paused with its claim given back, the phone hears of a press elsewhere only from the server's
+     * `playback-claimed`: the page is told at once, and nothing of the phone sounds or asks the server.
+     */
+    @Test
+    fun aClaimTakenElsewhereAfterItsPauseIsToldToThePageAtOnceAndChangesNothingHere() {
+        val long = SyntheticTrack(tag = 3, frames = 20L * RATE)
+        val harness = ControllerHarness(long)
+        harness.load(1, long)
+        harness.runUntil { harness.sinks.lastOrNull()?.writtenFrames ?: 0 >= RATE }
+        harness.controller.pause()
+        repeat(20) { harness.step() }
+        assertEquals(listOf("owned", "released"), harness.ownership())
+        val written = harness.sinks.last().writtenFrames
+        val calls = harness.claims.calls.toList()
+
+        // As the server's handover hub sends it: json.dumps of {"type": "playback-claimed"}.
+        checkNotNull(harness.listener).onText("""{"type": "playback-claimed"}""")
+        harness.step()
+
+        assertEquals(listOf("owned", "released", "claimed"), harness.ownership())
+        assertEquals(NativePlaybackState.PAUSED, harness.state())
+        repeat(20) { harness.step() }
+        assertEquals(written, harness.sinks.last().writtenFrames)
+        assertEquals(calls, harness.claims.calls)
+        assertEquals(emptyList<String>(), harness.handoverAnswers)
+    }
+
     /** A plain press on another device asks a paused phone to yield; one contract for web, phone and server. */
     private fun yieldContract() =
         org.json.JSONObject(java.io.File("../../../tests/fixtures/playback-handover-yield-v1.json").readText())

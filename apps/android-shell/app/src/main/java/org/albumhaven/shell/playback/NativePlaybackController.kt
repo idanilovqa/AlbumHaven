@@ -1141,8 +1141,9 @@ class NativePlaybackController(
         transport = transports.connect(object : PcmTransportListener {
             override fun onOpen() = post { if (epoch == transportEpoch) transportOpened() }
             // Controls reach a stopped engine too, so it can close a stream the server confirms late.
-            override fun onText(text: String) =
-                post { if (epoch == transportEpoch && !answerHandover(text)) engine?.onServerText(text) }
+            override fun onText(text: String) = post {
+                if (epoch == transportEpoch && !answerHandover(text) && !heardClaimedElsewhere(text)) engine?.onServerText(text)
+            }
             override fun onBinary(bytes: ByteArray) =
                 post { if (epoch == transportEpoch && loaded) engine?.onBinary(bytes) }
             override fun onClosed(code: Int) = post { if (epoch == transportEpoch) transportClosed(code) }
@@ -1255,6 +1256,18 @@ class NativePlaybackController(
         releasePending = false
         claims.handOver()
         transport?.send(JSONObject().put("type", "handover-silent").put("requestId", pending.requestId).toString())
+    }
+
+    /**
+     * Another client of the account took playback (the server's `playback-claimed`): the page reads what
+     * plays now, as a browser does on its own socket, rather than at its next heartbeat. A phone that paused
+     * and gave its claim back hears of a press elsewhere only this way. True when [text] was this message.
+     */
+    private fun heardClaimedElsewhere(text: String): Boolean {
+        if (!text.contains("\"playback-claimed\"")) return false
+        if (runCatching { JSONObject(text).optString("type") }.getOrNull() != "playback-claimed") return false
+        emit { NativePlaybackEvent.Ownership(it, "claimed") }
+        return true
     }
 
     private fun declineYield(requestId: String) {

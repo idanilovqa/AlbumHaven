@@ -319,6 +319,76 @@ def test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_p
     measure_scale_pair(run=run, **_registered(interaction_id))
 
 
+def test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_production_album_count(
+    cover_state, tmp_path, monkeypatch,
+):
+    """Owner (2026-11-29): after a rescan, the albums with missing or poor art are searched. They come from the
+    indexed read; the published library is never walked, whatever its size."""
+    from music_app.services import state as state_service
+    from music_app.services.library import album_to_dict, build_albums_from_file_cache
+
+    app, executor, searches = cover_state
+    config, logger = app.state.config, app.state.logger
+
+    class CountingAlbums(list):
+        counts = OperationCounts()
+
+        def __iter__(self):
+            for album in super().__iter__():
+                self.counts.candidate_rows += 1
+                yield album
+
+    def run(album_count: int) -> OperationCounts:
+        searches.clear()
+        counts = OperationCounts()
+        _fresh_cover_cache()
+        # Two albums of a library of `album_count` have no cover; the index names exactly those.
+        poor = _cover_library(tmp_path / f"poor-{album_count}", covered=0, missing=2)
+        poor_albums = build_albums_from_file_cache(poor)
+        library = {
+            path: {"path": path, "title": "One", "album": "Album", "album_artist": f"Other {index:05d}"}
+            for index in range(album_count - 2)
+            for path in (f"/music/Other {index:05d}/Album/01.mp3",)
+        }
+
+        class Repository:
+            def __init__(self, _config):
+                pass
+
+            def track_paths_of_albums_with_poor_art(self, *, minimum_edge):
+                counts.returned_rows += len(poor)
+                return {album.key: {str(track.path) for track in album.tracks} for album in poor_albums}
+
+            def build_album_payloads_by_track_paths(self, track_paths):
+                assert set(track_paths) == set(poor)
+                counts.returned_rows += len(poor_albums)
+                return [album_to_dict(album) for album in poor_albums]
+
+            def build_track_file_entries_by_paths(self, track_paths):
+                assert set(track_paths) == set(poor)
+                counts.returned_rows += len(track_paths)
+                return {path: dict(poor[path]) for path in track_paths}
+
+        monkeypatch.setattr(state_service, "PostgresLibraryBrowseRepository", Repository)
+        library_state = app.state.library_state
+        file_cache = _CountingFileCache({**library, **poor})
+        albums = CountingAlbums(build_albums_from_file_cache({**library, **poor}))
+        file_cache.counts = albums.counts = counts
+        library_state.update({
+            "file_cache": file_cache, "albums": albums, "covers_in_progress": False, "scan_in_progress": False,
+        })
+        state_service.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+        assert len(executor.submitted) == 1
+        executor.run_all()
+        assert len(searches) == 2, "each album with poor art is searched once"
+        counts.queue_claims = len(searches)
+        return counts
+
+    measure_scale_pair(
+        run=run, **_registered("py:services/state.py#_run_poor_art_cover_lookup"),
+    )
+
+
 def test_watcher_cover_refresh_drain_contract_reads_only_the_queued_album_at_production_album_count(
     cover_state, tmp_path, monkeypatch,
 ):

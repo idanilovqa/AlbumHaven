@@ -269,18 +269,19 @@ test('SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its s
     expect(stray, 'missing guest duplicate beside soundtrack source').toBeTruthy();
     expect(stray.reasons.some(reason => /duplicate/iu.test(reason))).toBe(true);
   });
-  // Owner (2026-11-25): the owner sees the entry's folder and each folder its duplicates live in, once.
+  // Owner (2026-11-25, round 12): one Paths row names every folder of the entry and its duplicates once,
+  // each folder on its own line indented under the label.
   const ownedFolder = name => path.join(fixture.owner, name);
-  await stepLogger.step('Name the album folder and each duplicate folder once, one per line', async () => {
+  await stepLogger.step('Name every folder once under one Paths label, indented', async () => {
     const { rendered, payload } = await utilityProblematicFilesActions.readSelectedDetailFolders();
-    expect(payload.hasAlbumFolders && payload.hasDuplicateFolders, 'the owner receives the folders').toBe(true);
-    expect(rendered.album.folders).toContain(ownedFolder('Soundtrack'));
-    expect(rendered.album.label).toBe(rendered.album.folders.length === 1 ? 'Path:' : 'Paths:');
-    const duplicates = rendered.duplicates.folders;
-    expect(rendered.duplicates.label).toBe(duplicates.length === 1 ? 'Duplicate files path:' : 'Duplicate files paths:');
-    expect(new Set(duplicates).size, 'each duplicate folder appears once').toBe(duplicates.length);
-    expect(duplicates).toContain(ownedFolder('Soundtrack stray'));
-    for (const value of duplicates) expect([ownedFolder('Soundtrack'), ownedFolder('Soundtrack stray')]).toContain(value);
+    expect(payload.hasAlbumFolders, 'the owner receives the folders').toBe(true);
+    expect(payload.hasDuplicateFolders, 'no separate duplicate list').toBe(false);
+    expect(Object.keys(rendered), 'one Paths row').toEqual(['album']);
+    const folders = rendered.album.folders;
+    expect(rendered.album.label).toBe(folders.length === 1 ? 'Path:' : 'Paths:');
+    expect(new Set(folders).size, 'each folder appears once').toBe(folders.length);
+    expect(folders).toEqual(expect.arrayContaining([ownedFolder('Soundtrack'), ownedFolder('Soundtrack stray')]));
+    expect(rendered.album.valuesIndented, 'each folder sits indented under the label').toBe(true);
   });
   await stepLogger.step('Show no duplicate line for an entry without a duplicate problem', async () => {
     await utilityProblematicFilesActions.search(fixture.artist);
@@ -293,8 +294,8 @@ test('SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its s
       if (summary.problemReasons.some(reason => /duplicate/iu.test(reason))) continue;
       const { rendered, payload } = await utilityProblematicFilesActions.readSelectedDetailFolders();
       expect(payload.hasDuplicateFolders, `${summary.title} carries no duplicate folders`).toBe(false);
-      expect(rendered.duplicates, `${summary.title} shows no duplicate line`).toBeUndefined();
-      expect(rendered.album?.folders?.length, `${summary.title} names its folder`).toBeGreaterThan(0);
+      expect(Object.keys(rendered), `${summary.title} shows one Paths row`).toEqual(['album']);
+      expect(rendered.album.folders.length, `${summary.title} names its folder`).toBeGreaterThan(0);
       checked += 1;
     }
     expect(checked, 'the fixture lists an entry without a duplicate problem').toBeGreaterThan(0);

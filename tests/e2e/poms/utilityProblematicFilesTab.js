@@ -285,11 +285,18 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   async readDetailFolders() {
     // parity-check: allow-read-only-measurement-evaluate -- one atomic snapshot of the rendered folder rows
-    const rendered = await this.detailFolderRows.evaluateAll(rows => Object.fromEntries(rows.map(row => [
-      row.getAttribute('data-problematic-detail-folders'),
-      { label: String(row.firstChild?.textContent || '').trim(),
-        folders: Array.from(row.querySelectorAll('[data-problematic-detail-folder]'), folder => String(folder.textContent || '')) },
-    ])));
+    const rendered = await this.detailFolderRows.evaluateAll(rows => Object.fromEntries(rows.map(row => {
+      const label = row.firstElementChild;
+      const values = Array.from(row.querySelectorAll('[data-problematic-detail-folder]'));
+      const labelLeft = label?.getBoundingClientRect().left ?? 0;
+      return [row.getAttribute('data-problematic-detail-folders'), {
+        label: String(label?.textContent || '').trim(),
+        folders: values.map(folder => String(folder.textContent || '')),
+        valuesIndented: values.length > 0 && values.every(folder => (
+          folder.getBoundingClientRect().left > labelLeft
+          && folder.getBoundingClientRect().top >= (label?.getBoundingClientRect().bottom ?? 0) - 1)),
+      }];
+    })));
     // parity-check: allow-read-only-measurement-evaluate -- the selected entry's payload as the server sent it
     const payload = await this.page.evaluate(() => {
       const album = typeof getSelectedProblematicAlbum === 'function' ? getSelectedProblematicAlbum() : null;

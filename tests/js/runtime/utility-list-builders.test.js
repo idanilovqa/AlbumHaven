@@ -9178,9 +9178,9 @@ test('a merge completed from a hydrated destination declares every merged track 
   }
 });
 
-// Owner (2026-11-25): the open entry's info block names its folders, one per line, and the unique
-// duplicate folders with a duplicate problem. The server sends them only to path readers.
-test('the Problematic Files detail header names the album and duplicate folders it was sent', () => {
+// Owner (2026-11-25, round 12): the open entry's info block has one Paths row: the label on its own line and
+// each folder of the entry and its duplicates on its own indented line, once. Only path readers receive them.
+test('the Problematic Files detail header names every folder once under one Paths label', () => {
   const { context } = loadProblematicTrackNavigationHelpers();
   context.buildUtilityAlbumArtbox = () => '<div class="album-artbox"></div>';
   context.buildAlbumDisplayCoverUrl = () => '';
@@ -9189,19 +9189,20 @@ test('the Problematic Files detail header names the album and duplicate folders 
   context.state.utility.selectedProblemFilters = [];
   const album = {
     key: 'real', name: 'Real Album', album_artist: 'Artist', year: 2026, tracks: [], problem_reasons: ['Duplicate files'],
-    album_folders: ['D:\Music\Real Album'], duplicate_folders: ['D:\Music\Orphan', 'D:\Music\Random songs'],
+    album_folders: ['D:\\Music\\Orphan', 'D:\\Music\\Real Album'],
     album_problem_rows: [], track_problem_rows: [], allowed_actions: {},
   };
-  const folderRows = html => [...html.matchAll(/data-problematic-detail-folders="(\w+)">([^:]*):((?:<br><span data-problematic-detail-folder>[^<]*<\/span>)*)/g)]
+  const folderRows = html => [...html.matchAll(/<div class="utility-detail-meta" data-problematic-detail-folders="(\w+)"><span class="utility-detail-meta-label">([^<]*)<\/span>((?:<span class="utility-detail-meta-value" data-problematic-detail-folder>[^<]*<\/span>)*)<\/div>/g)]
     .map(match => [match[1], match[2], [...match[3].matchAll(/folder>([^<]*)</g)].map(folder => folder[1])]);
-  assert.deepEqual(folderRows(context.buildProblematicAlbumDetail(album)), [
-    ['album', 'Path', ['D:\Music\Real Album']],
-    ['duplicates', 'Duplicate files paths', ['D:\Music\Orphan', 'D:\Music\Random songs']],
-  ]);
-  const { album_folders: _albumFolders, duplicate_folders: _duplicateFolders, ...memberAlbum } = album;
+  const html = context.buildProblematicAlbumDetail(album);
+  assert.deepEqual(folderRows(html), [['album', 'Paths:', ['D:\\Music\\Orphan', 'D:\\Music\\Real Album']]]);
+  assert.ok(!html.includes('Duplicate files path'), 'no separate duplicate row');
+  assert.deepEqual(folderRows(context.buildProblematicAlbumDetail({ ...album, album_folders: ['D:\\Music\\Real Album'] })),
+    [['album', 'Path:', ['D:\\Music\\Real Album']]]);
+  const { album_folders: _albumFolders, ...memberAlbum } = album;
   assert.deepEqual(folderRows(context.buildProblematicAlbumDetail(memberAlbum)), []);
-  assert.deepEqual(folderRows(context.buildProblematicAlbumDetail({ ...album, duplicate_folders: undefined })),
-    [['album', 'Path', ['D:\Music\Real Album']]]);
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/utilities.css'), 'utf8');
+  assert.match(css, /\.utility-detail-meta-value\s*\{[^}]*display:\s*block[^}]*padding-inline-start:/u, 'values sit indented under the label');
 });
 
 // Owner (2026-11-25): the third column is "Current Value -> Suggested Value": a suggested edit shows

@@ -244,6 +244,21 @@ input[type='search'] {
   opacity: 0.72;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* Shared spinner: the approved Problematic Files pending spinner (2026-07-31), for any surface that waits.
+   A host may set --ui-spinner-size; the ring scales with it. */
+.ui-spinner {
+  width: var(--ui-spinner-size, 26px);
+  height: var(--ui-spinner-size, 26px);
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  border: calc(var(--ui-spinner-size, 26px) * 3 / 26) solid rgba(255, 255, 255, 0.2);
+  border-top-color: #60a5fa;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-spinner { animation: none; }
+}
 
 .toast-layer {
   position: fixed;

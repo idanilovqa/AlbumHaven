@@ -2413,3 +2413,60 @@ test('the card fallback image every Cover Look Up card carries is card-sized', (
   const height = 1 + bytes.readUIntLE(27, 3);
   assert.ok(width <= 480 && height <= 480, `${width}x${height}`);
 });
+
+// Owner (round 13, COVER-LOOKUP-FIRST-OPEN): a notification card waited 1-2 s for Cover Look Up while the same
+// album opened at once from Album Details: the lookup stayed invisible until its gallery answered (or 1.2 s).
+test('a notification opening shows Cover Look Up at once, before its gallery answers', async () => {
+  class TestButton {}
+  const attributes = new Set();
+  const overlay = {
+    hidden: true,
+    classList: { toggle() {} },
+    toggleAttribute(name, force) { if (force) attributes.add(name); else attributes.delete(name); },
+    removeAttribute(name) { attributes.delete(name); },
+  };
+  let answerGallery;
+  const context = {
+    ButtonComponent,
+    window: {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    state: {
+      coverLookup: {
+        tasks: [{ id: 'notification-task', album_payload: { album_artist: 'Artist', name: 'Album' } }],
+        modal: { pastedImages: [] },
+      },
+    },
+    HTMLButtonElement: TestButton,
+    URLSearchParams,
+    console: { ...console, log() {} },
+    showToast: () => {},
+    fetch: () => new Promise((resolve) => { answerGallery = resolve; }),
+    document: {
+      body: { classList: { add() {} } },
+      getElementById: id => (id === 'cover-lookup-modal' ? overlay : null),
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.renderCoverLookupModal = () => {};
+  context.ensureCoverLookupPolling = () => {};
+  context.applyCoverLookupGalleryPayload = () => {};
+  context.loadCoverLookupPastedImages = () => {};
+  context.markCoverLookupAutomaticImprovementSeen = async () => {};
+  const shown = [];
+
+  const opening = context.openCoverLookupModal(
+    { album_artist: 'Artist', name: 'Album' },
+    { taskId: 'notification-task', mobileSheet: true, onVisible: () => shown.push(overlay.hidden) },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(answerGallery, 'the gallery request is pending');
+  assert.equal(overlay.hidden, false);
+  assert.equal(attributes.size, 0, `the lookup is visible, not held back: ${[...attributes]}`);
+  assert.deepEqual(shown, [false], 'the opener hears once that the lookup is on screen');
+  answerGallery({ ok: true, json: async () => ({ ok: true }) });
+  await opening;
+  assert.deepEqual(shown, [false]);
+});

@@ -41946,6 +41946,22 @@ function restoreCoverLookupDrawerScroll() {
   window.requestAnimationFrame?.(restore);
 }
 
+// Owner (round 13): from the click on a notification card until Cover Look Up is on screen, the card's artbox
+// shows the shared spinner. Returns the function that removes it (on open, failure or no opening at all).
+function showCoverLookupTaskOpening(opener) {
+  const cover = opener?.querySelector?.('.cover-lookup-task-cover');
+  if (!cover) return () => {};
+  const busy = document.createElement('span');
+  busy.className = 'cover-lookup-task-cover-busy';
+  busy.innerHTML = '<span class="ui-spinner" role="status" aria-label="Opening Cover Look Up"></span>';
+  cover.after(busy);
+  opener.setAttribute('aria-busy', 'true');
+  return () => {
+    busy.remove();
+    opener.removeAttribute('aria-busy');
+  };
+}
+
 async function openCoverLookupModal(album, options = {}) {
   if (window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allows('library.covers.lookup')) return;
   coverLookupModalSession += 1;
@@ -42043,15 +42059,9 @@ async function openCoverLookupModal(album, options = {}) {
     || !(cachedGallery.local_covers?.length || cachedGallery.other_art?.length);
   state.coverLookup.modal.saving = false;
   if (cachedGallery) applyCoverLookupGalleryPayload(cachedGallery, { confirmLocalInventory: false });
-  // UI-5 (owner, 11-09): a notification may belong to an album that was split; until its first gallery answer
-  // says otherwise, the lookup stays invisible so a split goes straight to the chooser without a flash of it.
-  const awaitIdentity = Boolean(requestedTaskId)
-    && !cachedGallery
-    && album.identity_resolution !== 'album_split_choice';
-  els.overlay.toggleAttribute?.('data-awaiting-identity', awaitIdentity);
-  const revealSession = coverLookupModalSession;
-  const reveal = () => { if (revealSession === coverLookupModalSession) els.overlay.removeAttribute?.('data-awaiting-identity'); };
-  if (awaitIdentity && typeof setTimeout === 'function') setTimeout(reveal, 1200);
+  // Owner (round 13): a notification opens like Album Details, at once with what is known; holding it
+  // invisible until the gallery answered cost 1-2 s. A split the answer reveals still replaces it with the
+  // release chooser (handleCoverLookupSplitResponse); a split known here never opens it (above).
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (els.saveRemote instanceof HTMLButtonElement) {
@@ -42063,9 +42073,9 @@ async function openCoverLookupModal(album, options = {}) {
   const galleryLoaded = refreshCoverLookupGallery(false);
   if (!state.coverLookup.modal.artboxSlot) loadCoverLookupPastedImages(album, coverLookupModalSession);
   renderCoverLookupModal();
+  options.onVisible?.();
   restoreCoverLookupDrawerScroll();
   await galleryLoaded;
-  reveal();
   if (!els.overlay.hidden) {
     restoreCoverLookupDrawerScroll();
     ensureCoverLookupPolling();
@@ -55308,7 +55318,10 @@ async function handleUtilityBootstrapClick(event) {
       state.coverLookup.drawerScrollTop = Number(
         document.getElementById?.('cover-lookup-drawer-body')?.scrollTop || 0,
       );
-      openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true });
+      const finishOpening = showCoverLookupTaskOpening(openCoverLookupTaskButton);
+      Promise.resolve(openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true, onVisible: finishOpening }))
+        .catch((error) => console.error('[AlbumHaven][CoverLookup] Opening failed.', error))
+        .finally(finishOpening);
     }
     return;
   }

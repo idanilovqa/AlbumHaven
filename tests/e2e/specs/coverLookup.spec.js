@@ -14,6 +14,8 @@ import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
+import { measureInteractionToPaint } from '../helpers/performanceHelpers.js';
+import { performanceTimingBudget } from '../helpers/timingBudget.js';
 
 const {
   cancelClear: CANCEL_CLEAR_TARGET,
@@ -3678,6 +3680,75 @@ test('FTC-COVERS-019 manual lookup leaves the user-owned cover unchanged before 
 // once; only an image still loading inside its own card may blink, and an album without art never blinks.
 // Owner (COVER-LOOKUP-FIRST-OPEN): the first opening after a page load must paint the album's own images, not
 // a loading or storage-unavailable state, for an album whose files exist on disk.
+// Owner (round 13, COVER-LOOKUP-FIRST-OPEN): Album Details opened Cover Look Up at once, a notification card
+// 1-2 s later: the lookup stayed invisible until its gallery answered (or a 1.2 s fallback). The gallery answer
+// is held here, so the card must open on screen within the Album Details budget without it.
+test('FTC-COVERS-059 a notification card opens Cover Look Up within the Album Details budget before its gallery answers', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  const lookup = coverLookupActions.coverLookup;
+  const budget = performanceTimingBudget('cover-lookup.modalVisibleMs');
+  let taskId = '';
+  try {
+    await stepLogger.step('Finish a lookup so its notification card exists', async () => {
+      await galleryActions.goto('/');
+      await galleryActions.waitForGalleryReady();
+      expect(await galleryActions.selectAlbumDetailsByIdentity(PROVIDER_STORAGE_POLICY_TARGET))
+        .toEqual(PROVIDER_STORAGE_POLICY_TARGET);
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalReady();
+      await coverLookupActions.setProviderFixtureMode('normal');
+      taskId = String((await coverLookupActions.startSearch()).task?.id || '').trim();
+      expect(taskId).not.toBe('');
+      await coverLookupActions.waitForModalSearchCompleted();
+      await coverLookupActions.closeModal();
+      await trackModalActions.close();
+    });
+
+    await stepLogger.step('On a fresh page, open the card while its gallery answer is held', async () => {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await galleryActions.waitForGalleryReady();
+      await coverLookupActions.openDrawer();
+      let releaseGallery;
+      const galleryHeld = new Promise((resolve) => { releaseGallery = resolve; });
+      let galleryAnswered = false;
+      await page.route('**/utilities/cover-lookup/gallery', async (route) => {
+        await galleryHeld;
+        await route.continue();
+        galleryAnswered = true;
+      });
+      try {
+        const opening = await measureInteractionToPaint(
+          page,
+          () => coverLookupActions.openTaskById(taskId),
+          () => expect(lookup.modalDialog).toBeVisible({ timeout: budget.hardCeiling }),
+        );
+        expect(galleryAnswered, 'Cover Look Up showed only after its gallery answered').toBe(false);
+        expect(opening.durationMs, `card opening took ${Math.round(opening.durationMs)} ms`)
+          .toBeLessThanOrEqual(budget.targetMaximum);
+        await expect(lookup.taskOpenButtonById(taskId).locator('.ui-spinner')).toHaveCount(0);
+      } finally {
+        releaseGallery();
+        await page.unroute('**/utilities/cover-lookup/gallery');
+      }
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.closeModal();
+    });
+  } finally {
+    if (taskId) {
+      await coverLookupActions.openDrawer();
+      const taskCard = lookup.taskCardById(taskId);
+      await taskCard.getByRole('button', { name: 'Delete notification', exact: true }).click();
+      await expect(taskCard).toHaveCount(0);
+      await coverLookupActions.closeDrawer();
+    }
+  }
+});
+
 test('FTC-COVERS-058 a cold Album Details opening paints every LOCAL image of an album with files', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,

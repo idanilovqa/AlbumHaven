@@ -2145,6 +2145,32 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-059 a notification card opens Cover Look Up within the Album Details budget before its gallery answers",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "cover-lookup:notification-open-timing"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool"
+    ],
+    "expectedContracts": [
+      "notification-card-opens-cover-lookup-before-its-gallery-answers",
+      "notification-card-opening-within-album-details-modal-budget",
+      "notification-card-spinner-cleared-once-cover-lookup-is-visible"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:notification-open-timing",
+      "filesystemCopy": "media/cases/notification-open-timing"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-058 a cold Album Details opening paints every LOCAL image of an album with files",
     "profile": "functional-core",
     "setupScope": "suite",
@@ -5284,6 +5310,38 @@
       "editorial-table-alignment",
       "edge-only-total-handoff",
       "original-footer-background"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupTaskOpening.spec.js",
+    "case": "a notification card's artbox spins from the click until Cover Look Up is visible",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shared-spinner-over-card-artbox-from-click",
+      "spinner-cleared-when-cover-lookup-is-visible"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupTaskOpening.spec.js",
+    "case": "a notification card's artbox spins from the click until Cover Look Up is failed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "shared-spinner-over-card-artbox-from-click",
+      "spinner-cleared-when-opening-fails"
     ],
     "ownerApproval": "approved"
   },

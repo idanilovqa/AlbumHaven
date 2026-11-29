@@ -209,8 +209,9 @@ async function measureAnchorCorners(page, anchor, surface, { hover } = {}) {
         result.panelEdgeOffset = (px(panel[side]) - line.outer) / scale;
         continue;
       }
-      // The panel's top line, read in a column just outside the trigger.
-      const column = outerColumn + outward * px(4);
+      // The panel's top line, read just outside the trigger, where it is still solid
+      // accent (it fades outward after 5px from the trigger's ring).
+      const column = outerColumn + outward * px(2);
       const lineRows = [];
       for (let y = px(below ? trigger.bottom - 4 : panel.bottom - 6); y <= px(below ? panel.top + 6 : trigger.top + 4); y += 1) {
         if (isAccent(column, y)) lineRows.push(y);
@@ -228,7 +229,7 @@ async function measureAnchorCorners(page, anchor, surface, { hover } = {}) {
       // The outside corner is filled where the side line and the panel line meet.
       result.cornerHoles = [];
       for (let y = Math.min(lineNear, lineFar); y <= Math.max(lineNear, lineFar); y += 1) {
-        for (let x = innerColumn; x !== outerColumn + outward * px(6); x += outward) {
+        for (let x = innerColumn; x !== outerColumn + outward * px(3); x += outward) {
           if (!isAccent(x, y)) result.cornerHoles.push([x / scale, y / scale]);
         }
       }

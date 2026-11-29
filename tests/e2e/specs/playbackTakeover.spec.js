@@ -180,17 +180,22 @@ async function expectStillPlaying(session, title) {
   await expect(player.blockedStartToast).toHaveCount(0);
 }
 
-// One Play here press on [taker], right after [act] on [holder]: the taker continues the song and place the
-// holder showed last, starting only after the holder's last audio, once, with no underrun; the holder
-// falls silent and shows the song playing elsewhere. Both read for 12 s, which covers a loaded machine.
-async function playHereAndExpectContinuity({ holder, taker, titles, paths, why, act = async () => {}, settle = async () => {} }) {
+// One Play here press on [taker], right after [act] on [holder] or, [together], at the same time: the taker
+// continues the song and place the holder showed last, starting only after the holder's last audio, once,
+// with no underrun; the holder falls silent and shows the song playing elsewhere. Both read for 20 s: on a
+// loaded machine a press alone took seconds.
+async function playHereAndExpectContinuity({ holder, taker, titles, paths, why, act = async () => {}, together = false, settle = async () => {} }) {
   const takerPlayer = taker.globalPlayerActions.globalPlayer;
   await expect(takerPlayer.playButton, `${why}: Play here is offered`).toHaveAttribute('aria-label', 'Play here');
   const mark = await taker.playbackEvidence.playbackMark();
-  const holderReads = sampleOutput(holder.page, 12_000);
-  const takerReads = sampleOutput(taker.page, 12_000);
-  await act();
-  await takerPlayer.playButton.click();
+  const holderReads = sampleOutput(holder.page, 20_000);
+  const takerReads = sampleOutput(taker.page, 20_000);
+  if (together) {
+    await Promise.all([act(), takerPlayer.playButton.click()]);
+  } else {
+    await act();
+    await takerPlayer.playButton.click();
+  }
   const handover = readHandover(await holderReads, await takerReads, titles);
   await settle();
 
@@ -682,7 +687,9 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
         holder: second,
         taker: first,
         why: 'during a switch',
+        // Pressed together: under load one press after the other let the switch finish first.
         act: () => second.trackModalActions.playTrackByTitle(SWITCHED),
+        together: true,
         settle: () => second.trackModalActions.close(),
       });
       expect([SONG, SWITCHED]).toContain(handover.song);
@@ -954,13 +961,18 @@ test('FTC-PLAYBACK-TAKEOVER-010 in two tabs of one browser, Play here continues 
     await otherBrowser.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: TITLE });
   });
 
-  await stepLogger.step('The playing tab reloads and continues the song by itself; the first tab still shows it playing elsewhere', async () => {
+  // Whether a reloaded page may sound by itself is the browser's autoplay rule: where it may not, one Play
+  // continues the song (FTC-PLAYER-015 covers a browser that allows it).
+  await stepLogger.step('The playing tab reloads and continues the song there; the first tab still shows it playing elsewhere', async () => {
     const player = tab.globalPlayerActions.globalPlayer;
     const before = tab.playbackEvidence.eventMark();
-    await tab.page.reload();
+    const claims = recordClaimAnswers(tab.page);
+    await tab.globalPlayerActions.reloadAndWaitForRestoredTrack({ path: paths[TITLE], trackTitle: TITLE });
     const evidence = await tab.playbackEvidence.waitForTrackPlaybackEvidence(
       { after: { eventIndex: before }, path: paths[TITLE] }, { timeout: 15_000 });
     expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+    claims.stop();
+    expect(claims.answers.filter((status) => status !== 200), 'the reloaded tab keeps playback').toEqual([]);
     await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
     await expect(player.title).toContainText(TITLE);
     await expect(player.elsewhereOverlay).toBeHidden();

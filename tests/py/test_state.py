@@ -4883,15 +4883,84 @@ def test_run_cover_jobs_stops_authority_writes_when_progress_is_superseded(
         job_workers=1,
     )
 
+    # Superseded progress makes no further authoritative write, but the run still ends the generation it began:
+    # a snapshot left "running" forever otherwise (sandbox2, 11-28). Ending it is status housekeeping only.
     assert candidate_writes == [
         ("begin", 101),
         ("publish", 101, "https://images.example/first.jpg"),
+        ("fail", 101),
     ]
     assert provider_writes == []
     assert result["processed"] == 1
     assert result["failed"] == 1
     assert library_state["cover_generation"] == 4
     assert library_state["covers_completed"] == 0
+
+
+def test_run_cover_jobs_ends_the_generation_of_a_job_that_raised(config, logger, library_state, monkeypatch):
+    """A job whose search raised (serial pass) still ends the snapshot generation it published into."""
+    track_path = (config["MUSIC_DIR"] / "Artist" / "Raised" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    file_cache = {str(track_path): {
+        "path": str(track_path), "album_id": 102, "album": "Raised", "album_artist": "Artist", "cover_path": None,
+    }}
+    library_state.update(file_cache=file_cache, cover_generation=3, scan_generation=4, covers_in_progress=True,
+                         covers_completed=0)
+    writes = []
+
+    class Publisher:
+        def __init__(self, _repository, *, album_id, **_kwargs):
+            self.album_id = album_id
+
+        def begin_candidate_generation(self):
+            return None
+
+        def publish_candidates(self, _candidates, **_kwargs):
+            writes.append(("publish", self.album_id))
+            return True
+
+        def complete(self):
+            writes.append(("complete", self.album_id))
+            return True
+
+        def fail(self):
+            writes.append(("fail", self.album_id))
+            return True
+
+    def execute(**kwargs):
+        kwargs["candidate_callback"]({
+            "id": "candidate-1", "source": "apple", "url": "https://images.example/raised.jpg",
+            "width": 1500, "height": 1500, "score": 0.96,
+        })
+        raise RuntimeError("provider blew up")
+
+    monkeypatch.setattr(cover_refresh_execution, "AlbumCoverCandidateSnapshotRepository", lambda _config: object())
+    monkeypatch.setattr(cover_refresh_execution, "AlbumCoverCandidatePublisher", Publisher)
+    monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", execute)
+    monkeypatch.setattr(cover_refresh_execution, "log_job_event", lambda *_args, **_kwargs: None)
+
+    with pytest.raises(RuntimeError, match="provider blew up"):
+        cover_refresh_execution.run_cover_jobs(
+            get_state=lambda: library_state,
+            config={**config, "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://covers"},
+            logger=logger,
+            cache_lock=threading.Lock(),
+            jobs=[{
+                "album_id": 102, "album_key": "artist::raised", "folder": track_path.parent, "artist": "Artist",
+                "album": "Raised", "track_paths": [str(track_path)], "cover_selection_origin": None,
+            }],
+            file_cache=file_cache,
+            separate_release_keys=set(),
+            image_extensions={".jpg"},
+            user_agent="Album Haven Test",
+            cover_cache=SimpleNamespace(save=lambda: None),
+            scan_generation=4,
+            cover_generation=3,
+            job_workers=1,
+        )
+
+    assert writes == [("publish", 102), ("fail", 102)]
 
 
 @pytest.mark.parametrize(

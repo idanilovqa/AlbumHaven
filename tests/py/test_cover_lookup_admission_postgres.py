@@ -212,3 +212,65 @@ def test_candidate_publication_is_fenced_by_current_task_generation(admission_da
     params["search_started_at"] = datetime.now(timezone.utc).isoformat()
     assert snapshots.publish_generation(search_generation=second["search_generation"], **params)
     assert str(snapshots.get_for_album_context(album_id=album_id)["search_generation"]) == second["search_generation"]
+
+
+def test_an_interrupted_lookup_still_ends_its_own_snapshot_generation(admission_database):
+    """sandbox2 album 405109: the server interrupted the lookup, then its fail() was refused and the snapshot
+    read "running" forever. Ending the task's own current generation is accepted; a newer one still fences it."""
+    repository, config, payload, album_id = admission_database
+    first, _ = repository.admit_notification(payload)
+    snapshots = AlbumCoverCandidateSnapshotRepository(config, connect=isolatedPostgres._connect, task_id=first["id"])
+    candidate = {"id": "first", "source": "apple", "url": "https://example.org/first.jpg"}
+    assert snapshots.publish_generation(
+        album_id=album_id, search_generation=first["search_generation"], search_kind="manual",
+        search_started_at=payload["created_at"], candidates=[candidate], best_candidate_id="first",
+        automatic_improvement=False,
+    )
+    repository.upsert_notification({**first, "status": "failed"}, expected_search_generation=first["search_generation"])
+
+    assert snapshots.finish_generation(album_id=album_id, search_generation=first["search_generation"], status="failed")
+    snapshot = snapshots.get_for_album_context(album_id=album_id)
+    assert snapshot["status"] == "failed"
+    assert [item["id"] for item in snapshot["candidates"]] == ["first"], "candidates are left as they were"
+
+
+def test_a_writing_read_ends_only_a_stale_generation_no_lookup_runs(admission_database):
+    """A restart stops a search without ending its snapshot. The writing read ends it once it is stale and no lookup
+    task runs it; a running lookup's snapshot, or a recent one, is never touched."""
+    from datetime import timedelta
+
+    repository, config, payload, album_id = admission_database
+    first, _ = repository.admit_notification(payload)
+    snapshots = AlbumCoverCandidateSnapshotRepository(config, connect=isolatedPostgres._connect)
+    candidate = {"id": "kept", "source": "apple", "url": "https://example.org/kept.jpg"}
+    assert snapshots.publish_generation(
+        album_id=album_id, search_generation=first["search_generation"], search_kind="manual",
+        search_started_at=payload["created_at"], candidates=[candidate], best_candidate_id="kept",
+        automatic_improvement=False,
+    )
+    setup_url, _runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "update library.local_album_cover_candidate_snapshots set updated_at = now() - interval '1 hour' "
+            "where album_id = %s", (album_id,),
+        )
+    stale_before = datetime.now(timezone.utc) - timedelta(minutes=15)
+
+    # Its lookup task still runs: left alone.
+    assert snapshots.get_for_album_context(album_id=album_id, finish_stale_before=stale_before)["status"] == "running"
+    assert album_id not in snapshots.stale_running_album_ids(stale_before=stale_before)
+
+    repository.upsert_notification({**first, "status": "failed"}, expected_search_generation=first["search_generation"])
+    assert album_id in snapshots.stale_running_album_ids(stale_before=stale_before)
+    # A plain read never writes.
+    assert snapshots.get_for_album_context(album_id=album_id)["status"] == "running"
+    # Not yet stale for an earlier cut-off: left alone.
+    too_early = datetime.now(timezone.utc) - timedelta(hours=2)
+    assert snapshots.get_for_album_context(album_id=album_id, finish_stale_before=too_early)["status"] == "running"
+
+    ended = snapshots.get_for_album_context(album_id=album_id, finish_stale_before=stale_before)
+    assert ended["status"] == "failed"
+    assert ended["finished_at"] is not None
+    assert [item["id"] for item in ended["candidates"]] == ["kept"]
+    assert ended["best_candidate_id"] == "kept"
+    assert album_id not in snapshots.stale_running_album_ids(stale_before=stale_before)

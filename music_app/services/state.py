@@ -423,20 +423,22 @@ def _run_poor_art_cover_lookup(
     logger: object,
     skip_album_keys: set[str],
 ) -> None:
-    """The albums come from the indexed missing-or-poor-art read, never a library pass. The job planner still
-    skips any whose art turns out good, a user-chosen cover only gets suggestions, and an earlier "nothing
-    better found" does not stop the search. A batch overtaken by a save is retried; a new scan ends the pass,
-    since its own end starts the next one."""
-    paths_by_album = PostgresLibraryBrowseRepository(config).track_paths_of_albums_with_poor_art(
-        minimum_edge=automatic_cover_repair_minimum_edge(),
-    )
-    keys = sorted((key for key in paths_by_album if key not in skip_album_keys), key=str.casefold)
-    if keys:
-        log_app_event(config, logger, "Cover art refresh queued after indexing", level="info",
-                      poor_art_album_count=len(keys))
-    for start in range(0, len(keys), _POOR_ART_COVER_LOOKUP_BATCH_ALBUMS):
-        batch_keys = tuple(keys[start:start + _POOR_ART_COVER_LOOKUP_BATCH_ALBUMS])
-        track_paths = set().union(*(paths_by_album[key] for key in batch_keys))
+    """The albums come a page at a time, worst art first, from the indexed missing-or-poor-art read, never a
+    library pass. The job planner still skips any whose art turns out good, a user-chosen cover only gets
+    suggestions, and an earlier "nothing better found" does not stop the search. A batch overtaken by a save
+    is retried; a new scan ends the pass, since its own end starts the next one."""
+    repository = PostgresLibraryBrowseRepository(config)
+    after, searched = (-1, 0), 0
+    while page := repository.albums_with_poor_art_page(
+        minimum_edge=automatic_cover_repair_minimum_edge(), after=after,
+        limit=_POOR_ART_COVER_LOOKUP_BATCH_ALBUMS,
+    ):
+        after = page[-1][0]
+        batch = [(key, paths) for _position, key, paths in page if key not in skip_album_keys and paths]
+        if not batch:
+            continue
+        batch_keys = tuple(key for key, _paths in batch)
+        track_paths = set().union(*(paths for _key, paths in batch))
         for _attempt in range(_WATCHER_COVER_REFRESH_MAX_ATTEMPTS):
             with _CACHE_LOCK:
                 targeted_state = _targeted_cover_state(library_state)
@@ -454,6 +456,10 @@ def _run_poor_art_cover_lookup(
             except Exception:
                 logger.exception("Rescan cover lookup failed for %s albums.", len(batch_keys))
                 break
+        searched += len(batch_keys)
+    if searched:
+        log_app_event(config, logger, "Cover art refresh after a rescan completed", level="info",
+                      poor_art_album_count=searched)
 
 
 def _drain_watcher_cover_refresh_queue(

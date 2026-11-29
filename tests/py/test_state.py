@@ -6126,9 +6126,10 @@ def _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh):
         def __init__(self, _config):
             pass
 
-        def track_paths_of_albums_with_poor_art(self, *, minimum_edge):
-            reads.append(minimum_edge)
-            return {key: set(paths) for key, paths in paths_by_album.items()}
+        def albums_with_poor_art_page(self, *, minimum_edge, after, limit):
+            reads.append((minimum_edge, after, limit))
+            ordered = [((0, index), key, set(paths)) for index, (key, paths) in enumerate(paths_by_album.items())]
+            return [entry for entry in ordered if entry[0] > after][:limit]
 
         def build_album_payloads_by_track_paths(self, track_paths):
             return [{"key": path.split("/")[0], "tracks": [{"path": path}]} for path in sorted(track_paths)]
@@ -6163,9 +6164,10 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
     assert reads == [], "nothing is read until the cover worker runs"
     submissions[0]()
 
-    assert reads == [state_module.automatic_cover_repair_minimum_edge()]
+    edge, batch = state_module.automatic_cover_repair_minimum_edge(), state_module._POOR_ART_COVER_LOOKUP_BATCH_ALBUMS
+    assert reads == [(edge, (-1, 0), batch), (edge, (0, 24), batch), (edge, (0, 29), batch)], "keyset pages"
     searched = [paths for paths, _ttl in calls]
-    assert [len(paths) for paths in searched] == [25, 4]
+    assert [len(paths) for paths in searched] == [24, 5], "the scan's added album is not searched twice"
     assert set().union(*searched) == set().union(*(paths_by_album[f"album-{index:02d}"] for index in range(1, 30)))
     assert {ttl for _paths, ttl in calls} == {0.0}
 

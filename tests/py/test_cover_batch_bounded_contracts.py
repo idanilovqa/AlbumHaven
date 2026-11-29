@@ -355,9 +355,11 @@ def test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_produ
             def __init__(self, _config):
                 pass
 
-            def track_paths_of_albums_with_poor_art(self, *, minimum_edge):
-                counts.returned_rows += len(poor)
-                return {album.key: {str(track.path) for track in album.tracks} for album in poor_albums}
+            def albums_with_poor_art_page(self, *, minimum_edge, after, limit):
+                page = [((0, index), album.key, {str(track.path) for track in album.tracks})
+                        for index, album in enumerate(poor_albums) if (0, index) > after][:limit]
+                counts.returned_rows += sum(len(paths) for _position, _key, paths in page)
+                return page
 
             def build_album_payloads_by_track_paths(self, track_paths):
                 assert set(track_paths) == set(poor)

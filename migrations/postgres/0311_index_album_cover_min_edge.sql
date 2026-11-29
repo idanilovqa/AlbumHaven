@@ -1,7 +1,8 @@
 -- 0311_index_album_cover_min_edge.sql
 -- After a quick or full rescan the cover pass searches every album whose art is missing or poor (owner,
--- 2026-11-29). It reads those albums through this index instead of a whole-library pass: the shorter edge of
--- an album's local cover, 0 when it has no cover file or its size is not known. Derived from columns the app
+-- 2026-11-29). It reads those albums a page at a time, worst art first, through this index instead of a
+-- whole-library pass: the shorter edge of an album's local cover (0 when it has no cover file or its size is
+-- not known), then the album id as the page position. Derived from columns the app
 -- already keeps current; it records no user choice.
 
 create or replace function library.album_cover_min_edge(cover_path text, metadata jsonb)
@@ -25,7 +26,7 @@ as $$
 $$;
 
 create index if not exists local_albums_cover_min_edge_idx
-  on library.local_albums (library_id, library.album_cover_min_edge(cover_path, metadata));
+  on library.local_albums (library_id, library.album_cover_min_edge(cover_path, metadata), id);
 
 revoke all on function library.album_cover_min_edge(text, jsonb) from public;
 

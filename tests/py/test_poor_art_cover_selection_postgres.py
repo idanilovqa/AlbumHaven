@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from music_app.services.library_browse_postgres import (
     PostgresLibraryBrowseRepository,
-    _track_paths_of_albums_with_poor_art_sql,
+    _albums_with_poor_art_page_sql,
 )
 from tests.e2e.support import isolatedPostgres
 
@@ -66,21 +66,28 @@ def poor_art_library():
             connection.execute("""delete from library.library_roots where id=%s""", (root_id,))
 
 
+def _read_all_pages(config, token, limit):
+    repository = PostgresLibraryBrowseRepository(config)
+    found, after, pages = [], (-1, 0), 0
+    while page := repository.albums_with_poor_art_page(minimum_edge=1200, after=after, limit=limit):
+        pages += 1
+        after = page[-1][0]
+        found += [(position[0], key.split("::", 1)[1], paths) for position, key, paths in page
+                  if key.startswith(token + "::")]
+    return found, pages
+
+
 def test_a_rescan_reads_every_album_with_missing_or_poor_art_and_none_with_good_art(poor_art_library):
     token, config, _runtime_url = poor_art_library
 
-    found = {
-        key.split("::", 1)[1]: paths
-        for key, paths in PostgresLibraryBrowseRepository(config).track_paths_of_albums_with_poor_art(
-            minimum_edge=1200,
-        ).items()
-        if key.startswith(token + "::")
-    }
+    found, _pages = _read_all_pages(config, token, limit=2)
 
-    assert found == {
+    assert {name: paths for _edge, name, paths in found} == {
         name: {f"/{token}/{name}/0.flac"}
         for name in ("no-cover", "poor-automatic", "poor-user", "size-unknown")
     }, "good art is never searched; a stale file is not one of the album's tracks"
+    edges = [edge for edge, _name, _paths in found]
+    assert edges == [0, 0, 500, 600], "worst art first, through keyset pages of the index"
 
 
 def test_the_poor_art_read_uses_the_min_edge_index(poor_art_library):
@@ -89,6 +96,23 @@ def test_the_poor_art_read_uses_the_min_edge_index(poor_art_library):
         connection.execute("set local enable_seqscan = off")
         plan = "\n".join(
             str(next(iter(row.values())))
-            for row in connection.execute("explain " + _track_paths_of_albums_with_poor_art_sql(), {"minimum_edge": 1200})
+            for row in connection.execute("explain " + _albums_with_poor_art_page_sql(), {
+                "minimum_edge": 1200, "after_edge": -1, "after_id": 0, "limit": 25,
+            })
         )
     assert "local_albums_cover_min_edge_idx" in plan, plan
+
+
+def test_a_batch_read_aggregates_ignored_repairs_once_not_once_per_track(poor_art_library):
+    """A rescan batch reads 25 albums' rows at once. Inlined, the ignored-repair rollup was rerun for every
+    track row (140 s for one batch of the functional fixture); materialized it runs once."""
+    from music_app.services.library_browse_postgres import _album_rows_by_track_paths_sql
+
+    token, _config, runtime_url = poor_art_library
+    paths = [f"/{token}/{name}/0.flac" for name in ALBUMS]
+    with isolatedPostgres._connect(runtime_url) as connection:
+        plan = "\n".join(
+            str(next(iter(row.values())))
+            for row in connection.execute("explain " + _album_rows_by_track_paths_sql(), {"track_paths": paths})
+        )
+    assert "CTE ignored_repair_rollup" in plan, plan

@@ -871,9 +871,9 @@ const DEFECTS = [
     id: 'BI-04 a cover-only watcher commit refreshing every library projection',
     language: 'py',
     file: 'music_app/services/state.py',
-    anchor: '                invalidate_targeted_cover_projections(\n                    library_state,\n',
-    replacement: '                invalidate_targeted_library_projections(\n                    library_state,\n                    config,\n',
-    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#_drain_watcher_cover_refresh_queue:background:while/,
+    anchor: '        invalidate_targeted_cover_projections(\n            library_state,\n',
+    replacement: '        invalidate_targeted_library_projections(\n            library_state,\n            config,\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_run_poor_art_cover_lookup:background:executor|_refresh_covers_for_track_paths:refresh:name)/,
   },
 ];
 

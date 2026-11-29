@@ -1,7 +1,6 @@
 // Shared steps of the instant-return browser specs (IAR-W cases): the copy is read from the
 // browser's own storage, never from an internal API.
 import { expect } from '../support/baseFixtures.js';
-import { coverLookupFixtureEndpoint, readJsonResponse } from './coverLookupProviderHelpers.js';
 
 export const LIBRARY_PATH = '/?surface=albums';
 
@@ -9,6 +8,16 @@ export async function workerReady(page) {
   // parity-check: allow-read-only-measurement-evaluate: reads which worker controls the origin.
   const scriptURL = await page.evaluate(async () => (await navigator.serviceWorker.ready).active.scriptURL);
   expect(scriptURL).toMatch(/\/app-copy-worker\.js\?mode=web$/);
+}
+
+// The scripts of the workers registered for [page]'s origin, and whether one controls [page].
+export async function registeredWorkers(page) {
+  // parity-check: allow-read-only-measurement-evaluate: lists the origin's worker registrations without changing them.
+  return page.evaluate(async () => ({
+    scripts: (await navigator.serviceWorker.getRegistrations())
+      .map(registration => (registration.active || registration.waiting || registration.installing)?.scriptURL || ''),
+    controlled: Boolean(navigator.serviceWorker.controller),
+  }));
 }
 
 // The pages in the copy, read from the browser's own storage.
@@ -28,12 +37,13 @@ export async function keptPages(page) {
 }
 
 // Opens the library twice (the first visit installs the worker, the second is kept as the worker
-// passes it on) and waits until the copy holds the library page.
-export async function primeCopy(page, galleryActions) {
-  await galleryActions.goto(LIBRARY_PATH);
+// passes it on) and waits until the copy holds the library page. [origin] is where the browser
+// reaches the app: a network relay in front of it keeps a copy of its own, as another origin.
+export async function primeCopy(page, galleryActions, origin = '') {
+  await galleryActions.goto(`${origin}${LIBRARY_PATH}`);
   await galleryActions.waitForGalleryReady();
   await workerReady(page);
-  await galleryActions.goto(LIBRARY_PATH);
+  await galleryActions.goto(`${origin}${LIBRARY_PATH}`);
   await galleryActions.waitForGalleryReady();
   await expect(galleryActions.galleryPage.appCopyMarker).toHaveAttribute('content', 'network');
   await expect.poll(async () => (await keptPages(page)).map(kept => kept.key)).toContain(LIBRARY_PATH);
@@ -90,17 +100,6 @@ export async function keptStaticPaths(page) {
     }
     return paths;
   });
-}
-
-// On the fixture-owned app process: 'hold' or 'release' the app page and the copy's account check,
-// as a tunnel holds requests for its stopped server (FTC-IAR-W14); 'down' answers every request but
-// static files with a gateway's 502, as a tunnel does for its stopped server, and 'up' ends that
-// (FTC-IAR-W16).
-export async function setAppPageHold(testInfo, action) {
-  const response = await fetch(coverLookupFixtureEndpoint(testInfo, '/app-page-fixture/control'), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
-  });
-  return readJsonResponse(response, `App page ${action}`);
 }
 
 // Same-origin /static/ requests of [page] that fail from now on, by path.

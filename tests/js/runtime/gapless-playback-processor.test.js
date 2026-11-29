@@ -2020,6 +2020,30 @@ test('a spliced stream of the same track continues the timeline where the cut st
   assert.equal(fixture.events('position').at(-1).timelineFrame, 5_064 + 64);
 });
 
+// The received audio ran out before the server was back (FTC-PLAYBACK-OFFLINE-007): the splice joins
+// on its first chunk, while the engine, not yet told, still sends the next ones as continuity.
+test('chunks sent as continuity to a splice already joined play on as the current stream', () => {
+  const fixture = createProcessor();
+  const beforeCut = sequence(1, 64);
+  const firstAfterCut = sequence(101, 64);
+  const nextAfterCut = sequence(201, QUANTUM_FRAMES);
+  enqueue(fixture, { streamId: 41, role: 'current', sequence: 0, left: beforeCut });
+  markEos(fixture, { streamId: 41, role: 'current', emittedFrames: 64, authoritativeTotalFrames: 5_064 });
+  fixture.send({ type: 'expect-continuity', generation: fixture.generation, active: true, timelineStartFrame: 5_064 });
+  play(fixture);
+  renderQuantum(fixture);
+
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 0, left: firstAfterCut });
+  renderQuantum(fixture);
+  enqueue(fixture, { streamId: 42, role: 'continuity', sequence: 1, left: nextAfterCut });
+  markEos(fixture, { streamId: 42, role: 'continuity', emittedFrames: 64 + QUANTUM_FRAMES });
+
+  assert.deepEqual(fixture.events('protocol-reject'), []);
+  assert.deepEqual(renderQuantum(fixture).left, nextAfterCut);
+  renderQuantum(fixture);
+  assert.equal(fixture.events('ended').length, 1, 'the joined stream ends the track at its own end');
+});
+
 test('a later successor after a splice starts its own timeline at zero again', () => {
   const fixture = createProcessor();
   fixture.send({ type: 'expect-continuity', generation: fixture.generation, active: true, timelineStartFrame: 5_000 });

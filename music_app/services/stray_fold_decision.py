@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 from music_app.services import scan_cache_persistence as saves
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.library import build_albums_from_file_cache
+from music_app.services.metadata import normalize_exception_value
 from music_app.services.postgres_connections import leased_connection
 from music_app.services.scoped_relation_projection import STRAY_NAMED_ALBUM_SQL, STRAY_RULE_CTES
 from music_app.services.utils import safe_int
@@ -186,6 +187,12 @@ def decide_stray_folds(
     album_of_path = {path: edited[path]["album_id"] for path in paths}
     new_album_of_key: dict[str, int] = {}
     for group in groups if moves_albums else ():
+        # A track left with a blank Album or an Exception joins no named album (the save's own blank-album
+        # persistence keeps it where it is stored), so it neither folds nor takes a destination album.
+        group = [path for path in group if str(updated[path].get("album") or "").strip()
+                 and not normalize_exception_value(updated[path].get("exception_type"))]
+        if not group:
+            continue
         source = edited[group[0]]
         destination = saves._structural_destination_album_projection(
             build_albums_from_file_cache, {path: updated[path] for path in group},
@@ -254,6 +261,8 @@ def decide_stray_folds_for_save(
                 if value != was:
                     entry[field] = value
                     changed_fields.add(field)
+            if "exception_type" in values:
+                entry["exception_type"] = normalize_exception_value(values["exception_type"])
             updated[path] = entry
         if not changed_fields:
             return {"ok": True, "inventory_mutation_revision": made_from, "albums": []}

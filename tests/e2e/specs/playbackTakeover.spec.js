@@ -48,9 +48,11 @@ const displayedSeconds = (text) => {
 // the last read. Times are wall-clock, so two browsers' reads compare on one clock. Start it, act, await it.
 // With [until] ('sound' or 'elsewhere') it ends [forMs] after the first read that sounded or showed
 // "Playing in another tab", so a slow press is still covered without reading on to the song's end.
-function sampleOutput(page, ms, { until = '', forMs = 0 } = {}) {
+function sampleOutput(session, ms, { until = '', forMs = 0 } = {}) {
+  const player = session.globalPlayerActions.globalPlayer;
+  const selectors = { title: player.titleSelector, time: player.timeSelector, elsewhere: player.elsewhereOverlaySelector };
   // parity-check: allow-read-only-measurement-evaluate -- rendered output and visible player read every few milliseconds
-  return page.evaluate(({ duration, until: mark, forMs: after }) => new Promise((resolve) => {
+  return session.page.evaluate(({ duration, until: mark, forMs: after, selectors: owned }) => new Promise((resolve) => {
     const samples = [];
     const started = performance.now();
     let markedAt = Number.POSITIVE_INFINITY;
@@ -82,11 +84,11 @@ function sampleOutput(page, ms, { until = '', forMs = 0 } = {}) {
       const pcm = snapshot?.diagnostics?.renderedPcmEvidence || null;
       const stream = pcm ? `${pcm.generation}:${pcm.streamId}` : '';
       const nonZero = Number(pcm?.nonZeroSamples || 0);
-      const overlay = document.querySelector('.global-player [data-player-elsewhere]');
+      const overlay = document.querySelector(owned.elsewhere);
       samples.push({
         at: performance.timeOrigin + performance.now(),
-        title: String(document.querySelector('#player-title')?.textContent || ''),
-        time: String(document.querySelector('#player-time')?.textContent || ''),
+        title: String(document.querySelector(owned.title)?.textContent || ''),
+        time: String(document.querySelector(owned.time)?.textContent || ''),
         elsewhere: Boolean(overlay?.checkVisibility?.()),
         underruns: Number(snapshot?.diagnostics?.underruns || 0),
         sounded: Boolean(previous) && nonZero > 0
@@ -108,7 +110,7 @@ function sampleOutput(page, ms, { until = '', forMs = 0 } = {}) {
       resolve(samples);
     };
     read();
-  }), { duration: ms, until, forMs });
+  }), { duration: ms, until, forMs, selectors });
 }
 
 // The browser's own timing of each playback claim request answered within [ms], on the wall clock.
@@ -245,8 +247,8 @@ async function playHereAndExpectContinuity({ holder, taker, titles, paths, why, 
   await expect(takerPlayer.playButton, `${why}: Play here is offered`).toHaveAttribute('aria-label', 'Play here');
   const mark = await taker.playbackEvidence.playbackMark();
   // Reading on to a fixed 20 s let a 60 s song end under the checks that follow (hosted run 46245514975).
-  const holderReads = sampleOutput(holder.page, 20_000, { until: 'elsewhere', forMs: 4000 });
-  const takerReads = sampleOutput(taker.page, 20_000, { until: 'sound', forMs: 3000 });
+  const holderReads = sampleOutput(holder, 20_000, { until: 'elsewhere', forMs: 4000 });
+  const takerReads = sampleOutput(taker, 20_000, { until: 'sound', forMs: 3000 });
   if (together) {
     await Promise.all([act(), takerPlayer.playButton.click()]);
   } else {
@@ -846,7 +848,7 @@ test('FTC-PLAYBACK-TAKEOVER-007 right after a browser pauses, one press on a son
     await second.globalPlayerActions.waitForPlaybackState({ paused: true });
     await second.page.waitForTimeout(5000);
     const mark = await second.playbackEvidence.playbackMark();
-    const reads = sampleOutput(second.page, 6000);
+    const reads = sampleOutput(second, 6000);
     const claimTiming = sampleClaimRequests(second.page, 6000);
     const pressedAt = Date.now();
     await player.playButton.click();
@@ -1089,7 +1091,7 @@ test('FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to 
     const player = second.globalPlayerActions.globalPlayer;
     await expect(player.playButton).toHaveAttribute('aria-label', 'Play here');
     const mark = await second.playbackEvidence.playbackMark();
-    const reads = sampleOutput(second.page, 6000);
+    const reads = sampleOutput(second, 6000);
     await player.playButton.click();
     const handover = readHandover([], await reads, [LAST]);
     expect(handover.takerSong, 'the song the first browser played').toBe(LAST);
@@ -1110,7 +1112,7 @@ test('FTC-PLAYBACK-TAKEOVER-011 Play here on a song the other browser played to 
     // Five seconds on, the time since it was last heard puts the 60 s song past its end.
     await first.page.waitForTimeout(5000);
     const mark = await first.playbackEvidence.playbackMark();
-    const reads = sampleOutput(first.page, 4000);
+    const reads = sampleOutput(first, 4000);
     await expect(player.playButton).toHaveAttribute('aria-label', 'Play here');
     await player.playButton.click();
     const handover = readHandover([], await reads, [LAST]);

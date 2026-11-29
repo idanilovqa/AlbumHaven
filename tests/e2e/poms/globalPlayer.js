@@ -111,6 +111,14 @@ export class GlobalPlayer extends BasePage {
     return '#player-title';
   }
 
+  get timeSelector() {
+    return '#player-time';
+  }
+
+  get elsewhereOverlaySelector() {
+    return '.global-player [data-player-elsewhere]';
+  }
+
   get coverButtonSelector() {
     return '#player-cover-button';
   }

@@ -403,11 +403,14 @@ export const test = base.extend({
     initialArtistTreeFolded,
   }, use, testInfo) => {
     const sessions = [];
+    const fixtureBrowser = browser;
     try {
       await use({
-        async create({ userAgent } = {}) {
+        // [browser]: a browser the case launched itself (one it can kill); [tabOf]: a session whose browser
+        // context, already guarded, gets another tab.
+        async create({ userAgent, browser = fixtureBrowser, tabOf = null } = {}) {
           const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
-          const context = await browser.newContext({
+          const context = tabOf ? tabOf.context : await browser.newContext({
             baseURL: configuredBaseUrl,
             ...(userAgent ? { userAgent } : {}),
             viewport: testInfo.project.use?.viewport || { width: 1440, height: 960 },
@@ -415,16 +418,19 @@ export const test = base.extend({
               { cookies: [], origins: [] }, configuredBaseUrl, initialArtistTreeFolded,
             ),
           });
-          const restoreInterceptionGuard = installContextRequestInterceptionGuard(context);
+          // The context's guard covers every page it opens; its own session restores it.
+          const restoreInterceptionGuard = tabOf ? () => {} : installContextRequestInterceptionGuard(context);
+          let page = null;
           let productionViewObserver = null;
           try {
-            const page = await context.newPage();
+            page = await context.newPage();
             productionViewObserver = getProductionViewObserver(page);
             await productionViewObserver.initialize();
             const configuredOrigin = configuredBaseUrl ? new URL(configuredBaseUrl).origin : '';
             const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin);
             const session = {
               context,
+              ownsContext: !tabOf,
               page,
               runtimeLogObserver,
               productionViewObserver,
@@ -442,7 +448,7 @@ export const test = base.extend({
               await productionViewObserver?.dispose();
             } finally {
               try { restoreInterceptionGuard(); }
-              finally { await context.close(); }
+              finally { await (tabOf ? page?.close() : context.close()); }
             }
             throw error;
           }
@@ -477,7 +483,7 @@ export const test = base.extend({
             await session.productionViewObserver.dispose();
           } finally {
             try { session.restoreInterceptionGuard(); }
-            finally { await session.context.close(); }
+            finally { await (session.ownsContext ? session.context.close() : session.page.close()); }
           }
         }
       }));
@@ -560,7 +566,7 @@ export const test = base.extend({
     const withPlaybackActions = (session) => {
       const decorated = { ...session, ...playbackPageActions(session.page, testInfo),
         // Another tab of the same browser: its context, its own page.
-        openTab: async () => withPlaybackActions({ context: session.context, page: await session.context.newPage() }),
+        openTab: async () => withPlaybackActions(await freshBrowserSession.create({ tabOf: session })),
       };
       observed.push(decorated);
       return decorated;
@@ -580,22 +586,15 @@ export const test = base.extend({
 
   // A browser in a process of its own, signed in as the other sessions are, which a case kills as a crash
   // does: no page lifecycle event, no beacon, its sockets closed by the operating system.
-  crashablePlaybackSession: async ({ playwright, browserName, channel, launchOptions, headless, serviceWorkers, storageState }, use, testInfo) => {
+  crashablePlaybackSession: async ({ playwright, browserName, channel, launchOptions, headless, freshBrowserSession }, use, testInfo) => {
     const browserType = playwright[browserName];
     const server = await browserType.launchServer({ ...launchOptions, channel, headless });
     let session = null;
     let crashed = false;
     try {
       const browser = await browserType.connect(server.wsEndpoint());
-      const context = await browser.newContext({
-        baseURL: String(testInfo.project.use?.baseURL || ''),
-        viewport: testInfo.project.use?.viewport || { width: 1440, height: 960 },
-        serviceWorkers,
-        storageState,
-      });
-      installContextRequestInterceptionGuard(context);
-      const page = await context.newPage();
-      session = { context, page, ...playbackPageActions(page, testInfo) };
+      const fresh = await freshBrowserSession.create({ browser });
+      session = { ...fresh, ...playbackPageActions(fresh.page, testInfo) };
       await use({
         ...session,
         async crash() {

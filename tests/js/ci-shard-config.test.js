@@ -30,7 +30,7 @@ test('performance shard resolver preserves the existing fixture and target mappi
     targets: ['playback-start', 'gapless-playback'],
   });
   // The library-size targets run on the full-size library; the rest keep the standard one.
-  assert.equal(resolvePerformanceShard('synthetic-large-library').targets.length, 9);
+  assert.equal(resolvePerformanceShard('synthetic-large-library').targets.length, 10);
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library').targets, [
     'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit',
     'cover-lookup', 'search-browse', 'artist-tree-scroll-navigation', 'notification-history',

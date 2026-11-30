@@ -128,6 +128,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'notification-history',
     'edit-tags-split-merge',
     'edit-tags-api-consecutive',
+    'gallery-source-switch',
   ],
   'library-browse': [
     'all-artists',
@@ -138,6 +139,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'app-open-all-artists',
     'rules-focused',
     'paired-search-calibration',
+    'gallery-source-switch',
   ],
   // Needs the production-calibration release of synthetic-large-library.
   'library-browse-production': [
@@ -610,8 +612,7 @@ const PERFORMANCE_TARGETS = {
       ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
       ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
     },
-  },
-};
+  },};
 
 PERFORMANCE_TARGETS['scan-health'] = {
   ...PERFORMANCE_TARGETS['scan-page'],
@@ -709,6 +710,22 @@ PERFORMANCE_TARGETS['edit-tags-api-consecutive'] = {
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
   },
 };
+
+PERFORMANCE_TARGETS['gallery-source-switch'] = {
+    kind: 'synthetic',
+    fixtureProfile: 'synthetic-large-library',
+    fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+    coverageClass: 'real-app-library-browse-load',
+    coverageDescription: 'Real local large-library gallery Sources switching, from each switch click to a settled gallery of the selected sources.',
+    specPath: 'tests/e2e/syntheticLargeLibrary/gallerySourceSwitch.spec.js',
+    grep: 'FTC-GALLERY-SOURCES-004',
+    aliasNames: ['gallery-source-switch', 'source-switch'],
+    reportId: 'gallerySourceSwitch',
+    casePattern: 'FTC-GALLERY-SOURCES-004',
+    env: {
+      ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    },
+  };
 
 const TARGETS_BY_ALIAS = new Map(
   Object.values(PERFORMANCE_TARGETS)

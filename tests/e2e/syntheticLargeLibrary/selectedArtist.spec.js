@@ -139,6 +139,29 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
         .toEqual([COLD_SELECTED_ARTIST]);
     });
 
+    // [005Q-diag] record every artist_count change with its caller.
+    page.on('console', (message) => { if (message.text().startsWith('[005Q-diag]')) console.log(message.text()); });
+    await page.evaluate(() => {
+      const t0 = performance.now();
+      let last = state.view?.artist_count;
+      const note = (label, extra) => {
+        const now = state.view?.artist_count;
+        if (now !== last) {
+          const stack = String(new Error().stack || '').split(String.fromCharCode(10)).slice(2, 9).map((l) => l.trim().replace(/https?:\/\/[^/]+/, '')).join(' < ');
+          console.log(`[005Q-diag] t=${Math.round(performance.now() - t0)} ${label} artist_count ${last} -> ${now} selected=${JSON.stringify(state.view?.selected_artist)} query=${JSON.stringify(state.view?.query)} ${extra || ''} :: ${stack}`);
+          last = now;
+        }
+      };
+      for (const name of ['applyViewPayload', 'mergeViewPayload']) {
+        const original = window[name];
+        window[name] = function wrapped(...args) {
+          const result = original.apply(this, args);
+          note(name, `payloadCount=${args[0]?.artist_count} page=${Boolean(args[0]?.gallery_page)}`);
+          return result;
+        };
+      }
+      setInterval(() => note('poll'), 20);
+    });
     const homeMs = await stepLogger.step(
       'Supersede startup hydration through the visible Home control',
       async () => measureActionTime(

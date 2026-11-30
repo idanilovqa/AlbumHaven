@@ -817,9 +817,7 @@ class PostgresLibraryBrowseRepository:
         tracks = [*payload.get("library_non_album_tracks", ()), *payload.get("non_album_tracks", ())]
         if tracks:
             problems_started_at = perf_counter()
-            listed = problematic_index.listed_track_problems(
-                self, (track["path"] for track in tracks), phase_ms=phase_ms,
-            ) or {}
+            listed = problematic_index.listed_track_problems(self, (track["path"] for track in tracks)) or {}
             for track in tracks:
                 entry = listed.get(track["path"])
                 track["is_problematic"] = entry is not None

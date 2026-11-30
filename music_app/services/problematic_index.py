@@ -1279,36 +1279,33 @@ def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool |
     return None if row is None else bool(_value(row, "missing"))
 
 
-def listed_track_problems(
-    repository: Any, paths: Iterable[str], *, phase_ms: dict[str, float] | None = None,
-) -> dict[str, dict[str, object]] | None:
+def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, dict[str, object]] | None:
     """For each given track path an item Problematic Files lists: that item's key and reasons, the first item in
     list order winning, with pending ignores laid over as the list shows them. Read per path (0310's index),
-    never the whole list. None while no ready index can say. ``phase_ms`` receives the read's phase timings."""
-    phase_ms = {} if phase_ms is None else phase_ms
-    started_at = time.perf_counter()
+    never the whole list. None while no ready index can say."""
     wanted = {str(path) for path in paths if str(path or "").strip()}
-    ready = refresh(repository)
-    phase_ms["problems_refresh"] = (time.perf_counter() - started_at) * 1000
-    if not ready:
+    if not refresh(repository):
         return None
     if not wanted:
         return {}
     with repository._browse_connection_context() as connection:
-        started_at = time.perf_counter()
+        # One index lookup per path (`?`). With the whole list as one `?|` array the planner costed the index
+        # per key and read every item instead: 1.4 s for a library-wide page of 926 loose tracks (11-29).
         rows = connection.execute(
-            f"""select item from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item -> 'track_paths' ?| %(paths)s::text[]
-                order by sort_name, sort_artist, sort_year, sort_key""",
+            f"""with library as (select ({_LIBRARY_SQL}) as id)
+                select items.item from library.problematic_index_items items
+                where items.library_id = (select id from library)
+                  and items.item_key in (
+                    select hits.item_key
+                    from unnest(%(paths)s::text[]) as wanted(path)
+                    join library.problematic_index_items hits
+                      on hits.library_id = (select id from library) and hits.item -> 'track_paths' ? wanted.path)
+                order by items.sort_name, items.sort_artist, items.sort_year, items.sort_key""",
             {"paths": sorted(wanted)},
         ).fetchall()
-        phase_ms["problems_items"] = (time.perf_counter() - started_at) * 1000
-        phase_ms["problems_item_count"] = len(rows)
-        started_at = time.perf_counter()
         items = _with_pending_ignores(repository, connection, [
             json.loads(item) if isinstance(item, str) else dict(item) for row in rows if (item := _value(row, "item"))
         ])
-        phase_ms["problems_pending_ignores"] = (time.perf_counter() - started_at) * 1000
     listed: dict[str, dict[str, object]] = {}
     for item in items:
         entry = {"key": str(item.get("key") or ""), "problem_reasons": list(item.get("problem_reasons") or [])}

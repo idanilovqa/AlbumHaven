@@ -480,3 +480,17 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   assert.equal(opener.getAttribute('data-search-results'), null);
   assert.equal(opener.getAttribute('aria-description'), null);
 }
+
+// REC-007 / MOBILE-EMPTY-SEARCH: the band an empty phone search kept is revealed when the drawer opens.
+{
+  const { context } = loadHelper({ isMobile: true });
+  let renders = 0;
+  context.renderSidebar = () => { renders += 1; };
+  context.state.ui.pendingSidebarRevealArtist = 'Neal Morse';
+  assert.equal(context.openArtistsDrawer(), true);
+  assert.equal(renders, 1);
+  context.closeArtistsDrawer({ restoreFocus: false });
+  context.state.ui.pendingSidebarRevealArtist = '';
+  context.openArtistsDrawer();
+  assert.equal(renders, 1);
+}

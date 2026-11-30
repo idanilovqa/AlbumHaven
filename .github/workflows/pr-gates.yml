@@ -70,7 +70,7 @@ jobs:
         run: |
           bash ../../scripts/ci/make-test-server-certificate.sh "$RUNNER_TEMP/test-server-tls"
           ./gradlew --no-daemon --console=plain assembleStableRelease assembleSandboxRelease -PalbumHavenDevOrigin=https://127.0.0.1:18765 "-PalbumHavenTestServerCa=$RUNNER_TEMP/test-server-tls/ca.pem"
-          bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk/*/release/*.apk
+          bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk
 
       - name: Lint
         working-directory: apps/android-shell

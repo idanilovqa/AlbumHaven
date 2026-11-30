@@ -966,6 +966,8 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0)
 
     def request_stop(handle):
+        # Shutdown must find the projection running: a stop before it starts is a different case.
+        assert projection_started.wait(timeout=5)
         shutdown_requested.set()
         original_request_stop(handle)
 
@@ -1012,6 +1014,11 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
     monkeypatch.setattr(music_app._LibraryWarmupHandle, "request_stop", request_stop)
+    from music_app.services import cover_provider_cache
+    monkeypatch.setattr(
+        cover_provider_cache, "import_cover_search_cache_file",
+        lambda _config, **_kwargs: calls.append("cover-cache-import"),
+    )
 
     # This case owns relation-worker cancellation; unrelated cover I/O must
     # not contact the deliberately nonexistent database or delay teardown.
@@ -1036,11 +1043,13 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
         assert projection_started.wait(timeout=2)
         assert shutdown_requested.wait(timeout=2)
         assert lifespan_finished.wait(timeout=2)
-        assert calls == [
+        # The warm-up thread orders prewarm before relations; lifespan starts the Last.fm
+        # worker on its own thread, so its place among the warm-up calls is unordered.
+        assert [call for call in calls if call != "lastfm"] == [
             ("prewarm", "postgresql://album_haven_app@localhost/app"),
             "relations",
-            "lastfm",
         ]
+        assert calls.count("lastfm") == 1
         assert asgi_app.state.library_warmup_thread is not None
         assert asgi_app.state.library_warmup_thread.daemon is True
         assert projection_finished.is_set()
@@ -1098,6 +1107,21 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
+    from music_app.services import cover_provider_cache
+    warmup_finished = threading.Event()
+    monkeypatch.setattr(
+        cover_provider_cache, "import_cover_search_cache_file",
+        lambda _config, **_kwargs: calls.append("cover-cache-import") or warmup_finished.set(),
+    )
+    # Shutdown stops the warm-up thread wherever it is; this case owns the full warm-up
+    # sequence, so shutdown waits for it instead of racing it.
+    original_request_stop = music_app._LibraryWarmupHandle.request_stop
+
+    def request_stop_after_warmup(handle):
+        assert warmup_finished.wait(timeout=5)
+        original_request_stop(handle)
+
+    monkeypatch.setattr(music_app._LibraryWarmupHandle, "request_stop", request_stop_after_warmup)
 
     with caplog.at_level(logging.ERROR):
         messages = _run_asgi_lifespan(create_asgi_app())
@@ -1106,7 +1130,8 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
         {"type": "lifespan.startup.complete"},
         {"type": "lifespan.shutdown.complete"},
     ]
-    assert calls == [("prewarm", database_url), "relations"]
+    # The one-time cover cache backfill runs after relation readiness, never before it.
+    assert calls == [("prewarm", database_url), "relations", "cover-cache-import"]
     assert "Postgres connection pool prewarm failed." in caplog.text
 
 
@@ -1207,7 +1232,7 @@ def test_empty_postgres_startup_submits_one_scan_and_keeps_root_and_status_avail
         backend = "postgres"
 
         @staticmethod
-        def load_snapshot_strict(_cache_path, _root_identity):
+        def load_snapshot_strict(_root_identity):
             return {}, 0.0, {}, 0.0, None
 
     class FakePsycopg:

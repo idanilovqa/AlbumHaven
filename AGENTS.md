@@ -7,6 +7,11 @@ Owner workflows live in a separate private repository. If
 Otherwise, check `../album-haven-internal/AGENTS.md`. External contributors do
 not need the private repository to build or use Album Haven.
 
+Owner agents also read `docs/claude-project-memory/README.md` in that checkout
+at the start of every session and follow the rules it links. It is the single
+home for the owner's standing rules for agents; record new ones there, not in a
+machine-local memory folder.
+
 Owner planning, technical designs, implementation plans, mockup decision
 records, acceptance handoffs, and retained planning history are private. Create
 and update them only in `album-haven-internal`; never add or copy them into this
@@ -64,6 +69,26 @@ operate, or contribute to the application.
   the absence of clipped leading content after layout settles.
 - Report security problems through the process in `SECURITY.md`.
 
+## No file-backed app data
+
+- Runtime code never stores or caches app data in files: no JSON, pickle,
+  shelve, sqlite, CSV or other structured cache files, including derived data
+  (provider answers, enrichment, indexes, projections). App data lives in
+  indexed Postgres rows, read per key and written incrementally.
+- Allowed files: media and cover images, generated previews and loop audio
+  (with their records in Postgres), TLS and certificate material, build
+  artifacts, static assets, operator `.env`, logs, and client device storage
+  that holds preferences or offline copies.
+- Postgres shape for a cache or store: a primary key on the lookup key;
+  `expires_at` with a partial index and a bounded batched prune when entries
+  expire; one upsert per changed entry; no in-process copy acting as the
+  authority; no row or JSONB value that grows with the library.
+- Moving existing file data uses a one-time import with visible progress and a
+  completion marker row. Never delete the source file in code.
+- Do not add `*_PATH` file settings under `DATA_DIR`. A bounded-interaction
+  rule against structured file stores and config, migration and row-width
+  tests are planned to enforce this; until they land, review enforces it.
+
 ## Mandatory bounded-interaction gate
 
 - Mandatory for every agent and chat (owner rule, 2026-11-18): after any
@@ -117,7 +142,10 @@ operate, or contribute to the application.
 - Rejected outright: direct broad work in a high-frequency JavaScript handler;
   a route reaching registered library-scale work or enumerating a directory
   directly; event-loop blocking (BI-08) in an `async def` route, websocket, or
-  middleware; a database connection opened or leased per loop item (BI-05) in a
+  middleware; work an entry lists in its own `forbiddenWork` (a scoped save
+  forbids the library-wide invalidators, rebuild schedulers and
+  `library-state-scan`; add to the list, never shorten it to pass); a database
+  connection opened or leased per loop item (BI-05) in a
   route or middleware; a new database connection (`psycopg.connect`) anywhere
   a route, middleware, poller, scheduler, or watcher reaches, instead of a
   lease from the shared pool (BI-15); and filesystem, media or database work per item of a

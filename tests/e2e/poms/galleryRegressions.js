@@ -35,16 +35,16 @@ export function keepWheelActiveUntilResponseBoundary(
   ]);
   const completion = (async () => {
     while (true) {
-      const wheelResult = await runStep(async () => {
-        await page.mouse.wheel(0, 1);
-        onWheel?.(1);
+      // One wheel per frame, sent together with the frame wait: a user's gesture keeps input
+      // queued while the page is busy, so input must not wait for a frame the busy page delays.
+      const stepResult = await runStep(async () => {
+        await Promise.all([
+          page.mouse.wheel(0, 1).then(() => onWheel?.(1)),
+          ui.waitForAnimationFrame(),
+        ]);
       });
-      if (wheelResult !== stepCompleted) {
-        return wheelResult === stoppedResult ? undefined : wheelResult;
-      }
-      const frameResult = await runStep(() => ui.waitForAnimationFrame());
-      if (frameResult !== stepCompleted) {
-        return frameResult === stoppedResult ? undefined : frameResult;
+      if (stepResult !== stepCompleted) {
+        return stepResult === stoppedResult ? undefined : stepResult;
       }
     }
   })();

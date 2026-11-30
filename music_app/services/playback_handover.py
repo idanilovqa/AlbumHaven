@@ -25,6 +25,20 @@ Send = Callable[[dict], Awaitable[None]]
 GONE = "gone"
 
 
+async def _listen(futures: set[asyncio.Future], seconds: float) -> None:
+    """Waits until one of [futures] is done, for [seconds] of this process actually listening. A loop too
+    busy to run (a loaded machine) reads no socket meanwhile, so a holder's word already on its way could
+    not be heard: the time the wait overran is listened again, once, before the holder counts as silent.
+    Hosted FTC-PLAYBACK-TAKEOVER-006 under full CPU load: a 1.5 s ask returned after 3.1 s, the holder that
+    was still playing counted as gone, and the press started from the saved place."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    done, _ = await asyncio.wait(futures, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+    overran = loop.time() - deadline
+    if not done and overran > 0:
+        await asyncio.wait(futures, timeout=overran, return_when=asyncio.FIRST_COMPLETED)
+
+
 @dataclass(eq=False)
 class _Ask:
     key: tuple[int, int, str]
@@ -105,9 +119,9 @@ class PlaybackHandoverHub:
             sending = asyncio.create_task(self._send(ask))
         ask.waiting += 1
         try:
-            await asyncio.wait({ask.answered, ask.wanted}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            await _listen({ask.answered, ask.wanted}, timeout)
             if ask.wanted.done() and not ask.answered.done():
-                await asyncio.wait({ask.answered}, timeout=stopping)
+                await _listen({ask.answered}, stopping)
             if ask.answered.done():
                 return GONE if ask.answered.result() is GONE else ask.answered.result()
             return None if ask.wanted.done() or ask.heard else GONE
@@ -142,7 +156,7 @@ class PlaybackHandoverHub:
         ask.waiting = 1
         sending = asyncio.create_task(self._send(ask))
         try:
-            await asyncio.wait({ask.answered}, timeout=timeout)
+            await _listen({ask.answered}, timeout)
             if not ask.answered.done():
                 return GONE
             result = ask.answered.result()

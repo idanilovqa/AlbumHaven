@@ -2780,7 +2780,11 @@ function handleStreamingWorkletMessage(message) {
     }
     checkStreamingSocketLiveness({ readLate: streamingPageReadsLate(message) });
     if (engine.roles.current !== current) return;
-    if (engine.pendingSeek?.currentStreamId === current.streamId || streamingHeadHeld()) return;
+    // A seek's head shows its target; another song pressed meanwhile is not yet heard, so the song that
+    // still sounds runs on in the player and is the place Play here elsewhere continues.
+    const seekHoldsHead = engine.pendingSeek?.currentStreamId === current.streamId
+      && engine.pendingSeek.kind !== 'replacement';
+    if (seekHoldsHead || streamingHeadHeld()) return;
     const timelineFrame = streamingAbsoluteTimelineFrame(current, message.timelineFrame);
     const monotonicTimelineFrame = Math.max(
       timelineFrame,

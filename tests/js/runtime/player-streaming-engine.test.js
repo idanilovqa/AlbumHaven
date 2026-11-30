@@ -3667,6 +3667,51 @@ test('playing replacement prepares a clean head and cuts over without clearing a
   assert.deepEqual([...harness.api.snapshot().diagnostics.activeRoles], ['current']);
 });
 
+// While another song pressed is prepared, the playing song still sounds: its time runs on with it, and
+// Play here elsewhere continues it from there. Hosted FTC-PLAYBACK-TAKEOVER-006 under full CPU load: the
+// old song sounded on for 6 s at a frozen 0:16, and the other browser started it at 0:19.
+test('the playing song\'s time runs on while another pressed song is prepared, until the cutover', async () => {
+  const harness = createEngineHarness();
+  const old = makeTrack('01.flac');
+  await harness.api.start(old);
+  const current = harness.sent('open')[0];
+  acceptMetadata(harness, current);
+  receivePcmAndAssertEnqueue(harness, {
+    generation: current.generation, streamId: current.streamId, samples: new Array(128 * 2).fill(0.25),
+  });
+  const node = harness.nodes[0];
+  node.port.dispatch({ type: 'first-frame', generation: current.generation, streamId: current.streamId,
+    renderedFrame: 0, contextTime: 1 });
+  const position = (seconds) => node.port.dispatch({ type: 'position', generation: current.generation,
+    streamId: current.streamId, timelineFrame: seconds * 48_000 });
+  position(16);
+  harness.engine.diagnostics.bufferedFrames.current = 48_000;
+
+  const starting = harness.api.start(makeTrack('03.flac'));
+  const replacement = harness.sent('open').at(-1);
+  assert.equal(replacement.role, 'continuity', 'the pressed song is prepared while the old one sounds');
+  position(19);
+  position(22);
+
+  assert.equal(harness.api.snapshot().src, old.src);
+  assert.equal(harness.api.snapshot().currentTime, 22, 'the sounding song\'s time runs on');
+  assert.equal(harness.context.getSoundingStreamingPlayback().seconds, 22, 'and Play here elsewhere goes on from there');
+
+  acceptMetadata(harness, replacement);
+  receivePcmAndAssertEnqueue(harness, {
+    role: 1, generation: replacement.generation, streamId: replacement.streamId,
+    sequence: 0, samples: new Array(12_000 * 2).fill(0.5),
+  });
+  node.port.dispatch({
+    type: 'seek-boundary', generation: replacement.generation,
+    outgoingStreamId: current.streamId, incomingStreamId: replacement.streamId,
+    renderedFrame: 128, timelineFrame: 0, silentFrames: 0,
+    capture: { outgoing: { frames: 64 }, incoming: { frames: 1 } },
+  });
+  await starting;
+  assert.equal(harness.api.snapshot().currentTime, 0, 'the pressed song from its start once it sounds');
+});
+
 for (const pauseAt of ['before-prepare', 'before-boundary', 'queued-boundary']) {
   test(`pause cancels replacement at ${pauseAt} without changing resumed audible track`, async (t) => {
     const harness = createEngineHarness({ realProcessor: true });

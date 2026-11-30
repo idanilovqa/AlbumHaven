@@ -1622,11 +1622,21 @@ function revealArtistTreeForSearch() {
   }
 }
 
-// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot.
+// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
+// Loose Tracks tab's search-match dot in the same frame (INT-016/INT-021).
 function clearMobileSearchResultsMarker() {
   const button = document?.getElementById?.('mobile-library-button');
   button?.removeAttribute('data-search-results');
   button?.removeAttribute('aria-description');
+  // The ended search's loose-track answers go with it, so no later control update shows its dot again.
+  for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
+    if (state.view?.[key]) state.view[key] = false;
+  }
+  const looseTracks = document?.querySelector?.('.mobile-artists-mode-button[data-navigation-mode="collections"]');
+  if (looseTracks) {
+    looseTracks.dataset.searchMatch = 'false';
+    looseTracks.setAttribute('aria-description', '');
+  }
 }
 
 function handleGalleryBootstrapSearchSubmit(event) {

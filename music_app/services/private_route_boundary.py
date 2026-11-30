@@ -232,6 +232,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/playlists/{playlist_ref}/playback-settings"): "library.playlists.settings.manage",
     ("POST", "/track-preferences"): "library.track_preferences.manage",
 }
+# The app shell's addresses: signed out, each opens the sign-in page.
+_APP_SHELL_PATHS = frozenset({"/", "/albums", "/loose-tracks"})
 
 
 # An address naming a file path: by the parameter's name, or a value that is an absolute path.
@@ -322,7 +324,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
             if (
                 exc.status_code == 401
                 and request.method.upper() in _READ_METHODS
-                and request.url.path == "/"
+                and request.url.path in _APP_SHELL_PATHS
             ):
                 return RedirectResponse("/login", status_code=303)
             if (

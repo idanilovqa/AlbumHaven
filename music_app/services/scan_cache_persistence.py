@@ -3631,9 +3631,7 @@ def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fiel
     if not keys:
         return
     grouped = {}
-    for raw in connection.execute(_load_file_entries_sql(targeted_albums=True), {
-        "source": _SOURCE, "album_keys": keys,
-    }).fetchall():
+    for raw in _load_targeted_album_file_rows(connection, keys):
         row = _row_mapping(raw)
         entry = _targeted_surviving_file_entry(row)
         if entry is not None:
@@ -7985,7 +7983,10 @@ def _targeted_membership_context_sql() -> str:
 
 
 def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: bool = False) -> str:
-    album_filter = "and library.local_albums.album_key = any(%(album_keys)s::text[])" if targeted_albums else ""
+    album_filter = (
+        "and library.local_albums.album_key = any(%(album_keys)s::text[]) __TARGETED_FILES__"
+        if targeted_albums else ""
+    )
     if targeted_paths:
         album_filter += " and library.local_track_files.private_path = any(%(paths)s::text[])"
     album_metadata_selection = (
@@ -7993,7 +7994,7 @@ def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: boo
         if targeted_albums
         else ""
     )
-    return """
+    sql = """
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -8060,6 +8061,34 @@ def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: boo
     ).replace(
         "__TARGETED_ALBUM_METADATA_SELECTION__", album_metadata_selection
     )
+    if not targeted_albums:
+        return sql
+    # A targeted read starts from the named albums' files, found by key (album, then its tracks, then their
+    # files), and joins the rest in the written order, without sequential scans (_load_targeted_album_file_rows).
+    # Left to the planner, a library without statistics was read from its root: every file of that root.
+    return sql.replace("""        with bootstrap_context as (""", """        with targeted_files as materialized (
+          select files.id from library.local_track_files files
+          where files.track_id = any(array(
+            select tracks.id from library.local_tracks tracks
+            where tracks.album_id = any(array(
+              select albums.id from library.local_albums albums
+              where albums.library_id = """ + _BOOTSTRAP_LIBRARY_ID_SQL + """
+                and albums.album_key = any(%(album_keys)s::text[])))))
+        ), bootstrap_context as (""", 1).replace(
+        "__TARGETED_FILES__", "and library.local_track_files.id = any(array(select id from targeted_files))", 1)
+
+
+def _load_targeted_album_file_rows(connection, album_keys) -> list[object]:
+    """Every retained file row of the named albums, read by key whatever the tables' statistics."""
+    connection.execute("set local join_collapse_limit = 1")
+    connection.execute("set local enable_seqscan = off")
+    try:
+        return connection.execute(
+            _load_file_entries_sql(targeted_albums=True), {"source": _SOURCE, "album_keys": sorted(album_keys)},
+        ).fetchall()
+    finally:
+        connection.execute("set local enable_seqscan to default")
+        connection.execute("set local join_collapse_limit to default")
 
 
 _BOOTSTRAP_LIBRARY_ID_SQL = """(
@@ -8268,10 +8297,7 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
     files_by_album: dict[str, dict[str, dict[str, object]]] = {}
     owner_keys: dict[str, str] = {}
     if album_keys:
-        for raw_row in connection.execute(
-            _load_file_entries_sql(targeted_albums=True),
-            {"source": _SOURCE, "album_keys": sorted(album_keys)},
-        ).fetchall():
+        for raw_row in _load_targeted_album_file_rows(connection, album_keys):
             row = _row_mapping(raw_row)
             file_entry = _targeted_surviving_file_entry(row)
             if file_entry is None:

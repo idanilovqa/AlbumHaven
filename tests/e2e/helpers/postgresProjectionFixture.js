@@ -134,7 +134,7 @@ export async function readFirstStartWork(options = {}) {
 // Call only while the managed app is stopped (FTC-LOOSE-PREP-001P). Owner exceptions for many tracks, as Edit
 // Tags saves them, so the Loose Tracks store has tens of thousands of candidates, and the store as a builder
 // change leaves it: the next start rebuilds it while serving, long enough to watch its progress.
-export const LOOSE_TRACKS_BUILD_SCALE_TRACKS = 50000;
+export const LOOSE_TRACKS_BUILD_SCALE_TRACKS = 30000;
 const SEED_LOOSE_TRACKS_BUILD_SCALE_SQL = `
 with seeded as (
   insert into library.exception_overrides (library_id, track_id, track_key, override_payload)

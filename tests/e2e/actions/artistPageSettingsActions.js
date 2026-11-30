@@ -85,16 +85,12 @@ export class ArtistPageSettingsActions {
     await this.artistPageSettings.nonAlbumTracksButton.click({ noWaitAfter: true });
   }
 
-  // Ready: the page shows its track count and its first row in view; an artist's page shows every row.
-  async waitForNonAlbumTracksShown({ trackCount, everyRow = false, timeout = 120000 } = {}) {
+  // Ready: the page shows its exact summary and its first row in view; with rowCount, every row too.
+  async waitForNonAlbumTracksShown({ summary, rowCount = null, timeout = 120000 } = {}) {
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
-    await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(`${trackCount} tracks`, { timeout });
+    await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(summary, { timeout });
     await expect(this.artistPageSettings.nonAlbumTrackRows.first()).toBeInViewport({ timeout });
-    if (everyRow) await expect(this.artistPageSettings.nonAlbumTrackRows).toHaveCount(trackCount, { timeout });
-  }
-
-  async readNonAlbumTracksSubtitle() {
-    return String(await this.artistPageSettings.nonAlbumTracksSubtitle.textContent() || '').trim();
+    if (rowCount !== null) await expect(this.artistPageSettings.nonAlbumTrackRows).toHaveCount(rowCount, { timeout });
   }
 
   async expectCollapsibleNonAlbumSection(title, trackTitles, options = {}) {

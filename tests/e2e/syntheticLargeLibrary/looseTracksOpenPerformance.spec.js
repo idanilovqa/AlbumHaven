@@ -7,12 +7,15 @@ import {
 } from '../helpers/index.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { startRequestTimeline } from '../helpers/requestTimeline.js';
 
 // The release's 2 loose tracks plus the 924 the looseTracksLargeLibrary fixture scenario seeds before start
 // (tests/ci/fixture-scenarios.json).
 const LIBRARY_LOOSE_TRACKS = 926;
 const ARTIST = 'Synthetic Scale Artist 0020';
 const ARTIST_LOOSE_TRACKS = 154;
+const LIBRARY_SUMMARY = `${LIBRARY_LOOSE_TRACKS} tracks`;
+const ARTIST_SUMMARY = `${ARTIST_LOOSE_TRACKS} tracks · ${ARTIST} and family`;
 // The main-thread freeze guard the synthetic-large interaction targets share.
 const MAX_INTERACTION_LONG_TASK_MS = 200;
 const BUDGETS = Object.freeze(Object.fromEntries([
@@ -32,6 +35,10 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
   }) => {
     requirePostgresRuntimeEnv('the Loose Tracks open benchmark');
     const measurements = {};
+    const timedOpen = async (key, targetPage, click, ready) => {
+      const requests = startRequestTimeline(targetPage);
+      measurements[key] = { ...await measureInteractionToPaint(targetPage, click, ready), requests: requests.stop() };
+    };
 
     await stepLogger.step('Warm the real app root', async () => {
       await galleryActions.goto('/');
@@ -40,20 +47,22 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
 
     await stepLogger.step('Open library-wide Loose Tracks to its first rows', async () => {
       await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
-      measurements.libraryWideOpenMs = await measureInteractionToPaint(
+      await timedOpen(
+        'libraryWideOpenMs',
         page,
         () => artistPageSettingsActions.clickLibraryWideNonAlbumTracks(),
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ trackCount: LIBRARY_LOOSE_TRACKS }),
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY }),
       );
     });
 
     await stepLogger.step('Leave and reopen library-wide Loose Tracks', async () => {
       await artistPageSettingsActions.closeNonAlbumTracks();
       await artistPageSettingsActions.prepareLibraryWideNonAlbumTracks();
-      measurements.libraryWideReopenMs = await measureInteractionToPaint(
+      await timedOpen(
+        'libraryWideReopenMs',
         page,
         () => artistPageSettingsActions.clickLibraryWideNonAlbumTracks(),
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ trackCount: LIBRARY_LOOSE_TRACKS }),
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY }),
       );
       await artistPageSettingsActions.closeNonAlbumTracks();
     });
@@ -65,10 +74,11 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       await navigationPanelActions.selectSidebarArtistByName(ARTIST);
       await galleryActions.waitForSelectedArtistGallery(ARTIST, { timeout: 120000, queryValue: ARTIST });
       await artistPageSettingsActions.prepareArtistNonAlbumTracks({ timeout: 120000 });
-      measurements.artistOpenMs = await measureInteractionToPaint(
+      await timedOpen(
+        'artistOpenMs',
         page,
         () => artistPageSettingsActions.clickArtistNonAlbumTracks(),
-        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ trackCount: ARTIST_LOOSE_TRACKS, everyRow: true }),
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: ARTIST_SUMMARY, rowCount: ARTIST_LOOSE_TRACKS }),
       );
     });
 
@@ -80,11 +90,12 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       await phone.search(ARTIST);
       await phone.selectRailArtist(ARTIST);
       await phoneSession.artistPageSettingsActions.prepareArtistNonAlbumTracks({ timeout: 120000 });
-      measurements.artistPhoneOpenMs = await measureInteractionToPaint(
+      await timedOpen(
+        'artistPhoneOpenMs',
         phoneSession.page,
         () => phoneSession.artistPageSettingsActions.clickArtistNonAlbumTracks(),
         () => phoneSession.artistPageSettingsActions.waitForNonAlbumTracksShown({
-          trackCount: ARTIST_LOOSE_TRACKS, everyRow: true,
+          summary: ARTIST_SUMMARY, rowCount: ARTIST_LOOSE_TRACKS,
         }),
       );
     });
@@ -94,7 +105,7 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
         key,
         label: key,
         timingMs: measurement.durationMs,
-        details: { maxLongTaskMs: measurement.maxLongTaskMs, longFrames: measurement.longFrames },
+        details: { maxLongTaskMs: measurement.maxLongTaskMs, longFrames: measurement.longFrames, requests: measurement.requests },
       });
     }
     looseTracksOpenLocalReport.setMetricsPayload(Object.fromEntries(Object.entries(measurements).flatMap(

@@ -566,6 +566,14 @@ def refresh_library_state(
             raise
         if progressive_publisher is not None:
             progressive_publisher.close()
+            # A failed batch is published again here, once. The final publication writes only what differs from
+            # the stored rows, so it would not redo a batch whose files read the same as before: a publication
+            # that cannot write (FTC-OPS-003G, a revoked privilege) fails the scan here instead of being lost.
+            for root_id, entries in progressive_publisher.failed:
+                result = publish_batch(root_id, entries)
+                revision = int((result or {}).get("inventory_mutation_revision") or 0)
+                if revision:
+                    progressive_publisher.revisions.append(revision)
             # The scan's own batches advanced the revision; another writer's
             # interleaved commit still supersedes the final publication.
             expected_inventory_mutation_revision, _ = contiguous_revision(

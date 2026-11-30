@@ -84,6 +84,9 @@ const MANAGED_ISOLATED_APP_ENV = 'PLAYWRIGHT_MANAGED_APP';
 const MANAGED_ISOLATED_RESTART_CONTROL_DIR_ENV = 'ALBUM_HAVEN_E2E_RESTART_CONTROL_DIR';
 const MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV = 'ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN';
 const MANAGED_ISOLATED_REUSE_STATE_ENV = 'ALBUM_HAVEN_E2E_REUSE_STATE';
+// Read by the E2E launcher (isolatedLibraryApp.py) only, never by the app.
+const MANAGED_ISOLATED_DEPLOY_STEP_ENV = 'ALBUM_HAVEN_E2E_DEPLOY_STEP';
+const MANAGED_ISOLATED_DEPLOY_STEPS = Object.freeze(['complete', 'without-loose-tracks']);
 const MANAGED_ISOLATED_RESTART_REQUEST_FILE = 'restart-request.json';
 const MANAGED_ISOLATED_RESTART_ACK_FILE = 'restart-ack.json';
 const MANAGED_ISOLATED_RESTART_POLL_INTERVAL_MS = 100;
@@ -1733,6 +1736,12 @@ function createManagedIsolatedAppRestartController(options = {}) {
         && Object.keys(request).some((key) => !['nonce', 'operation', 'ownedDirectoryName'].includes(key))) {
       throw new Error('Watcher cleanup accepts only a runner-owned directory identity.');
     }
+    // A restart may skip the Loose Tracks part of the deploy step: the production path where that step was
+    // skipped or interrupted, so the app starts on an outdated store and rebuilds it while serving.
+    const deployStep = request.deployStep === undefined ? 'complete' : String(request.deployStep);
+    if (!MANAGED_ISOLATED_DEPLOY_STEPS.includes(deployStep) || (deployStep !== 'complete' && operation !== 'restart')) {
+      throw new Error('Managed app restart has an unknown deploy step.');
+    }
     const ownedDirectoryName = operation === 'watcher-cleanup'
       ? String(request.ownedDirectoryName || 'watcher-reconciliation').trim()
       : null;
@@ -1740,7 +1749,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
         && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'auto-apply-first-cover'].includes(ownedDirectoryName)) {
       throw new Error('Watcher cleanup requires a runner-owned directory identity.');
     }
-    return { nonce, operation, ownedDirectoryName };
+    return { nonce, operation, ownedDirectoryName, deployStep };
   };
 
   const processPendingRequest = async () => {
@@ -1797,6 +1806,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
           ...childEnv,
           [MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV]: '1',
           [MANAGED_ISOLATED_REUSE_STATE_ENV]: '1',
+          [MANAGED_ISOLATED_DEPLOY_STEP_ENV]: request.deployStep,
         };
         const replacementChild = await startManagedIsolatedAppFn(replacementEnv, {
           port: resolvedAppPort,

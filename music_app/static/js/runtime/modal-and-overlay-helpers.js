@@ -519,11 +519,19 @@ function rerenderOpenLibraryNonAlbumModal() {
 
 // Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
 // which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
+// A search that showed albums stays that search: when a save then leaves it only loose tracks, nothing opens.
 let looseOnlySearchOpenedScope = '';
-function openLooseTracksForLooseOnlySearch(scopeKey) {
+let looseOnlySearchWithAlbums = '';
+function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
   const view = state.view || {};
-  if (!String(view.query || '').trim() || looseOnlySearchOpenedScope === scopeKey) return;
-  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) return;
+  const query = String(view.query || '').trim();
+  if (!query) return;
+  const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
+  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
+    looseOnlySearchWithAlbums = search;
+    return;
+  }
+  if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
   looseOnlySearchOpenedScope = scopeKey;
   openNonAlbumModal({ libraryWide: true });
   // After the page's own two-frame enhancement, which lays out its sections.
@@ -716,6 +724,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
       return tracks;
     }
     if (searching && !searchMatched) {
+      openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
       if (!resolveLibrary) {
         if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();

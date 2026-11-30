@@ -3496,3 +3496,28 @@ for (const [label, view, opens] of [
     if (opens) assert.deepEqual(JSON.parse(JSON.stringify(opened[0])), { libraryWide: true });
   });
 }
+
+test('a search that showed albums opens nothing when a save leaves it only loose tracks', async () => {
+  const page = loadDeferredNonAlbumPage();
+  const tracks = [{ path: 'D:/Music/Eva.flac', title: 'Eva' }];
+  let answer = [];
+  page.context.fetch = async () => ({ ok: true, status: 200, json: async () => ({ library_non_album_tracks: answer }) });
+  page.context.buildApiUrl = (current) => `/view-data?q=${encodeURIComponent(current.query || '')}`;
+  page.context.state.view = {
+    ...page.context.state.view, selected_artist: '', query: 'Eva', album_count: 1, artist_groups: [{ albums: [{ key: 'a' }] }],
+  };
+  const opened = [];
+  page.context.openNonAlbumModal = (options) => opened.push(options);
+  page.context.scheduleBrowserAnimationFrame = () => 0;
+
+  await page.context.hydrateLibraryNonAlbumTracks();
+  // The save turned the album's tracks loose: the same search now finds only them.
+  answer = tracks;
+  Object.assign(page.context.state.view, { album_count: 0, artist_groups: [] });
+  delete page.context.state.view.library_non_album_search_probe_scope;
+  page.context.state.view.library_non_album_tracks_hydrated_scope = '';
+  await page.context.hydrateLibraryNonAlbumTracks();
+
+  assert.equal(opened.length, 0);
+  assert.equal(page.context.state.view.library_non_album_tracks_search_matched, true);
+});

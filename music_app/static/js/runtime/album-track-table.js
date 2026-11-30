@@ -8,7 +8,7 @@ function disposeAlbumTrackCreditMotion(root) {
 function syncAlbumTrackCreditMotion(root) {
   disposeAlbumTrackCreditMotion(root);
   if (!root?.querySelectorAll || typeof ResizeObserver !== 'function') return;
-  const rows = Array.from(root.querySelectorAll('.album-track-table__secondary'));
+  const rows = Array.from(root.querySelectorAll('.album-track-table__secondary:not([data-credit-pending])'));
   if (!rows.length) return;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let frame = 0;
@@ -80,6 +80,40 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
+function buildAlbumTrackCreditHtml(credit) {
+  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+}
+
+// Holds a credit line's exact height until Album Details says whether the row has a credit.
+const ALBUM_TRACK_PENDING_CREDIT_HTML = '<span class="album-track-table__secondary" data-credit-pending="true" aria-hidden="true"><span>&nbsp;</span></span>';
+
+// Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
+// written into the rendered rows, so every row keeps its element, order and place.
+function applyAlbumTrackRows(root, trackRows) {
+  if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
+  const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
+  let credited = false;
+  for (const row of root.querySelectorAll('[data-track-row-path]')) {
+    const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
+    const title = row.querySelector('.album-track-table__title');
+    if (!trackRow || !title) continue;
+    const pending = title.querySelector('.album-track-table__secondary[data-credit-pending]');
+    if (title.querySelector('.album-track-table__secondary') && !pending) continue;
+    const displayTitle = String(trackRow.title || '').trim();
+    if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    const credit = String(trackRow.secondary_artist || '').trim();
+    pending?.remove();
+    if (!credit) {
+      row.classList.remove('album-track-table__row--secondary');
+      continue;
+    }
+    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
+    row.classList.add('album-track-table__row--secondary');
+    credited = true;
+  }
+  if (credited) syncAlbumTrackCreditMotion(root);
+}
+
 // Only a playing row carries the perimeter spectrum (album-track-table.css).
 const ALBUM_TRACK_SPECTRUM_HTML = '<span class="album-track-table__spectrum" aria-hidden="true"></span>';
 
@@ -91,10 +125,10 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  if (secondary) classes.push('album-track-table__row--secondary');
+  if (secondary || track.creditPending) classes.push('album-track-table__row--secondary');
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${secondary ? `<span class="album-track-table__secondary" title="${escapeHtml(secondary)}"><span>${escapeHtml(secondary)}</span></span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${secondary ? buildAlbumTrackCreditHtml(secondary) : (track.creditPending ? ALBUM_TRACK_PENDING_CREDIT_HTML : '')}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.

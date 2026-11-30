@@ -1944,7 +1944,8 @@ async function run() {
     const resolved = await context.resolveHydratedTrackModalActionAlbum(actionButton);
 
     assert.strictEqual(resolved, hydratedAlbum);
-    assert.equal(context.fetchCalls.length, 0);
+    // Only the open's own background request for track rows; the action adds none.
+    assert.deepEqual(context.fetchCalls.map((call) => call.url), ['/album-details?album_key=hydrated-cover-album']);
   }
 
   {
@@ -3494,23 +3495,27 @@ async function run() {
       album_artist: 'Artist Alpha',
       tracks: [{ path: 'C:\\Music\\Album Alpha\\01 Track.flac', title: 'Track 1' }],
     };
+    const trackRows = [{ path: fullAlbum.tracks[0].path, title: 'Track 1', secondary_artist: 'feat. Guest' }];
     const { context } = loadHelper({
       initialAlbums: [fullAlbum],
-      onFetchAlbumDetails() {
-        throw new Error('indexed selected-artist albums should not refetch album details');
-      },
+      onFetchAlbumDetails: () => ({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, album: { ...fullAlbum, track_rows: trackRows } }) }),
     });
+    const applied = [];
+    context.applyAlbumTrackRows = (_root, rows) => applied.push(rows);
     const button = new FakeHtmlElement('selected-artist-open-button');
     button.dataset.albumKey = 'alpha';
     button.getAttribute = (name) => (name === 'data-album-key' ? 'alpha' : '');
     context.state.view.selected_artist = 'Artist Alpha';
 
     const opened = context.openTrackModalForButton(button);
-    await flushMicrotasks();
-
+    // INT-036: an indexed album renders at once; its one background request only adds track rows in place.
     assert.equal(opened, true);
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
-    assert.deepEqual(context.fetchCalls, []);
+    await flushMicrotasks();
+    assert.deepEqual(context.fetchCalls.map((call) => call.url), ['/album-details?album_key=alpha']);
+    assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+    assert.deepEqual(JSON.parse(JSON.stringify(applied)), [trackRows]);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.state.modalReleases[context.state.modalReleaseIndex].track_rows)), trackRows);
   }
 
   {

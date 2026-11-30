@@ -58,6 +58,15 @@ export class AlbumTrackTable {
   }
 
   /** Each per-track credit: its text, whether it overflows its row, and its running-line animation. */
+  async readRowPlacement() {
+    // parity-check: allow-read-only-measurement-evaluate -- read each rendered row's path and place
+    return this.rows.evaluateAll((rows) => rows.map((row) => ({
+      path: row.getAttribute('data-track-row-path'),
+      top: row.getBoundingClientRect().top,
+      height: row.getBoundingClientRect().height,
+    })));
+  }
+
   async readCreditMotion() {
     // parity-check: allow-read-only-measurement-evaluate -- read each credit's overflow and its running animation
     return this.rows.locator('.album-track-table__secondary').evaluateAll((credits) => credits.map((credit) => {

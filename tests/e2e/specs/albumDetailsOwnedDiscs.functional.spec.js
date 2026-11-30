@@ -61,6 +61,7 @@ test('FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own leng
     await trackModalActions.waitForLoadedSummary();
   };
   let creditHeader;
+  let creditRowsAtOpen = [];
 
   await stepLogger.step('ID-011 / S-AD-1: each disc closes with its own length, then one Total Length', async () => {
     await openAlbum(NAMED_DISC_ALBUM);
@@ -94,9 +95,19 @@ test('FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own leng
     expect(totals).toHaveLength(1);
     expect(totals[0]).toMatch(/^Total Length: /u);
     creditHeader = await trackModalActions.trackModal.readHeaderGeometry();
+    creditRowsAtOpen = await table.readRowPlacement();
   });
 
   await stepLogger.step('INT-036: only the overflowing featured-artist credit pans, and reduced motion stops it', async () => {
+    // The gallery copy renders at once; the credits arrive with the album's own details.
+    await expect.poll(async () => (await table.readCreditMotion()).filter((credit) => (
+      credit.text.includes(LONG_GUEST) || credit.text.includes(SHORT_GUEST))).length).toBe(2);
+    const rows = await table.readRowPlacement();
+    expect(rows.map((row) => row.path), 'rows keep their order').toEqual(creditRowsAtOpen.map((row) => row.path));
+    rows.forEach((row, index) => {
+      expect(Math.abs(row.top - creditRowsAtOpen[index].top), `row ${index + 1} top (px)`).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(row.height - creditRowsAtOpen[index].height), `row ${index + 1} height (px)`).toBeLessThanOrEqual(0.5);
+    });
     const credits = await table.readCreditMotion();
     const long = credits.find((credit) => credit.text.includes(LONG_GUEST));
     const short = credits.find((credit) => credit.text.includes(SHORT_GUEST));

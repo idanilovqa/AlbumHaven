@@ -2634,6 +2634,14 @@ function groupAlbumTracks(tracks) {
 }
 
 
+const TRACK_CREDIT_TITLE_MARKER = /\s(?:feat\.?|ft\.|featuring)\s/i;
+
+function mayCarryTrackCredit(track, album) {
+  const artist = String(track?.artist || '').trim().toLocaleLowerCase();
+  const albumArtist = String(track?.album_artist || album?.album_artist || '').trim().toLocaleLowerCase();
+  return Boolean(artist && artist !== albumArtist) || TRACK_CREDIT_TITLE_MARKER.test(String(track?.title || ''));
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const grouped = groupAlbumTracks(tracks);
   const playback = getPlayerPlaybackSnapshot();
@@ -2697,6 +2705,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         originalDuration: duration,
         trackNumber: trackValue,
         secondaryArtist,
+        // INT-036: a gallery copy has no track rows yet. A row that will likely get a credit keeps
+        // its line now, so the credit arriving with Album Details moves no row.
+        creditPending: !trackRow && mayCarryTrackCredit(track, album),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

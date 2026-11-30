@@ -163,6 +163,15 @@ export class MobileLayoutPage {
     };
   }
 
+  /** Frame-recorder probes for the Artists drawer sliding in: both possible scroll boxes and the selected row. */
+  get drawerRevealProbes() {
+    return {
+      rail: { selector: '#shell-navigation-rail', attributes: ['aria-hidden', 'class'], properties: ['scrollTop', 'clientHeight', 'scrollHeight'], styles: ['transform', 'overflowY'], rect: true, animations: true },
+      list: { selector: '#sidebar-list', properties: ['scrollTop', 'clientHeight', 'scrollHeight'], styles: ['overflowY'], rect: true },
+      selected: { selector: '#sidebar-list [data-sidebar-artist][aria-current="true"]', attributes: ['data-sidebar-artist'], rect: true },
+    };
+  }
+
   /** Frame-recorder probes for the phone Artist information bottom sheet and its backdrop. */
   get artistInfoSheetProbes() {
     return {

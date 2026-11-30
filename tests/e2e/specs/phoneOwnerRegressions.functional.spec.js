@@ -120,7 +120,7 @@ test.describe('phone owner regressions', () => {
     page,
     searchToolbarActions,
     stepLogger,
-  }) => {
+  }, testInfo) => {
     const mobileLayout = new MobileLayoutPage(page);
     let fullTree = [];
     let band = '';
@@ -158,8 +158,16 @@ test.describe('phone owner regressions', () => {
       await expect(mobileLayout.home).toBeHidden();
       await expect(mobileLayout.galleryContextName).toHaveText(band);
       await expect.poll(() => mobileLayout.readTreeArtistNames()).toEqual(fullTree);
+      const recorder = await startFrameStateRecorder(page, mobileLayout.drawerRevealProbes);
       await mobileLayout.libraryButton.click();
       await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'false');
+      await page.waitForTimeout(1200);
+      const frames = await recorder.finish();
+      await testInfo.attach('drawer-reveal-frames.json', { body: JSON.stringify(frames, null, 1), contentType: 'application/json' });
+      // Diagnosis (temporary): one line per recorded state of the drawer's scroll boxes and the selected row.
+      for (const { at, source, state } of frames.slice(0, 80)) {
+        console.log(`[drawer-reveal] ${at}ms ${source} rail=${state.rail['aria-hidden']}|${state.rail.class}|tf=${state.rail.transform}|oy=${state.rail.overflowY}|st=${state.rail.scrollTop}/${state.rail.clientHeight}/${state.rail.scrollHeight}|y=${state.rail.rect?.y},x=${state.rail.rect?.x} list=st${state.list.scrollTop}/${state.list.clientHeight}/${state.list.scrollHeight}|oy=${state.list.overflowY} sel=${state.selected.present ? `${state.selected['data-sidebar-artist']}@${state.selected.rect?.y}` : 'none'}`);
+      }
       await expect(mobileLayout.currentTreeEntries).toHaveAttribute('data-sidebar-artist', band);
       await expect(mobileLayout.currentTreeEntries).toBeInViewport();
     });

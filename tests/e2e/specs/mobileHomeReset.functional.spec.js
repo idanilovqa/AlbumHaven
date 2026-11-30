@@ -8,6 +8,52 @@ const PROBLEMATIC_ALBUMS = ['Comfortably Numb Sidebar Fixture 01', 'Comfortably 
 // pollers, and the Sources totals prefetch's bounded startup retry. Everything else after Home is Home's own.
 const isLibraryBackgroundRequest = ({ path, url }) => path === '/status' || path === '/playback/state'
   || url === '/home-data?source_totals=1';
+
+// DIAGNOSTIC ONLY (throwaway branch): live listener registrations by target, type and caller.
+const LISTENER_TRACKER = () => {
+  const live = new Map();
+  const proto = EventTarget.prototype;
+  const add = proto.addEventListener;
+  const remove = proto.removeEventListener;
+  const ids = new WeakMap();
+  let next = 0;
+  const idOf = (value) => {
+    if (!value || (typeof value !== 'object' && typeof value !== 'function')) return String(value);
+    if (!ids.has(value)) ids.set(value, ++next);
+    return ids.get(value);
+  };
+  const capture = options => Boolean(typeof options === 'boolean' ? options : options?.capture);
+  const label = (target) => {
+    if (target === window) return 'window';
+    if (target === document) return 'document';
+    if (target?.nodeType === 1) return `${target.tagName.toLowerCase()}${target.id ? `#${target.id}` : ''}${target.classList?.[0] ? `.${target.classList[0]}` : ''}`;
+    return target?.constructor?.name || 'unknown';
+  };
+  proto.addEventListener = function (type, listener, options) {
+    if (listener && !(typeof options === 'object' && options?.once)) {
+      const key = `${idOf(this)}|${type}|${idOf(listener)}|${capture(options)}`;
+      if (!live.has(key)) {
+        const stack = String(new Error().stack || '').split('\n').slice(2, 5).map(line => line.trim()).join(' <- ');
+        live.set(key, { target: this, type, stack });
+        options?.signal?.addEventListener?.('abort', () => live.delete(key));
+      }
+    }
+    return add.call(this, type, listener, options);
+  };
+  proto.removeEventListener = function (type, listener, options) {
+    live.delete(`${idOf(this)}|${type}|${idOf(listener)}|${capture(options)}`);
+    return remove.call(this, type, listener, options);
+  };
+  window.__diagListeners = () => {
+    const groups = {};
+    for (const { target, type, stack } of live.values()) {
+      const connected = target?.nodeType ? (target.isConnected ? 'attached' : 'DETACHED') : 'object';
+      const key = `${label(target)} [${connected}] ${type} :: ${stack}`;
+      groups[key] = (groups[key] || 0) + 1;
+    }
+    return { total: live.size, groups };
+  };
+};
 const HOME_SETTLE_MS = 3000;
 // Main-thread task time from the Home tap until Home settles: target plus grace is the hard ceiling.
 const HOME_MAIN_THREAD = { targetMs: 1000, graceMs: 400 };
@@ -104,6 +150,8 @@ test.describe('mobile Home reset', () => {
   }) => {
     const mobileLayout = new MobileLayoutPage(page);
     const cycles = [];
+    const diag = [];
+    await page.addInitScript(LISTENER_TRACKER);
 
     for (const [cycle, title] of PROBLEMATIC_ALBUMS.entries()) {
       await stepLogger.step(`Cycle ${cycle + 1}: open ${title} Album Details from Problematic Files`, async () => {
@@ -139,6 +187,25 @@ test.describe('mobile Home reset', () => {
         console.log(`[FTC-MOBILE-HOME-003] cycle ${cycle + 1} Home main thread ${work.mainThreadMs} ms (${verdict}); nodes ${work.nodes}; listeners ${work.listeners}`);
         expect(verdict, `Home main-thread task time ${work.mainThreadMs} ms`).not.toBe('hard-fail');
         cycles.push(work);
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Performance.enable');
+        await cdp.send('HeapProfiler.enable');
+        await cdp.send('HeapProfiler.collectGarbage');
+        await cdp.send('HeapProfiler.collectGarbage');
+        const metrics = Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({ name, value }) => [name, value]));
+        await cdp.detach();
+        const tracked = await page.evaluate(() => window.__diagListeners());
+        diag.push(tracked);
+        console.log(`[DIAG-HOME-003] cycle ${cycle + 1} after GC: nodes ${metrics.Nodes}; listeners ${metrics.JSEventListeners}; documents ${metrics.Documents}; tracked live registrations ${tracked.total}`);
+        if (cycle === 1) {
+          const [a, b] = diag;
+          for (const key of new Set([...Object.keys(a.groups), ...Object.keys(b.groups)])) {
+            const delta = (b.groups[key] || 0) - (a.groups[key] || 0);
+            if (delta !== 0) console.log(`[DIAG-HOME-003] delta ${delta > 0 ? '+' : ''}${delta} (now ${b.groups[key] || 0}) ${key}`);
+          }
+          const detached = Object.entries(b.groups).filter(([key]) => key.includes('DETACHED'));
+          for (const [key, count] of detached) console.log(`[DIAG-HOME-003] detached ${count} ${key}`);
+        }
       });
     }
 

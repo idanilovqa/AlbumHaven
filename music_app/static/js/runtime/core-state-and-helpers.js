@@ -63,6 +63,7 @@ const state = {
     pendingStartupHydrationFollowup: null,
     pendingViewTransition: false,
     pendingViewTransitionRequestId: 0,
+    pendingViewTransitionKeepsGalleryBar: false,
     activeViewPayloadReady: false,
     pendingSearchCommitTimer: 0,
     recentSearchQueries: [],
@@ -841,6 +842,9 @@ function renderLibraryLoader(data = {}, options = {}) {
   // Tracks briefly showed the old selected artist). The tree shows again once it has rendered the new results.
   holdSearchPendingRail(searching);
   document.getElementById('shell-main-surface')?.classList.toggle('has-library-loader', shouldShow);
+  // SMALL-12: a source switch that loads its albums keeps the Gallery header, already showing the new count.
+  document.querySelector?.('[data-gallery-bar-instance="gallery"]')?.toggleAttribute('data-kept-over-library-loader',
+    shouldShow && pendingViewTransition && state.ui.pendingViewTransitionKeepsGalleryBar === true && !scanPageVisible);
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const galleryWasHidden = scroll.hidden;
   setDomPropertyIfChanged(scroll, 'hidden', shouldShow);

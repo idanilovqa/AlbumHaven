@@ -492,6 +492,7 @@ function beginPendingViewTransition(requestId, options = {}) {
   state.ui.pendingGallerySearch = options.showSearchProgress === true;
   state.ui.pendingViewTransition = true;
   state.ui.pendingViewTransitionRequestId = Number(requestId || 0);
+  state.ui.pendingViewTransitionKeepsGalleryBar = options.keepGalleryBar === true;
   // Keep the current gallery mounted while the replacement payload is loading.
   // Removing image sources here forced already-decoded covers to be requested and
   // decoded again after every search or artist-family transition.

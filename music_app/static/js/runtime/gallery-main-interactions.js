@@ -1278,6 +1278,7 @@ function transitionGalleryMain(action, options = {}) {
       // Loaded albums may not cover the new sources; load instead of flashing an empty Library.
       showViewTransition: getFilteredGalleryMainModel().totals.albumCount === 0,
       transitionDetail: 'Loading the selected sources...',
+      keepGalleryBar: true,
     });
   }
 }

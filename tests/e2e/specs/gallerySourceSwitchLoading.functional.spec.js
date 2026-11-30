@@ -186,7 +186,9 @@ test('FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the f
         expect(switched.length).toBeGreaterThan(0);
         // From the frame the switch shows the new sources, the count is already theirs.
         expect(switched.filter(frame => frame.summary !== expected)
-          .map(({ at, summary }) => ({ at, summary }))).toEqual([]);
+          .map(({ at, summary, contextName, loaderVisible, galleryVisible }) => ({
+            at, summary, contextName, loaderVisible, galleryVisible,
+          }))).toEqual([]);
         // The subheader never disappears, shows another number, or moves.
         expect(recorded.filter(frame => ![before.summary, expected].includes(frame.summary)
           || frame.summaryBox?.x !== before.summaryBox.x || frame.summaryBox?.y !== before.summaryBox.y)

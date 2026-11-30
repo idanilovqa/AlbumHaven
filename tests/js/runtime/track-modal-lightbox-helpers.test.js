@@ -2338,20 +2338,6 @@ async function run() {
   }
 
   {
-    // a2 D4 (owner): while the Offline notice shows, no "Unable to load album details" toast repeats it.
-    const { context } = loadHelper({
-      onFetchAlbumDetails() {
-        return Promise.reject(new TypeError('Failed to fetch'));
-      },
-    });
-    context.AlbumHavenAppCopy = { isReadOnly: () => true };
-    context.openTrackModal({ key: 'alpha', name: 'Album Alpha', preview_only: true });
-    await flushMicrotasks();
-
-    assert.equal(context.showToastCalls.length, 0);
-  }
-
-  {
     const pendingFetches = new Map();
     const { context } = loadHelper({
       initialAlbums: [

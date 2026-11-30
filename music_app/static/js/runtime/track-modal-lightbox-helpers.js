@@ -842,7 +842,7 @@ function openTrackModal(album, options = {}) {
         return;
       }
       console.error('[AlbumHaven][AlbumDetails] Failed to load full album details.', error);
-      showAlbumDetailsLoadFailure();
+      showToast('Unable to load album details.', 'error', 3200);
     }).finally(() => {
       resumeGalleryCoverLoadsAfterTrackModalAction(coverLoadSuspensionToken);
     });
@@ -991,7 +991,7 @@ async function resolveHydratedTrackModalActionAlbum(button) {
     });
   } catch (error) {
     console.error('[AlbumHaven][AlbumDetails] Failed to load full album details for action.', error);
-    showAlbumDetailsLoadFailure();
+    showToast('Unable to load album details.', 'error', 3200);
     return null;
   }
 }
@@ -1362,10 +1362,4 @@ function attachModalEvents() {
       stepLightbox(1);
     }
   });
-}
-
-// a2 D4 (owner): while the Offline notice shows, it already says why album details cannot load.
-function showAlbumDetailsLoadFailure() {
-  if (globalThis.AlbumHavenAppCopy?.isReadOnly?.()) return;
-  showToast('Unable to load album details.', 'error', 3200);
 }

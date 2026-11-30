@@ -259,10 +259,14 @@ test.describe('phone owner regressions', () => {
         isClosed: () => expect(mobileLayout.accountMenu).toBeHidden() },
     ];
 
-    await stepLogger.step('Open an artist page with album cards', async () => {
-      await galleryActions.goto(artistPage(INFO_ARTIST));
+    await stepLogger.step('Open the All artists gallery, whose cards fill every column', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await mobileLayout.libraryButton.click();
+      await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'false');
+      await mobileLayout.allArtists.click();
       await galleryActions.waitForGalleryReady();
-      await expect(mobileLayout.galleryCards.first()).toBeVisible();
+      await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'true');
+      await expect(mobileLayout.galleryCards.nth(2)).toBeVisible();
     });
 
     for (const { name, open, surface, isOpen, isClosed } of surfaces) {
@@ -297,8 +301,8 @@ test.describe('phone owner regressions', () => {
     const mobileLayout = new MobileLayoutPage(page);
 
     await stepLogger.step('ADMIN-SLOW: the Admin page opens within budget', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.goto('/');
+      await expect(mobileLayout.home).toBeVisible();
       await mobileLayout.settingsButton.tap();
       await expect(mobileLayout.adminLink).toBeVisible();
       const recorder = await startFrameStateRecorder(page, settings.settingsProbes);
@@ -335,8 +339,8 @@ test.describe('phone Appearance section picker', () => {
     const mobileLayout = new MobileLayoutPage(page);
 
     await stepLogger.step('Open the phone Appearance section picker in the running app', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.goto('/');
+      await expect(mobileLayout.home).toBeVisible();
       await mobileLayout.openSettings();
       await mobileLayout.subsectionButton.click();
       await expect(mobileLayout.subsectionMenu).toBeVisible();

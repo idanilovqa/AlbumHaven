@@ -19,8 +19,8 @@ test.describe('phone Album Details totals', () => {
     const table = trackModalActions.trackModal.albumTrackTable;
 
     await stepLogger.step('Open the main-plus-bonus album on a phone', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.goto('/');
+      await expect(mobileLayout.home).toBeVisible();
       await mobileLayout.search(MAIN_AND_BONUS_ALBUM);
       await searchToolbarActions.waitForQuery(MAIN_AND_BONUS_ALBUM);
       await galleryActions.waitForAlbumVisible(MAIN_AND_BONUS_ALBUM);

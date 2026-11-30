@@ -1412,6 +1412,32 @@ test('Album Details highlights matching track credits without highlighting unrel
     [true, false, true]);
 });
 
+// TRACK-ARTIST-FEATURED (owner, 11-29, Dark Moor2): a track without the server's row (an edited credit not yet read
+// back) shows its own artist under its title when that artist is not the album's; the album's own tracks show none.
+test('Album Details credits a track artist that is not the album artist when the server row is missing', () => {
+  let renderedConfig;
+  const context = loadHelper([], {
+    state: { player: { current: null }, view: { query: '' } },
+    document: { documentElement: { getAttribute: () => null } },
+    escapeHtml: value => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    formatLoopTime: () => '0:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml(config) { renderedConfig = config; return '<div>table</div>'; },
+  });
+  context.buildTrackListHtml([
+    { path: 'one.mp3', title: 'Shadowland', artist: 'Dark Moor', album_artist: 'Dark Moor', track_number: 1 },
+    { path: 'two.mp3', title: 'Hand of Doom', artist: 'Dark Moor2', album_artist: 'Dark Moor', track_number: 2 },
+    { path: 'three.mp3', title: 'Calling', artist: 'Guest', album_artist: 'Dark Moor', track_number: 3 },
+  ], {
+    album_artist: 'Dark Moor',
+    track_rows: [{ path: 'three.mp3', title: 'Calling', secondary_artist: 'Server Credit' }],
+  });
+  assert.deepEqual(Array.from(renderedConfig.groups.flatMap(group => group.tracks), track => track.secondaryArtist),
+    ['', 'Dark Moor2', 'Server Credit']);
+});
+
 test('Album Details highlights every track on a disc whose CD name matches the search', () => {
   let renderedConfig;
   const context = loadHelper([], {

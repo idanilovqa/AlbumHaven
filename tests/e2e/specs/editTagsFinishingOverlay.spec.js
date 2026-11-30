@@ -102,12 +102,14 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
         // unobscured under its heading.
         onBeforeResponse: async () => {
           await trackModalActions.waitForTitle(albumDetailsTitle(FINISHING_RENAMED_ALBUM));
+          // Read while Album Details is still open: closing it is not part of what it showed.
+          const { details } = await frames.read();
+          expectShownWithinBudgetAndKept(details, ({ title }) => title.includes(FINISHING_RENAMED_ALBUM)
+            && !title.includes(FINISHING_ALBUM), "Album Details' new album name");
           await trackModalActions.close();
           await galleryActions.waitForAlbumCardShownUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM, { year: FINISHING_YEAR });
           await galleryActions.waitForAlbumHidden(FINISHING_ALBUM);
-          const { frames: seen, details } = await frames.read();
-          expectShownWithinBudgetAndKept(details, ({ title }) => title.includes(FINISHING_RENAMED_ALBUM)
-            && !title.includes(FINISHING_ALBUM), "Album Details' new album name");
+          const { frames: seen } = await frames.read();
           const cardNames = frame => frame.sections.flatMap(({ blocks }) => blocks.flatMap(({ albums }) => albums.map(([name]) => name)));
           expectShownWithinBudgetAndKept(seen, frame => cardNames(frame).includes(FINISHING_RENAMED_ALBUM)
             && !cardNames(frame).includes(FINISHING_ALBUM), 'The renamed card');

@@ -130,4 +130,3 @@ export async function readFirstStartWork(options = {}) {
     .split(/\s+/).map((value) => Number.parseInt(value, 10));
   return { relationStates, galleryHeaders };
 }
-

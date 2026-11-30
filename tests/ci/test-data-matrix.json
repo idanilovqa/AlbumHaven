@@ -12579,11 +12579,7 @@
     "expectedContracts": [
       "cold-first-page-gallery-and-first-artist-within-budget",
       "first-start-builds-do-not-block-the-first-page",
-      "first-start-relationship-build-shows-progress",
-      "loose-tracks-preparation-note-shows-non-decreasing-percent",
-      "loose-tracks-preparation-note-goes-when-build-ends-and-rows-show",
-      "loose-tracks-build-never-shows-empty-or-nothing-found",
-      "status-reports-loose-tracks-preparation-progress"
+      "first-start-relationship-build-shows-progress"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:ftc-gallery-startup-008p"

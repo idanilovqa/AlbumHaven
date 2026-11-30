@@ -206,6 +206,8 @@
 /* Default density (pages of loose tracks): between Album Details' compact rows and the earlier roomy rows
    (owner, 11-29: those felt enormous). Normal text size and a small gap between the title and its second line. */
 .album-track-table[data-density='default'] .album-track-table__secondary { margin-top: 3px; font-size: max(.78em, .7rem); line-height: 1.25; }
+/* Two-line rows keep within the approved 50px at the app's 16px root (a row read 51.8px with the default 7px). */
+.album-track-table[data-density='default'] .album-track-table__row--secondary { padding-top: 6px; padding-bottom: 6px; }
 .album-track-table[data-density='default'] .album-track-table__disc--collapsible .album-track-table__row { contain-intrinsic-block-size: auto 34px; }
 .album-track-table[data-density='default'] .album-track-table__disc--collapsible .album-track-table__row--secondary {
   contain-intrinsic-block-size: auto calc(1.2em + 1rem + 17px);

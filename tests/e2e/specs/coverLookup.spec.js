@@ -785,6 +785,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
 
 });
 
+const PASTED_PORTRAIT_FIXTURE = 'Synthetic Cover Artist 03 - Portrait Fixture 03 - 2026';
 // Owner (UI-2, COVER-PASTE-DUPLICATE, COVER-PASTE-SCROLL-TO-MATCH, COV-003, COVER-OTHER-ART-NO-DOUBLE), approved for
 // release PR #159 on 2026-11-29: the real clipboard paste flow on an album whose current cover bytes also exist
 // as Art/CD.JPG, so the replaced cover needs no extra backup card.
@@ -797,7 +798,8 @@ test('FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once 
 }) => {
   test.setTimeout(360_000);
   const lookup = coverLookupActions.coverLookup;
-  const fixtureCover = findFixtureCoverBySubtitle(Object.values(MANUAL_PROVIDER_COVER).join(' - '));
+  // A clipboard picture this album does not have.
+  const fixtureCover = findFixtureCoverBySubtitle(PASTED_PORTRAIT_FIXTURE);
   expect(fixtureCover).not.toBeNull();
   let before = [];
   let otherArtBefore = [];
@@ -818,7 +820,20 @@ test('FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once 
     expect(otherArtBefore.length).toBeGreaterThan(0);
   });
 
-  await stepLogger.step('Paste through the browser clipboard twice: one PASTED card, revealed and glowing', async () => {
+  await stepLogger.step('Pasting a picture LOCAL already lists adds no card and reveals the LOCAL card', async () => {
+    // The clipboard fixture's canonical picture is this album's own cover.jpg (and Art/CD.JPG).
+    const localCopy = findFixtureCoverBySubtitle(Object.values(MANUAL_PROVIDER_COVER).join(' - '));
+    expect(localCopy).not.toBeNull();
+    await coverLookupActions.pasteComposerImageFromProvider(localCopy.assetId);
+    await expect(lookup.pendingAttachmentByName('image.png')).toBeVisible();
+    await lookup.manualExtractButton.click();
+    await expect(lookup.pendingAttachments).toHaveCount(0);
+    await expect(lookup.stagedCoverCards).toHaveCount(0);
+    await expect(lookup.localSectionCoverCards).toHaveCount(before.length);
+    await coverLookupActions.expectExistingCardRevealedAndSuggested(lookup.localCoverCardByName('cover.jpg'));
+  });
+
+  await stepLogger.step('Pasting a new picture twice keeps one PASTED card, revealed and glowing', async () => {
     await coverLookupActions.pasteComposerImageFromProvider(fixtureCover.assetId);
     await expect(lookup.pendingAttachmentByName('image.png')).toBeVisible();
     await lookup.manualExtractButton.click();

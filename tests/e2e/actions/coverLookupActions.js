@@ -609,7 +609,12 @@ export class CoverLookupActions {
   }
 
   // Owner (B10/UI-2): one reopen shows the saved cover; a second open is never needed. Every painted frame of
-  // that one opening is recorded, and each frame with a card already selects the saved cover.
+  // that one opening is recorded: no frame selects any other cover, and once LOCAL has loaded (UI-3: until then
+  // nothing reads Selected) every frame selects the saved one.
+  static localLoaded(sample) {
+    return !sample.loadingLines && !sample.localPlaceholders;
+  }
+
   async observeOneOpening(openGallery, options = {}) {
     const observation = await this.coverLookup.startOpeningObservation();
     let samples;
@@ -633,8 +638,10 @@ export class CoverLookupActions {
     expect(remoteCandidates.find(candidate => candidate.id === String(expectedCandidateId || ''))?.selected)
       .toBe(false);
     expect(painted.length).toBeGreaterThan(0);
-    expect(painted.filter(sample => !sample.savedRemoteActive || sample.activeLocal),
-      'every painted frame of the one reopen selects the saved remote cover').toEqual([]);
+    expect(painted.filter(sample => sample.activeLocal || sample.activeRemote
+      || (CoverLookupActions.localLoaded(sample) && !sample.savedRemoteActive)),
+    'every painted frame of the one reopen selects the saved remote cover once LOCAL has loaded, and nothing else')
+      .toEqual([]);
     return { source, remoteCandidates };
   }
 
@@ -651,8 +658,11 @@ export class CoverLookupActions {
     expect(remoteCandidates.filter(candidate => candidate.selected)).toEqual([]);
     const reference = await this.coverReferences.coverReferenceForPath(activeLocalCover.sourcePath);
     expect(painted.length).toBeGreaterThan(0);
-    expect(painted.filter(sample => sample.activeLocal !== reference || sample.activeRemote || sample.savedRemoteActive),
-      'every painted frame of the one reopen selects the canonical local cover').toEqual([]);
+    expect(painted.filter(sample => sample.activeRemote || sample.savedRemoteActive
+      || (sample.activeLocal && sample.activeLocal !== reference)
+      || (CoverLookupActions.localLoaded(sample) && sample.activeLocal !== reference)),
+    'every painted frame of the one reopen selects the canonical local cover once LOCAL has loaded, and nothing else')
+      .toEqual([]);
     return { activeLocalCover, remoteCandidates };
   }
 

@@ -106,7 +106,12 @@ export class MobilePolishPage extends MobileLayoutPage {
     const slot = reference.titleLeft - reference.leadingLeft;
     const shift = backSelector ? slot : 0;
     if (backSelector) expect(actual.backLeft, 'backLeft').toBeCloseTo(reference.titleLeft, 0);
-    for (const key of ['surfaceTop', 'titleTop', 'titleLeft', 'summaryTop', 'summaryLeft', 'leadingTop', 'leadingLeft', 'actionsTop']) {
+    // Owner-approved 2026-11-30: a page with Back (Admin) keeps its actions in its own bar, while the phone
+    // Gallery's sit beside its title and counts; every other slot matches Gallery's.
+    if (backSelector) expect(actual.actionsTop, 'actionsTop').toBeCloseTo(0, 0);
+    const keys = ['surfaceTop', 'titleTop', 'titleLeft', 'summaryTop', 'summaryLeft', 'leadingTop', 'leadingLeft',
+      ...(backSelector ? [] : ['actionsTop'])];
+    for (const key of keys) {
       const expected = ['titleLeft', 'summaryLeft'].includes(key) ? reference[key] + shift : reference[key];
       expect(actual[key], key).toBeCloseTo(expected, 0);
     }
@@ -244,6 +249,9 @@ export class MobilePolishPage extends MobileLayoutPage {
   }
 
   async expectPlayerMetadataNearCover() {
+    // The player shows the pressed song once the server confirms the press (v0.11.56), not on the click itself.
+    await expect(this.playerArtist).toBeVisible();
+    await expect(this.page.locator('#player-cover-button')).toBeVisible();
     const art = await this.page.locator('#player-cover-button').boundingBox();
     const title = await this.playerArtist.boundingBox();
     expect(title.x - (art.x + art.width)).toBeGreaterThanOrEqual(0);

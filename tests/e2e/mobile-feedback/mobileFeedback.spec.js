@@ -200,10 +200,17 @@ test('Cover Look Up has one header, two candidates, pinned action and artwork co
   await app.backButton.click();
   await details.coverLightboxButton.click();
   await expect(app.fullArtwork).toBeVisible();
-  await expect(app.fullArtworkNav.getByRole('button', { name: 'Next cover' })).toBeVisible();
-  const picture = await app.fullArtwork.boundingBox(), controls = await app.fullArtworkNav.boundingBox();
-  expect(controls.y).toBeGreaterThanOrEqual(picture.y + picture.height);
-  await snapshot('33-full-artwork-controls');
+  // Owner-approved 2026-11-30: on a phone the next cover is a swipe away; there are no Previous or Next buttons.
+  await expect(app.previousCoverButton).not.toBeVisible();
+  await expect(app.nextCoverButton).not.toBeVisible();
+  const firstCover = await app.fullArtwork.getAttribute('src');
+  expect(firstCover).toBeTruthy();
+  await app.swipeFullArtwork('left');
+  await expect(app.fullArtwork, 'a left swipe shows the next cover').not.toHaveAttribute('src', firstCover);
+  await expect(app.fullArtwork).toBeVisible();
+  await snapshot('33-full-artwork-next-cover');
+  await app.swipeFullArtwork('right');
+  await expect(app.fullArtwork, 'a right swipe brings the first cover back').toHaveAttribute('src', firstCover);
 });
 
 test('long related family stays narrow and All Artists follows the top scrolled artist', async ({ page, app, snapshot }) => {

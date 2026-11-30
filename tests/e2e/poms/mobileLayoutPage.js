@@ -110,6 +110,8 @@ export class MobileLayoutPage {
     this.familyArtists = page.locator('#artist-family-panel [data-gallery-family-artist]');
     this.fullArtwork = page.locator('#image-lightbox-image');
     this.fullArtworkNav = page.locator('.image-lightbox-navigation');
+    this.previousCoverButton = page.locator('#image-lightbox-prev');
+    this.nextCoverButton = page.locator('#image-lightbox-next');
     this.allArtists = page.locator('#sidebar-list a').filter({ hasText: /All artists/i }).first();
     this.galleryScroll = page.locator('#albums-scroll');
     this.mobileNavigation = page.locator('#mobile-navigation');
@@ -560,6 +562,24 @@ export class MobileLayoutPage {
   async librarySectionLabelsFit() {
     // parity-check: allow-read-only-measurement-evaluate -- measure the requested single drawer heading.
     return this.artistHeading.evaluate(heading => heading.scrollWidth <= heading.clientWidth);
+  }
+
+  // A real one-finger horizontal swipe across the full artwork: 'left' asks for the next cover, 'right' the previous.
+  async swipeFullArtwork(direction) {
+    const box = await this.fullArtwork.boundingBox();
+    const y = box.y + box.height / 2;
+    const [from, to] = direction === 'left' ? [0.8, 0.2] : [0.2, 0.8];
+    const x = fraction => box.x + box.width * fraction;
+    const cdp = await this.page.context().newCDPSession(this.page);
+    try {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x(from), y, id: 0 }] });
+      for (let step = 1; step <= 8; step++) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove', touchPoints: [{ x: x(from + (to - from) * step / 8), y, id: 0 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally { await cdp.detach(); }
   }
 
   async longPressAlbum() {

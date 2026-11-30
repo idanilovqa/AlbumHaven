@@ -63,6 +63,7 @@ test.describe('phone played track row', () => {
     galleryActions,
     globalPlayerActions,
     page,
+    playbackEvidence,
     searchToolbarActions,
     stepLogger,
     trackModalActions,
@@ -88,8 +89,12 @@ test.describe('phone played track row', () => {
 
     await stepLogger.step('Tap the first track; it plays', async () => {
       const first = await trackModalActions.readTrackAt(0);
+      const playbackMark = await playbackEvidence.playbackMark();
       await table.playButtons.nth(0).tap();
       await globalPlayerActions.waitForCurrentTrack({ path: first.path, trackTitle: first.title });
+      const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: playbackMark, path: first.path });
+      expect(evidence.nonZeroSamples, 'the tapped track really sounds').toBeGreaterThan(0);
+      expect(evidence.renderedFrameDelta, 'the tapped track really renders').toBeGreaterThan(0);
       await expect(table.rows.nth(0)).toHaveClass(/album-track-table__row--playing/u);
       second = await trackModalActions.readTrackAt(1);
     });

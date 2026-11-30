@@ -85,6 +85,20 @@ async function mount(ui, options) {
   return cleanup;
 }
 
+test('the saved choice shows settled and a choice made here animates (FTC-PREVIEW-STORAGE-001)', async () => {
+  const ui = runtime({ mode: 'custom', active_root: 'D:/Previews', operation_state: 'idle' });
+  ui.context.window.AlbumHavenMountAdminServer(ui.context.document);
+  await settleController();
+  assert.equal(ui.custom.checked, true);
+  assert.equal(ui.custom.dataset.uiRadioRestored, '');
+  assert.equal(ui.albumFolders.dataset.uiRadioRestored, '');
+  ui.custom.checked = false;
+  ui.albumFolders.checked = true;
+  ui.albumFolders.listeners.get('change')();
+  assert.equal('uiRadioRestored' in ui.albumFolders.dataset, false);
+  assert.equal('uiRadioRestored' in ui.custom.dataset, false);
+});
+
 test('save stays disabled until a valid unsaved choice exists', async () => {
   const ui = runtime({
     mode: 'album_folders', revision: 4, operation_state: 'idle',

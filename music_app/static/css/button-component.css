@@ -348,6 +348,8 @@ box-shadow: none !important;
 .ui-radio-option input[type='radio']:checked { border-color: var(--ui-radio-accent); }
 .ui-radio-option input[type='radio']:checked::before { transform: scale(1); }
 @media (prefers-reduced-motion: reduce) { .ui-radio-option input[type='radio']::before { transition: none; } }
+/* A choice restored from saved state is shown settled; only a choice the user makes animates in. */
+.ui-radio-option input[type='radio'][data-ui-radio-restored]::before { transition: none; }
 .ui-radio-option input[type='radio']:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff)); outline-offset: 2px; }
 .ui-radio-option:has(input:disabled) { opacity: .45; cursor: not-allowed; }
 .ui-radio-option:has(input:disabled) input { cursor: not-allowed; }

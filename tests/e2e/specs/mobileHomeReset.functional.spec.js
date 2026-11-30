@@ -34,7 +34,7 @@ const LISTENER_TRACKER = () => {
       const key = `${idOf(this)}|${type}|${idOf(listener)}|${capture(options)}`;
       if (!live.has(key)) {
         const stack = String(new Error().stack || '').split('\n').slice(2, 5).map(line => line.trim()).join(' <- ');
-        live.set(key, { target: this, type, stack });
+        live.set(key, { ref: new WeakRef(this), name: label(this), type, stack });
         options?.signal?.addEventListener?.('abort', () => live.delete(key));
       }
     }
@@ -44,14 +44,25 @@ const LISTENER_TRACKER = () => {
     live.delete(`${idOf(this)}|${type}|${idOf(listener)}|${capture(options)}`);
     return remove.call(this, type, listener, options);
   };
-  window.__diagListeners = () => {
+  window.__diagListeners = (mark = false) => {
     const groups = {};
-    for (const { target, type, stack } of live.values()) {
+    const marked = {};
+    let total = 0;
+    for (const [key, { ref, name, type, stack }] of live) {
+      const target = ref.deref();
+      if (!target) { live.delete(key); continue; }
+      total += 1;
       const connected = target?.nodeType ? (target.isConnected ? 'attached' : 'DETACHED') : 'object';
-      const key = `${label(target)} [${connected}] ${type} :: ${stack}`;
-      groups[key] = (groups[key] || 0) + 1;
+      const group = `${name} [${connected}] ${type} :: ${stack}`;
+      groups[group] = (groups[group] || 0) + 1;
+      if (mark && connected === 'DETACHED' && !(group in marked)) {
+        const markerName = `DiagLeak${Object.keys(marked).length}`;
+        const Marker = { [markerName]: class {} }[markerName];
+        target.__diagLeak = new Marker();
+        marked[group] = markerName;
+      }
     }
-    return { total: live.size, groups };
+    return { total, groups, marked };
   };
 };
 const HOME_SETTLE_MS = 3000;
@@ -205,6 +216,53 @@ test.describe('mobile Home reset', () => {
           }
           const detached = Object.entries(b.groups).filter(([key]) => key.includes('DETACHED'));
           for (const [key, count] of detached) console.log(`[DIAG-HOME-003] detached ${count} ${key}`);
+          const { marked } = await page.evaluate(() => window.__diagListeners(true));
+          for (const [group, markerName] of Object.entries(marked)) console.log(`[DIAG-HOME-003] marker ${markerName} = ${group}`);
+          const snap = await page.context().newCDPSession(page);
+          const chunks = [];
+          snap.on('HeapProfiler.addHeapSnapshotChunk', ({ chunk }) => chunks.push(chunk));
+          await snap.send('HeapProfiler.enable');
+          await snap.send('HeapProfiler.collectGarbage');
+          await snap.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false });
+          await snap.detach();
+          const heap = JSON.parse(chunks.join(''));
+          const { node_fields: nf, edge_fields: ef, node_types: [nodeTypes], edge_types: [edgeTypes] } = heap.snapshot.meta;
+          const NF = nf.length; const EF = ef.length;
+          const nName = nf.indexOf('name'); const nEdges = nf.indexOf('edge_count'); const nType = nf.indexOf('type');
+          const eType = ef.indexOf('type'); const eName = ef.indexOf('name_or_index'); const eTo = ef.indexOf('to_node');
+          const { nodes, edges, strings } = heap;
+          const count = nodes.length / NF;
+          const firstEdge = new Uint32Array(count + 1);
+          for (let i = 0; i < count; i += 1) firstEdge[i + 1] = firstEdge[i] + nodes[i * NF + nEdges] * EF;
+          const parent = new Int32Array(count).fill(-1);
+          const parentEdge = new Int32Array(count).fill(-1);
+          parent[0] = 0;
+          const queue = [0];
+          for (let q = 0; q < queue.length; q += 1) {
+            const node = queue[q];
+            for (let e = firstEdge[node]; e < firstEdge[node + 1]; e += EF) {
+              const kind = edgeTypes[edges[e + eType]];
+              if (kind === 'weak' || kind === 'shortcut') continue;
+              const to = edges[e + eTo] / NF;
+              if (parent[to] !== -1) continue;
+              parent[to] = node; parentEdge[to] = e; queue.push(to);
+            }
+          }
+          const nodeLabel = i => `${nodeTypes[nodes[i * NF + nType]]}:${String(strings[nodes[i * NF + nName]]).slice(0, 80)}`;
+          const edgeLabel = (e) => {
+            const kind = edgeTypes[edges[e + eType]];
+            const raw = edges[e + eName];
+            return `${kind}:${kind === 'element' || kind === 'hidden' ? raw : String(strings[raw]).slice(0, 60)}`;
+          };
+          for (const markerName of Object.values(marked)) {
+            let found = -1;
+            for (let i = 0; i < count; i += 1) if (strings[nodes[i * NF + nName]] === markerName && nodeTypes[nodes[i * NF + nType]] === 'object') { found = i; break; }
+            if (found === -1) { console.log(`[DIAG-HOME-003] retainers ${markerName}: marker not in snapshot`); continue; }
+            if (parent[found] === -1) { console.log(`[DIAG-HOME-003] retainers ${markerName}: unreachable from roots`); continue; }
+            const path = [];
+            for (let i = found; i !== 0 && path.length < 40; i = parent[i]) path.push(`${nodeLabel(i)} <=[${edgeLabel(parentEdge[i])}]`);
+            console.log(`[DIAG-HOME-003] retainers ${markerName}:\n    ${path.join('\n    ')}`);
+          }
         }
       });
     }

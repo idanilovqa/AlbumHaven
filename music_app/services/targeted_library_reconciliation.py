@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import stat
 from threading import Event, Lock
 from typing import Any
 
@@ -262,7 +263,7 @@ class TargetedLibraryReconciler:
         active_by_path = {
             str(resolved): (resolved, root)
             for resolved, root in (
-                (candidate.resolve(strict=False), root) for candidate, root in active_targets
+                (_library_path(candidate, root_path(root)), root) for candidate, root in active_targets
             )
         }
         if yields():
@@ -483,20 +484,51 @@ class TargetedLibraryReconciler:
         return tuple(paths)
 
 
-def _is_within(path: Path, resolved_root: Path) -> bool:
+def _library_path(path: Path, resolved_root: Path) -> Path:
+    """The path's place in the library: resolved, unless it reaches its media through a junction.
+
+    A library folder that is a Windows junction onto another drive is in the library, as a scan
+    walks it (FTC-LIBROOTS-021); resolving it would place its files on that drive instead. A
+    symbolic link out of the root still resolves outside it and is never read."""
+    resolved = path.resolve(strict=False)
+    if _relative_to(resolved, resolved_root):
+        return resolved
+    absolute = Path(os.path.abspath(path))
+    if not _relative_to(absolute, resolved_root):
+        return resolved
+    folders = [absolute, *absolute.parents][: len(absolute.relative_to(resolved_root).parts)]
+    return absolute if any(_is_junction(folder) for folder in folders) else resolved
+
+
+def _is_junction(path: Path) -> bool:
     try:
-        path.resolve(strict=False).relative_to(resolved_root)
-    except (OSError, ValueError):
+        reparse_tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return reparse_tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+
+
+def _relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
         return False
     return True
+
+
+def _is_within(path: Path, resolved_root: Path) -> bool:
+    try:
+        return _relative_to(_library_path(path, resolved_root), resolved_root)
+    except OSError:
+        return False
 
 
 def _album_directory(path: Path, resolved_root: Path) -> Path:
     from music_app.services.library import _track_album_container
 
-    album_directory = Path(
-        _track_album_container(path.resolve(strict=False))
-    ).resolve(strict=False)
+    album_directory = _library_path(
+        Path(_track_album_container(_library_path(path, resolved_root))), resolved_root,
+    )
     try:
         album_directory.relative_to(resolved_root)
     except (OSError, ValueError):

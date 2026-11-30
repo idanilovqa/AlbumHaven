@@ -63,18 +63,18 @@ export class MobilePolishPage extends MobileLayoutPage {
 
   async readSharedHeaderGeometry(bar, surfaceSelector, leadingSelector, backSelector = null) {
     await expect(bar).toBeVisible();
-    await expect(bar.locator(leadingSelector)).toBeVisible();
+    if (leadingSelector) await expect(bar.locator(leadingSelector)).toBeVisible();
     // parity-check: allow-read-only-measurement-evaluate -- compare the same rendered GalleryBar slots across routes.
     return bar.evaluate((node, selectors) => {
       const box = element => element.getBoundingClientRect();
       const surfaceNode = node.closest(selectors.surface);
       const title = node.querySelector('.gallery-bar__title');
       const summary = node.querySelector('.gallery-bar__summary');
-      const leading = node.querySelector(selectors.leading);
+      const leading = selectors.leading ? node.querySelector(selectors.leading) : null;
       const actions = node.querySelector(':scope > .gallery-bar__actions');
       const back = selectors.back ? node.querySelector(selectors.back) : null;
       const [barBox, surfaceBox, titleBox, summaryBox, leadingBox, actionsBox] =
-        [node, surfaceNode, title, summary, leading, actions].map(box);
+        [node, surfaceNode, title, summary, leading, actions].map(element => (element ? box(element) : null));
       const titleStyle = getComputedStyle(title), summaryStyle = getComputedStyle(summary);
       return {
         surfaceTop: barBox.top - surfaceBox.top,
@@ -82,8 +82,8 @@ export class MobilePolishPage extends MobileLayoutPage {
         titleLeft: titleBox.left - barBox.left,
         summaryTop: summaryBox.top - barBox.top,
         summaryLeft: summaryBox.left - barBox.left,
-        leadingTop: leadingBox.top - barBox.top,
-        leadingLeft: leadingBox.left - barBox.left,
+        leadingTop: leadingBox ? leadingBox.top - barBox.top : null,
+        leadingLeft: leadingBox ? leadingBox.left - barBox.left : null,
         actionsTop: actionsBox.top - barBox.top,
         backLeft: back ? box(back).left - barBox.left : null,
         titleFontSize: titleStyle.fontSize,
@@ -99,8 +99,26 @@ export class MobilePolishPage extends MobileLayoutPage {
     return this.readSharedHeaderGeometry(this.mainGalleryBar, '.shell-main-surface', '#mobile-library-button');
   }
 
+  // Owner-approved 2026-11-30: at desktop width the Gallery has no leading hamburger (the Artist Tree has its own
+  // toggle), so its header is read without a leading slot and that absence is asserted.
+  async readDesktopGalleryHeaderGeometry() {
+    await expect(this.mainGalleryBar.locator('#mobile-library-button')).not.toBeVisible();
+    return this.readSharedHeaderGeometry(this.mainGalleryBar, '.shell-main-surface', null);
+  }
+
   async expectSharedHeaderGeometry(reference, bar, surfaceSelector, leadingSelector, backSelector = null) {
     const actual = await this.readSharedHeaderGeometry(bar, surfaceSelector, leadingSelector, backSelector);
+    if (reference.leadingLeft === null) {
+      // The desktop Gallery's exemption (owner 2026-11-30): the other surface keeps its own leading control at its
+      // bar's start, before its title; every vertical slot and the typography still match the Gallery's.
+      expect(actual.leadingLeft, 'leadingLeft').toBeCloseTo(0, 0);
+      expect(actual.titleLeft, 'title after the leading control').toBeGreaterThan(actual.leadingLeft);
+      for (const key of ['surfaceTop', 'titleTop', 'summaryTop']) expect(actual[key], key).toBeCloseTo(reference[key], 0);
+      for (const key of ['titleFontSize', 'titleLineHeight', 'titleWeight', 'summaryFontSize', 'summaryLineHeight']) {
+        expect(actual[key], key).toBe(reference[key]);
+      }
+      return;
+    }
     // Owner-approved 2026-11-29 (hamburger, then Back, then title): a page with Back puts Back where the Gallery
     // title starts and moves the title and its summary one slot right (the Admin title at 92 px beside Gallery's 46).
     const slot = reference.titleLeft - reference.leadingLeft;
@@ -121,7 +139,9 @@ export class MobilePolishPage extends MobileLayoutPage {
   }
 
   async expectAdminHeaderMatches(reference) {
-    await this.expectSharedHeaderGeometry(reference, this.accountBar, '.settings-outlet', '[data-settings-nav-toggle]', '.page-gallery-bar__back');
+    // The desktop reference has no leading slot, so no Back slot shift applies there.
+    const back = reference.leadingLeft === null ? null : '.page-gallery-bar__back';
+    await this.expectSharedHeaderGeometry(reference, this.accountBar, '.settings-outlet', '[data-settings-nav-toggle]', back);
   }
 
   async expectGalleryHeaderMatches(reference) {
@@ -426,7 +446,17 @@ export class MobilePolishPage extends MobileLayoutPage {
   }
 
   async expectCardTextAndStats() {
-    await expect(this.page.locator('.album-card .is-card-text-overflowing').first()).toBeVisible();
+    // Owner-approved 2026-11-30: since the card's artist and year are separate rows only a long artist name
+    // overflows, so the gallery is scrolled (real wheel input) to a long family artist's card first.
+    const longCard = this.galleryCards.filter({
+      has: this.page.locator('.gallery-card__artist', { hasText: 'Northlight & The Lumen Trio' }),
+    }).first();
+    for (let step = 0; step < 40 && !(await longCard.isVisible()); step += 1) {
+      await this.galleryScroll.hover();
+      await this.page.mouse.wheel(0, 300);
+    }
+    await expect(longCard).toBeVisible();
+    await expect(longCard.locator('.is-card-text-overflowing').first()).toBeVisible();
     await this.expectNumericRatings();
     await expect(this.page.locator('.album-card .rating-row[data-rating-value="0"]:visible')).toHaveCount(0);
     // parity-check: allow-read-only-measurement-evaluate -- every rendered title and statistic keeps a single line.

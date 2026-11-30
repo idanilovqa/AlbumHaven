@@ -240,10 +240,27 @@ def _merge_newer_published_inventory(
         for path, entry in dict(publication_state.get("file_cache") or {}).items()
         if path not in removed
     }
-    file_cache.update({
+    adopted = {
         path: entry for path, entry in published.items()
         if _published_entry_is_newer(entry, file_cache.get(path))
-    })
+    }
+    # Why each newer publication was or was not adopted, for the republish log line.
+    publication_state["superseded_merge"] = {
+        "published": len(published),
+        "adopted": len(adopted),
+        "kept_scanned": [
+            {
+                "file": str(path).replace("\\", "/").rsplit("/", 1)[-1],
+                "published_mtime": (entry or {}).get("mtime"),
+                "scanned_mtime": (file_cache.get(path) or {}).get("mtime"),
+                "published_album": (entry or {}).get("album"),
+                "scanned_album": (file_cache.get(path) or {}).get("album"),
+            }
+            for path, entry in list(published.items())[:20]
+            if path not in adopted and path in file_cache
+        ][:5],
+    }
+    file_cache.update(adopted)
     publication_state["file_cache"] = file_cache
     publication_state["albums"] = build_albums_from_file_cache(
         file_cache, set(separate_release_keys or set()),
@@ -622,6 +639,7 @@ def refresh_library_state(
                     cfg, logger,
                     "Library scan republishing over newer watcher or tag-edit changes",
                     level="info", attempt=republish_attempt + 1,
+                    merge=publication_state.pop("superseded_merge", None),
                 )
         publication_state.pop("cover_inventory_checked_at", None)
         publication_state.pop("scan_library_roots", None)

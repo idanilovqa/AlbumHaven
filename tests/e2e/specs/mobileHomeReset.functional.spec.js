@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { LIBRARY_WIDE_LOOSE_TRACKS } from '../helpers/looseTracksScenario.js';
 import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 
 // Read-only sidebar fixtures at the top of the fixture's alphabetical Problematic Files list.
@@ -72,6 +73,7 @@ test.describe('mobile Home reset', () => {
   });
 
   test('FTC-MOBILE-HOME-002 mobile Home closes Loose Tracks and renders Home', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
     galleryActions,
     page,
     stepLogger,
@@ -85,6 +87,9 @@ test.describe('mobile Home reset', () => {
       await expect(page).toHaveURL(/\/loose-tracks(?:\?|$)/);
       await expect(nonAlbumPage).toBeVisible();
       await expect(mobileLayout.pageTitle).toHaveText('Loose Tracks');
+      // The looseTracks scenario seeds real loose tracks: the page counts and lists exactly them.
+      await expect(mobileLayout.pageSummary).toHaveText(`${LIBRARY_WIDE_LOOSE_TRACKS.titles.length} tracks`);
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE_LOOSE_TRACKS);
     });
 
     await stepLogger.step('The app brand synchronously retires Loose Tracks and owns Home', async () => {

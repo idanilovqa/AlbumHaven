@@ -20783,3 +20783,24 @@ def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_chan
     [failed] = payload["failed_ignored_repairs"]
     assert failed["row_key"] == rows[3]["ignored_repair_key"]
     assert (failed["filename"], failed["problem_reason"], failed["failure_kind"]) == ("01 Here.flac", "Missing cover art", "error")
+
+
+def test_problematic_files_never_lists_an_album_for_its_exception_tracks_alone():
+    """Owner, 2026-11-30: Interview and Non-album rarity tracks are intentional, so an album is listed only for a
+    real problem with a stated reason (or a repair); its exception tracks alone list nothing and show no "!"."""
+    from music_app.services import library_browse_postgres as browse
+
+    def album(**changes):
+        entry = {"path": "/m/01.mp3", "title": "T1", "artist": "Various Artists", "album": "Outtakes",
+                 "album_artist": "Various Artists", "year": 2026, "track_number": 1, "exception_type": "Interview"}
+        return {"key": "various::outtakes", "name": "Outtakes", "album_artist": "Various Artists", "year": 2026,
+                "cover_path": "/c.png", "local_cover_width": 1200, "local_cover_height": 1200,
+                "tracks": [{"path": "/m/01.mp3", "title": "T1", "track_number": 1, "disc_number": 1,
+                            "exception_type": "Interview", "artist": "Various Artists"}],
+                "_file_entries": [entry], "_ignored_repair_keys": set(), "_separate_release_keys": set(),
+                "_duplicate_file_counts": {}, **changes}
+
+    assert browse._problematic_album_summary_payload(album()) is None
+    listed = browse._problematic_album_summary_payload(album(cover_path=None))
+    assert listed["problem_reasons"] == ["Missing cover art"]
+    assert listed["track_paths"] == ["/m/01.mp3"]

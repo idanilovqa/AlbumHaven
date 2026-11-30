@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { LIBRARY_WIDE_LOOSE_TRACKS } from '../helpers/looseTracksScenario.js';
 
 // Owner rule: every piece of the shared GalleryBar has its own place and order and looks the same on every page.
 for (const width of [360, 390, 412]) {
@@ -7,6 +8,7 @@ for (const width of [360, 390, 412]) {
     test.use({ hasTouch: true, viewport: { width, height: 844 } });
 
     test(`FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at ${width}px`, { tag: '@area:gallery-search' }, async ({
+      artistPageSettingsActions,
       galleryActions,
       page,
       stepLogger,
@@ -27,6 +29,9 @@ for (const width of [360, 390, 412]) {
       await stepLogger.step('Loose Tracks from the drawer', async () => {
         await mobileLayout.openLooseTracksFromDrawer();
         await expect(mobileLayout.pageTitle).toHaveText('Loose Tracks');
+        // The looseTracks scenario seeds real loose tracks: the slots are read on a populated page.
+        await expect(mobileLayout.pageSummary).toHaveText(`${LIBRARY_WIDE_LOOSE_TRACKS.titles.length} tracks`);
+        await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE_LOOSE_TRACKS);
         slots.looseTracks = await mobileLayout.readHeaderSlots();
       });
       for (const tab of ['problematic-files', 'rules']) {

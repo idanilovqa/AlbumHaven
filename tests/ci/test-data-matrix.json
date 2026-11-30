@@ -753,7 +753,8 @@
       "navigation-tree-header-has-only-fold-control",
       "loose-tracks-single-side-bar-button-under-artist-tree",
       "side-bar-buttons-draw-their-icons",
-      "loose-tracks-page-lists-seeded-rows"
+      "loose-tracks-page-lists-seeded-rows",
+      "search-shows-loading-while-it-runs"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:artist-tree-side-bar",
@@ -11297,20 +11298,25 @@
     "test": "tests/e2e/specs/mobileHomeReset.functional.spec.js",
     "case": "FTC-MOBILE-HOME-002 mobile Home closes Loose Tracks and renders Home",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:mobile-home-reset"
+      "search:mobile-home-reset",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "mobile-home-closes-loose-tracks",
       "mobile-home-restores-root-url",
-      "mobile-home-renders-without-retained-loose-tracks"
+      "mobile-home-renders-without-retained-loose-tracks",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-mobile-home-002",
+      "filesystemCopy": "media/cases/loose-mobile-home-002"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -11461,19 +11467,24 @@
     "test": "tests/e2e/specs/phoneHeaderSlots.functional.spec.js",
     "case": "FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 360px",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:phone-header-slots"
+      "search:phone-header-slots",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "phone-header-hamburger-one-slot-360",
-      "phone-header-main-text-one-slot-360"
+      "phone-header-main-text-one-slot-360",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-phone-header-slots-360",
+      "filesystemCopy": "media/cases/loose-phone-header-slots-360"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -11482,19 +11493,24 @@
     "test": "tests/e2e/specs/phoneHeaderSlots.functional.spec.js",
     "case": "FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 390px",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:phone-header-slots"
+      "search:phone-header-slots",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "phone-header-hamburger-one-slot-390",
-      "phone-header-main-text-one-slot-390"
+      "phone-header-main-text-one-slot-390",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-phone-header-slots-390",
+      "filesystemCopy": "media/cases/loose-phone-header-slots-390"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -11503,19 +11519,24 @@
     "test": "tests/e2e/specs/phoneHeaderSlots.functional.spec.js",
     "case": "FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 412px",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:phone-header-slots"
+      "search:phone-header-slots",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "phone-header-hamburger-one-slot-412",
-      "phone-header-main-text-one-slot-412"
+      "phone-header-main-text-one-slot-412",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-phone-header-slots-412",
+      "filesystemCopy": "media/cases/loose-phone-header-slots-412"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -17160,7 +17181,9 @@
       "loose-tracks-section-header-has-no-length",
       "loose-tracks-row-density-between-album-details-and-50px",
       "loose-tracks-rows-after-artist-round-trip",
-      "desktop-logo-closes-loose-tracks-and-clears-url"
+      "desktop-logo-closes-loose-tracks-and-clears-url",
+      "section-collapse-hides-total-length",
+      "artist-loose-tracks-header-keeps-gallery-lines"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:loose-tracks-owner-002",
@@ -17198,7 +17221,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
-    "case": "FTC-LOOSE-OWNER-004 Problematic Files loose tracks show the problem mark whose hover names the reason and which opens that entry",
+    "case": "FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry",
     "profile": "functional-core",
     "fixtureScenario": "looseTracks",
     "setupScope": "isolated",
@@ -17209,7 +17232,8 @@
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "problem-mark-only-on-problematic-files-tracks",
+      "exception-tracks-without-a-real-problem-are-not-listed",
+      "problem-mark-only-on-a-track-with-a-real-stated-problem",
       "problem-mark-hover-names-real-reason",
       "problem-mark-opens-its-problematic-files-entry"
     ],
@@ -17237,7 +17261,9 @@
       "loose-tracks-redraws-at-phone-width",
       "loose-tracks-page-again-at-desktop-width",
       "playback-continues-through-width-switches",
-      "player-art-reopens-loose-tracks"
+      "player-art-reopens-loose-tracks",
+      "phone-columns-keep-number-track-length-and-path-only-in-landscape",
+      "phone-header-count-on-line-two"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:loose-tracks-owner-005",

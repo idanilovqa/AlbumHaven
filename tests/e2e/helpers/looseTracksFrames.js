@@ -67,3 +67,30 @@ export async function finishLooseTracksFrameRecording(recording) {
   await recording.dispose();
   return samples;
 }
+
+// Where a GalleryBar's title and summary text sit inside their header, and its leading control's centre line.
+export async function readHeaderGeometry(header, selectors) {
+  // parity-check: allow-read-only-measurement-evaluate -- read the settled text boxes of one rendered header
+  return header.evaluate((node, sel) => {
+    const textBox = (element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect();
+    };
+    const bounds = node.getBoundingClientRect();
+    const title = textBox(node.querySelector(sel.title));
+    const summary = textBox(node.querySelector(sel.summary));
+    const leading = [...node.querySelectorAll(sel.leading)].find((element) => element.getClientRects().length);
+    const leadingBox = leading?.getBoundingClientRect();
+    return {
+      titleTop: Math.round(title.top - bounds.top),
+      titleLeft: Math.round(title.left - bounds.left),
+      titleCenter: Math.round(title.top - bounds.top + title.height / 2),
+      summaryTop: Math.round(summary.top - bounds.top),
+      summaryBelowTitle: summary.top >= title.bottom - 1,
+      bottomSpace: Math.round(bounds.bottom - summary.bottom),
+      leadingCenter: leadingBox ? Math.round(leadingBox.top - bounds.top + leadingBox.height / 2) : null,
+      leadingRight: leadingBox ? Math.round(leadingBox.right - bounds.left) : null,
+    };
+  }, selectors);
+}

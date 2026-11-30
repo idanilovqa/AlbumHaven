@@ -103,6 +103,8 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
     expect(firstMastodon, 'the new results render in the tree').toBeGreaterThanOrEqual(submitted);
     const whileSearching = frames.slice(submitted, firstMastodon);
     expect(whileSearching.filter((frame) => frame.metallica), JSON.stringify(frames.slice(0, firstMastodon + 1))).toEqual([]);
+    // NEW-005 (owner): while the search runs the library shows Loading instead of the previous results.
+    expect(whileSearching.some((frame) => frame.loading), JSON.stringify(frames.slice(0, firstMastodon + 1))).toBe(true);
     expect(frames.slice(firstMastodon).some((frame) => frame.metallica)).toBe(false);
   });
   await stepLogger.step('INT-033: on a phone the Loose Tracks page header shows "Loose Tracks / N tracks"', async () => {

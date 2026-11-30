@@ -47,6 +47,9 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumBusyTable = this.nonAlbumTracksModal.locator('.album-track-table[aria-busy="true"]');
     this.nonAlbumSubtitle = page.locator('#non-album-modal-subtitle');
     this.nonAlbumAlbumTrackTable = new AlbumTrackTable(this.nonAlbumTracksModal);
+    this.nonAlbumPageHeader = page.locator('#non-album-modal-header');
+    this.galleryHeader = page.locator('[data-gallery-bar-instance="gallery"]');
+    this.mobilePageHeader = page.locator('#mobile-page-header');
     this.nonAlbumTracksEditTagsButton = this.nonAlbumTracksModal.getByRole('button', {
       name: 'Edit tags',
       exact: true,
@@ -79,6 +82,15 @@ export class ArtistPageSettings extends BasePage {
 
   get nonAlbumTrackTitleSelector() {
     return '#non-album-modal [data-track-row-path] .album-track-table__title';
+  }
+
+  // The shared GalleryBar's text runs and leading control (helpers/looseTracksFrames.js readHeaderGeometry).
+  get headerGeometrySelectors() {
+    return {
+      title: '.gallery-bar__title',
+      summary: '.gallery-bar__summary',
+      leading: '.non-album-modal-back:not([hidden]), [data-mobile-back]:not([hidden]), #mobile-back-button:not([hidden])',
+    };
   }
 
   // What the Loose Tracks frame recorder (helpers/looseTracksFrames.js) reads.

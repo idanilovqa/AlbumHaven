@@ -6686,9 +6686,6 @@ def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str,
                 "_ignored_repair_keys": set(ignored_repair_keys),
                 "_separate_release_keys": set(separate_release_keys),
                 "_duplicate_file_counts": {},
-                "_has_exception_override": (
-                    row_payload.get("exception_override_present") is True
-                ),
                 "_duplicate_candidate": bool(row_payload.get("duplicate_candidate")),
             }
             albums[album_identity] = album
@@ -6706,10 +6703,6 @@ def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str,
             album["_duplicate_candidate"] = bool(
                 album.get("_duplicate_candidate")
                 or row_payload.get("duplicate_candidate")
-            )
-            album["_has_exception_override"] = bool(
-                album.get("_has_exception_override")
-                or row_payload.get("exception_override_present") is True
             )
 
         track_path = str(row_payload.get("file_private_path") or "").strip()
@@ -8375,11 +8368,9 @@ def _problematic_album_summary_payload(
         track_problem_rows=resolved_track_problem_rows,
     )
     repair_preview = _problematic_encoding_repair_preview(album, include_preview_rows=False)
-    if (
-        not reasons
-        and not repair_preview["has_repairs"]
-        and not album.get("_has_exception_override")
-    ):
+    # An exception (Interview, Non-album rarity, Custom Collection) is the owner's intent, not a problem: an album
+    # is listed only for a real problem with a stated reason, or a repair (owner, 2026-11-30).
+    if not reasons and not repair_preview["has_repairs"]:
         return None
     tracks = [
         {

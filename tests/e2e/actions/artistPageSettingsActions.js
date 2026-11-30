@@ -1,6 +1,10 @@
 import { expect } from '@playwright/test';
 
-import { finishLooseTracksFrameRecording, startLooseTracksFrameRecording } from '../helpers/looseTracksFrames.js';
+import {
+  finishLooseTracksFrameRecording,
+  readHeaderGeometry,
+  startLooseTracksFrameRecording,
+} from '../helpers/looseTracksFrames.js';
 
 export class ArtistPageSettingsActions {
   async expectNonAlbumTrackPaths(paths) {
@@ -159,6 +163,28 @@ export class ArtistPageSettingsActions {
     await expect(page.nonAlbumTrackSectionTitles).toHaveText(sections.map(({ title }) => title));
     await expect(page.nonAlbumSectionHeadings).toHaveText(sections.map(({ title, count }) => (
       new RegExp(`^\\s*${title}\\s*${count} tracks?\\s*$`, 'u'))));
+  }
+
+  async toggleNonAlbumSection(title) {
+    await this.artistPageSettings.nonAlbumSectionSummaryByTitle(title).click();
+  }
+
+  async readHeaderGeometry(header) {
+    return readHeaderGeometry(header, this.artistPageSettings.headerGeometrySelectors);
+  }
+
+  // UI-12: on a phone #, Track and Length stay whole in the table; File path shows only with room.
+  async expectPhoneLooseTrackColumns({ pathShown }) {
+    const page = this.artistPageSettings;
+    const viewport = page.page.viewportSize();
+    for (const cell of [page.nonAlbumNumberCells.first(), page.nonAlbumTrackCells.first(), page.nonAlbumDurationCells.first()]) {
+      await expect(cell).toBeVisible();
+      const box = await cell.boundingBox();
+      expect(box.x, 'the column starts on screen').toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, 'the column ends on screen').toBeLessThanOrEqual(viewport.width + 0.5);
+    }
+    if (pathShown) await expect(page.nonAlbumPathCells.first()).toBeVisible();
+    else await expect(page.nonAlbumPathCells.first()).toBeHidden();
   }
 
   async playNonAlbumTrack(trackTitle) {

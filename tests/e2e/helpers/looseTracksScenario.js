@@ -9,6 +9,7 @@ export const RARITY_ARTIST = 'E2E Rarity Artist';
 export const RARITY_ALBUM = 'Two Track Rarity Fixture';
 export const RARITY_YEAR = '2026';
 export const RARITY_TRACK = 'Apply Rarity Here';
+export const INTERVIEW_ALBUM = 'Rarity Outtakes Archive';
 export const INTERVIEW_TRACKS = Array.from({ length: 18 }, (_, index) => `Rarity Outtakes Archive Track ${index + 1}`);
 
 // Library-wide Loose Tracks: every row title and each section's title and count.

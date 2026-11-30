@@ -4,6 +4,7 @@ import { AppBar } from '../poms/index.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
   DELETED_INTERVIEW,
+  INTERVIEW_ALBUM,
   INTERVIEW_TRACKS,
   LIBRARY_WIDE_LOOSE_TRACKS as LIBRARY_WIDE,
   RARITY_ALBUM,
@@ -149,6 +150,35 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await navigationPanelActions.expectLooseTracksRailSelected();
     });
 
+    await stepLogger.step('UI-038: collapsing a section hides the total length and expanding it shows it again', async () => {
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await expect(artistPageSettings.nonAlbumTrackTotal).toBeVisible();
+      await artistPageSettingsActions.toggleNonAlbumSection('Interviews');
+      await expect(artistPageSettings.nonAlbumSectionSummaryByTitle('Interviews')).toHaveAttribute('aria-expanded', 'false');
+      await expect(artistPageSettings.nonAlbumTrackTotal).toBeHidden();
+      await artistPageSettingsActions.toggleNonAlbumSection('Interviews');
+      await expect(artistPageSettings.nonAlbumSectionSummaryByTitle('Interviews')).toHaveAttribute('aria-expanded', 'true');
+      await expect(artistPageSettings.nonAlbumTrackTotal).toBeVisible();
+    });
+
+    await stepLogger.step('BUGFIX-09: with Back, the artist\'s Loose Tracks header keeps the Gallery header lines', async () => {
+      await artistPageSettingsActions.closeNonAlbumTracks();
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      const gallery = await artistPageSettingsActions.readHeaderGeometry(artistPageSettings.galleryHeader);
+      await artistPageSettingsActions.openNonAlbumTracks(1);
+      const loose = await artistPageSettingsActions.readHeaderGeometry(artistPageSettings.nonAlbumPageHeader);
+      const label = JSON.stringify({ gallery, loose });
+      expect(Math.abs(loose.titleTop - gallery.titleTop), label).toBeLessThanOrEqual(1);
+      expect(Math.abs(loose.summaryTop - gallery.summaryTop), label).toBeLessThanOrEqual(1);
+      expect(Math.abs(loose.bottomSpace - gallery.bottomSpace), label).toBeLessThanOrEqual(1);
+      // Only the leading Back moves the text, and only sideways.
+      expect(loose.leadingRight, label).not.toBeNull();
+      expect(loose.titleLeft, label).toBeGreaterThanOrEqual(loose.leadingRight);
+      await artistPageSettingsActions.closeNonAlbumTracks();
+    });
+
     await stepLogger.step('BUGFIX-08 / LT-ROW-DENSITY: title then "artist • year", rows between Album Details and 50px', async () => {
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
@@ -231,7 +261,7 @@ test.describe('Loose Tracks owner defects on the web', () => {
     });
   });
 
-  test('FTC-LOOSE-OWNER-004 Problematic Files loose tracks show the problem mark whose hover names the reason and which opens that entry', { tag: '@area:gallery-search' }, async ({
+  test('FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry', { tag: '@area:gallery-search' }, async ({
     artistPageSettingsActions,
     galleryActions,
     stepLogger,
@@ -239,13 +269,13 @@ test.describe('Loose Tracks owner defects on the web', () => {
   }) => {
     const { artistPageSettings } = artistPageSettingsActions;
     let reasons = '';
-    await stepLogger.step('Every loose track Problematic Files lists carries the problem mark and the rarity mark names its reasons', async () => {
+    await stepLogger.step('Only the rarity carries the problem mark, which names its reasons; the Interviews carry none', async () => {
       await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
-      // The seeded Interviews' album is listed too, so here every loose track is a listed one.
-      await expect(artistPageSettings.nonAlbumProblemButtons).toHaveCount(LIBRARY_WIDE.titles.length);
+      // Owner (2026-11-30): exceptions are intended; only the rarity, whose album has a real stated problem, is listed.
+      await expect(artistPageSettings.nonAlbumProblemButtons).toHaveCount(1);
       const problem = artistPageSettings.problemButtonForNonAlbumTrack(RARITY_TRACK);
       await problem.hover();
       await expect(problem).toHaveAttribute('title', PROBLEM_TITLE);
@@ -260,6 +290,10 @@ test.describe('Loose Tracks owner defects on the web', () => {
       expect(detail.title).toBe(RARITY_ALBUM);
       expect([...new Set(detail.problemReasons.map((text) => text.trim()))].join(', '), JSON.stringify(detail))
         .toBe(reasons);
+      // The Interviews' album has no real problem, so Problematic Files has no entry for it.
+      const listed = (await utilityProblematicFilesActions.readCompleteListItems()).map((item) => item.title);
+      expect(listed).toContain(RARITY_ALBUM);
+      expect(listed).not.toContain(INTERVIEW_ALBUM);
     });
   });
 
@@ -291,6 +325,17 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).toBeInViewport();
       await expect(artistPageSettings.nonAlbumDialog).not.toHaveAttribute('aria-modal', 'true');
       await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: playedTo + 1 });
+    });
+
+    await stepLogger.step('UI-12 / BUGFIX-10: #, Track and Length stay whole, File path only in landscape; the count is line two', async () => {
+      await artistPageSettingsActions.expectPhoneLooseTrackColumns({ pathShown: false });
+      const header = await artistPageSettingsActions.readHeaderGeometry(artistPageSettings.mobilePageHeader);
+      expect(header.summaryBelowTitle, JSON.stringify(header)).toBe(true);
+      await page.setViewportSize({ width: 844, height: 390 });
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await artistPageSettingsActions.expectPhoneLooseTrackColumns({ pathShown: true });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await artistPageSettingsActions.expectPhoneLooseTrackColumns({ pathShown: false });
     });
 
     await stepLogger.step('FIX-RESPONSIVE-01: back at desktop width it is the page again, still playing', async () => {

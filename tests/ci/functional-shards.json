@@ -779,7 +779,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
-              "case": "FTC-LOOSE-OWNER-004 Problematic Files loose tracks show the problem mark whose hover names the reason and which opens that entry",
+              "case": "FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry",
               "area": "gallery-search"
             },
             {

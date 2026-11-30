@@ -60,18 +60,71 @@ const ARTIST_CONJUNCTION_TARGET = Object.freeze({
 });
 
 test('FTC-COVERS-032 current 1200px cover clears stale poor-quality alert', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
   galleryActions,
   settingsModalAppBarActions,
+  stepLogger,
+  trackModalActions,
   utilityProblematicFilesActions,
   utilityTabBarActions,
 }) => {
-  await galleryActions.goto('/?surface=albums');
-  await galleryActions.waitForGalleryReady();
-  await settingsModalAppBarActions.openSettings();
-  await utilityTabBarActions.openTab('problematic-files');
-  await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
-  await utilityProblematicFilesActions.search(MANUAL_PROVIDER_COVER.album);
-  await utilityProblematicFilesActions.waitForNoSearchResults(MANUAL_PROVIDER_COVER.album);
+  const modal = trackModalActions.trackModal;
+  let currentCoverPath = '';
+
+  await stepLogger.step('Problematic Files does not list the album for poor art', async () => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('problematic-files');
+    await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+    await utilityProblematicFilesActions.search(MANUAL_PROVIDER_COVER.album);
+    await utilityProblematicFilesActions.waitForNoSearchResults(MANUAL_PROVIDER_COVER.album);
+  });
+
+  await stepLogger.step('Album Details never shows the poor-art alert for the current 1200px cover', async () => {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    const frames = await modal.startArtQualityAlertObservation();
+    const opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(MANUAL_PROVIDER_COVER);
+    await trackModalActions.waitForLoadedSummary();
+    await coverLookupActions.readDisplayedImageEvidence(modal.detailedCoverImage, 'current Album Details cover');
+    const samples = await modal.finishArtQualityAlertObservation(frames);
+    expect(samples.filter(sample => sample.alert), JSON.stringify(samples)).toEqual([]);
+    await expect(modal.artQualityAlert).toHaveCount(0);
+    currentCoverPath = await coverPathForReference(opened.album.cover_ref);
+    expect(currentCoverPath).toBeTruthy();
+  });
+
+  await stepLogger.step('Choosing the bigger cover clears the alert in the still-open Album Details', async () => {
+    const artwork = await createUndersizedAlbumArtwork(currentCoverPath, randomUUID().replaceAll('-', ''), 400);
+    try {
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalResultsReady();
+      const poor = await coverLookupActions.selectLocalCoverByNameAndSave(path.basename(artwork.artworkPath));
+      expect([poor.updatedAlbum?.local_cover_width, poor.updatedAlbum?.local_cover_height]).toEqual([400, 400]);
+      await expect(modal.artQualityAlert).toBeVisible();
+      await expect(modal.artQualityAlert).toContainText('Poor art quality');
+
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalResultsReady();
+      const frames = await modal.startArtQualityAlertObservation();
+      const restored = await coverLookupActions.selectLocalCoverBySourcePathAndSave(currentCoverPath);
+      await coverLookupActions.readDisplayedImageEvidence(modal.detailedCoverImage, 'restored Album Details cover', {
+        expectedCoverPath: restored.selectedCoverPath,
+        expectedCoverRevision: restored.updatedAlbum?.cover_revision,
+      });
+      const samples = await modal.finishArtQualityAlertObservation(frames);
+      const poorSrc = samples[0]?.coverSrc;
+      const firstChanged = samples.findIndex(sample => sample.coverSrc !== poorSrc);
+      expect(firstChanged, JSON.stringify(samples)).toBeGreaterThan(0);
+      // The alert goes with the poor cover: no frame showing the chosen cover still shows it.
+      expect(samples.slice(firstChanged).filter(sample => sample.alert), JSON.stringify(samples)).toEqual([]);
+      await expect(modal.artQualityAlert).toHaveCount(0);
+      await trackModalActions.close();
+    } finally {
+      await artwork.cleanup();
+    }
+  });
 });
 
 test('FTC-COVERS-024 manual composer preserves staged images and exclusive choices at narrow width', { tag: '@area:cover-providers' }, async ({
@@ -212,6 +265,10 @@ async function resolveObservedCoverPaths(samples) {
   return samples.map((sample) => ({ ...sample, paths: sample.paths.map((reference) => paths.get(reference)) }));
 }
 
+// Owner (2026-11-15 handoff): after a pasted save, Fixture 09 lists its earlier cover.png, the replaced cover.jpg
+// kept as cover-existing-1.jpg, and the new cover.jpg, selected, in this order on every reopen.
+const PASTED_SAVE_LOCAL_ORDER = Object.freeze(['cover.png', 'cover-existing-1.jpg', 'cover.jpg']);
+
 test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, and mobile caches', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,
@@ -281,6 +338,9 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
       'previous distinct local cover',
     );
     expect(previousDistinctLocalCover.isActive).toBe(false);
+    const beforeSave = await coverLookupActions.readLocalSectionCoverCandidates();
+    expect(beforeSave.map(card => card.name).sort()).toEqual(['cover.jpg', 'cover.png']);
+    const replacedCoverBytes = beforeSave.find(card => card.name === 'cover.jpg').image.sha256;
     await coverLookupActions.chooseComposerImages([pickerPath]);
     await expect(lookup.pendingAttachmentByName(pickerName)).toBeVisible();
     await lookup.manualExtractButton.click();
@@ -304,6 +364,9 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
       response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/utilities/cover-lookup/pasted-image-save'
     ));
+    // Hold the real write so the first reopen happens before the save lands (owner, 2026-11-15).
+    await setPastedCoverSaveHeld(test.info(), true);
+    const taskStatusFrames = await lookup.startTaskStatusObservation(USER_OWNED_IMPROVEMENT_TARGET.album);
     await lookup.saveRemoteButton.click();
     await saveRequestPromise;
     await expect(lookup.drawer).toBeVisible();
@@ -327,6 +390,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
       expect(new Set(sample.paths).size).toBe(sample.paths.length);
       expect(sample.activeIndexes).toEqual([sample.paths.length - 1]);
     }
+    coverLookupActions.expectLocalFramesShowOnly(firstReopenOrders, PASTED_SAVE_LOCAL_ORDER, 'first reopen, before the save lands');
     const immediateDeleteButtons = lookup.localCoverDeleteButtons;
     await expect(immediateDeleteButtons).toHaveCount(await lookup.localCoverCards.count());
     for (let index = 0; index < await immediateDeleteButtons.count(); index += 1) {
@@ -336,6 +400,12 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     await expect(lookup.saveRemoteButton).toBeEnabled();
     await coverLookupActions.closeModal();
 
+    // Owner (UI-029, ART-CHOSEN-AFTER-ACCEPT): "Art chosen" appears only once the save is accepted.
+    const heldStatusFrames = await lookup.finishTaskStatusObservation(taskStatusFrames);
+    expect(heldStatusFrames.length).toBeGreaterThan(0);
+    expect(heldStatusFrames.filter(status => /Art chosen/.test(status)),
+      'no frame between Save and the accepted save says Art chosen').toEqual([]);
+    await setPastedCoverSaveHeld(test.info(), false);
     const saveResponse = await saveResponsePromise;
     const payload = await saveResponse.json();
     expect(saveResponse.status()).toBe(200);
@@ -380,6 +450,29 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     for (const sample of await resolveObservedCoverPaths(secondReopenOrders)) {
       expect(sample.paths).toEqual(authoritativePaths);
       expect(sample.activeIndexes).toEqual([sample.paths.length - 1]);
+    }
+    coverLookupActions.expectLocalFramesShowOnly(secondReopenOrders, PASTED_SAVE_LOCAL_ORDER, 'second reopen, after the save lands');
+    // The earlier covers plus exactly one new card: the replaced cover.jpg is kept once, as its backup.
+    expect(authoritativeCandidates.map(candidate => candidate.name)).toEqual(PASTED_SAVE_LOCAL_ORDER);
+    expect(authoritativeCandidates).toHaveLength(beforeSave.length + 1);
+    for (const earlier of beforeSave) {
+      expect(authoritativeCandidates.filter(candidate => candidate.image.sha256 === earlier.image.sha256),
+        `${earlier.name} is listed exactly once`).toHaveLength(1);
+    }
+    expect(authoritativeCandidates.find(candidate => candidate.name === 'cover-existing-1.jpg')?.image.sha256)
+      .toBe(replacedCoverBytes);
+    await coverLookupActions.closeModal();
+    await expect(lookup.modal).toBeHidden();
+
+    // Owner (UI-2): a reopen after waiting shows the same cards; nothing appears late or moves.
+    await page.waitForTimeout(5000);
+    const thirdReopenOrderObservation = await lookup.startLocalCoverOrderObservation();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    const thirdReopenOrders = await lookup.finishLocalCoverOrderObservation(thirdReopenOrderObservation);
+    coverLookupActions.expectLocalFramesShowOnly(thirdReopenOrders, PASTED_SAVE_LOCAL_ORDER, 'third reopen, after waiting');
+    for (const sample of await resolveObservedCoverPaths(thirdReopenOrders)) {
+      expect(sample.paths).toEqual(authoritativePaths);
     }
     await coverLookupActions.closeModal();
     await expect(lookup.modal).toBeHidden();
@@ -1769,7 +1862,7 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
     const payload = await coverLookupActions.selectRemoteCandidateByIdAndSave(spotifyCandidate.id);
     expect(payload.optimistic_cover_ref).toBe('');
     expect(payload.optimistic_remote_source).toBe('spotify');
-    const reopened = await coverLookupActions.reopenUntilSavedRemoteCoverIsActive(
+    const reopened = await coverLookupActions.reopenOnceAndReadSavedRemoteCover(
       () => trackModalActions.openCoverLookup(),
       'SPOTIFY',
       spotifyCandidate.id,
@@ -1784,7 +1877,7 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
     const payload = await coverLookupActions.selectRemoteCandidateByIdAndSave(appleCandidate.id);
     expect(await coverPathForReference(payload.optimistic_cover_ref)).toMatch(/[\\/]cover\.jpg$/i);
     expect(payload.optimistic_remote_source).toBe('apple');
-    const reopened = await coverLookupActions.reopenUntilLocalCoverIsActive(
+    const reopened = await coverLookupActions.reopenOnceAndReadCanonicalLocalCover(
       () => trackModalActions.openCoverLookup(),
     );
     const activeLocalCover = reopened.activeLocalCover;
@@ -2452,10 +2545,25 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       expect(selectedReopen.find((item) => item.sourcePath === ownedPath)?.isActive).toBe(true);
 
       deletedPath = ownedPath;
+      const deleteFrames = await coverLookupActions.coverLookup.startLocalCoverOrderObservation();
       const result = await coverLookupActions.deleteLocalCoverBySourcePath(deletedPath);
 
       const afterDelete = await coverLookupActions.readLocalSectionCoverCandidates();
       const fallback = afterDelete.find((item) => item.isActive);
+      // Owner (COVER-DELETE-SELECTED): from the first frame without the deleted card, the first remaining card is
+      // the one selection, it never changes, and Save is already enabled.
+      const deletedReference = await coverReferenceForPath(deletedPath);
+      const fallbackReference = await coverReferenceForPath(fallback?.sourcePath);
+      const framesAfterDelete = (await coverLookupActions.coverLookup.finishLocalCoverOrderObservation(deleteFrames))
+        .filter((frame) => !frame.paths.includes(deletedReference));
+      expect(framesAfterDelete.length).toBeGreaterThan(0);
+      for (const frame of framesAfterDelete) {
+        const detail = JSON.stringify(frame);
+        expect(frame.paths.length, detail).toBe(afterDelete.length);
+        expect(frame.activeIndexes.map((index) => frame.paths[index]), detail).toEqual([fallbackReference]);
+        expect(frame.activeIndexes, detail).toEqual([0]);
+        expect(frame.saveEnabled, detail).toBe(true);
+      }
       const expectedDeletedOrder = orderedPaths(afterDelete);
 
       expect(result.stacking.confirmationZIndex).toBeGreaterThan(result.stacking.lookupZIndex);

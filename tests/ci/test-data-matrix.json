@@ -1874,18 +1874,24 @@
     "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-032 current 1200px cover clears stale poor-quality alert",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
     "executionWave": 1,
     "databaseScenarios": [
       "cover-quality:stale-dimensions"
     ],
     "filesystemScenarios": [
-      "covers:approved-existing-pool"
+      "covers:approved-existing-pool",
+      "media-copy:poor-art-alert-clears"
     ],
     "expectedContracts": [
-      "current-cover-dimensions"
+      "current-cover-dimensions",
+      "album-details-poor-art-alert-follows-saved-cover"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:poor-art-alert-clears",
+      "filesystemCopy": "media/cases/poor-art-alert-clears"
+    },
     "ownerApproval": "approved"
   },
   {

@@ -145,3 +145,46 @@ test('a re-render keeps a decoded preview and replaces deferred or failed ones',
     pixel: decodedPixel,
   });
 });
+
+// FTC-COVERS-017 and FTC-COVERS-036: when a search starts or finishes, its progress block appears or disappears
+// ahead of the provider groups, and a later provider's group can be inserted between them. The cards already
+// shown must stay the same nodes, not be rebuilt in another gallery.
+test('a progress block or a new provider group ahead of the shown cards keeps their nodes', async ({ page }) => {
+  await loadCoverLookupGallery(page);
+  const result = await page.evaluate(() => {
+    const body = document.getElementById('cover-lookup-modal-body');
+    const render = (candidates, running) => {
+      state.coverLookup.modal.possibleMatches = candidates;
+      replaceCoverLookupModalMarkup(body, `
+        <section class="cover-lookup-section cover-lookup-results">
+          ${running ? '<div class="cover-lookup-search-progress"><div class="cover-lookup-search-progress-label">Searching</div></div>' : ''}
+          ${buildCoverLookupPossibleMatchesMarkup(candidates)}
+          <div class="cover-lookup-manual-add" data-cover-lookup-scroll-key="manual-add"></div>
+        </section>`);
+    };
+    const service = (id) => ({ id, url: `https://images.example/${id}.jpg`, source: 'spotify', lookup_group: 'services' });
+    const archive = (id) => ({ id, url: `https://images.example/${id}.jpg`, source: 'cover_art_archive', lookup_group: 'cover_art_archive' });
+    const cards = () => new Map(Array.from(body.querySelectorAll('[data-select-remote-cover]'), (card) => [card.getAttribute('data-select-remote-cover'), card]));
+    const kept = (before) => Array.from(before).every(([id, card]) => cards().get(id) === card && card.isConnected);
+    render([service('a'), service('b')], false);
+    const shown = cards();
+    const outcomes = {};
+    render([service('a'), service('b')], true);
+    outcomes.searchStarts = kept(shown);
+    render([archive('z'), service('a'), service('b')], true);
+    outcomes.groupInsertedAhead = kept(shown);
+    render([archive('z'), service('a'), archive('y'), service('b')], true);
+    outcomes.groupSplit = kept(shown);
+    render([archive('z'), service('a'), archive('y'), service('b')], false);
+    outcomes.searchFinishes = kept(shown);
+    outcomes.order = Array.from(cards().keys());
+    return outcomes;
+  });
+  expect(result).toEqual({
+    searchStarts: true,
+    groupInsertedAhead: true,
+    groupSplit: true,
+    searchFinishes: true,
+    order: ['z', 'a', 'y', 'b'],
+  });
+});

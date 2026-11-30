@@ -3179,10 +3179,12 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     await coverLookupActions.waitForRemoteCandidateCountAtLeast(2);
     const partialCandidates = await coverLookupActions.readRemoteCandidateSummaries();
     partialCandidateIds = partialCandidates.map((candidate) => candidate.id);
-    const automaticallySelected = partialCandidates.filter((candidate) => candidate.selected);
-    expect(automaticallySelected).toHaveLength(1);
+    // UI-3 (owner): the best candidate is suggested (green), never selected for the user.
+    const suggested = partialCandidates.filter((candidate) => candidate.suggested);
+    expect(suggested).toHaveLength(1);
+    expect(partialCandidates.filter((candidate) => candidate.selected)).toEqual([]);
     overrideCandidateId = partialCandidates.find(
-      (candidate) => candidate.id !== automaticallySelected[0].id,
+      (candidate) => candidate.id !== suggested[0].id,
     )?.id || '';
     expect(overrideCandidateId).not.toBe('');
     await coverLookupActions.selectRemoteCandidateById(overrideCandidateId);

@@ -471,6 +471,7 @@ export class CoverLookupActions {
       resolution: String(card.querySelector(selectors.resolution)?.textContent || '').trim(),
       source: String(card.querySelector(selectors.source)?.textContent || '').trim(),
       selected: card.classList.contains('is-active'),
+      suggested: card.classList.contains('is-suggested'),
     })), {
       image: this.coverLookup.remoteCoverImageWithinCardSelector,
       name: this.coverLookup.remoteCoverNameWithinCardSelector,
@@ -1527,7 +1528,13 @@ export class CoverLookupActions {
     await expect.poll(() => this.coverLookup.isCardInsideModalBody(card), {
       message: 'Expected the matching card to be scrolled into the lookup.',
     }).toBe(true);
-    await expect(card).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    // INT-028: a suggested card that is also selected keeps its blue frame with the green ring outside it.
+    if (/\bis-active\b/.test(await card.getAttribute('class') || '')) {
+      await expect(card).toHaveCSS('border-top-color', 'rgb(96, 165, 250)');
+      await expect(card).toHaveCSS('box-shadow', /^rgb\(52, 211, 153\) 0px 0px 0px 3px/);
+    } else {
+      await expect(card).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    }
   }
 
   async readActiveLocalCoverEvidence(options = {}) {

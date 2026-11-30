@@ -5,13 +5,15 @@ import { featuredOnViolations } from '../helpers/navigationFrameChecks.js';
 
 // ID-001: a slash inside one band's name.
 const SLASH_BAND = Object.freeze({ artist: 'To/Die/For', album: 'Watcher Slash Identity', year: 2001 });
-// ID-009: a release credited to two artists whose tracks each name one of them, in equal shares.
-// (A credit whose second artist has one track among the first artist's is that artist's album with a
-// guest, as FTC-SEARCH-NAV-031 and SMALL-SOUNDTRACK-ALBUM-ARTIST require.)
-const JOINT = Object.freeze({
-  album: 'Watcher Joint Every Track', year: 2003, members: Object.freeze(['Odric Vale', 'Senna Hollis']),
-});
-const JOINT_CREDIT = JOINT.members.join(' / ');
+// ID-009 (owner, 2026-11-29): two releases credited "Odric Vale / Senna Hollis" whose tracks each name
+// one of them: one in equal shares, one where Odric Vale has more tracks and owns it. The credit is
+// never a third artist, and every track names its own artist.
+const JOINT_MEMBERS = Object.freeze(['Odric Vale', 'Senna Hollis']);
+const JOINT_CREDIT = JOINT_MEMBERS.join(' / ');
+const JOINT_RELEASES = Object.freeze([
+  { album: 'Watcher Joint Even Shares', year: 2003, trackArtists: [...JOINT_MEMBERS, ...JOINT_MEMBERS] },
+  { album: 'Watcher Joint Majority Owner', year: 2004, trackArtists: [JOINT_MEMBERS[0], JOINT_MEMBERS[1], JOINT_MEMBERS[0]] },
+]);
 // SMALL-SOUNDTRACK-ALBUM-ARTIST, INT-017, INT-003: a score whose third track has a guest singer and
 // whose fourth track has another performer.
 const SCORE = Object.freeze({
@@ -94,11 +96,13 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
         context,
         managedAppLifecycle,
       });
-      await fixture.createSiblingAlbum({
-        album: JOINT.album, year: JOINT.year, albumArtist: JOINT_CREDIT,
-        trackTitles: ['Joint First Signal', 'Joint Second Signal', 'Joint Third Signal', 'Joint Fourth Signal'],
-        trackArtists: [...JOINT.members, ...JOINT.members],
-      });
+      for (const release of JOINT_RELEASES) {
+        await fixture.createSiblingAlbum({
+          album: release.album, year: release.year, albumArtist: JOINT_CREDIT,
+          trackTitles: release.trackArtists.map((_artist, index) => `${release.album} Signal ${index + 1}`),
+          trackArtists: release.trackArtists,
+        });
+      }
       await fixture.createSiblingAlbum({
         album: SCORE.album, year: SCORE.year, albumArtist: SCORE.composer,
         trackTitles: ['Score Opening', 'Score Theme', 'Score Guest Song', 'Score Other Song'],
@@ -137,9 +141,11 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();
         const names = await navigationPanelActions.readHydratedSidebarArtistNames();
-        return [SLASH_BAND.artist, ...JOINT.members, SCORE.composer, UNACCENTED.artist, SHARED_FOLDER.artist,
+        return [SLASH_BAND.artist, ...JOINT_MEMBERS, SCORE.composer, UNACCENTED.artist, SHARED_FOLDER.artist,
           INFINITY.literal.artist, INFINITY.symbol.artist, SAME_TITLE.artist, LONG_NAME.artist].filter(name => !names.includes(name));
       }, { timeout: 90000, intervals: [1000, 2000] }).toEqual([]);
+      // ID-009: the library's own tree never lists the joint credit as an artist.
+      expect(await navigationPanelActions.readHydratedSidebarArtistNames()).not.toContain(JOINT_CREDIT);
     });
 
     await stepLogger.step('ID-001: "To/Die/For" is one artist, with no "To", "Die" or "For"', async () => {
@@ -153,16 +159,16 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       expect(searched.filter(name => ['To', 'Die', 'For'].includes(name))).toEqual([]);
     });
 
-    await stepLogger.step('ID-009: both artists of a joint credit are separate artists and every track shows its own artist', async () => {
-      await searchFor(JOINT.album);
-      const names = await navigationPanelActions.readHydratedSidebarArtistNames();
-      expect(names).toEqual(expect.arrayContaining([...JOINT.members]));
-      expect(names).not.toContain(JOINT_CREDIT);
-      await openAlbum(JOINT.album);
-      const credits = await readCredits();
-      // Neither artist is taken for the album's owner: every track names the artist its tag credits.
-      expect(credits).toEqual([...JOINT.members, ...JOINT.members]);
-      await trackModalActions.close();
+    await stepLogger.step('ID-009: a joint "A / B" credit is never a third artist, and every track names its own artist', async () => {
+      for (const release of JOINT_RELEASES) {
+        await searchFor(release.album);
+        const names = await navigationPanelActions.readHydratedSidebarArtistNames();
+        expect(names).toEqual(expect.arrayContaining([...JOINT_MEMBERS]));
+        expect(names).not.toContain(JOINT_CREDIT);
+        await openAlbum(release.album);
+        expect(await readCredits()).toEqual(release.trackArtists);
+        await trackModalActions.close();
+      }
     });
 
     await stepLogger.step('SMALL-SOUNDTRACK-ALBUM-ARTIST: the score is credited to its composer and the guest only on the guest track', async () => {

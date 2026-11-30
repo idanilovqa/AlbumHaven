@@ -6,6 +6,7 @@ import {
   performanceTimingBudget,
 } from '../helpers/index.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
+import { startScanStatusTimeline } from '../helpers/scanStatusTimeline.js';
 
 // The released «Ремиксы» MP3s are real files, so the album stays in the library through a full rescan. That
 // rescan marks the fixture's logical-only files missing for several minutes; the shard restores the database
@@ -33,6 +34,7 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
     const measurements = {};
     const timedSearch = async (key) => {
       let submittedAt = 0;
+      const timeline = startScanStatusTimeline(page);
       const measurement = await measureInteractionToPaint(
         page,
         () => searchToolbarActions.search(QUERY, { recordSubmissionBoundary() { submittedAt = Date.now(); } }),
@@ -40,7 +42,12 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
         // scan's own gallery refreshes, which do not hide the result.
         () => galleryActions.waitForFirstAlbumVisibleUnderHeading(ARTIST, { album: ALBUM, timeout: 120000 }),
       );
-      measurements[key] = { ...measurement, submittedMs: Date.now() - submittedAt };
+      measurements[key] = {
+        ...measurement,
+        submittedMs: Date.now() - submittedAt,
+        submittedAtTimelineMs: submittedAt - timeline.startedAt,
+        scanStatus: await timeline.stop(),
+      };
     };
 
     await stepLogger.step('Warm the real app root', async () => {
@@ -72,6 +79,7 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
         details: {
           query: QUERY, interactionMs: measurement.durationMs,
           maxLongTaskMs: measurement.maxLongTaskMs, longFrames: measurement.longFrames,
+          submittedAtTimelineMs: measurement.submittedAtTimelineMs, scanStatus: measurement.scanStatus,
         },
       });
     }

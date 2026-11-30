@@ -1373,7 +1373,6 @@ class PostgresLibraryBrowseRepository:
         library_state: Mapping[str, object] | None = None,
         sidebar_only: bool = False,
         bounded_gallery_only: bool = False,
-        queue_projection_refresh: bool = True,
     ) -> dict[str, object]:
         started_at = perf_counter()
         started_cpu = thread_time()
@@ -1386,7 +1385,6 @@ class PostgresLibraryBrowseRepository:
             _root_gallery_page_size(query_params or {})
         from music_app.services.gallery_projection_postgres import (
             gallery_projection_context, load_gallery_projection_page, queue_gallery_projection_snapshot,
-            queue_gallery_scope_first_build,
         )
         projection_context = None
         prepared_snapshot = None
@@ -1412,14 +1410,8 @@ class PostgresLibraryBrowseRepository:
                 and (not self._config.get("SHARED_LIBRARY_BROWSE_ONLY")
                      or projection_context.get("incremental_membership"))
             )
-            # A stale or missing common scope is refreshed by its owners (startup, scans, the watcher, tag
-            # saves), never a request (6.5). Only a never-built custom scope queues its own first build.
-            if refresh_projection and cached_page is None and queue_projection_refresh:
-                queue_gallery_scope_first_build(
-                    self._config, connect=self._connect, view_state=view_state,
-                    generation=projection_context.get("generation"),
-                    incremental_membership=bool(projection_context.get("incremental_membership")),
-                )
+            # Every scope is built at startup and refreshed by its owners (scans, the watcher, tag saves);
+            # a request never builds one (6.5). A scope still missing answers pending until they publish it.
             if refresh_projection and cached_page is None:
                 raise GalleryProjectionPending("Gallery is being prepared.")
             projection_hit = cached_page is not None

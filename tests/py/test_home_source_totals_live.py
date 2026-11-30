@@ -33,7 +33,7 @@ def _seed(fixture, albums):
                       artist=f"Artist {index:03d}", album=f"Album {index:03d}")
         for index in range(albums)
     ))
-    # A custom scope a paged request already built (queue_gallery_scope_first_build's one build).
+    # A Sources-combination scope, as startup builds it.
     ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect, view_state=_CUSTOM)
 
 

@@ -2356,13 +2356,8 @@ def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_
 
         def build_root_startup_preview_payload(
             self, *, query_params, library_state, bounded_gallery_only=False,
-            queue_projection_refresh=True,
         ):
-            calls.append((
-                query_params.get("gallery_page_size"),
-                bounded_gallery_only,
-                queue_projection_refresh,
-            ))
+            calls.append((query_params.get("gallery_page_size"), bounded_gallery_only))
             if query_params.get("gallery_page_size") is not None:
                 raise web_asgi.GalleryProjectionPending("not ready")
             return {
@@ -2391,7 +2386,7 @@ def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_
     status, _, body = _run_asgi_request(asgi_app, "GET", "/")
     assert status == 200
     payload = _extract_bootstrap_payload_from_shell(body)
-    assert calls == [("8", False, False), (None, True, True)]
+    assert calls == [("8", False), (None, True)]
     assert payload["bootstrap"]["startupPreview"]["mode"] == "fresh_preview"
     assert payload["initial_view"]["artist_groups"][0]["artist"] == "Preview Artist"
     hydration = payload["bootstrap"]["startupHydration"]

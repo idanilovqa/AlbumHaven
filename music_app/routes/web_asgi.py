@@ -638,7 +638,6 @@ def _build_postgres_root_startup_view(
         payload = repository.build_root_startup_preview_payload(
             query_params=startup_query_params,
             library_state=library_state,
-            queue_projection_refresh=False,
         )
     except GalleryProjectionPending:
         payload = repository.build_root_startup_preview_payload(

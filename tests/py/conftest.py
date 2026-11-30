@@ -16,6 +16,15 @@ from urllib.parse import urlparse
 
 import pytest
 
+from tests.e2e.support import localPostgresGuard
+
+# Before any test or app module can connect: a local run reaches only a throwaway cluster it names.
+if not localPostgresGuard.is_github_actions():
+    if os.environ.get("PGPORT", "").strip() in {"", localPostgresGuard.INSTALLED_SERVER_PORT}:
+        os.environ["PGPORT"] = localPostgresGuard.UNSERVED_PORT
+    os.environ.pop("PGSERVICE", None)
+    localPostgresGuard.install()
+
 
 _SAFE_PYTEST_ENV = {
     "LASTFM_API_ENABLED": "false",
@@ -85,9 +94,7 @@ def _activate_pytest_app_paths(base_temp: Path) -> Path:
     app_paths = {
         "MUSIC_DIR": music_dir,
         "MUSIC_APP_DATA_DIR": data_dir,
-        "MUSIC_CACHE_PATH": data_dir / "library_cache.json",
         "MUSIC_COVER_CACHE_PATH": data_dir / "cover_search_cache.json",
-        "MUSIC_LIBRARY_ROOTS_PATH": data_dir / "library_roots.json",
     }
     for key, path in app_paths.items():
         os.environ[key] = str(path.resolve())
@@ -687,3 +694,39 @@ def asgi_request():
     from tests.py.asgi_testing import run_asgi_request
 
     return run_asgi_request
+
+
+@pytest.fixture
+def unreachable_postgres_pool(monkeypatch: pytest.MonkeyPatch):
+    """Every pool checkout fails at once, as `psycopg.connect` does against a missing database.
+
+    A real pool fails only once the driver's attempt has failed, which takes seconds against a
+    closed port on Windows and breaks tests that time their own threads in seconds.
+    """
+    import psycopg
+
+    from music_app.services import postgres_connections
+
+    class _UnreachableCheckout:
+        def __enter__(self):
+            raise psycopg.OperationalError("test database is deliberately unreachable")
+
+        def __exit__(self, *_args):
+            return False
+
+    class _UnreachablePool:
+        min_size = 0
+
+        def __init__(self, **options):
+            self.max_size = options.get("max_size")
+
+        def connection(self, timeout=None):
+            return _UnreachableCheckout()
+
+        def close(self):
+            pass
+
+    postgres_connections.close_pools()
+    monkeypatch.setattr(postgres_connections, "ConnectionPool", _UnreachablePool)
+    yield
+    postgres_connections.close_pools()

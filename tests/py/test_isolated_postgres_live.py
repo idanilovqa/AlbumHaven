@@ -312,7 +312,7 @@ def watcher_repair_inventory(monkeypatch, tmp_path):
                     "library_root_category": "main_library" if root == 0 else "hoard", "exception_type": exception}
 
         def seed(*entries):
-            adapter.save_snapshot(Path("unused-watcher-repair.json"), {item["path"]: item for item in entries},
+            adapter.save_snapshot({item["path"]: item for item in entries},
                                   "watcher-repair", 1.0, observed_library_root_ids={root["id"] for root in roots})
 
         yield SimpleNamespace(setup_url=setup_url, runtime_url=runtime_url, config=config, roots=roots, adapter=adapter, entry=entry, seed=seed)
@@ -378,6 +378,65 @@ def test_live_targeted_invalidation_publishes_new_album_to_gallery(
         connect=isolatedPostgres._connect,
     ).build_root_sidebar_payload()
     assert any(item["artist"] == "I'm with Her" for item in sidebar["artists_sidebar"])
+
+
+def test_live_cover_changes_show_what_a_rebuild_shows_and_leave_the_gallery_published(
+    watcher_repair_inventory,
+    monkeypatch,
+):
+    from music_app.services import cache, library_browse_postgres as browse
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
+
+    fixture = watcher_repair_inventory
+    config, connect = fixture.config, isolatedPostgres._connect
+    first = fixture.entry("Owner/Alpha/01.flac", album="Alpha")
+    second = fixture.entry("Owner/Beta/01.flac", album="Beta")
+    last = fixture.entry("Owner/Gamma/01.flac", album="Gamma")
+    fixture.seed(first, second, last)
+    with connect(fixture.setup_url) as connection:
+        connection.execute("""
+            insert into library.ignored_versions (library_id, version_key)
+            select library_id, album_key from library.local_albums where title = 'Alpha'
+        """)
+    ensure_relation_projection_ready(config, connect=connect)
+    gallery.ensure_gallery_projection_ready(config, connect=connect)
+    monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: fixture.adapter)
+    repository = browse.PostgresLibraryBrowseRepository(config, connect=connect)
+
+    def opened():
+        payload = repository.build_problematic_files_payload()
+        payload.pop("projection_cache_status")
+        return payload, repository.build_utility_rules_payload()
+
+    browse.invalidate_postgres_utility_projection_cache(database_url=fixture.runtime_url)
+    assert opened()[0]["count"] == 3
+    # (album, cover edge; None clears): an album leaving the top and middle of the
+    # list, entering it as poor art, changing there, and coming back on top.
+    for count, (entry, edge) in zip((2, 1, 2, 2, 3), (
+        (first, 1200), (second, 1200), (second, 300), (second, 400), (first, None),
+    )):
+        cover = Path(entry["path"]).with_name("cover.jpg")
+        if edge:
+            cover.write_bytes(f"cover {edge}".encode())
+            options = {"local_cover_width": edge, "local_cover_height": edge, "cover_revision": f"revision-{edge}"}
+        else:
+            options = {"clear_selection": True}
+        cache.persist_cover_selection_for_tracks_for_config(
+            config, {entry["path"]}, cover if edge else None, **options,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(repository, "_build_problematic_files_payload_uncached",
+                          lambda: pytest.fail("a cover change rebuilt Problematic Files"))
+            scoped = opened()
+        browse.invalidate_postgres_utility_projection_cache(database_url=fixture.runtime_url)
+        assert scoped == opened()
+        assert scoped[0]["count"] == count
+
+    with monkeypatch.context() as patch:
+        patch.setattr(browse.PostgresLibraryBrowseRepository, "_load_relation_alias_maps",
+                      lambda *_args, **_kwargs: pytest.fail("a published gallery loaded the alias maps"))
+        assert gallery.ensure_gallery_projection_ready(config, connect=connect) == {"built": 0}
 
 
 def test_live_featured_artist_rebuild_preserves_guests_and_suppresses_owner_variants(
@@ -2077,7 +2136,6 @@ def test_live_targeted_album_rename_commits_without_rebuilding_unrelated_invento
         }
         adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
         adapter.save_snapshot(
-            Path("unused-structural-rename.json"),
             {
                 **previous,
                 str(stale_path): {
@@ -2090,7 +2148,6 @@ def test_live_targeted_album_rename_commits_without_rebuilding_unrelated_invento
             observed_library_root_ids={"structural-root"},
         )
         adapter.save_snapshot(
-            Path("unused-structural-rename.json"),
             previous,
             "structural-root-identity",
             1.1,
@@ -2311,7 +2368,6 @@ def test_live_targeted_album_rename_commits_without_rebuilding_unrelated_invento
         current_cover_revision = adapter.load_cover_mutation_revision()
         with pytest.raises(ScanCachePublicationSuperseded, match="Inventory changed"):
             adapter.save_snapshot(
-                Path("unused-structural-rename.json"),
                 previous,
                 "structural-root-identity",
                 2.0,
@@ -2412,7 +2468,6 @@ def test_live_partial_year_split_preserves_source_album_and_selected_file_year(
             connect=isolatedPostgres._connect,
         )
         adapter.save_snapshot(
-            Path("unused-partial-year-split.json"),
             previous,
             "partial-year-split-root",
             1.0,
@@ -2641,7 +2696,6 @@ def test_live_year_edit_preserves_owner_explicit_separate_release_memberships(
                 {"release_key": separate_release_key},
             )
         adapter.save_snapshot(
-            Path("unused-explicit-separate.json"),
             previous,
             "explicit-separate-root",
             1.0,
@@ -2843,7 +2897,6 @@ def test_live_year_split_survives_rebuild_from_stored_postgres_file_entries(
             connect=isolatedPostgres._connect,
         )
         adapter.save_snapshot(
-            Path("unused-year-rebuild.json"),
             previous,
             root_identity,
             1.0,
@@ -2864,7 +2917,6 @@ def test_live_year_split_survives_rebuild_from_stored_postgres_file_entries(
         )
 
         stored_file_entries, *_snapshot_metadata = adapter.load_snapshot_strict(
-            Path("unused-year-rebuild.json"),
             root_identity,
         )
         stored_separate_release_keys = RuleStatePostgresAdapter(
@@ -2908,8 +2960,19 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
     monkeypatch,
     tmp_path,
 ):
+    from music_app.services import gallery_projection_postgres
+
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     cleanup_complete = False
+    # The structural save queues a background gallery refresh after commit. Left running, it still
+    # read the library while teardown truncated it (DeadlockDetected, CI job 136952138736). The test
+    # publishes explicitly through _finish_live_reconciliation, so record the request instead.
+    scheduled_gallery_refreshes = []
+    monkeypatch.setattr(
+        gallery_projection_postgres,
+        "schedule_gallery_projection_refresh",
+        lambda *args, **kwargs: scheduled_gallery_refreshes.append(kwargs),
+    )
     music_dir = (tmp_path / "Music").resolve()
     config = {
         "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,
@@ -2982,7 +3045,6 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
         }
         adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
         adapter.save_snapshot(
-            Path("unused-partial-album-split.json"),
             previous,
             "partial-album-split-root",
             1.0,
@@ -3350,6 +3412,7 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
             "destination",
             "owner",
         ]
+        assert scheduled_gallery_refreshes, "Each structural save must still request its gallery refresh."
 
         isolatedPostgres.reset_application_tables(setup_url)
         cleanup_complete = True
@@ -3451,7 +3514,6 @@ def test_live_album_splits_with_newer_file_years_restore_into_existing_semantic_
             connect=isolatedPostgres._connect,
         )
         adapter.save_snapshot(
-            Path("unused-mixed-year-restore.json"),
             current_entries,
             "mixed-year-restore-root-identity",
             1.0,
@@ -4786,7 +4848,7 @@ def test_live_root_linkage_resolution_and_production_scan_writer(monkeypatch, tm
             "exception_type": None,
         }
         adapter = PostgresScanCacheAdapter({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url})
-        adapter.save_snapshot(Path("unused.json"), {track_path: file_entry}, "root-linkage-live", 1710000001.0)
+        adapter.save_snapshot({track_path: file_entry}, "root-linkage-live", 1710000001.0)
 
         with isolatedPostgres._connect(setup_url) as connection:
             persisted = connection.execute(
@@ -4800,7 +4862,7 @@ def test_live_root_linkage_resolution_and_production_scan_writer(monkeypatch, tm
             )
 
         loaded, _last_scan, _relations, _built_at, error = adapter.load_snapshot(
-            Path("unused.json"), "root-linkage-live"
+            "root-linkage-live"
         )
         assert error is None
         assert loaded == {}
@@ -4809,7 +4871,6 @@ def test_live_root_linkage_resolution_and_production_scan_writer(monkeypatch, tm
         unresolved_entry = {**file_entry, "path": unresolved_path, "library_root_id": None}
         with pytest.raises(psycopg.errors.CheckViolation) as exc_info:
             adapter.save_snapshot(
-                Path("unused.json"),
                 {unresolved_path: unresolved_entry},
                 "root-linkage-unresolved",
                 1710000002.0,
@@ -5046,7 +5107,6 @@ def test_live_startup_relation_projection_collapses_inventory_whitespace_and_sta
             config,
             connect=isolatedPostgres._connect,
         ).save_snapshot(
-            Path("unused-live-scan-cache.json"),
             file_cache,
             "startup-relation-normalization",
             1.0,
@@ -5217,7 +5277,6 @@ def test_live_startup_relation_projection_accepts_malformed_legacy_stale_metadat
             config,
             connect=isolatedPostgres._connect,
         ).save_snapshot(
-            Path("unused-malformed-stale-scan-cache.json"),
             {
                 malformed_path: file_entry(malformed_path, "Malformed Stale Artist"),
                 active_false_path: file_entry(active_false_path, "Active False Artist"),
@@ -5372,7 +5431,6 @@ def test_live_deletion_only_targeted_mutation_preserves_surviving_album_projecti
         surviving_path = music_dir / "Owner" / "Surviving Album" / "02 Survives.flac"
         adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
         adapter.save_snapshot(
-            Path("unused-deletion-only.json"),
             {
                 str(deleted_path): file_entry(
                     deleted_path,
@@ -5625,7 +5683,6 @@ def test_live_targeted_reconciliation_preserves_untouched_disc_guest_browse(
         )
         adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
         adapter.save_snapshot(
-            Path("unused-multi-disc.json"),
             {
                 str(changed): file_entry(changed),
                 str(untouched_guest): file_entry(untouched_guest),
@@ -5781,7 +5838,6 @@ def test_live_scan_snapshot_replaces_only_scan_owned_featured_artist_memberships
         }
         adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
         adapter.save_snapshot(
-            Path("unused-scan-membership.json"),
             first_snapshot,
             "scan-membership-root-identity",
             1.0,
@@ -5848,7 +5904,6 @@ def test_live_scan_snapshot_replaces_only_scan_owned_featured_artist_memberships
             )
         }
         adapter.save_snapshot(
-            Path("unused-scan-membership.json"),
             second_snapshot,
             "scan-membership-root-identity",
             2.0,
@@ -6168,7 +6223,6 @@ def test_live_missing_album_removal_rechecks_inventory_after_waiting_for_publish
             "new_arrivals_roots": [],
         })
         PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
-            Path("unused-removal-snapshot.json"),
             {str(old_path): {
                 "path": str(old_path), "mtime": 1.0, "size": 100,
                 "album": "Republished Album", "album_artist": "Owner",
@@ -6682,3 +6736,39 @@ def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_t
     assert "File rating mismatch" in next(
         item for item in page["items"] if item["name"] == "Differs"
     )["problem_reasons"]
+
+
+def test_live_pool_hands_no_session_state_to_the_next_borrower(monkeypatch):
+    """0.11.45 left one borrower's autocommit, and could leave its session lock, for the next one."""
+    from time import monotonic, sleep
+
+    from music_app.services import postgres_connections
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    lock_key = 611_450_045
+    postgres_connections.close_pools()
+    try:
+        with postgres_connections.leased_connection(runtime_url) as first:
+            first.autocommit = True
+            first_backend = first.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+
+        with postgres_connections.leased_connection(runtime_url) as following:
+            assert following.execute("select pg_backend_pid() as pid").fetchone()["pid"] == first_backend
+            assert following.autocommit is False
+            statement = "select pg_current_xact_id()::text as xact"
+            transaction = following.execute(statement).fetchone()["xact"]
+            assert following.execute(statement).fetchone()["xact"] == transaction, "one transaction, not autocommit"
+
+        with postgres_connections.session_connection(runtime_url) as holder:
+            holder.execute("select pg_advisory_lock(%s)", (lock_key,))
+            # Returned without unlocking, as a failed unlock does.
+
+        with isolatedPostgres._connect(setup_url) as observer:
+            released_by = monotonic() + 5
+            while not observer.execute(
+                "select pg_try_advisory_lock(%s) as acquired", (lock_key,)
+            ).fetchone()["acquired"]:
+                assert monotonic() < released_by, "the session lock outlived its lease"
+                sleep(0.05)
+    finally:
+        postgres_connections.close_pools()

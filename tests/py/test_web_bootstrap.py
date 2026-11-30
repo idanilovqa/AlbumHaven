@@ -96,6 +96,7 @@ def test_asgi_bootstrap_registers_pcm_websocket_and_bounded_registry(asgi_app):
         ("missing", "no-store, max-age=0"),
         ("wrong", "no-store, max-age=0"),
         ("duplicate", "no-store, max-age=0"),
+        ("more than the version", "no-store, max-age=0"),
     ],
 )
 def test_runtime_javascript_cache_policy_requires_exact_current_asset_version(
@@ -110,6 +111,7 @@ def test_runtime_javascript_cache_policy_requires_exact_current_asset_version(
         "missing": None,
         "wrong": {"v": f"{runtime_asset_version}-stale"},
         "duplicate": {"v": [runtime_asset_version, runtime_asset_version]},
+        "more than the version": {"v": runtime_asset_version, "path": "Q:/Made Up/01.flac"},
     }[version_query]
 
     status, headers, _body = run_asgi_request(asgi_app, "GET", path, query=query)
@@ -601,9 +603,7 @@ def test_index_fails_loudly_when_postgres_browse_is_unavailable_without_file_fal
     monkeypatch.setattr(web_asgi, "load_json_file", fail_json_load, raising=False)
     monkeypatch.setattr(web_asgi.state_service, "hydrate_library_state_for_config", fail_hydrate)
 
-    cache_path = tmp_path / "library_cache.json"
-    asgi_app.state.config["CACHE_PATH"] = cache_path
-    bootstrap_path = cache_path.with_name("library_cache.bootstrap.json")
+    bootstrap_path = tmp_path / "library_cache.bootstrap.json"
     bootstrap_path.write_text(
         json.dumps(
             {
@@ -925,9 +925,7 @@ def test_index_surface_albums_ignores_cached_root_startup_preview_when_postgres_
         ),
     )
 
-    cache_path = tmp_path / "library_cache.json"
-    asgi_app.state.config["CACHE_PATH"] = cache_path
-    bootstrap_path = cache_path.with_name("library_cache.bootstrap.json")
+    bootstrap_path = tmp_path / "library_cache.bootstrap.json"
     bootstrap_path.write_text(
         json.dumps(
             {

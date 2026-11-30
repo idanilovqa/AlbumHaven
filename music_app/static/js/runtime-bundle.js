@@ -16744,6 +16744,11 @@ function hydrateArtistNonAlbumAvailability() {
       return state.view.non_album_track_count;
     }
     state.view.non_album_track_count_scope = scopeKey;
+    // An artist with no loose tracks has none to load: its (empty) list is complete.
+    if (state.view.non_album_track_count === 0) {
+      state.view.non_album_tracks = [];
+      state.view.non_album_tracks_deferred = false;
+    }
     settleDeferredNonAlbumRetry('artist');
     if (String(state.view.query || '').trim()
         && getVisibleNonAlbumTracks().length !== state.view.non_album_track_count) {

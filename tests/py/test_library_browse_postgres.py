@@ -10941,6 +10941,40 @@ def _selected_artist_payload_for_exception_rows(monkeypatch, rows):
     )
 
 
+def test_selected_artist_payload_never_sends_its_loose_tracks_as_the_library_wide_list(monkeypatch):
+    """Owner NEW-LOOSE-RETURN-01 (11-29 hosted FTC-LOOSE-OWNER-002): after an artist, library-wide Loose Tracks showed
+    only that artist's loose track, because the artist payload sent them under library_non_album_tracks."""
+    from music_app.services import library_browse_postgres as browse_module
+
+    repository = browse_module.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(),
+        album_ratings_service=_EmptyAlbumRatingsService(),
+    )
+    artist_loose = {"path": "D:/Music/Rarity Artist/Album/01 Rarity.mp3", "title": "Rarity"}
+    library_loose = {"path": "D:/Music/Strays/01 Stray.mp3", "title": "Stray"}
+    monkeypatch.setattr(repository, "_load_selected_artist_rows", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(repository, "_load_non_album_entries", lambda **kwargs: (
+        ([artist_loose], [artist_loose, library_loose]) if kwargs.get("include_library_wide") else [artist_loose]))
+    monkeypatch.setattr(browse_module, "build_non_album_track_list", lambda entries, **_kwargs: list(entries))
+    monkeypatch.setattr(
+        browse_module,
+        "_selected_artist_family_context_from_state",
+        lambda *_args, **_kwargs: {
+            "family_artists": [], "relation_views": {}, "alias_to_canonical": {}, "canonical_to_aliases": {},
+        },
+    )
+    params = {"artist": "Rarity Artist", "surface": "albums", "omit_sidebar": "1", "include_non_album": "1"}
+
+    payload = repository.build_selected_artist_payload(query_params=params)
+    assert payload["non_album_tracks"] == [artist_loose]
+    assert "library_non_album_tracks" not in payload
+
+    payload = repository.build_selected_artist_payload(
+        query_params={**params, "include_library_wide_non_album": "1"})
+    assert payload["library_non_album_tracks"] == [artist_loose, library_loose]
+
+
 def test_postgres_track_file_entry_batch_uses_effective_persisted_exception_values(
     monkeypatch,
 ):

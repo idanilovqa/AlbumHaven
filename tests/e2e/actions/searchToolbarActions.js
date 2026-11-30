@@ -87,10 +87,13 @@ export class SearchToolbarActions {
     }
   }
 
-  // Empties the field and leaves it with Tab, without Enter: leaving an empty field clears the search.
+  // Empties the field and leaves it by clicking empty space, without Enter: on the desktop that blur clears the
+  // search (moving focus to another control leaves that control's own action in charge).
   async clearSearchByBlur(options = {}) {
     await this.searchToolbar.input.fill('');
-    await this.searchToolbar.input.press('Tab');
+    const viewport = this.searchToolbar.page.viewportSize();
+    if (!viewport) throw new Error('Clearing the search by blur requires a fixed viewport.');
+    await this.searchToolbar.page.mouse.click(Math.max(1, viewport.width - 32), Math.max(1, viewport.height - 32));
     await this.waitForQuery('', options);
   }
 

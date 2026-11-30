@@ -135,18 +135,6 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await expect(navigation.libraryWideLooseTracksSideBarButton).toHaveAttribute('aria-pressed', 'false');
     });
 
-    await stepLogger.step('BUGFIX-08 / LT-ROW-DENSITY: title then "artist • year", rows between Album Details and 50px', async () => {
-      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
-      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
-      await expect(artistPageSettings.nonAlbumTrackSecondaryByTitle(RARITY_TRACK))
-        .toHaveText(`${RARITY_ARTIST} • ${RARITY_YEAR}`);
-      const loose = await artistPageSettingsActions.readNonAlbumRowGeometry(RARITY_TRACK);
-      expect(loose.rowHeight, JSON.stringify({ loose, albumRowHeight })).toBeGreaterThan(albumRowHeight);
-      expect(loose.rowHeight, JSON.stringify(loose)).toBeLessThanOrEqual(50);
-      expect(loose.gap, JSON.stringify(loose)).toBeGreaterThanOrEqual(1);
-      expect(loose.gap, JSON.stringify(loose)).toBeLessThanOrEqual(3);
-    });
-
     await stepLogger.step('PERF-LOOSE-URL: Back returns to the gallery it left, Forward to the same Loose Tracks', async () => {
       await galleryActions.goto(galleryUrl);
       await galleryActions.waitForGalleryReady();
@@ -159,6 +147,18 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await page.goForward();
       await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
       await navigationPanelActions.expectLooseTracksRailSelected();
+    });
+
+    await stepLogger.step('BUGFIX-08 / LT-ROW-DENSITY: title then "artist • year", rows between Album Details and 50px', async () => {
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await expect(artistPageSettings.nonAlbumTrackSecondaryByTitle(RARITY_TRACK))
+        .toHaveText(`${RARITY_ARTIST} • ${RARITY_YEAR}`);
+      const loose = await artistPageSettingsActions.readNonAlbumRowGeometry(RARITY_TRACK);
+      expect(loose.rowHeight, JSON.stringify({ loose, albumRowHeight })).toBeGreaterThan(albumRowHeight);
+      expect(loose.rowHeight, JSON.stringify(loose)).toBeLessThanOrEqual(50);
+      expect(loose.gap, JSON.stringify(loose)).toBeGreaterThanOrEqual(1);
+      expect(loose.gap, JSON.stringify(loose)).toBeLessThanOrEqual(3);
     });
   });
 

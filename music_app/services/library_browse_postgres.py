@@ -1965,17 +1965,15 @@ class PostgresLibraryBrowseRepository:
             if load_non_album_tracks
             else []
         )
+        # An artist's own loose tracks are never the library's: library-wide Loose Tracks are sent only when asked
+        # for (owner NEW-LOOSE-RETURN-01: after an artist, library-wide Loose Tracks showed only that artist's).
+        library_non_album_entries = None
         if isinstance(loaded_non_album_entries, tuple):
             non_album_entries, library_non_album_entries = loaded_non_album_entries
         else:
             non_album_entries = loaded_non_album_entries
-            library_non_album_entries = loaded_non_album_entries
         non_album_tracks = build_non_album_track_list(
             non_album_entries,
-            config=self._config,
-        )
-        library_non_album_tracks = build_non_album_track_list(
-            library_non_album_entries,
             config=self._config,
         )
         if selected_subphase_ms is not None:
@@ -2247,7 +2245,8 @@ class PostgresLibraryBrowseRepository:
             "ignored_version_keys": support_state["ignored_version_keys"],
             "manual_version_links": support_state["manual_version_links"],
             "non_album_tracks": non_album_tracks,
-            "library_non_album_tracks": library_non_album_tracks,
+            **({"library_non_album_tracks": build_non_album_track_list(library_non_album_entries, config=self._config)}
+               if library_non_album_entries is not None else {}),
             "non_album_tracks_deferred": not load_non_album_tracks,
             "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
             "listen_through_scope_candidates": _selected_artist_listen_through_scope_candidates(

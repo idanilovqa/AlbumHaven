@@ -49,8 +49,8 @@ export async function uninstallPathVisibilityFixture(fixture, { managedAppLifecy
 
 /**
  * The owner adds a Listener in Users & access, as phase 7 enrolls a role, and the member accepts the invitation
- * and signs in through the login page in its own browser. Everything the member's page receives from that
- * sign-in on is recorded for path exposure.
+ * and signs in through the login page in its own browser. Everything the member's page receives after that
+ * sign-in is recorded for path exposure.
  */
 export async function enrollListenerMember(ownerPage, freshBrowserSession, { origin, fixture }) {
   const session = await freshBrowserSession.create();
@@ -66,10 +66,12 @@ export async function enrollListenerMember(ownerPage, freshBrowserSession, { ori
   const invitation = await editor.copyInviteLink(username);
   await session.page.goto(invitationPathFrom(invitation));
   await new InvitationPage(session.page).complete(identity.password);
-  // From the member's first sign-in on, everything its page receives is recorded.
+  await signIn(session.page, identity, '/');
+  // Everything the member's page receives is recorded from the next page load on (the scenario's first library
+  // page). The sign-in POST's own answer holds no library data, and the browser drops its body when the page
+  // moves on, so it could not be read reliably (run 46472191335).
   const markers = memberPathMarkers(fixture);
   const exposure = observePathExposure(session.page, { origin, markers });
-  await signIn(session.page, identity, '/');
   await editor.openEditUser(username);
   await ownerPage.reload();
   await expectExactCapabilityProfile(editor, LISTENER);

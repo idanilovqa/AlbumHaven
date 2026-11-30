@@ -15262,6 +15262,90 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
+    "case": "FTC-TAGS-053 a split and merge round trip opens the release chooser after each split and Cover Look Up after each merge on the first notification click before the files are written and Album Details lists each album with its own track numbers from the first frame",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-split-merge-notification-round-trip"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes"
+    ],
+    "expectedContracts": [
+      "split-notification-opens-only-chooser-before-write",
+      "merge-notification-opens-only-cover-lookup-before-write",
+      "album-details-own-track-numbers-from-first-frame",
+      "searching-card-label-truthful"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-split-merge-round-trip",
+      "filesystemCopy": "media/cases/ddt-remixes-split-merge-round-trip"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "dark-moor2-album-details-moves",
+    "databaseScenarios": [
+      "tag-edit:owned-dark-moor2-album-details-moves"
+    ],
+    "filesystemScenarios": [
+      "media-copy:dark-moor2-album-details-moves"
+    ],
+    "expectedContracts": [
+      "track-artist-on-rows-at-save",
+      "moved-album-alphabetical-without-gallery-jump",
+      "merged-back-album-details-complete-from-first-frame"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:dark-moor2-album-details-moves",
+      "filesystemCopy": "media/cases/dark-moor2-album-details-moves"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/saveCards.spec.js",
+    "case": "FTC-TAGS-055 two scanned copies whose album tags differ only in case and accents show as one card with the Duplicate files marker and keep their own tags",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "save-cards",
+    "databaseScenarios": [
+      "tag-edit:owned-save-card-albums"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-save-card-albums"
+    ],
+    "expectedContracts": [
+      "case-and-accent-twins-one-card-with-marker",
+      "twin-copies-keep-own-tags-unwritten"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-tags-055",
+      "filesystemCopy": "media/cases/ftc-tags-055"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
     "profile": "functional-core",

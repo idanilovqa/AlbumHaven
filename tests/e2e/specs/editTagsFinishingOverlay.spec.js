@@ -7,6 +7,8 @@ import { holdStructuralSavePersistence } from '../helpers/structuralSavePollWind
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import { GalleryActions } from '../actions/galleryActions.js';
 import { GalleryPage } from '../poms/galleryPage.js';
+import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
+import { expectShownWithinBudgetAndKept } from '../helpers/editTagsFrameExpectations.js';
 
 // Owner (2026-11-23): once a save's files are written and verified, it has succeeded. While the library
 // catches up ("finishing"), a reload or another tab still shows the new values until the library holds them;
@@ -90,6 +92,9 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       await tagEditorActions.selectAllTracks();
       await tagEditorActions.setAlbumName(FINISHING_RENAMED_ALBUM);
       // Owner (2026-11-23): the new name shows at the Save, on the saving page, before the server answers.
+      // Owner (2026-11-29): "immediately" is proven per frame, so an old name shown for one frame is caught.
+      const frames = new GalleryStructureFrames(page);
+      await frames.start();
       const accepted = await tagEditorActions.applyAndReturnFinishingEdit({
         timeout: FINISHING_ANSWER_TIMEOUT_MS,
         // While the save is held no server response names the album yet, so this proves what is on screen:
@@ -100,8 +105,15 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
           await trackModalActions.close();
           await galleryActions.waitForAlbumCardShownUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM, { year: FINISHING_YEAR });
           await galleryActions.waitForAlbumHidden(FINISHING_ALBUM);
+          const { frames: seen, details } = await frames.read();
+          expectShownWithinBudgetAndKept(details, ({ title }) => title.includes(FINISHING_RENAMED_ALBUM)
+            && !title.includes(FINISHING_ALBUM), "Album Details' new album name");
+          const cardNames = frame => frame.sections.flatMap(({ blocks }) => blocks.flatMap(({ albums }) => albums.map(([name]) => name)));
+          expectShownWithinBudgetAndKept(seen, frame => cardNames(frame).includes(FINISHING_RENAMED_ALBUM)
+            && !cardNames(frame).includes(FINISHING_ALBUM), 'The renamed card');
         },
       });
+      await frames.stop();
       expect(accepted.payload.save_task_status).toBe('finishing');
       const physicalTags = await readGeneratedMp3AlbumTags({ artist: FIXTURE_ARTIST, album: FINISHING_ALBUM });
       expect(physicalTags).toHaveLength(FINISHING_TRACK_COUNT);

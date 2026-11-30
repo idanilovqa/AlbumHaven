@@ -77,6 +77,16 @@ export async function makeFixtureFilesWritable(fixture) {
   await setFileMode(fixture, 0o644);
 }
 
+// Each file's size and modification time: a file the app rewrote changes them.
+export async function readFixtureFileStamps(fixture) {
+  const root = ownedRoot(fixture);
+  const files = (await fs.readdir(root, { recursive: true })).filter(name => name.endsWith('.mp3')).sort();
+  return Promise.all(files.map(async (name) => {
+    const { size, mtimeMs } = await fs.stat(path.join(root, name));
+    return { name, size, mtimeMs };
+  }));
+}
+
 export async function removeSaveCardsFixture(fixture) {
   await makeFixtureFilesWritable(fixture);
   // The running app may still be closing a file it has just written.

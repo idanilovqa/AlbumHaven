@@ -341,6 +341,35 @@ export class TagEditor extends BasePage {
     return point;
   }
 
+  // SMALL-EDITTAGS-DELAYED-FAILURE (owner): records every animation frame in which the Edit Tags window is on
+  // screen, so a reopening that lasts one frame is caught.
+  async startVisibilityFrames() {
+    // parity-check: allow-read-only-measurement-evaluate -- record whether the editor is painted per animation frame
+    return this.overlay.evaluateHandle((overlay) => {
+      const startedAt = performance.now();
+      const shownAt = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        if (!overlay.hidden && overlay.getClientRects().length && getComputedStyle(overlay).visibility !== 'hidden') {
+          shownAt.push(Math.round(performance.now() - startedAt));
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return { finish() { running = false; return shownAt; } };
+    });
+  }
+
+  async finishVisibilityFrames(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the editor visibility frames
+      return await handle.evaluate(observation => observation.finish());
+    } finally {
+      await handle.dispose();
+    }
+  }
+
   async startRepairAlertLifecycleObservation() {
     // parity-check: allow-read-only-measurement-evaluate -- observe production notification text and visibility without driving application state
     const observation = await this.repairAlert.evaluateHandle((alert, messageSelector) => {

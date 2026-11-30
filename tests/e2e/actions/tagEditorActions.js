@@ -143,6 +143,18 @@ export class TagEditorActions {
     }
   }
 
+  // The closed editor never reopens on its own, for ``forMs`` from now: no frame paints it.
+  async expectEditorStaysClosed({ forMs }) {
+    const recording = await this.tagEditor.startVisibilityFrames();
+    let shownAt;
+    try {
+      await this.tagEditor.page.waitForTimeout(forMs);
+    } finally {
+      shownAt = await this.tagEditor.finishVisibilityFrames(recording);
+    }
+    expect(shownAt, 'The Edit Tags window reopened by itself (ms after the wait began).').toEqual([]);
+  }
+
   async expectTerminalFailureRemainsReadable(expectedText, options = {}) {
     const stableDuration = options.stableDuration || 1500;
     const timeout = options.timeout || 30000;

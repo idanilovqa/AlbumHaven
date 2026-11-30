@@ -71,9 +71,6 @@ def test_phase7_startup_failure_cleans_only_owned_database_and_closes_bound_serv
 def test_phase7_retains_database_fixture_and_ownership_when_secondary_shutdown_is_unproven(
     tmp_path, monkeypatch, capsys, original_failure, failure_point
 ):
-    from types import SimpleNamespace
-    import music_app
-
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "e2e" / "support"))
     launcher = importlib.import_module("phase7AuthApp")
     temp_root = tmp_path / "phase7"
@@ -88,11 +85,20 @@ def test_phase7_retains_database_fixture_and_ownership_when_secondary_shutdown_i
         def acquire(self): events.append("acquire")
         def release(self): events.append("release")
 
-    class Thread:
-        def __init__(self, **_kwargs): pass
-        def start(self): pass
-        def join(self, timeout): events.append(("join", timeout))
-        def is_alive(self): return failure_point == "secondary"
+    class ServedApp:
+        def __init__(self, port, name, *, prepare):
+            self.name = name
+
+        def start(self): events.append(("start", self.name))
+
+        def serving(self):
+            if original_failure:
+                raise primary_error
+            raise KeyboardInterrupt  # the launcher is stopped
+
+        def stop(self):
+            events.append(("stop", self.name))
+            return not (failure_point == "secondary" and self.name.endswith("secondary-worker"))
 
     class CaptureServer:
         def __init__(self, *_args): pass
@@ -107,10 +113,6 @@ def test_phase7_retains_database_fixture_and_ownership_when_secondary_shutdown_i
             if failure_point == "capture_close":
                 raise RuntimeError("capture close failed")
 
-    def run(*_args, **_kwargs):
-        if original_failure:
-            raise primary_error
-
     monkeypatch.setattr(sys, "argv", ["phase7AuthApp.py", "--port", "0", "--smtp-port", "0", "--control-port", "0", "--worker-port", "0"])
     monkeypatch.setattr(launcher, "resolve_isolated_database_urls", lambda: ("isolated-setup", "isolated-runtime"))
     monkeypatch.setattr(launcher.tempfile, "mkdtemp", lambda **_kwargs: str(temp_root))
@@ -119,13 +121,7 @@ def test_phase7_retains_database_fixture_and_ownership_when_secondary_shutdown_i
         monkeypatch.setattr(launcher, name, CaptureServer)
     for name in ["_configure_environment", "prepare_isolated_database", "_bootstrap_owner", "persist_settings_playback_inventory", "_start_thread"]:
         monkeypatch.setattr(launcher, name, lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(launcher, "threading", SimpleNamespace(Thread=Thread, Lock=lambda: None, Event=lambda: SimpleNamespace(set=lambda: None)))
-    monkeypatch.setattr(music_app, "create_asgi_app", lambda: object())
-    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(
-        Config=lambda *_args, **_kwargs: object(),
-        Server=lambda *_args: SimpleNamespace(should_exit=False, run=lambda: None),
-        run=run,
-    ))
+    monkeypatch.setattr(launcher, "_ServedApp", ServedApp)
     monkeypatch.setattr(launcher, "reset_application_tables", lambda _url: events.append("reset"))
     with pytest.raises(RuntimeError) as caught:
         launcher.main()
@@ -140,15 +136,13 @@ def test_phase7_retains_database_fixture_and_ownership_when_secondary_shutdown_i
     assert "release" not in events, "the live owner's identity lock must remain until that process exits"
     assert temp_root.exists(), "a surviving writer may still be using its fixture"
     assert events.count("capture-closed") == 2
-    assert ("join", 10) in events
+    assert ("stop", "album-haven-phase7-secondary-worker") in events
 
 @pytest.mark.parametrize("outcome", ["drained", "scheduled", "timeout", "primary_failure"])
 def test_phase7_drains_control_requests_before_database_release(tmp_path, monkeypatch, outcome):
     """A real accepted HTTP request remains an owner until its handler returns."""
     from http.client import HTTPConnection
     import threading
-    from types import SimpleNamespace
-    import music_app
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "e2e" / "support"))
     launcher = importlib.import_module("phase7AuthApp")
@@ -206,7 +200,16 @@ def test_phase7_drains_control_requests_before_database_release(tmp_path, monkey
             connection.close()
 
     request_threads = []
-    def run(*_args, **_kwargs):
+    class ServedApp:
+        def __init__(self, port, name, *, prepare): pass
+        def start(self): pass
+        def stop(self): return True
+
+        def serving(self):
+            run()
+            raise KeyboardInterrupt  # the launcher is stopped
+
+    def run():
         control = servers[1]
         control.capture_state.reset_fixture = blocked_reset
         client = real_thread(target=request_reset, args=(control,))
@@ -226,8 +229,7 @@ def test_phase7_drains_control_requests_before_database_release(tmp_path, monkey
         monkeypatch.setattr(launcher, name, lambda *_args, **_kwargs: None)
     monkeypatch.setattr(launcher, "CAPTURE_HANDLER_DRAIN_TIMEOUT_SECONDS", 0.05 if outcome in {"timeout", "primary_failure"} else 2, raising=False)
     monkeypatch.setattr(launcher.threading, "Thread", make_thread)
-    monkeypatch.setattr(music_app, "create_asgi_app", lambda: object())
-    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=run))
+    monkeypatch.setattr(launcher, "_ServedApp", ServedApp)
     monkeypatch.setattr(launcher, "reset_application_tables", lambda _url: events.append("cleanup-reset"))
 
     def launch():

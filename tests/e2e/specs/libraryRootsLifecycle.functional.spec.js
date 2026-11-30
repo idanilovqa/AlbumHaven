@@ -308,13 +308,13 @@ test('FTC-LIBROOTS-024 roots saved together index once and removing a root hides
       let frames;
       try {
         await libraryRootsActions.saveAndIndex();
-        await openMembership();
-        await expectAlbums(['first', 'second', 'hoard', 'arrivals']);
         await appBarActions.waitForScanAndCoverRefreshIdle({ timeout: 180000 });
       } finally {
         frames = await recording.finish();
       }
       expect(countScanCycles(frames)).toBeLessThanOrEqual(1);
+      await openMembership();
+      await expectAlbums(['first', 'second', 'hoard', 'arrivals']);
     });
 
     await stepLogger.step('Removing a root hides only its album from the gallery and the artist tree', async () => {

@@ -37,7 +37,14 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
     const measurements = {};
     const timedOpen = async (key, targetPage, click, ready) => {
       const requests = startRequestTimeline(targetPage);
-      measurements[key] = { ...await measureInteractionToPaint(targetPage, click, ready), requests: requests.stop() };
+      const measurement = { ...await measureInteractionToPaint(targetPage, click, ready), requests: requests.stop() };
+      measurements[key] = measurement;
+      await looseTracksOpenLocalReport.recordTimingCheckpoint({
+        key,
+        label: key,
+        timingMs: measurement.durationMs,
+        details: { maxLongTaskMs: measurement.maxLongTaskMs, longFrames: measurement.longFrames, requests: measurement.requests },
+      });
     };
 
     await stepLogger.step('Warm the real app root', async () => {
@@ -86,7 +93,6 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       const phoneSession = await freshBrowserSession.create({ phone: true });
       const phone = new MobileLayoutPage(phoneSession.page);
       await phoneSession.galleryActions.goto('/');
-      await phoneSession.galleryActions.waitForGalleryReady();
       await phone.search(ARTIST);
       await phone.selectRailArtist(ARTIST);
       await phoneSession.artistPageSettingsActions.prepareArtistNonAlbumTracks({ timeout: 120000 });
@@ -100,14 +106,6 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       );
     });
 
-    for (const [key, measurement] of Object.entries(measurements)) {
-      await looseTracksOpenLocalReport.recordTimingCheckpoint({
-        key,
-        label: key,
-        timingMs: measurement.durationMs,
-        details: { maxLongTaskMs: measurement.maxLongTaskMs, longFrames: measurement.longFrames, requests: measurement.requests },
-      });
-    }
     looseTracksOpenLocalReport.setMetricsPayload(Object.fromEntries(Object.entries(measurements).flatMap(
       ([key, measurement]) => [[key, measurement.durationMs], [`${key}MaxLongTaskMs`, measurement.maxLongTaskMs]],
     )));

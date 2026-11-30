@@ -294,6 +294,12 @@
   .mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
   .mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; }
   .mobile-home #mobile-home-tabs { justify-content: space-between; gap: 12px; }
+  /* Home's tab text starts under the hamburger's glyph, not its 40 px hit box: the 22 px icon is centred in the
+     button and its first stroke starts 4/24 in, less half its rounded 1.7 px cap. */
+  .mobile-home { --mobile-home-glyph-inset: calc((40px - 22px) / 2 + 22px * 4 / 24 - 1.7px * 22 / 24 / 2); }
+  .mobile-home .gallery-bar__home-tabs > [role="tablist"] { padding-inline-start: var(--mobile-home-glyph-inset); }
+  /* Home's own content already sits 2 px inside the bar (its margin-inline above). */
+  .mobile-home #mobile-home-tabs { padding-inline-start: calc(var(--mobile-home-glyph-inset) - 2px); }
   .mobile-home-empty { padding: 34px 12px; font-size: 14px; color: var(--muted, currentColor); }
   .mobile-home [hidden] { display: none !important; }
   .mobile-album-identity:not([hidden]) { display: block; min-width: 0; }
@@ -822,6 +828,8 @@
     color: var(--appearance-ink, var(--text)); font-weight: 600;
     min-height: 36px; padding-inline: 12px; box-shadow: none;
   }
+  /* One row, one height: Cancel and Save match Find Better Art, so the row's buttons share a top edge. */
+  :root #cover-lookup-modal.is-mobile-page .cover-lookup-modal-actions-right .button { min-height: 36px; }
   :root #cover-lookup-modal.is-mobile-page #cover-lookup-find-better-button:not(:disabled):hover {
     background: var(--appearance-hover, var(--panel));
   }
@@ -874,14 +882,13 @@
     :root[data-library-source-icons="false"] .album-card .gallery-card-info .album-length { grid-column: 1 / -1; }
   }
 
-  /* Keep gutter width stable; only its initial paint is hidden. Touch devices use overlay scrollbars. */
-  @media (hover: hover) and (pointer: fine) {
-    #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"]) {
-      scrollbar-color: transparent transparent;
-    }
-    #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"])::-webkit-scrollbar-thumb {
-      background: transparent;
-    }
+  /* Keep gutter width stable; only its initial paint is hidden, for touch and mouse alike, until the first touch,
+     press, wheel or scroll key (owner, 2026-11-30). */
+  #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"]) {
+    scrollbar-color: transparent transparent;
+  }
+  #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"])::-webkit-scrollbar-thumb {
+    background: transparent;
   }
 }
 @media (max-width: 900px) and (forced-colors: active) {

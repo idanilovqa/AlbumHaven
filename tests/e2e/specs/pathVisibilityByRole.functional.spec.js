@@ -78,6 +78,7 @@ test('FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tr
 }) => {
   test.setTimeout(300000);
   let member;
+  let albumTrackTitles;
   await stepLogger.step('The owner adds a Listener who signs in through the login page', async () => {
     member = await enrollListenerMember(page, freshBrowserSession, { origin: new URL(baseURL).origin, fixture });
     await member.galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
@@ -102,6 +103,7 @@ test('FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tr
     await member.galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: fixture.year });
     await member.trackModalActions.waitForLoadedSummary();
     await expect(trackModal.trackRows).toHaveCount(4);
+    albumTrackTitles = await member.trackModalActions.readTrackTitles();
     await expect(trackModal.duplicateSourceTabs).toHaveCount(0);
     await expect(trackModal.duplicateFolderButtons).toHaveCount(0);
     await expect(trackModal.folderButton).toBeHidden();
@@ -124,7 +126,10 @@ test('FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tr
     const received = await member.exposure.stop();
     const inventory = summarizePathExposures(received);
     testArtifacts.queueJsonAttachment('listener-path-exposure.json', { shown, inventory, received });
-    expect(received.some((entry) => new URL(entry.url).pathname === '/album-details'), 'Album Details data was received').toBe(true);
+    // The tracklist reaches a member in the page's own bootstrap or in /album-details; either way it was scanned.
+    for (const title of albumTrackTitles) {
+      expect(member.exposure.carrying(title), `Album Details track "${title}" was received and scanned`).not.toEqual([]);
+    }
     expect(received.filter((entry) => entry.readError), 'every text response was read').toEqual([]);
     expect(shown, 'no path text or tooltip').toEqual([]);
     expect(inventory, 'no path in any response body or WebSocket frame').toEqual([]);

@@ -79,10 +79,14 @@ export function findPathExposures(text, contentType, markers) {
   return findings;
 }
 
-/** Records every same-origin response body and WebSocket text frame the page receives until `stop`. */
+/**
+ * Records every same-origin response body and WebSocket text frame the page receives until `stop`.
+ * `carrying(text)` names the scanned bodies that held `text`, so a scenario can prove what it read was scanned.
+ */
 export function observePathExposure(page, { origin, markers }) {
   const pending = [];
   const received = [];
+  const bodies = new Map();
   const onResponse = (response) => {
     if (new URL(response.url()).origin !== origin) return;
     const contentType = String(response.headers()['content-type'] || '');
@@ -97,7 +101,11 @@ export function observePathExposure(page, { origin, markers }) {
     if (response.status() >= 300 && response.status() < 400) return;
     if (!TEXT_TYPE.test(contentType)) return;
     pending.push(response.body().then(
-      (body) => { entry.findings = findPathExposures(body.toString('utf8'), contentType, markers); },
+      (body) => {
+        const text = body.toString('utf8');
+        bodies.set(entry, text);
+        entry.findings = findPathExposures(text, contentType, markers);
+      },
       (error) => { entry.readError = String(error?.message || error); },
     ));
   };
@@ -105,7 +113,9 @@ export function observePathExposure(page, { origin, markers }) {
     if (new URL(socket.url()).host !== new URL(origin).host) return;
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string') return;
-      received.push({ source: 'websocket', url: socket.url(), findings: findPathExposures(payload, 'application/json', markers) });
+      const entry = { source: 'websocket', url: socket.url(), findings: findPathExposures(payload, 'application/json', markers) };
+      bodies.set(entry, payload);
+      received.push(entry);
     });
   };
   page.on('response', onResponse);
@@ -116,6 +126,9 @@ export function observePathExposure(page, { origin, markers }) {
       page.off('websocket', onWebSocket);
       await Promise.all(pending);
       return received;
+    },
+    carrying(text) {
+      return [...bodies].filter(([, body]) => body.includes(text)).map(([entry]) => new URL(entry.url).pathname);
     },
   };
 }

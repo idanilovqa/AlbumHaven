@@ -1,6 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import {
   readGeneratedMp3AlbumTags,
+  temporarilyMakeGeneratedMp3ReadOnly,
   temporarilyMakeGeneratedMp3Unavailable,
 } from '../helpers/physicalTagHelpers.js';
 import {
@@ -242,12 +243,12 @@ test('FTC-TAGS-023 failed tag saves preserve the source modal for a successful r
 
   await stepLogger.step('Preserve the hydrated source modal after a failed file write', async () => {
     // Owner-approved (2026-11-29): edits always save once their files are written, so the save fails at its
-    // file write (an unwritable MP3, as FTC-TAGS-008), before anything is kept.
+    // file write (a read-only MP3 that stays in the library for the retry), before anything is kept.
     await trackModalActions.openTagEditor();
     await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
     await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
     await tagEditorActions.setAlbumName(destinationAlbum);
-    const unwritableTrack = temporarilyMakeGeneratedMp3Unavailable({
+    const unwritableTrack = temporarilyMakeGeneratedMp3ReadOnly({
       artist: RARITY_ARTIST,
       album: RARITY_ALBUM,
       filename: RARITY_TRACK_FILENAME,
@@ -1123,6 +1124,9 @@ test('FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-
     await artistPageSettingsActions.closeNonAlbumTracks();
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
+    // The gallery root selects no artist, so the artist is chosen in the sidebar here too (same approval).
+    await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
+    await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
     await artistPageSettingsActions.openNonAlbumTracks(1);
     expect(await artistPageSettingsActions.readNonAlbumTrackTitles()).toEqual([
       RARITY_TRACK_TITLE,

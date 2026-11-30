@@ -574,7 +574,7 @@ test('FTC-TAGS-023 keeps SQL in a helper and browser behavior in actions', () =>
   assert.match(
     spec,
     // Owner-approved (2026-11-29): the case fails at its file write, as FTC-TAGS-008.
-    /FTC-TAGS-023[\s\S]*temporarilyMakeGeneratedMp3Unavailable[\s\S]*applyAndWaitForFailure[\s\S]*unwritableTrack\.restore\(\)[\s\S]*failure_stage\)\.toBe\('media_write'\)[\s\S]*applyAndWaitForSavedFiles/,
+    /FTC-TAGS-023[\s\S]*temporarilyMakeGeneratedMp3ReadOnly[\s\S]*applyAndWaitForFailure[\s\S]*unwritableTrack\.restore\(\)[\s\S]*failure_stage\)\.toBe\('media_write'\)[\s\S]*applyAndWaitForSavedFiles/,
   );
 });
 

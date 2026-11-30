@@ -120,6 +120,36 @@ export function changedId3Frames(beforeSnapshots, afterSnapshots) {
   });
 }
 
+// A read-only file stays in the library (the watcher sees no change), so a save fails at its write while the
+// track keeps its place for a retry once write access returns.
+export function temporarilyMakeGeneratedMp3ReadOnly({ artist, album, filename }) {
+  const mediaRoot = resolveWritableFixtureMediaRoot(process.env);
+  const sourcePath = path.resolve(mediaRoot, String(artist), String(album), String(filename));
+  const relativePath = path.relative(mediaRoot, sourcePath);
+  const isContained = relativePath !== ''
+    && !relativePath.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relativePath);
+  if (
+    !isContained
+    || path.extname(sourcePath).toLowerCase() !== '.mp3'
+    || path.basename(sourcePath) !== String(filename)
+    || !fs.statSync(sourcePath).isFile()
+  ) {
+    throw new Error('Refusing to alter a path that is not a test-owned generated MP3 fixture.');
+  }
+  const originalMode = fs.statSync(sourcePath).mode;
+  fs.chmodSync(sourcePath, 0o444);
+  let restored = false;
+  return {
+    sourcePath,
+    restore() {
+      if (restored) return;
+      fs.chmodSync(sourcePath, originalMode);
+      restored = true;
+    },
+  };
+}
+
 export function temporarilyMakeGeneratedMp3Unavailable({ artist, album, filename }) {
   const mediaRoot = resolveWritableFixtureMediaRoot(process.env);
   const sourcePath = path.resolve(mediaRoot, String(artist), String(album), String(filename));

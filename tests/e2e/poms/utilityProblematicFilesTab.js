@@ -304,6 +304,9 @@ export class UtilityProblematicFilesTab extends BasePage {
         valuesIndented: values.length > 0 && values.every(folder => (
           folder.getBoundingClientRect().left > labelLeft
           && folder.getBoundingClientRect().top >= (label?.getBoundingClientRect().bottom ?? 0) - 1)),
+        // Each folder starts below the one before it.
+        onOwnLines: values.every((folder, index) => index === 0
+          || folder.getBoundingClientRect().top >= values[index - 1].getBoundingClientRect().bottom - 1),
       }];
     })));
     // parity-check: allow-read-only-measurement-evaluate -- the selected entry's payload as the server sent it

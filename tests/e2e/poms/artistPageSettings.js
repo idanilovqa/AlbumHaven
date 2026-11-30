@@ -33,6 +33,7 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumNumberCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="number"]');
     this.nonAlbumTrackCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="title"]');
     this.nonAlbumPathCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="path"]');
+    this.nonAlbumPathColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader', { name: 'File path', exact: true });
     this.nonAlbumProblemCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="problem"]');
     this.nonAlbumDurationCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="duration"]');
     this.nonAlbumHeader = this.nonAlbumTracksModal.locator('.album-details-header');
@@ -107,6 +108,14 @@ export class ArtistPageSettings extends BasePage {
 
   nonAlbumTrackPathByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-cdt-column="path"]');
+  }
+
+  nonAlbumTrackPathTextByTitle(trackTitle) {
+    return this.nonAlbumTrackPathByTitle(trackTitle).locator('.album-track-table__path');
+  }
+
+  nonAlbumTrackPlayButtonByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__play');
   }
 
   nonAlbumTrackNumberByTitle(trackTitle) {

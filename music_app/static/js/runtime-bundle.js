@@ -16617,20 +16617,26 @@ async function refreshLooseTrackProblemFlags(paths) {
     .filter((row) => String(row?.path || '') === path);
   const loosePaths = Array.from(new Set((paths || []).map((path) => String(path || '')).filter(Boolean)))
     .filter((path) => rowsFor(path).length);
-  if (!loosePaths.length || typeof loadProblematicAlbumDetailForTrackPath !== 'function') return false;
-  const details = await Promise.all(loosePaths.map((path) => loadProblematicAlbumDetailForTrackPath(path)));
+  if (!loosePaths.length) return false;
+  // The Loose Tracks read gives each row the flag the server reads per track from the Problematic Files index.
+  const url = String(view.selected_artist || '').trim()
+    ? buildArtistNonAlbumRequestUrl(view)
+    : buildLibraryNonAlbumRequestUrl(view, { withQuery: false });
+  const payload = await fetchNonAlbumPayload(url);
+  const fresh = new Map(
+    [...(payload?.non_album_tracks || []), ...(payload?.library_non_album_tracks || [])]
+      .map((track) => [String(track?.path || ''), track]),
+  );
   let changed = false;
-  loosePaths.forEach((path, index) => {
-    const detail = details[index];
-    // No answer (none listed, or the read failed) leaves the row's flag as the server last sent it.
-    if (!detail) return;
-    const problemPaths = Array.isArray(detail?.problematic_track_paths)
-      ? detail.problematic_track_paths
-      : (Array.isArray(detail?.tracks) ? detail.tracks.map((track) => track?.path) : []);
-    const problematic = problemPaths.some((problemPath) => String(problemPath || '') === path);
+  loosePaths.forEach((path) => {
+    const answered = fresh.get(path);
+    // A row the answer does not list keeps the flag the server last sent.
+    if (!answered) return;
+    const problematic = Boolean(answered.is_problematic);
     rowsFor(path).forEach((row) => {
       if (Boolean(row.is_problematic) === problematic) return;
       row.is_problematic = problematic;
+      row.problem_reasons = problematic && Array.isArray(answered.problem_reasons) ? answered.problem_reasons : [];
       changed = true;
     });
   });

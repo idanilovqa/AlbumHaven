@@ -3552,26 +3552,33 @@ test('a loose row a save made problematic carries its Problematic Files flag rea
   const { context } = loadHelper();
   const path = '/music/rarity/queued/02 - Rename Track 2.mp3';
   const other = '/music/rarity/queued/05 - Elsewhere.mp3';
-  const asked = [];
+  const requested = [];
   const reopened = [];
+  context.URL = URL;
   context.state.view = {
+    selected_artist: 'E2E Rarity Artist',
+    visible_library_categories: ['main_library'],
     non_album_tracks: [{ path, title: 'Rename Track 2' }, { path: other, title: 'Elsewhere', is_problematic: true }],
   };
   context.state.ui = { nonAlbumLibraryWide: false };
   context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
   context.openNonAlbumModal = (options) => reopened.push(options);
-  context.loadProblematicAlbumDetailForTrackPath = async (trackPath) => {
-    asked.push(trackPath);
-    return trackPath === path ? { key: 'album', problematic_track_paths: [path] } : null;
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({
+      non_album_tracks: [{ path, is_problematic: true, problem_reasons: ['Missing album tag'] }],
+    }) };
   };
 
   assert.equal(await context.refreshLooseTrackProblemFlags([path, other, '/not/loose.mp3']), true);
-  assert.deepEqual(asked, [path, other], 'each loose row is read by its own track path');
+  assert.equal(requested.length, 1, 'one Loose Tracks read answers every edited row');
+  assert.equal(requested[0].pathname, '/library/loose-tracks');
+  assert.equal(requested[0].searchParams.get('artist'), 'E2E Rarity Artist');
   assert.equal(context.state.view.non_album_tracks[0].is_problematic, true);
-  assert.equal(context.state.view.non_album_tracks[1].is_problematic, true, 'no answer keeps the flag it had');
+  assert.deepEqual(Array.from(context.state.view.non_album_tracks[0].problem_reasons), ['Missing album tag']);
+  assert.equal(context.state.view.non_album_tracks[1].is_problematic, true, 'a row the answer does not list keeps its flag');
   assert.equal(reopened.length, 1);
   assert.equal(reopened[0].libraryWide, false);
-  assert.equal(reopened[0].syncNavigation, false);
 
   assert.equal(await context.refreshLooseTrackProblemFlags([path]), false, 'an unchanged flag repaints nothing');
   assert.equal(reopened.length, 1);

@@ -4,7 +4,7 @@ import { resolveTextBaselines } from '../helpers/textBaseline.js';
 // The shared GalleryBar header as each production page renders it: the library
 // Gallery header, the Settings page header and the account/admin page headers.
 const SLOTS = {
-  headers: '#mobile-page-header, [data-settings-outlet] header.page-gallery-bar, [data-gallery-bar-instance="gallery"]',
+  headers: ['#mobile-page-header', '[data-settings-outlet] header.page-gallery-bar', '[data-gallery-bar-instance="gallery"]'],
   menu: '#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]',
   back: '[data-mobile-back], .page-gallery-bar__back',
   art: '#mobile-page-cover',
@@ -79,7 +79,8 @@ export class PageHeaders extends BasePage {
     return this.page.evaluate((selectors) => {
       const shown = el => Boolean(el && !el.hidden && el.getClientRects().length
         && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none');
-      const header = [...document.querySelectorAll(selectors.headers)].find(shown);
+      // The page header in front wins over the Gallery header behind it.
+      const header = selectors.headers.map(selector => [...document.querySelectorAll(selector)].find(shown)).find(Boolean);
       const box = rect => ({
         left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
         width: rect.width, height: rect.height, middle: rect.top + rect.height / 2,

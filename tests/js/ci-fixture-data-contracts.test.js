@@ -258,12 +258,13 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
       }
     }
 
+    // Owner-approved (2026-11-29): every performance target blocks the pipeline on a hard-fail.
+    if (target.blocking !== true) errors.push(`${name} must be blocking`);
     const thresholds = [target.targetMs, target.graceMs, target.ceilingMs];
     if (target.calibrationState !== 'approved') {
       if (thresholds.some((value) => value !== null)) {
         errors.push(`${name} must keep unapproved thresholds null`);
       }
-      if (target.blocking !== false) errors.push(`${name} must remain nonblocking until approved`);
     } else {
       if (!Number.isFinite(target.targetMs) || target.targetMs <= 0) {
         errors.push(`${name} must declare a positive target`);
@@ -311,7 +312,7 @@ function validPerformanceTarget(overrides = {}) {
     workers: 1,
     defaultMember: true,
     calibrationState: 'uncalibrated',
-    blocking: false,
+    blocking: true,
     targetMs: null,
     graceMs: null,
     ceilingMs: null,

@@ -236,7 +236,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       performance.now() - firstVisibleDecodedStartedAt,
       FIRST_VISIBLE_DECODED_BUDGET,
     );
-    if (SOAK_MODE && firstVisibleDecodedError) {
+    if (firstVisibleDecodedError) {
       expectTimingBudgetOutcome(
         expect,
         firstVisibleDecodedTiming,
@@ -298,20 +298,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       slowestWindowRecoveryTiming,
     ));
     expect(baseline.window.decodedCards.length).toBeGreaterThan(0);
-    // TODO(E3): make decoded-cover budgets blocking in PR mode after the storage/worker A/B removes the known slow windows.
-    if (SOAK_MODE) {
-      expectTimingBudgetOutcome(expect, firstVisibleDecodedTiming, 'First visible decoded gallery artwork');
-      expectTimingBudgetOutcome(expect, slowestWindowRecoveryTiming, 'Slowest decoded gallery window');
-    } else {
-      console.log(`DIAGNOSTIC ONLY: ${formatTimingBudgetOutcome(
-        'First visible decoded gallery artwork',
-        firstVisibleDecodedTiming,
-      )}`);
-      console.log(`DIAGNOSTIC ONLY: ${formatTimingBudgetOutcome(
-        'Slowest decoded gallery window',
-        slowestWindowRecoveryTiming,
-      )}`);
-    }
+    // Owner-approved (2026-11-29): every performance target blocks on a hard-fail, in PR mode as in soak mode.
+    expectTimingBudgetOutcome(expect, firstVisibleDecodedTiming, 'First visible decoded gallery artwork');
+    expectTimingBudgetOutcome(expect, slowestWindowRecoveryTiming, 'Slowest decoded gallery window');
   } finally {
     page.off('request', onRequest);
     page.off('response', onResponse);
@@ -325,7 +314,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     try {
       await testInfo.attach('gallery-memory-diagnostic', {
         body: Buffer.from(JSON.stringify({
-          firstVisibleCoverReadinessGated: SOAK_MODE, windowRecoveryBudgetGated: SOAK_MODE,
+          firstVisibleCoverReadinessGated: true, windowRecoveryBudgetGated: true,
           memoryBoundsGated: true, forcedGarbageCollection: false,
           soakMode: SOAK_MODE, traversalSteps: TRAVERSAL_STEPS, traversalCycles: TRAVERSAL_CYCLES,
           firstVisibleDecodedTiming, slowestWindowRecoveryTiming, coverRecoveryTimings,

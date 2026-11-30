@@ -846,6 +846,108 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
+  e2e_mobile:
+    name: "E2E: Phone Layout and Feedback"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Set up pinned Chrome
+        id: setup_mobile_chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "151.0.7922.138"
+
+      - name: Provision isolated PostgreSQL
+        run: |
+          .\scripts\ci\bootstrap-windows-postgres.ps1 `
+            -Mode Provision `
+            -ExpectedMajorVersion 17 `
+            -Pgbin $env:PGBIN `
+            -HostName 127.0.0.1 `
+            -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -StatePath "${{ runner.temp }}\album-haven-mobile.state.json" `
+            -AppPrivilegeMode Inherited `
+            -SkipFixtureLoad
+
+      - name: Run phone layout suite
+        id: mobile_layout
+        env:
+          PLAYWRIGHT_BROWSER: chrome
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          npm run test:e2e:mobile:layout
+
+      # Runs after a layout failure too, so one run reports both phone suites.
+      - name: Run phone feedback suite
+        if: ${{ !cancelled() && (steps.mobile_layout.outcome == 'success' || steps.mobile_layout.outcome == 'failure') }}
+        env:
+          PLAYWRIGHT_BROWSER: chrome
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          npm run test:e2e:mobile:feedback
+
+      - name: Teardown isolated PostgreSQL
+        if: ${{ always() }}
+        run: |
+          $statePath = "${{ runner.temp }}\album-haven-mobile.state.json"
+          if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+            .\scripts\ci\bootstrap-windows-postgres.ps1 `
+              -Mode Teardown `
+              -ExpectedMajorVersion 17 `
+              -Pgbin $env:PGBIN `
+              -HostName 127.0.0.1 `
+              -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+              -StatePath $statePath
+          }
+
+      - name: Upload phone suite diagnostics
+        if: ${{ failure() && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-e2e-debug-${{ github.run_attempt }}
+          path: |
+            test-results/mobile-layout
+            test-results/mobile-feedback
+            test-results/mobile-layout-results.json
+            test-results/mobile-feedback-results.json
+          if-no-files-found: warn
+          retention-days: 7
+
   e2e_functional:
     name: "E2E: ${{ matrix.shard }}"
     needs:
@@ -1111,7 +1213,7 @@ jobs:
               shard = "${{ matrix.shard }}"
               fixtureProfile = "${{ steps.shard.outputs.fixture_profile }}"
               fixtureMode = "${{ steps.shard.outputs.fixture_mode }}"
-              blocking = $false
+              blocking = $true
               runAttempt = "${{ github.run_attempt }}"
               conclusion = "initialized"
             } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $targetRoot "ci-job.json") -Encoding utf8
@@ -1742,6 +1844,7 @@ jobs:
       run_performance: ${{ steps.classify.outputs.run_performance }}
       run_phase7_auth: ${{ steps.classify.outputs.run_phase7_auth }}
       run_phase7_admin: ${{ steps.classify.outputs.run_phase7_admin }}
+      run_mobile_e2e: ${{ steps.classify.outputs.run_mobile_e2e }}
       run_android: ${{ steps.classify.outputs.run_android }}
       selected_families_json: ${{ steps.classify.outputs.selected_families_json }}
     steps:
@@ -2406,6 +2509,7 @@ jobs:
       - e2e_production_parity
       - e2e_phase7_auth
       - e2e_phase7_admin
+      - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
     if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'focused-e2e' }}
@@ -2434,6 +2538,7 @@ jobs:
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
@@ -2452,6 +2557,7 @@ jobs:
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
             }
@@ -2471,6 +2577,7 @@ jobs:
       - e2e_production_parity
       - e2e_phase7_auth
       - e2e_phase7_admin
+      - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
       - test_android
@@ -2496,6 +2603,7 @@ jobs:
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
@@ -2520,7 +2628,7 @@ jobs:
           if [ "$RUN_ANDROID" = true ]; then android_expected=success; else android_expected=skipped; fi
           test "$ANDROID_RESULT" = "$android_expected"
           test "$ANDROID_INSTRUMENTATION_RESULT" = "$android_expected"
-          for result in "$WINDOWS_RESULT" "$PYTHON_RESULT" "$PHASE7_AUTH_RESULT" "$PHASE7_ADMIN_RESULT" "$FUNCTIONAL_RESULT" "$PERFORMANCE_RESULT" "$PR_AGENT_RESULT" "$CODEX_RESULT"; do
+          for result in "$WINDOWS_RESULT" "$PYTHON_RESULT" "$PHASE7_AUTH_RESULT" "$PHASE7_ADMIN_RESULT" "$MOBILE_RESULT" "$FUNCTIONAL_RESULT" "$PERFORMANCE_RESULT" "$PR_AGENT_RESULT" "$CODEX_RESULT"; do
             test "$result" = skipped
           done
           {
@@ -2578,6 +2686,7 @@ jobs:
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
@@ -2605,6 +2714,7 @@ jobs:
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
               test_android = $env:ANDROID_RESULT

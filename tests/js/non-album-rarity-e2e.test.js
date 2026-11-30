@@ -53,11 +53,12 @@ test('rarity-edit scenario keeps selectors and interactions in POMs and actions'
   assert.doesNotMatch(spec, /FTC-TAGS-002|FTC-NON-ALBUM-004/);
   assert.match(
     spec,
-    /openTagEditor\(\)[\s\S]*selectTrackByFilename\(RARITY_TRACK_FILENAME\)[\s\S]*setException\('Non-album rarity'\)[\s\S]*applyAndWaitForSavedFiles\(\{[\s\S]*expectNonAlbumRarityWarning: true/,
+    // Owner rule (2026-11-29): the rarity asks first (Cancel, then Yes clears the Album tag).
+    /openTagEditor\(\)[\s\S]*selectTrackByFilename\(RARITY_TRACK_FILENAME\)[\s\S]*setException\('Non-album rarity', \{ albumRule: 'cancel' \}\)[\s\S]*setException\('Non-album rarity', \{ albumRule: 'confirm' \}\)[\s\S]*applyAndWaitForSavedFiles\(\)/,
   );
   assert.match(
     spec,
-    /applyAndWaitForSavedFiles\(\{[\s\S]*expectNonAlbumRarityWarning: true[\s\S]*openTagEditor\(\)[\s\S]*waitForOpen\(\{ expectedTrackCount: 1 \}\)[\s\S]*tagEditorActions\.close\(\)[\s\S]*readAlbumNamesByHeading\(RARITY_ARTIST\)/,
+    /setException\('Non-album rarity', \{ albumRule: 'confirm' \}\)[\s\S]*applyAndWaitForSavedFiles\(\)[\s\S]*openTagEditor\(\)[\s\S]*waitForOpen\(\{ expectedTrackCount: 1 \}\)[\s\S]*tagEditorActions\.close\(\)[\s\S]*readAlbumNamesByHeading\(RARITY_ARTIST\)/,
   );
   assert.match(
     spec,

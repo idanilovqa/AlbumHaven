@@ -1987,6 +1987,10 @@ test('IAR-W25: a slow server is waited for; the kept data answers only when the 
   assert.equal((await handle(resource('/album-details?album_key=never-kept')).finally(() => release())).status, 504);
 });
 
+// libuv starts a timer from its loop time, cached and truncated to the millisecond, so measured
+// with Date.now() a timer of N ms can fire after N - 1 ms. A wait of the check delay is at least that.
+const waitedCheck = (ms, checkMs) => ms >= checkMs - 1;
+
 // Behind a Wi-Fi cut every kept album waited the full check delay.
 test('IAR-W25: once a check found the server unreachable, kept data answers without the wait; a server that answers the check again is waited for', async () => {
   const url = '/view-data?surface=albums&artist=Broadcast';
@@ -2013,7 +2017,7 @@ test('IAR-W25: once a check found the server unreachable, kept data answers with
     return { ms: Date.now() - started, response };
   };
   const first = await timed();
-  assert.ok(first.ms >= 400, `the first waits for the server (${first.ms} ms)`);
+  assert.ok(waitedCheck(first.ms, 400), `the first waits for the server (${first.ms} ms)`);
   const second = await timed();
   assert.ok(second.ms < 200, `known unreachable, kept data answers at once (${second.ms} ms)`);
   assert.equal(second.response.headers.get(COPY_HEADER), 'cache');
@@ -2057,7 +2061,7 @@ test('kept data answers at once when the page says the server is unreachable; wi
   assert.equal(told.response.headers.get(COPY_HEADER), 'cache');
   assert.deepEqual(artistsOf(await json(told.response)), ['kept']);
   const untold = await timed({});
-  assert.ok(untold.ms >= 400, `without the page's word the worker waits as before (${untold.ms} ms)`);
+  assert.ok(waitedCheck(untold.ms, 400), `without the page's word the worker waits as before (${untold.ms} ms)`);
 });
 
 // Online, a busy server let the 0.8 s check time out and an album never kept said

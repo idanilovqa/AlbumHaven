@@ -37,6 +37,8 @@ _PROJECTION_READY_MAX_ATTEMPTS = 3
 _ARTIST_SEARCH_PROJECTION_ROWS_KEY = "_artist_search_projection_rows"
 _COOPERATIVE_YIELD_INTERVAL = 256
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
+# The start-up read of the stored projection steps aside this many times for requests, then reads regardless.
+_SNAPSHOT_READ_REQUEST_YIELDS = 3
 
 
 class RelationReconciliationRequired(RuntimeError):
@@ -523,7 +525,9 @@ def ensure_relation_projection_ready(
     logger: object | None = None,
     connect: Callable[[str], Any] | None = None,
     cancel_requested: object | None = None,
+    yield_to_requests: bool = False,
 ) -> dict[str, object]:
+    """`yield_to_requests`: a background caller (start-up) reads the stored projection only between requests."""
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:
         raise RuntimeError("ALBUM_HAVEN_APP_DATABASE_URL is required for relation projection readiness.")
@@ -545,6 +549,7 @@ def ensure_relation_projection_ready(
     try:
         result = _ensure_relation_projection_ready(
             config, logger=logger, connect=connect, cancel_requested=cancel_requested,
+            yield_to_requests=yield_to_requests,
         )
         future.set_result(result)
         return result
@@ -556,6 +561,36 @@ def ensure_relation_projection_ready(
             _RELATION_REPAIRS.pop(database_url, None)
 
 
+def _read_relation_projection_snapshot(connector, database_url, cancel_requested, *, on_read=None):
+    with connector(database_url) as connection:
+        with _cancel_active_connection_on_request(connection, cancel_requested):
+            row = _first_row(connection.execute(_load_relation_projection_sql()))
+            if on_read is not None:
+                on_read()
+            return row
+
+
+def _read_relation_projection_snapshot_between_requests(connector, database_url, cancel_requested):
+    """The stored projection is the whole library's relation views: one large read and parse that slowed a
+    first search after start-up beside it (11-30). A request arriving mid-read cancels it; it is read again
+    once requests finish, and after a few such yields under steady traffic it reads regardless."""
+    from music_app.services import foreground_requests
+
+    for _ in range(_SNAPSHOT_READ_REQUEST_YIELDS):
+        foreground_requests.wait_between_requests(stop=cancel_requested)
+        _raise_if_projection_cancelled(cancel_requested)
+        request_or_stop = foreground_requests.RequestOrStop(cancel_requested)
+        try:
+            return _read_relation_projection_snapshot(
+                connector, database_url, request_or_stop, on_read=request_or_stop.settle,
+            )
+        except InterruptedError:
+            _raise_if_projection_cancelled(cancel_requested)
+            if not request_or_stop.request_arrived:
+                raise
+    return _read_relation_projection_snapshot(connector, database_url, cancel_requested)
+
+
 def _ensure_relation_projection_ready(
     config: Mapping[str, object],
     *,
@@ -563,6 +598,7 @@ def _ensure_relation_projection_ready(
     connect: Callable[[str], Any] | None = None,
     cancel_requested: object | None = None,
     allow_initialized_rebuild: bool = False,
+    yield_to_requests: bool = False,
 ) -> dict[str, object]:
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:
@@ -571,9 +607,11 @@ def _ensure_relation_projection_ready(
     started_at = perf_counter()
     phase_timings_ms: dict[str, float] = {}
     source_row_count = 0
-    with connector(database_url) as connection:
-        with _cancel_active_connection_on_request(connection, cancel_requested):
-            snapshot_row = _first_row(connection.execute(_load_relation_projection_sql()))
+    snapshot_row = (
+        _read_relation_projection_snapshot_between_requests(connector, database_url, cancel_requested)
+        if yield_to_requests
+        else _read_relation_projection_snapshot(connector, database_url, cancel_requested)
+    )
     scan_cache = _relation_projection_scan_cache_from_row(snapshot_row)
     if scan_cache.get('normalized_relation_dirty') and not allow_initialized_rebuild:
         from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready

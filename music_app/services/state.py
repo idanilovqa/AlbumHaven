@@ -893,7 +893,9 @@ def ensure_runtime_relation_projection_ready(
     app,
     *,
     cancel_requested=None,
+    yield_to_requests: bool = False,
 ) -> dict[str, object]:
+    """`yield_to_requests` (the start-up warm-up): each step starts only between requests."""
     library_state = app.library_state
     library_state["relation_projection_ready"] = False
     try:
@@ -901,6 +903,7 @@ def ensure_runtime_relation_projection_ready(
             app.config,
             logger=app.logger,
             cancel_requested=cancel_requested,
+            yield_to_requests=yield_to_requests,
         )
     except InterruptedError:
         raise
@@ -959,6 +962,7 @@ def ensure_runtime_relation_projection_ready(
     else:
         from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
         try:
+            _wait_between_requests(yield_to_requests, cancel_requested)
             ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested)
         except InterruptedError:
             raise
@@ -966,8 +970,16 @@ def ensure_runtime_relation_projection_ready(
             app.logger.exception("Gallery summary preparation failed; computed browse remains available")
         else:
             _raise_if_projection_cancelled(cancel_requested)
+            _wait_between_requests(yield_to_requests, cancel_requested)
             PostgresLibraryBrowseRepository(app.config).queue_settings_projection_prewarm()
     return result
+
+
+def _wait_between_requests(yield_to_requests: bool, cancel_requested) -> None:
+    if yield_to_requests:
+        from music_app.services import foreground_requests
+
+        foreground_requests.wait_between_requests(stop=cancel_requested)
 
 
 def _relation_reconciliation_due(app, result: Mapping[str, object]) -> bool:

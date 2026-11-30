@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from threading import Condition
+from time import monotonic
 
 _changed = Condition()
 _in_flight = 0
@@ -38,10 +39,45 @@ def busy() -> bool:
     return _in_flight > 0
 
 
-def wait_until_idle(timeout_seconds: float) -> bool:
-    """Whether no request was in flight within `timeout_seconds`."""
+def wait_until_idle(timeout_seconds: float, stop=None) -> bool:
+    """Whether no request was in flight within `timeout_seconds`; a set `stop` ends the wait early."""
+    deadline = monotonic() + timeout_seconds
     with _changed:
-        return _changed.wait_for(lambda: _in_flight == 0, timeout_seconds)
+        while _in_flight:
+            remaining = deadline - monotonic()
+            if remaining <= 0 or (stop is not None and stop.is_set()):
+                return False
+            _changed.wait(min(remaining, 0.1))
+        return True
+
+
+# Background warm-up waits this long for requests to finish, then runs anyway under steady traffic.
+BACKGROUND_WAIT_SECONDS = 30.0
+
+
+def wait_between_requests(stop=None) -> None:
+    """Hold a background warm-up step until no request is in flight (bounded), so it never starts beside one."""
+    wait_until_idle(BACKGROUND_WAIT_SECONDS, stop=stop)
+
+
+class RequestOrStop:
+    """A cancellation flag for one background read: set once `stop` is, or once a request is in flight before
+    the read `settle`s. The read cancels itself and runs again after the request (11-30)."""
+
+    def __init__(self, stop=None):
+        self._stop = stop
+        self._settled = False
+        self.request_arrived = False
+
+    def settle(self) -> None:
+        self._settled = True
+
+    def is_set(self) -> bool:
+        if self._stop is not None and self._stop.is_set():
+            return True
+        if not self._settled and busy():
+            self.request_arrived = True
+        return self.request_arrived
 
 
 class ForegroundRequestMiddleware:

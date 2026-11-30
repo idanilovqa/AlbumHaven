@@ -1938,3 +1938,63 @@ def test_scoped_relation_sql_checks_its_replacements_without_assert():
     scoped = relations._relation_source_rows_sql(scoped=True)
     assert "scoped_tracks as materialized" in scoped
     assert "join library.local_album_featured_artists" not in scoped
+
+
+def test_start_up_projection_read_steps_aside_for_a_request_and_reads_again_after_it():
+    """11-30 (FIRST-SEARCH-AFTER-LOAD): the start-up read of the stored projection (the whole library's
+    relation views) slowed a first search beside it. A request arriving mid-read cancels the read; it runs
+    again only once the request has finished."""
+    from music_app.services import foreground_requests
+
+    stop = Event()
+    executions = []
+    request_finished = Event()
+
+    class SnapshotConnection:
+        def __init__(self):
+            self.cancelled = Event()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _traceback):
+            return False
+
+        def execute(self, _sql, _params=None):
+            executions.append({"request_finished": request_finished.is_set()})
+            if len(executions) == 1:
+                request = foreground_requests.foreground_request()
+                request.__enter__()  # the first search arrives mid-read
+
+                def finish_request():
+                    assert self.cancelled.wait(timeout=5), "the read is cancelled for the request"
+                    request_finished.set()
+                    request.__exit__(None, None, None)
+
+                Thread(target=finish_request, daemon=True).start()
+                assert self.cancelled.wait(timeout=5)
+                raise RuntimeError("canceling statement due to user request")
+            return _Cursor([{"relation_views": {"artists": []}}])
+
+        def cancel(self):
+            self.cancelled.set()
+
+    row = projection._read_relation_projection_snapshot_between_requests(
+        lambda _url: SnapshotConnection(), "postgresql://test/isolated", stop,
+    )
+
+    assert row == {"relation_views": {"artists": []}}
+    assert executions == [{"request_finished": False}, {"request_finished": True}]
+    assert not foreground_requests.busy()
+
+
+def test_start_up_projection_read_stops_with_the_warm_up_while_a_request_is_in_flight():
+    from music_app.services import foreground_requests
+
+    stop = Event()
+    stop.set()
+    with foreground_requests.foreground_request():
+        with pytest.raises(InterruptedError):
+            projection._read_relation_projection_snapshot_between_requests(
+                lambda _url: pytest.fail("no read starts once the warm-up stops"), "postgresql://test/isolated", stop,
+            )

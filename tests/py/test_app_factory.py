@@ -1010,7 +1010,8 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
         shutdown_requested.set()
         original_request_stop(handle)
 
-    def warm_projection(_runtime, *, cancel_requested):
+    def warm_projection(_runtime, *, cancel_requested, yield_to_requests):
+        assert yield_to_requests, "the start-up warm-up steps aside for requests (11-30)"
         calls.append("relations")
         projection_started.set()
         try:

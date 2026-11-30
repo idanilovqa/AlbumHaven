@@ -56,3 +56,14 @@ test('local view patches preserve loaded coverage and navigation replaces it', (
   runtime.applyViewPayload({ selected_artist: 'Other artist', visible_library_categories: ['main_library'] });
   assert.deepEqual(plain(runtime.state.view.loaded_library_categories), ['main_library']);
 });
+
+test('the address bar carries the Sources selection for Back, Forward and reload', () => {
+  const runtime = loadRuntime();
+  runtime.URL = URL;
+  const all = 'http://album-haven.test/albums?q=Roots&category=main_library&category=new_arrivals&category=hoard';
+  const hoardOff = runtime.createGalleryMainState({ sources: { main_library: true, new_arrivals: true, hoard: false } });
+  const next = runtime.gallerySourcesLocationHref(all, hoardOff);
+  assert.deepEqual(new URL(next).searchParams.getAll('category'), ['main_library', 'new_arrivals']);
+  assert.equal(new URL(next).searchParams.get('q'), 'Roots');
+  assert.equal(runtime.gallerySourcesLocationHref(next, hoardOff), null);
+});

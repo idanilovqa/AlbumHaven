@@ -5825,6 +5825,14 @@ function activeGallerySourceCategories(mainState) {
   return ['main_library', 'new_arrivals', 'hoard'].filter(source => mainState.sources?.[source] !== false);
 }
 
+// The address bar carries the Sources selection, so Back, Forward and reload return to it.
+function gallerySourcesLocationHref(href, mainState) {
+  const url = new URL(href);
+  url.searchParams.delete('category');
+  activeGallerySourceCategories(mainState).forEach((source) => url.searchParams.append('category', source));
+  return url.href === new URL(href).href ? null : url.href;
+}
+
 function gallerySourceScopesEqual(left = [], right = []) {
   return left.length === right.length && left.every(source => right.includes(source));
 }
@@ -9049,7 +9057,12 @@ function transitionGalleryMain(action, options = {}) {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
   }
-  if (action.type === 'toggle-source') window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+  if (action.type === 'toggle-source') {
+    window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+    const sourcesHref = window.location?.href && typeof window.history?.pushState === 'function'
+      ? gallerySourcesLocationHref(window.location.href, nextState) : null;
+    if (sourcesHref) window.history.pushState(window.history.state, '', sourcesHref);
+  }
   if (previousView !== state.gallery.mainState.view && virtualGrid) virtualGrid.lastKey = '';
   renderArtistGroups({ preserveScroll: true, preserveAbsoluteScroll: previousView === nextState.view });
   if (typeof syncMobileHome === 'function') syncMobileHome();

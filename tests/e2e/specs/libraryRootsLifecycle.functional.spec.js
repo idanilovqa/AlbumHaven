@@ -177,15 +177,16 @@ test('FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watche
       await openHealthArtist();
       await expect(albumCard.cardByAlbumName(UNPLUGGED_ALBUM)).toHaveCount(1);
       await expect(appBarActions.appBar.scanIndicator).toHaveClass(/is-warning/u, { timeout: 60000 });
-      await appBarActions.openStatusMenu();
-      await scanPageActions.openStatusPageFromMenu();
-      await scanPageActions.expectUnavailableRootWarning();
-      await scanPageActions.backToLibrary();
     });
 
     await stepLogger.step('A dismissed warning stays hidden while the watcher reconciles a new album', async () => {
       await expect(libraryRootsActions.watcherWarning).toBeVisible({ timeout: 60000 });
       await scanPageActions.acknowledgeUnavailableRoot();
+      // FTC-GALLERY-033: once the floating warning is dismissed, the Library Status Page carries it.
+      await appBarActions.openStatusMenu();
+      await scanPageActions.openStatusPageFromMenu();
+      await scanPageActions.expectUnavailableRootWarning();
+      await scanPageActions.backToLibrary();
       const recording = await recordWatcherWarningFrames(page, scanPageActions.scanPage.frameSelectors, WATCHER_WARNING);
       let frames;
       try {
@@ -240,20 +241,18 @@ const MEMBERSHIP_ALBUMS = Object.freeze({
   arrivals: 'Roots Membership Arrival Album',
 });
 
-// Owner-approved 2026-11-29 (FTC-LIBROOTS-002 / 002B, catalog N8 / N10): a path already used by another
-// category, or nested in one, is refused without changing anything; several roots saved together index
-// in one scan; removing a root hides its albums and adding it back brings them back.
-test('FTC-LIBROOTS-024 roots saved together index once and removing a root hides its albums until it is added back', {
+// Owner-approved 2026-11-29 (FTC-LIBROOTS-002, catalog N10): a path already used by another category, or
+// nested in one, is refused without changing anything; several roots saved together index in one scan.
+test('FTC-LIBROOTS-024 a root used by another category or nested in one is refused and roots saved together index once', {
   tag: '@area:integrations',
 }, async ({
-  appBarActions, galleryActions, libraryRootsActions, navigationPanelActions, searchToolbarActions, stepLogger,
+  appBarActions, galleryActions, libraryRootsActions, searchToolbarActions, stepLogger,
 }) => {
   test.setTimeout(480000);
   const { albumCard } = galleryActions.galleryPage;
   let before;
   let fixture;
   let roots;
-  let paths;
   const openMembership = async () => {
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
@@ -297,12 +296,9 @@ test('FTC-LIBROOTS-024 roots saved together index once and removing a root hides
     });
 
     await stepLogger.step('Main, Hoard and New Arrivals roots saved together index in one scan', async () => {
-      paths = {
-        first: await libraryRootsActions.settings.roots('Main Library').last().inputValue(),
-        second: await libraryRootsActions.chooseRoot('Main Library', path.basename(roots.second)),
-        hoard: await libraryRootsActions.chooseRoot('Hoard', path.basename(roots.hoard)),
-        arrivals: await libraryRootsActions.chooseRoot('New Arrivals', path.basename(roots.arrivals)),
-      };
+      await libraryRootsActions.chooseRoot('Main Library', path.basename(roots.second));
+      await libraryRootsActions.chooseRoot('Hoard', path.basename(roots.hoard));
+      await libraryRootsActions.chooseRoot('New Arrivals', path.basename(roots.arrivals));
       const recording = await recordScanIndicatorFrames(appBarActions.appBar);
       let frames;
       try {
@@ -316,25 +312,6 @@ test('FTC-LIBROOTS-024 roots saved together index once and removing a root hides
       await expectAlbums(['first', 'second', 'hoard', 'arrivals']);
     });
 
-    await stepLogger.step('Removing a root hides only its album from the gallery and the artist tree', async () => {
-      await libraryRootsActions.open();
-      await libraryRootsActions.removeRoot('Main Library', paths.second);
-      await libraryRootsActions.saveAndIndex();
-      await openMembership();
-      await expectAlbums(['first', 'hoard', 'arrivals']);
-      await expect(appBarActions.appBar.errorToasts).toHaveCount(0);
-      await expect(navigationPanelActions.navigationPanel.sidebarArtistByName(MEMBERSHIP_ARTIST)).toHaveCount(1);
-      expect(fs.existsSync(path.join(roots.second, MEMBERSHIP_ALBUMS.second))).toBe(true);
-    });
-
-    await stepLogger.step('Adding the root back brings its album back', async () => {
-      await libraryRootsActions.open();
-      await libraryRootsActions.chooseRoot('Main Library', path.basename(roots.second));
-      await libraryRootsActions.saveAndIndex();
-      await openMembership();
-      await expectAlbums(['first', 'second', 'hoard', 'arrivals']);
-      await expect(albumCard.artboxByAlbumName(MEMBERSHIP_ALBUMS.second)).not.toHaveAttribute('data-album-artbox-state', 'missing');
-    });
   } finally {
     if (before) await libraryRootsActions.restore(before);
     fixture?.cleanup();

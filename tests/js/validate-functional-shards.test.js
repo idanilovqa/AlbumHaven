@@ -920,7 +920,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
       'FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it',
-      'FTC-LIBROOTS-024 roots saved together index once and removing a root hides its albums until it is added back',
+      'FTC-LIBROOTS-024 a root used by another category or nested in one is refused and roots saved together index once',
       'FTC-UTIL-PROBLEMS-001 rolls back failed exclusion creation and reversion',
       'FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload',
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',

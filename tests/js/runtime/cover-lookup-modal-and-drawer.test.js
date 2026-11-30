@@ -3907,6 +3907,36 @@ require('node:test')('remote save sends the running search task id, not its cand
   assert.equal(requestBody.snapshot_generation, generation);
 });
 
+require('node:test')('a prior-generation choice saves on the reused task after a newer run starts (FTC-COVERS-031)', async () => {
+  const album = { key: 'artist::album::2001', tracks: [{ path: 'C:/music/Remote/01.flac' }] };
+  const generationA = '0f8d2a1e-3b4c-4d5e-8f90-a1b2c3d4e5f6';
+  const generationB = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+  let requestBody = null;
+  const context = loadHelper({ deepCloneJson: (value) => JSON.parse(JSON.stringify(value)), showToast: () => {} });
+  // The repeated search reused the album's task; it now runs generation B.
+  context.state.coverLookup.tasks = [{ id: 'album-task', status: 'running', search_generation: generationB }];
+  context.state.coverLookup.modal = {
+    album,
+    taskId: 'album-task',
+    selectedRemoteId: 'candidate-a',
+    remoteSelectionOverrideGeneration: generationA,
+    possibleMatches: [{ id: 'candidate-a', url: 'https://images.example/a.jpg', display_only: false }],
+  };
+  context.applyOptimisticRemoteCoverSelection = () => album;
+  context.syncCoverLookupAlbumReferences = () => {};
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  context.fetch = async (url, options) => {
+    requestBody = JSON.parse(options.body);
+    return { ok: false, json: async () => ({ ok: false, error: 'stop here' }) };
+  };
+
+  await context.saveRemoteCoverFromLookup();
+
+  assert.equal(requestBody.task_id, 'album-task', 'the save names the reused task, not the earlier generation');
+  assert.equal(requestBody.candidate_id, 'candidate-a');
+  assert.equal(requestBody.snapshot_generation, generationA);
+});
+
 require('node:test')('remote save closes on click, runs once in the background, and alerts a readable failure', async () => {
   // Owner decision 2026-11-04: Save closes the modal immediately; the save
   // finishes in the background and a failure shows a readable error alert.

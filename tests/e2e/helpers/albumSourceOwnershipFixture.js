@@ -108,6 +108,17 @@ export async function createUndersizedAlbumArtwork(coverPath, token) {
   return { artworkPath, cleanup: () => fs.unlink(artworkPath) };
 }
 
+// A non-square 547x365 PNG (dark red with a gold block) for paste flows; written outside library media.
+export async function writeNonSquarePastedImage(imagePath) {
+  await fs.mkdir(path.dirname(imagePath), { recursive: true });
+  await execFileAsync(resolvePlaywrightPython(process.env), ['-c', [
+    'from PIL import Image, ImageDraw; import sys',
+    'image = Image.new("RGB", (547, 365), "#7a1f2b")',
+    'ImageDraw.Draw(image).rectangle((40, 40, 239, 159), fill="#f0c040")',
+    'image.save(sys.argv[1], "PNG")',
+  ].join('\n'), imagePath], { windowsHide: true });
+}
+
 export async function createSameAlbumArtwork(coverPath, token) {
   if (!/^[a-z0-9]+$/u.test(token)) throw new Error('Invalid artwork ownership token');
   const root = path.resolve(resolveWritableFixtureMediaRoot());

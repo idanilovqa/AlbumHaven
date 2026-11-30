@@ -1,5 +1,8 @@
 // How often an open Problematic Files tab asks again while its index fills.
 const PROBLEMATIC_INDEXING_POLL_MS = 2000;
+// The one pending indexing poll; it asks only while Problematic Files is the open Settings tab (opening the
+// tab again loads it anew).
+let problematicIndexingPollTimer = 0;
 
 async function loadProblematicFiles(force = false, options = {}) {
   if (force) state.utility.problematicServerSearchCache = {};
@@ -235,8 +238,11 @@ async function loadProblematicFiles(force = false, options = {}) {
         state.utility.problematicIndexing = error.problematicIndexing;
         state.utility.loaded = false;
         state.utility.problematicLoadError = '';
-        scheduleBrowserTimeout(() => {
-          if (state.utility.problematicIndexing && isUtilityModalOpen()) void loadProblematicFiles(true);
+        clearBrowserTimeout(problematicIndexingPollTimer);
+        problematicIndexingPollTimer = scheduleBrowserTimeout(() => {
+          problematicIndexingPollTimer = 0;
+          if (state.utility.problematicIndexing && isUtilityModalOpen()
+            && state.utility.activeTab === 'problematic-files') void loadProblematicFiles(true);
         }, PROBLEMATIC_INDEXING_POLL_MS);
         if (shouldRender()) renderProblematicFilesTab();
         return null;

@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 
 test('FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload', {
   tag: '@area:gallery-search',
@@ -53,25 +54,13 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
     await expect(navigation.navigationTreeHeaderButtons).toHaveCount(1);
     await expect(navigation.navigationTreeHeaderButtons.first()).toHaveAccessibleName('Collapse Artist Tree');
     await expect(navigation.looseTracksEntryPoints).toHaveCount(0);
-    await expect(page.locator('#sidebar-collections')).toBeHidden();
+    await expect(navigation.sidebarCollections).toBeHidden();
   });
   await stepLogger.step('Folded panel: Loose Tracks is one drawn button directly under Artist Tree', async () => {
     await navigationPanelActions.setArtistTreeFolded(true);
     await expect(navigation.looseTracksEntryPoints).toHaveCount(1);
     await expect(navigation.looseTracksSideBarButton).toBeVisible();
-    const geometry = await page.evaluate(() => {
-      const box = (node) => node.getBoundingClientRect();
-      const tree = box(document.getElementById('artist-tree-navigation-button'));
-      const loose = document.querySelector('#shell-navigation-compact [data-open-non-album-tracks]');
-      const icon = loose.querySelector('svg');
-      const iconBox = box(icon);
-      const style = getComputedStyle(icon);
-      return {
-        below: box(loose).top >= tree.bottom, aligned: Math.abs(box(loose).left - tree.left) <= 1,
-        iconWidth: iconBox.width, iconHeight: iconBox.height, shapes: icon.querySelectorAll('path, circle').length,
-        stroke: style.stroke, visible: style.visibility === 'visible' && Number(style.opacity) > 0,
-      };
-    });
+    const geometry = await navigation.readLooseTracksSideBarButtonGeometry();
     expect(geometry).toMatchObject({ below: true, aligned: true, visible: true });
     expect(geometry.iconWidth).toBeGreaterThan(12);
     expect(geometry.iconHeight).toBeGreaterThan(12);
@@ -81,7 +70,7 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
   await stepLogger.step('The side-bar button opens library-wide Loose Tracks', async () => {
     await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
     await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTracksModal).toBeVisible();
-    await expect(page.locator('#non-album-modal-subtitle')).toHaveText(/^\d+ tracks?$/);
+    await expect(navigation.nonAlbumModalSubtitle).toHaveText(/^\d+ tracks?$/);
   });
   await stepLogger.step('NEW-005: a new search from Loose Tracks never flashes the previous search tree entry', async () => {
     // Owner (11-08 evening): after a Folkstone search, Loose Tracks, then a Devin search, Folkstone blinked as the
@@ -93,36 +82,19 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
     // Expanding Artist Tree is an explicit navigation action: it leaves Loose Tracks selected as the
     // open main surface, but the navigation panel itself must switch back to the Artists tree.
     await navigationPanelActions.setArtistTreeFolded(false);
-    await expect(page.locator('#sidebar-list')).toBeVisible();
-    await expect(page.locator('#sidebar-collections')).toBeHidden();
-    await expect(page.locator('#artist-tree-navigation-button')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#shell-navigation-compact [data-open-non-album-tracks][data-library-wide="1"]'))
+    await expect(navigation.sidebarList).toBeVisible();
+    await expect(navigation.sidebarCollections).toBeHidden();
+    await expect(navigation.artistTreeModeButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(navigation.libraryWideLooseTracksSideBarButton)
       .toHaveAttribute('aria-pressed', 'false');
     // The tree still shows the current (Metallica) results until the new search is submitted; the check starts on
     // the first frame after Enter, so it covers exactly the time the new search runs.
-    // parity-check: allow-read-only-measurement-evaluate -- record, on every frame, which tree entries are visible
-    await page.evaluate(() => {
-      const frames = [];
-      window.__new005Frames = frames;
-      document.getElementById('search-input').addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') window.__new005Submitted = true;
-      }, { capture: true });
-      const read = () => {
-        const visible = [...document.querySelectorAll('#sidebar-list [data-sidebar-artist]')]
-          .filter((node) => node.checkVisibility?.({ visibilityProperty: true }))
-          .map((node) => node.getAttribute('data-sidebar-artist'));
-        const loader = document.getElementById('library-loader');
-        frames.push({ submitted: Boolean(window.__new005Submitted), metallica: visible.includes('Metallica'),
-          mastodon: visible.includes('Mastodon'), loading: Boolean(loader && !loader.hidden) });
-        if (!window.__new005Stop) requestAnimationFrame(read);
-      };
-      requestAnimationFrame(read);
-    });
+    const recording = await navigation.startSearchTreeFrameRecording({ metallica: 'Metallica', mastodon: 'Mastodon' });
     await searchToolbarActions.search('Mastodon', { submitWithEnter: true });
     await searchToolbarActions.waitForQuery('Mastodon');
-    await expect(page.locator('#sidebar-list [data-sidebar-artist="Mastodon"]').first()).toBeVisible();
+    await expect(navigation.sidebarArtistNamed('Mastodon').first()).toBeVisible();
     await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTracksModal).toBeHidden();
-    const frames = await page.evaluate(() => { window.__new005Stop = true; return window.__new005Frames; });
+    const frames = await navigation.finishFrameRecording(recording);
     const submitted = frames.findIndex((frame) => frame.submitted);
     expect(submitted, 'the new search was submitted while frames were recorded').toBeGreaterThanOrEqual(0);
     const firstMastodon = frames.findIndex((frame) => frame.mastodon);
@@ -132,27 +104,20 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
     expect(frames.slice(firstMastodon).some((frame) => frame.metallica)).toBe(false);
   });
   await stepLogger.step('INT-033: on a phone the Loose Tracks page header shows "Loose Tracks / N tracks"', async () => {
-    const desktopCount = (await page.locator('#non-album-modal-subtitle').textContent()).trim();
-    const phone = (await freshBrowserSession.create({ phone: true })).page;
-    await phone.goto('/');
-    await phone.locator('#mobile-library-button').click();
+    const desktopCount = (await navigation.nonAlbumModalSubtitle.textContent()).trim();
+    const phone = new MobileLayoutPage((await freshBrowserSession.create({ phone: true })).page);
+    await phone.page.goto('/');
+    await phone.libraryButton.click();
     // The mode button only shows the Custom Collections tree; its Loose Tracks item opens the page.
-    await phone.locator('#shell-navigation-rail [data-navigation-mode="collections"]').tap();
-    await phone.locator('#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]').tap();
-    const title = phone.locator('#mobile-page-title');
-    const summary = phone.locator('#mobile-page-summary');
+    await phone.collectionsModeButton.tap();
+    await phone.collectionsLibraryWideLooseTracksButton.tap();
+    const title = phone.pageTitle;
+    const summary = phone.pageSummary;
     await expect(title).toBeVisible();
     await expect(title).toHaveText('Loose Tracks');
     await expect(summary).toBeVisible();
     await expect(summary).toHaveText(desktopCount);
-    const header = await phone.evaluate(() => {
-      const box = (id) => document.getElementById(id).getBoundingClientRect();
-      const t = box('mobile-page-title'), s = box('mobile-page-summary');
-      // The phone page header is the shared mobile-primary bar (e84060a4d): its count line is pulled 4px up
-      // into the title's line box (mobile-layout.css, MOBILE-SETTINGS-HEADER 2), so it counts as below the
-      // title when its line's centre is under the title box, never beside it.
-      return { below: s.top + (s.height / 2) >= t.bottom, height: s.height, inView: s.bottom <= window.innerHeight && s.top >= 0 };
-    });
+    const header = await phone.readPageHeaderSummaryGeometry();
     expect(header).toMatchObject({ below: true, inView: true });
     expect(header.height).toBeGreaterThan(8);
   });
@@ -174,6 +139,7 @@ for (const hydrationCase of [
     navigationPanelActions,
     page,
   }) => {
+    const navigation = navigationPanelActions.navigationPanel;
     await galleryActions.goto();
     await galleryActions.waitForGalleryReady();
     await navigationPanelActions.setArtistTreeFolded(true);
@@ -198,27 +164,27 @@ for (const hydrationCase of [
       const openingLooseTracks = artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await hydrationRequested;
       await openingLooseTracks;
-      await expect(page.locator('#non-album-modal-subtitle'))
+      await expect(navigation.nonAlbumModalSubtitle)
         .toHaveText(/^Loading loose tracks across the library/);
 
       if (hydrationCase.expandArtistTree) {
         await navigationPanelActions.setArtistTreeFolded(false);
-        await expect(page.locator('#artist-tree-navigation-button')).toHaveAttribute('aria-pressed', 'true');
-        await expect(page.locator('#shell-navigation-compact [data-open-non-album-tracks][data-library-wide="1"]'))
+        await expect(navigation.artistTreeModeButton).toHaveAttribute('aria-pressed', 'true');
+        await expect(navigation.libraryWideLooseTracksSideBarButton)
           .toHaveAttribute('aria-pressed', 'false');
       }
 
       await hydrationResponse;
-      await expect(page.locator('#non-album-modal-subtitle')).toHaveText(/^\d+ tracks?$/);
+      await expect(navigation.nonAlbumModalSubtitle).toHaveText(/^\d+ tracks?$/);
       await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTracksModal).toBeVisible();
-      await expect(page.locator('#artist-tree-navigation-button'))
+      await expect(navigation.artistTreeModeButton)
         .toHaveAttribute('aria-pressed', hydrationCase.expandArtistTree ? 'true' : 'false');
-      await expect(page.locator('#shell-navigation-compact [data-open-non-album-tracks][data-library-wide="1"]'))
+      await expect(navigation.libraryWideLooseTracksSideBarButton)
         .toHaveAttribute('aria-pressed', hydrationCase.expandArtistTree ? 'false' : 'true');
 
       if (hydrationCase.expandArtistTree) {
-        await expect(page.locator('#sidebar-list')).toBeVisible();
-        await expect(page.locator('#sidebar-collections')).toBeHidden();
+        await expect(navigation.sidebarList).toBeVisible();
+        await expect(navigation.sidebarCollections).toBeHidden();
       }
     } finally {
       await cdp.send('Network.emulateNetworkConditionsByRule', { matchedNetworkConditions: [] });

@@ -173,7 +173,7 @@ def edit_route(monkeypatch, tmp_path):
             "main_library_roots": [{"id": "rows-root", "path": str(music_dir), "layout_mode": "artist"}],
             "hoarding_library_roots": [], "new_arrivals_roots": []})
         PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
-            Path("unused-rows.json"), entries, "rows-root-identity", 1.0, observed_library_root_ids={"rows-root"})
+            entries, "rows-root-identity", 1.0, observed_library_root_ids={"rows-root"})
         _finish_live_startup(config)
         album = _rows(setup_url, "select id, album_key from library.local_albums where title = %s", (ALBUM,))[0]
         yield SimpleNamespace(app=app, config=config, setup_url=setup_url, runtime_url=runtime_url,

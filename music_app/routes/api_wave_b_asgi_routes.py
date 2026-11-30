@@ -249,27 +249,33 @@ def _safe_lastfm_connection_error(error: LastfmError) -> str:
 # The Last.fm total is a live API call (seconds over the internet). Settings >
 # Integrations answers at once with the last total this server remembers (and
 # whether it is still current); the page then asks for a refresh separately and
-# updates only that number. The local listen counts are always fresh.
+# updates only that number. The local listen counts are always fresh, and a
+# scrobble recorded since the total was read (playback, retry, Submit) makes the
+# remembered total stale at once.
 _LASTFM_TOTAL_TTL_SECONDS = 300.0
-_LASTFM_TOTAL_CACHE: dict[int, tuple[float, int | None]] = {}
+_LASTFM_TOTAL_CACHE: dict[int, tuple[float, int, int | None]] = {}
 
 
 def _lastfm_total_scrobbles(
-    config: dict[str, Any], *, account_id: int, session: object, refresh: bool,
+    config: dict[str, Any], *, account_id: int, session: object, refresh: bool, scrobbled: int,
 ) -> tuple[int | None, bool]:
     """Return (total, current). Only ``refresh`` contacts Last.fm, and only once per window."""
     import time
 
     cached = _LASTFM_TOTAL_CACHE.get(int(account_id))
     now = time.monotonic()
-    current = cached is not None and now - cached[0] < _LASTFM_TOTAL_TTL_SECONDS
+    current = (
+        cached is not None
+        and now - cached[0] < _LASTFM_TOTAL_TTL_SECONDS
+        and cached[1] == scrobbled
+    )
     if current or not refresh:
-        return (cached[1] if cached is not None else None), current
+        return (cached[2] if cached is not None else None), current
     try:
         total = get_lastfm_total_scrobbles(config, session=session)
     except LastfmError:
-        return (cached[1] if cached is not None else None), False
-    _LASTFM_TOTAL_CACHE[int(account_id)] = (now, total)
+        return (cached[2] if cached is not None else None), False
+    _LASTFM_TOTAL_CACHE[int(account_id)] = (now, scrobbled, total)
     return total, True
 
 
@@ -279,13 +285,16 @@ def _lastfm_scrobble_summary(
     counts = build_listen_history_status_counts(
         config, account_id=account_id, library_id=library_id,
     )
+    scrobbled = int(counts["listen_history_count"])
     lastfm_total, lastfm_total_current = (
-        _lastfm_total_scrobbles(config, account_id=account_id, session=session, refresh=refresh_total)
+        _lastfm_total_scrobbles(
+            config, account_id=account_id, session=session, refresh=refresh_total, scrobbled=scrobbled,
+        )
         if session is not None
         else (None, True)
     )
     return {
-        "scrobbled": int(counts["listen_history_count"]),
+        "scrobbled": scrobbled,
         "pending": int(counts["pending_scrobble_count"]),
         "lastfm_total": lastfm_total,
         "lastfm_total_current": lastfm_total_current,

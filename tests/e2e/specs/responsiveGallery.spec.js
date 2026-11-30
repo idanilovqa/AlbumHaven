@@ -137,7 +137,9 @@ test('FTC-MOBILE-WEB-008 switching Chrome device emulation from phone back to we
   testArtifacts,
 }) => {
   const cdp = await page.context().newCDPSession(page);
+  // parity-check: allow-read-only-measurement-evaluate -- read the browser's own desktop user agent
   const desktopUserAgent = await page.evaluate(() => navigator.userAgent);
+  // parity-check: allow-read-only-measurement-evaluate -- read the rendered client profile and input capabilities
   const readShell = () => page.evaluate(() => ({
     profile: document.documentElement.dataset.clientProfile,
     hover: matchMedia('(hover: hover) and (pointer: fine)').matches,
@@ -190,7 +192,7 @@ test('FTC-MOBILE-WEB-008 switching Chrome device emulation from phone back to we
 
       // A real mouse click opens the web album dialog rather than a phone page.
       await galleryActions.galleryPage.albumCard.detailsButtonByArtistAndAlbum(ARTIST, RATED_ALBUM).click();
-      const albumDialog = page.locator('#track-modal');
+      const albumDialog = galleryActions.galleryPage.albumCard.trackModal;
       await expect(albumDialog).toBeVisible();
       await expect(albumDialog).not.toHaveClass(/\bis-mobile-page\b/);
       await page.keyboard.press('Escape');

@@ -3216,6 +3216,40 @@ test('functional-core app startup completes shared gallery, cover, and utility w
   });
 });
 
+test('fixture-profile startup fails instead of skipping the Problematic Files index wait when sign-in fails', async () => {
+  const child = createFakeChildProcess(5456);
+  let indexWaits = 0;
+  await assert.rejects(_private.startManagedIsolatedApp({
+    PLAYWRIGHT_PYTHON: 'python-test.exe',
+    PLAYWRIGHT_PORT: '4334',
+    PLAYWRIGHT_PROVIDER_PORT: '4336',
+    ALBUM_HAVEN_FIXTURE_PROFILE: 'synthetic-large-library',
+  }, {
+    spawnFn() { return child; },
+    onSpawnFn() {},
+    readProcessCreationIdentityFn() { return 'python-fixture-start'; },
+    probeHttpStatusReadyFn: async () => true,
+    authenticateFunctionalFixtureFn: async () => {
+      throw new Error('Managed functional fixture could not start a login session.');
+    },
+    waitForProblematicIndexReadyFn: async () => { indexWaits += 1; },
+    stdout: { write() {} },
+    stderr: { write() {} },
+  }), /synthetic-large-library could not sign in .*Problematic Files index on port 4334/);
+  assert.equal(indexWaits, 0);
+});
+
+test('the Problematic Files index is ready only when /status reports it explicitly not in progress', async () => {
+  const child = createFakeChildProcess(5457);
+  const statuses = [{}, { problematic_index_in_progress: true }, { problematic_index_in_progress: false }];
+  let reads = 0;
+  await _private.waitForProblematicIndexReady(child, 4338, {
+    fetchHttpResponseCompleteFn: async () => ({ ok: true, body: JSON.stringify(statuses[reads++]) }),
+    sleepFn: async () => {},
+  });
+  assert.equal(reads, 3);
+});
+
 test('functional fixture HTTP authentication uses the real CSRF-protected login form', async () => {
   const requests = [];
   const responses = [

@@ -38,7 +38,13 @@ export class CoverLookup extends BasePage {
     this.searchChips = this.modalBody.locator('.cover-lookup-search-chip');
     this.sectionTitles = this.modalBody.locator('.cover-lookup-section-title');
     this.subsectionTitles = this.modalBody.locator('.cover-lookup-subsection-title');
+    this.otherArtGallery = this.subsectionTitles.filter({ hasText: 'Other art' }).locator(
+      'xpath=following-sibling::div[contains(concat(" ", normalize-space(@class), " "), " cover-lookup-gallery ")][1]',
+    );
+    this.otherArtItems = this.otherArtGallery.locator('[data-cover-lookup-item-key]');
+    this.otherArtLocalItems = this.otherArtGallery.locator('[data-cover-lookup-item-key^="local:"]');
     this.localCoverCards = this.modalBody.locator('[data-select-local-cover]');
+    this.localCoverDeleteButtons = this.localCoverCards.locator('[data-delete-local-cover]');
     this.localEmptyState = this.modalBody.locator('.cover-lookup-empty', { hasText: 'No local cover art found' });
     this.localSectionCoverCards = this.modalBody
       .locator('.cover-lookup-section')
@@ -49,6 +55,7 @@ export class CoverLookup extends BasePage {
     this.deleteConfirm = page.locator('#cover-lookup-delete-confirm-modal');
     this.deleteConfirmDialog = this.deleteConfirm.getByRole('dialog');
     this.deleteConfirmButton = this.deleteConfirm.getByRole('button', { name: 'Delete', exact: true });
+    this.deleteFailureAlerts = page.locator('.toast, [role="alert"]').filter({ hasText: /delete|failed/i });
     this.activeLocalCoverCard = this.modalBody
       .locator('[data-select-local-cover][data-cover-lookup-local-active]')
       .first();
@@ -655,7 +662,6 @@ export class CoverLookup extends BasePage {
         // A change still waiting for its frame is sampled now, so no rendered state is lost.
         if (observation.frame) {
           cancelAnimationFrame(observation.frame);
-          observation.frame = 0;
           observation.sample();
         }
         return observation.samples;
@@ -692,6 +698,13 @@ export class CoverLookup extends BasePage {
       sample();
       return observation;
     });
+  }
+
+  readOtherArtLocalPaths() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the local paths rendered under Other art
+    return this.otherArtLocalItems.evaluateAll((cards) => (
+      cards.map((card) => String(card.getAttribute('data-cover-lookup-item-key') || '').slice(6))
+    ));
   }
 
   async finishLocalCoverOrderObservation(handle) {
@@ -906,5 +919,66 @@ export class CoverLookup extends BasePage {
     return this.splitReleaseChoices.filter({
       has: this.page.locator('.utility-list-item-title', { hasText: albumName }),
     });
+  }
+
+  /** Every LOCAL card with this file name, including the dimmed ones another artbox holds. */
+  localArtCardByName(name) {
+    return this.modalBody.locator('.cover-lookup-art-card')
+      .filter({ has: this.page.getByText(name, { exact: true }) });
+  }
+
+  artCardCheck(card) {
+    return card.locator('.cover-lookup-art-check');
+  }
+
+  /**
+   * Records, on every frame until the split-release chooser shows, whether Cover Look Up is visible.
+   * Read-only: it only observes the rendered nodes.
+   */
+  async startLookupBeforeChooserObservation() {
+    this.lookupBeforeChooserObservation = await this.page.evaluateHandle((selectors) => {
+      const frames = [];
+      const read = () => {
+        const modal = document.querySelector(selectors.modal);
+        const chooser = [...document.querySelectorAll(selectors.dialogs)].some((node) => /Choose the current release/.test(node.textContent || '') && node.checkVisibility());
+        frames.push({ lookup: Boolean(modal?.checkVisibility?.({ visibilityProperty: true })), chooser });
+        if (!chooser) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { frames };
+    }, { modal: this.modalSelector, dialogs: '[role="dialog"]' });
+  }
+
+  async finishLookupBeforeChooserObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- return the frames the read-only recorder captured
+    const frames = await this.lookupBeforeChooserObservation.evaluate((observation) => [...observation.frames]);
+    await this.lookupBeforeChooserObservation.dispose();
+    this.lookupBeforeChooserObservation = null;
+    return frames;
+  }
+
+  /**
+   * Records, on every frame for `durationMs`, whether the split-release chooser is present, whether Cover Look Up
+   * is visible and its subtitle text. Read-only: it only observes the rendered nodes.
+   */
+  async recordSplitReleaseFrames(durationMs) {
+    // parity-check: allow-read-only-measurement-evaluate -- observe every frame for a fixed window without changing the page
+    return this.page.evaluate(({ selectors, durationMs }) => new Promise((resolve) => {
+      const frames = [];
+      const until = performance.now() + durationMs;
+      const read = () => {
+        const chooserCount = [...document.querySelectorAll(selectors.dialogs)]
+          .filter((node) => /Choose the current release/.test(node.textContent || '') && node.checkVisibility()).length;
+        const modal = document.querySelector(selectors.modal);
+        frames.push({
+          chooserCount,
+          lookupVisible: Boolean(modal?.checkVisibility?.({ visibilityProperty: true })),
+          subtitle: String(document.querySelector(selectors.subtitle)?.textContent || ''),
+        });
+        if (performance.now() < until) requestAnimationFrame(read);
+        else resolve(frames);
+      };
+      requestAnimationFrame(read);
+    }), { selectors: { dialogs: '[role="dialog"]', modal: this.modalSelector, subtitle: this.modalSubtitleSelector }, durationMs });
   }
 }

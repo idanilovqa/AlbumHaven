@@ -73,7 +73,7 @@ test("FTC-TAGS-033 Editing an album's tags so its album artist, album and year m
     await rename(OTHER_ALBUM, ACCENTED_TWIN_ALBUM);
     await expect(cards()).toHaveCount(1);
     await expect(card(OTHER_ALBUM)).toHaveCount(0);
-    await expect(albumCard.cards.locator('.gallery-source-action--duplicate')).toHaveCount(1);
+    await expect(albumCard.duplicateMarkers).toHaveCount(1);
   });
 
   await stepLogger.step('Rename it back and see the two separate cards without the marker at once', async () => {

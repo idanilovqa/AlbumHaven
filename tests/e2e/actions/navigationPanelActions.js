@@ -31,6 +31,13 @@ export class NavigationPanelActions {
     return this.navigationPanel.readArtistTreeFoldState();
   }
 
+  // Scrolls the Artist Tree rail to its end with the mouse wheel, as a user would.
+  async scrollArtistTreeToEnd() {
+    const { scrollHeight } = await this.navigationPanel.readArtistRailScrollGeometry();
+    await this.navigationPanel.artistRail.hover();
+    await this.navigationPanel.page.mouse.wheel(0, scrollHeight);
+  }
+
   parseVisibleCount(text) {
     const normalized = String(text || '').replace(/[^\d-]/g, '').trim();
     return Number.parseInt(normalized, 10) || 0;

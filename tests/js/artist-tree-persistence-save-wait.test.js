@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 test('Artist Tree persistence scenario awaits each server save before reloading', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../e2e/specs/artistTreePersistence.spec.js'), 'utf8')
-    .replace(/^import .*;\s*/u, '');
+    .replace(/^import .*;\s*/gmu, '');
   let scenario;
   let folded = false;
   let pending = false;

@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlparse
 
 from scripts.migration_compat import source_indicator_ledger
 from tests.e2e.support import localPostgresGuard
+from tests.e2e.support.backgroundWork import quiesce_background_executors
 
 localPostgresGuard.install()
 
@@ -846,6 +847,9 @@ def prepare_app_to_serve(app: Any) -> None:
 def reset_application_tables(setup_database_url: str) -> None:
     from psycopg import sql
 
+    # A background refresh the test queued still reads these tables; the truncate
+    # below would deadlock with it.
+    quiesce_background_executors()
     with _connect(setup_database_url) as connection:
         _assert_connected_role(connection, SETUP_ROLE)
         rows = connection.execute(

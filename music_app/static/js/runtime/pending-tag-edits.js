@@ -68,15 +68,22 @@ const pendingTagEdits = (() => {
     return entries.map((entry) => ({ ...entry, payload: undefined }));
   }
 
+  function notifyListeners(current) {
+    listeners.forEach((listener) => {
+      try { listener(current); } catch (error) { console.error('[AlbumHaven][PendingTagEdits] Listener failed.', error); }
+    });
+  }
+
   function publish() {
     // T4: merge per entry, so another tab's saves (and other scopes' saves) survive this tab's write.
     const ownIds = new Set(entries.map((entry) => entry.id));
     const others = readStoredEntries().filter((entry) => !ownIds.has(entry.id) && !removedIds.has(entry.id));
-    setLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, JSON.stringify([...others, ...entries]));
+    const stored = JSON.stringify([...others, ...entries]);
+    // An unchanged write would still wake every other tab (a storage event, a render, a restarted timer).
+    if (stored === getLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, '[]')) return;
+    setLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, stored);
     const current = snapshot();
-    listeners.forEach((listener) => {
-      try { listener(current); } catch (error) { console.error('[AlbumHaven][PendingTagEdits] Listener failed.', error); }
-    });
+    notifyListeners(current);
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       window.dispatchEvent(new CustomEvent(PENDING_TAG_EDITS_EVENT, { detail: { entries: current } }));
     }
@@ -93,13 +100,13 @@ const pendingTagEdits = (() => {
   }
 
   // The server's answer for each waiting save, by id, one request per chunk; throws when it cannot be reached.
-  async function readStatuses(waiting) {
+  async function readStatuses(ids) {
     const statuses = {};
-    for (let start = 0; start < waiting.length; start += PENDING_TAG_EDIT_STATUS_BATCH) {
+    for (let start = 0; start < ids.length; start += PENDING_TAG_EDIT_STATUS_BATCH) {
       const status = await fetch('/utilities/edit-tags/requests/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ ids: waiting.slice(start, start + PENDING_TAG_EDIT_STATUS_BATCH).map((entry) => entry.id) }),
+        body: JSON.stringify({ ids: ids.slice(start, start + PENDING_TAG_EDIT_STATUS_BATCH) }),
       });
       const answer = await readJson(status);
       if (!status.ok || answer.ok !== true) throw new Error(answer.error || `Save status answered ${status.status}`);
@@ -118,6 +125,8 @@ const pendingTagEdits = (() => {
     // The server never received it: send it again under the same id.
     Object.assign(entry, { state: 'resending', attempts: Number(entry.attempts || 0) + 1, last_attempt_at: Date.now() });
     publish();
+    // A listener may have discarded it just now: a discarded save is never sent.
+    if (removedIds.has(entry.id)) return 'waiting';
     const resent = await fetch('/utilities/edit-tags', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -149,27 +158,35 @@ const pendingTagEdits = (() => {
     let reachedServer = false;
     let settledAny = false;
     let resentAny = false;
+    // Entries are looked up by id after every wait: a save discarded meanwhile is skipped, and another tab's
+    // write may have replaced the entry objects.
+    const current = (id) => (removedIds.has(id) ? null : entries.find((item) => item.id === id) || null);
     try {
-      const waiting = entries.filter((item) => item.state !== 'failed');
+      const waitingIds = entries.filter((item) => item.state !== 'failed').map((item) => item.id);
       let statuses;
       try {
-        statuses = await readStatuses(waiting);
+        statuses = await readStatuses(waitingIds);
         reachedServer = true;
       } catch (error) {
-        waiting.forEach((entry) => keepWaiting(entry, error));
+        waitingIds.map(current).filter(Boolean).forEach((entry) => keepWaiting(entry, error));
         return;
       }
-      for (const entry of waiting) {
+      for (const id of waitingIds) {
+        let entry = current(id);
+        if (!entry) continue;
         let outcome;
         try {
-          outcome = await settle(entry, statuses[entry.id]);
+          outcome = await settle(entry, statuses[id]);
         } catch (error) {
-          keepWaiting(entry, error);
+          entry = current(id);
+          if (entry) keepWaiting(entry, error);
           continue;
         }
+        entry = current(id);
+        if (!entry) continue;
         if (outcome === 'saved') {
-          entries = entries.filter((item) => item !== entry);
-          removedIds.add(entry.id);
+          entries = entries.filter((item) => item.id !== id);
+          removedIds.add(id);
           settledAny = true;
         } else if (outcome === 'failed') {
           entry.state = 'failed';
@@ -233,65 +250,55 @@ const pendingTagEdits = (() => {
   }
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    // Another tab wrote: show its saves here too (the storage event never fires in the writing tab).
+    // Another tab wrote: show its saves here too (the storage event never fires in the writing tab). Only a
+    // change to this page's saves is shown, in place, and only then is the next check moved.
     window.addEventListener('storage', (event) => {
       if (event?.key !== PENDING_TAG_EDITS_STORAGE_KEY) return;
+      const before = JSON.stringify(snapshot());
       entries = readEntries();
       const current = snapshot();
-      listeners.forEach((listener) => {
-        try { listener(current); } catch (error) { console.error('[AlbumHaven][PendingTagEdits] Listener failed.', error); }
-      });
-      if (overlayCurrentView() && typeof renderView === 'function') renderView();
+      if (JSON.stringify(current) === before) return;
+      notifyListeners(current);
+      if (overlayCurrentView() && typeof renderView === 'function') renderView({ preserveScroll: true });
       schedule(delayMs);
     });
+  }
+
+  function track({ id, payload, album = {} }, fields) {
+    if (!id || !payload || entries.some((entry) => entry.id === id)) return;
+    entries.push({
+      id,
+      payload,
+      album: {
+        key: String(album.key || ''), name: String(album.name || ''),
+        album_artist: String(album.album_artist || ''), year: album.year ?? null,
+      },
+      scope,
+      created_at: Date.now(),
+      attempts: 0,
+      last_attempt_at: null,
+      last_error: '',
+      ...fields,
+    });
+    delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
+    publish();
+    schedule(delayMs);
   }
 
   return {
     list: snapshot,
     overlayCurrentView,
     overlayAlbumDetails,
-    addFinishing({ id, payload, album = {} }) {
-      if (!id || !payload || entries.some((entry) => entry.id === id)) return;
-      entries.push({
-        id,
-        payload,
-        album: {
-          key: String(album.key || ''), name: String(album.name || ''),
-          album_artist: String(album.album_artist || ''), year: album.year ?? null,
-        },
-        display_album: JSON.parse(JSON.stringify(album || {})),
-        scope,
+    addFinishing(save) {
+      const album = save.album || {};
+      track(save, {
+        display_album: JSON.parse(JSON.stringify(album)),
         track_count: Array.isArray(album.tracks) ? album.tracks.length : 0,
-        created_at: Date.now(),
-        attempts: 0,
-        last_attempt_at: null,
         state: 'finishing',
-        last_error: '',
       });
-      delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
-      publish();
-      schedule(delayMs);
     },
-    add({ id, payload, album = {}, trackCount = 0 }) {
-      if (!id || !payload || entries.some((entry) => entry.id === id)) return;
-      entries.push({
-        id,
-        payload,
-        album: {
-          key: String(album.key || ''), name: String(album.name || ''),
-          album_artist: String(album.album_artist || ''), year: album.year ?? null,
-        },
-        track_count: Number(trackCount) || 0,
-        scope,
-        created_at: Date.now(),
-        attempts: 0,
-        last_attempt_at: null,
-        state: 'waiting',
-        last_error: '',
-      });
-      delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
-      publish();
-      schedule(delayMs);
+    add(save) {
+      track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
     },
     retry(id) {
       const entry = entries.find((item) => item.id === id);

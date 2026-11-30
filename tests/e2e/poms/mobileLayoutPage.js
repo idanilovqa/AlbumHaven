@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { resolveTextBaselines } from '../helpers/textBaseline.js';
 
 /** Selectors and user interactions for the shared responsive application shell. */
 export class MobileLayoutPage {
@@ -63,6 +64,18 @@ export class MobileLayoutPage {
     this.utilitiesDialogs = page.locator('#utility-modal [role="dialog"]');
     this.pageTitle = page.locator('#mobile-page-title');
     this.pageSummary = page.locator('#mobile-page-summary');
+    this.pageHeader = page.locator('#mobile-page-header');
+    this.artistsTree = page.locator('#sidebar-list');
+    this.collectionsTree = page.locator('#sidebar-collections');
+    this.galleryTracklistOpeners = page.locator('#artist-groups [data-open-tracklist]');
+    this.currentTreeEntries = this.artistTreeEntries.and(page.locator('[aria-current="true"]'));
+    this.galleryContextMetadata = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]');
+    this.nonAlbumPage = page.locator('#non-album-modal');
+    this.outletNonAlbumPage = page.locator('#mobile-page-outlet > #non-album-modal');
+    this.collectionsModeButton = this.artistRail.locator('[data-navigation-mode="collections"]');
+    this.collectionsLibraryWideLooseTracksButton = page.locator(
+      '#sidebar-collections [data-open-non-album-tracks][data-library-wide="1"]',
+    );
     this.profileButton = page.locator('#app-shell .account-profile-button');
     this.adminLink = page.locator('#app-shell [data-account-menu-admin]');
     this.accountNavToggle = page.locator('[data-settings-outlet] [data-settings-nav-toggle]');
@@ -103,6 +116,82 @@ export class MobileLayoutPage {
     this.customAppearance = page.locator('[data-appearance-device-mode="custom"]');
     this.appearanceFields = page.locator('.appearance-device-fields');
     this.saveAppearance = page.locator('#utility-modal-footer [data-editor-footer-action="primary"]');
+    this.visibleGallerySummaryCount = page.locator('[data-gallery-bar-instance="gallery"] .gallery-bar__summary-count:visible');
+    this.settingsSectionDropdown = page.locator('.ui-dropdown-control > #mobile-settings-section-button');
+    this.outletAppearanceDeviceButtons = page.locator('#mobile-page-outlet .appearance-device-selector button');
+  }
+
+  /** Header geometry of the phone Gallery bar and the phone page header, read from the visible nodes. */
+  async readPhoneHeaderGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- header geometry of the real phone pages
+    return this.page.evaluate((selectors) => {
+      const box = (selector) => { const node = [...document.querySelectorAll(selector)].find((match) => match.getClientRects().length); if (!node) return null;
+        const bounds = node.getBoundingClientRect(); return { x: Math.round(bounds.x), y: Math.round(bounds.y), height: Math.round(bounds.height), bottom: Math.round(bounds.bottom), fontSize: getComputedStyle(node).fontSize }; };
+      return Object.fromEntries(Object.entries(selectors).map(([name, selector]) => [name, box(selector)]));
+    }, {
+      hamburger: '#mobile-library-button',
+      title: '[data-gallery-bar-instance="gallery"] .gallery-bar__title',
+      summary: '[data-gallery-bar-instance="gallery"] .gallery-bar__summary-count',
+      back: '#mobile-back-button',
+      pageHamburger: '#mobile-settings-button',
+      pageTitle: '#mobile-page-title',
+      picker: '#mobile-settings-section-button',
+    });
+  }
+
+  /**
+   * Records the phone page header on every frame for `durationMs`, plus every distinct look of the Appearance device
+   * selector and its controls while it loads. Read-only: it only observes the rendered nodes.
+   */
+  async startSettingsHeaderObservation(durationMs = 2500) {
+    this.settingsHeaderObservation = await this.page.evaluateHandle(({ selectors, durationMs }) => {
+      const frames = [];
+      const looks = [];
+      const until = performance.now() + durationMs;
+      let finish;
+      const done = new Promise((resolve) => { finish = resolve; });
+      const read = () => {
+        const header = document.querySelector(selectors.header);
+        const box = header?.getBoundingClientRect();
+        const style = header && getComputedStyle(header);
+        const shown = Boolean(header && !header.hidden && box.height > 0 && style.visibility !== 'hidden' && Number(style.opacity) > 0.05);
+        const title = shown ? String(document.querySelector(selectors.title)?.textContent || '').trim() : '';
+        const entry = shown ? `shown|${title}|${Math.round(box.top)}:${Math.round(box.height)}` : 'hidden';
+        if (frames.at(-1) !== entry) frames.push(entry);
+        // UI-MOBILE-SETTINGS (11-09): the device selector and the section's controls never change look while it loads.
+        const deviceSelector = document.querySelector(selectors.deviceSelector);
+        if (deviceSelector?.getClientRects().length) {
+          const devices = [...deviceSelector.querySelectorAll('button')].map((button) => `${button.textContent.trim()}:${button.disabled ? 'locked' : 'open'}:${button.getAttribute('aria-pressed')}:${getComputedStyle(button).opacity}`).join(',');
+          const control = document.querySelector(selectors.deviceControl);
+          const look = `${devices}|${control ? getComputedStyle(control).opacity : 'none'}`;
+          if (looks.at(-1) !== look) looks.push(look);
+        }
+        if (frames.length < 200 && performance.now() < until) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      setTimeout(finish, durationMs);
+      return { frames, looks, done };
+    }, {
+      durationMs,
+      selectors: {
+        header: '#mobile-page-header',
+        title: '#mobile-page-title',
+        deviceSelector: '#mobile-page-outlet .appearance-device-selector',
+        deviceControl: '#mobile-page-outlet .appearance-device-fields button',
+      },
+    });
+  }
+
+  /** Waits until the recording window has passed and returns the recorded header frames and device looks. */
+  async finishSettingsHeaderObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- wait out the read-only recording window and return its frames
+    const result = await this.settingsHeaderObservation.evaluate(async (observation) => {
+      await observation.done;
+      return { frames: [...observation.frames], looks: [...observation.looks] };
+    });
+    await this.settingsHeaderObservation.dispose();
+    this.settingsHeaderObservation = null;
+    return result;
   }
 
   async isRetainedSurface(handle) {
@@ -458,6 +547,94 @@ export class MobileLayoutPage {
     const target = region === 'album' ? this.pageOutlet : region === 'cover' ? this.coverBody : this.galleryScroll;
     await target.hover();
     await this.page.mouse.wheel(0, delta);
+  }
+
+  navigationModeButton(mode) {
+    return this.artistRail.locator(`[data-navigation-mode="${mode}"]`);
+  }
+
+  railArtistNamed(name) {
+    return this.artistRail.locator(`#sidebar-list [data-sidebar-artist=${JSON.stringify(name)}]`);
+  }
+
+  async readGalleryCardKeys() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the mounted gallery card identities in order
+    return this.galleryTracklistOpeners.evaluateAll(
+      (nodes) => nodes.map((node) => node.getAttribute('data-album-key') || node.textContent.trim()),
+    );
+  }
+
+  // Counts gallery DOM changes from now on; read with readGalleryMutationCount and release with dispose().
+  async startGalleryMutationCount() {
+    return this.page.evaluateHandle((gallerySelector) => {
+      let mutations = 0;
+      const observer = new MutationObserver((records) => { mutations += records.length; });
+      observer.observe(document.querySelector(gallerySelector), { childList: true, subtree: true });
+      return { count: () => mutations };
+    }, '#artist-groups');
+  }
+
+  async readGalleryMutationCount(observation) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the read-only gallery MutationObserver count
+    return observation.evaluate((handle) => handle.count());
+  }
+
+  // The shared GalleryBar slots: hamburger, its icon, Back, and the main text's start and baseline.
+  async readHeaderSlots() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the slot boxes and the main-text run
+    const { textRun, ...slots } = await this.page.evaluate((selectors) => {
+      const shown = (el) => Boolean(el && !el.hidden && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+      const pageHeader = document.querySelector(selectors.pageHeader);
+      const header = shown(pageHeader) ? pageHeader : document.querySelector(selectors.galleryBar);
+      const box = (el) => {
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+      };
+      const menu = [...header.querySelectorAll(selectors.menu)].find(shown);
+      const back = [...header.querySelectorAll(selectors.back)].find(shown);
+      const title = header.querySelector(selectors.title);
+      const textNode = [...title.childNodes].find((node) => node.nodeType === 3 && node.textContent.trim()) || title;
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      const textBox = range.getBoundingClientRect();
+      return {
+        menu: menu ? box(menu) : null,
+        menuIcon: menu ? box(menu.querySelector(selectors.menuIcon)) : null,
+        back: back ? box(back) : null,
+        text: title.textContent.trim(),
+        textX: Math.round(textBox.x),
+        // The baseline sits beside the text itself, so it is read from the text run, not the (flex) title.
+        textRun: { top: textBox.top, font: getComputedStyle(textNode.nodeType === 3 ? textNode.parentElement : textNode).font, text: textNode.textContent },
+      };
+    }, {
+      pageHeader: '#mobile-page-header',
+      galleryBar: '[data-gallery-bar-instance="gallery"]',
+      menu: '#mobile-library-button, #mobile-page-library-button, #mobile-settings-button',
+      back: '[data-mobile-back]',
+      title: '#mobile-page-title, [data-gallery-context-name]',
+      menuIcon: 'svg',
+    });
+    const [baseline] = await resolveTextBaselines(this.page, [textRun]);
+    return { ...slots, baseline: Math.round(baseline) };
+  }
+
+  async readTreeArtistNames() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the mounted Artists tree entry names in order
+    return this.artistTreeEntries.evaluateAll(
+      (nodes) => nodes.map((node) => node.getAttribute('data-sidebar-artist')),
+    );
+  }
+
+  async readPageHeaderSummaryGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the settled phone page-header title and count geometry
+    return this.page.evaluate(() => {
+      const box = (id) => document.getElementById(id).getBoundingClientRect();
+      const t = box('mobile-page-title'), s = box('mobile-page-summary');
+      // The phone page header is the shared mobile-primary bar (e84060a4d): its count line is pulled 4px up
+      // into the title's line box (mobile-layout.css, MOBILE-SETTINGS-HEADER 2), so it counts as below the
+      // title when its line's centre is under the title box, never beside it.
+      return { below: s.top + (s.height / 2) >= t.bottom, height: s.height, inView: s.bottom <= window.innerHeight && s.top >= 0 };
+    });
   }
 
   async hasNoHorizontalOverflow() {

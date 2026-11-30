@@ -7,6 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
+const { isProblematicIndexReady } = require('./problematic-index-readiness.cjs');
 const {
   DEFAULT_PLAYWRIGHT_PYTHON,
   resolvePlaywrightPython,
@@ -1334,8 +1335,7 @@ async function waitForProblematicIndexReady(child, port, options = {}) {
     } catch {
       lastStatus = null;
     }
-    // An app without the index omits the flag.
-    if (lastStatus && lastStatus.problematic_index_in_progress !== true) return;
+    if (isProblematicIndexReady(lastStatus)) return;
     await sleepFn(1000);
   }
   throw new Error(
@@ -1487,17 +1487,22 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         requestHeaders,
       });
     } else if (options.waitForProblematicIndex !== false && childEnv.ALBUM_HAVEN_FIXTURE_PROFILE) {
+      // Every fixture profile provisions the fixture login (isolatedLibraryApp.py) and has a Problematic Files
+      // index, so a failed sign-in fails startup instead of skipping the wait.
       const authenticateFn = options.authenticateFunctionalFixtureFn || authenticateFunctionalFixture;
-      let requestHeaders = {};
+      let requestHeaders;
       try {
         requestHeaders = await authenticateFn(port, {
           fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         });
       } catch (error) {
-        // A profile without the fixture login keeps the specs' own wait.
-        stderr.write(`[run-playwright] Problematic Files index wait skipped: ${error.message}\n`);
+        throw new Error(
+          `Fixture profile ${childEnv.ALBUM_HAVEN_FIXTURE_PROFILE} could not sign in to wait for its `
+          + `Problematic Files index on port ${port}: ${error.message}`,
+          { cause: error },
+        );
       }
-      if (Object.keys(requestHeaders || {}).length) await (options.waitForProblematicIndexReadyFn || waitForProblematicIndexReady)(child, port, {
+      await (options.waitForProblematicIndexReadyFn || waitForProblematicIndexReady)(child, port, {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         requestHeaders,
       });
@@ -3798,6 +3803,7 @@ module.exports = {
     waitForDirectChildExit,
     abortManagedIsolatedAppStartup,
     startManagedIsolatedApp,
+    waitForProblematicIndexReady,
     stopManagedIsolatedApp,
     createManagedIsolatedAppRestartController,
     runManagedPlaywrightAttempt,

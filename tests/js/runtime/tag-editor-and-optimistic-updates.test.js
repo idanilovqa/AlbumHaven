@@ -4251,7 +4251,7 @@ test('confirmed missing album removal drops the card and preserves authoritative
   assert.equal(context.state.gallery.albumIndex.has(missingAlbum.key), false);
   assert.deepEqual(Array.from(context.state.utility.problematicFiles), []);
   assert.equal(context.state.utility.selectedProblematicKey, '');
-  assert.deepEqual(renders, [{ preserveScroll: true }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(renders)), [{ preserveScroll: true }]);
 });
 
 for (const [name, libraryAlbumCount, mountedAlbumCount] of [
@@ -4430,7 +4430,7 @@ test('missing album conflict keeps the card and refreshes both server-owned surf
       return '/view-data?artist=Transatlantic';
     },
     async fetchAndRender(...args) {
-      calls.galleryRefreshes.push(args);
+      calls.galleryRefreshes.push(JSON.parse(JSON.stringify(args)));
     },
     async loadProblematicFiles(...args) {
       calls.problematicRefreshes.push(args);
@@ -6142,6 +6142,28 @@ test('a Re-scan answer no alert shows falls back to a toast; a failure shows in 
   await failed.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, failed.button);
   assert.equal(alertMessage.textContent, 'Unable to re-scan this album.');
   assert.deepEqual(failed.toasts, []);
+});
+
+// Review fix (release 0.12.0): a second Re-scan of the same album while one runs (a render re-enabled its
+// button) sends nothing; the album can be re-scanned again once the first ends.
+test('a Re-scan of an album whose Re-scan is still running does nothing', async () => {
+  const page = loadMissingAlbumRescan([
+    [200, { ok: true, status: 'missing', reason: 'deleted' }],
+    [200, { ok: true, status: 'restored' }],
+  ]);
+  const album = { key: 'a', inventory_status: 'missing' };
+  // A render during the Re-scan drew its button disabled and busy.
+  const attributes = { 'aria-disabled': 'true', 'aria-busy': 'true' };
+  const rendered = { disabled: true, isConnected: true, removeAttribute: (name) => { delete attributes[name]; } };
+  page.context.document = { querySelectorAll: (selector) => (selector.includes('aria-busy') ? [rendered] : []) };
+  const first = page.context.rescanMissingAlbum(album, page.button);
+  assert.equal(page.context.isMissingAlbumRescanRunning('a'), true);
+  assert.equal(await page.context.rescanMissingAlbum(album, { ...page.button }), false);
+  await first;
+  assert.equal(page.requests.length, 1, 'only the first Re-scan was sent');
+  assert.equal(page.context.isMissingAlbumRescanRunning('a'), false);
+  assert.deepEqual([rendered.disabled, attributes], [false, {}], 'the rendered button is usable again');
+  assert.equal(await page.context.rescanMissingAlbum(album, page.button), true);
 });
 
 // Owner (2026-11-23): a save whose files are written is saved. A "finishing" answer keeps the edit on screen and

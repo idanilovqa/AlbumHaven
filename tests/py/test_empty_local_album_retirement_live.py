@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from music_app.services.empty_local_album_retirement import (
+    ALBUM_OWNED_CHILD_TABLES,
     GUARDED_ALBUM_CHILD_TABLES,
-    SCAN_OWNED_ALBUM_CHILD_TABLES,
 )
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
@@ -137,6 +137,29 @@ def test_live_emptied_album_with_user_state_is_kept(watcher_repair_inventory, st
     fixture.seed(*_edition_entries(fixture, ""))
 
     _assert_moved_to_new_row(fixture, source, source_kept=True)
+
+
+def test_live_emptied_album_retirement_deletes_its_pasted_images(watcher_repair_inventory):
+    """Owner (2026-11-29): Cover Look Up's pasted images are no user decision on the album row; an emptied
+    album is retired, and its pasted images go with it."""
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(
+            """insert into library.cover_lookup_pasted_images
+                 (account_id, album_id, content_sha256, mime_type, image)
+               select owners.account_id, %(album_id)s, repeat('a', 64), 'image/png', '\\x89504e47'::bytea
+               from app.bootstrap_owners as owners where owners.owner_key = 'local-bootstrap-owner'""",
+            {"album_id": source["id"]},
+        )
+
+    fixture.seed(*_edition_entries(fixture, ""))
+
+    _assert_moved_to_new_row(fixture, source, source_kept=False)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select count(*) as n from library.cover_lookup_pasted_images where album_id = %s", (source["id"],)
+        ).fetchone()["n"] == 0
 
 
 def _rate(fixture, album_key, rating, provenance):
@@ -289,7 +312,7 @@ def test_live_every_album_child_table_is_classified(watcher_repair_inventory):
                 where contype = 'f' and confrelid = 'library.local_albums'::regclass
             """).fetchall()
         }
-    assert children == SCAN_OWNED_ALBUM_CHILD_TABLES | GUARDED_ALBUM_CHILD_TABLES
+    assert children == ALBUM_OWNED_CHILD_TABLES | GUARDED_ALBUM_CHILD_TABLES
 
 
 def test_live_missing_candidates_query_is_an_anti_join_not_a_per_file_rescan(watcher_repair_inventory):

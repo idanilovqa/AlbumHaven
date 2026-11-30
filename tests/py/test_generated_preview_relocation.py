@@ -718,3 +718,73 @@ def test_finishing_a_custom_move_cleans_its_album_folders_and_retries_unreachabl
 
     assert not offline.exists()
     assert worker.cleanup_summary == {"cleaned_count": 1, "kept_count": 0, "left_count": 0}
+
+
+class _CustomMoveOfOnePreview(FakeRepository):
+    """A move to a custom folder whose only preview sits in one album's cache folder."""
+
+    def __init__(self, items, *, source, root):
+        super().__init__(items)
+        self._source = source
+        self._root = root
+
+    def load(self):
+        return {**super().load(), "requested_mode": "custom", "requested_root": str(self._root)}
+
+    def covered_source_paths(self, *, operation_id):
+        assert operation_id == self.operation_id
+        return [str(self._source)]
+
+
+def _png_bytes():
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (2, 2), (10, 20, 30)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _album_preview(tmp_path, content):
+    cache = _album_cache(tmp_path, "Album")
+    source = cache / "cover_variants" / "ab" / "abcdef.webp"
+    source.write_bytes(content)
+    root = tmp_path / "custom"
+    return cache, source, root, root / "v1" / "cover_variants" / "ab" / "abcdef.webp"
+
+
+def test_a_normal_move_counts_the_cache_folder_it_emptied_as_cleaned_up(tmp_path):
+    preview = _png_bytes()
+    cache, source, root, target = _album_preview(tmp_path, preview)
+    repository = _CustomMoveOfOnePreview([item(source, target, preview)], source=source, root=root)
+    worker = GeneratedPreviewRelocationWorker(repository, batch_size=2, sync_grace_seconds=0)
+
+    worker._drain()
+
+    assert target.read_bytes() == preview
+    assert not cache.exists(), "the move removed the folder it emptied"
+    assert worker.cleanup_summary == {"cleaned_count": 1, "kept_count": 0, "left_count": 0}
+
+
+def test_a_retried_move_counts_the_cache_folder_it_emptied_as_cleaned_up(tmp_path):
+    """FTC-PREVIEW-STORAGE-001: a failed preview kept its folder; Retry moves it and the folder is cleaned up."""
+    preview = _png_bytes()
+    cache, source, root, target = _album_preview(tmp_path, preview)
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"a different file")
+    repository = _CustomMoveOfOnePreview([item(source, target, preview)], source=source, root=root)
+    worker = GeneratedPreviewRelocationWorker(repository, batch_size=2, sync_grace_seconds=0)
+
+    worker._drain()
+
+    assert repository.completed[-1]["status"] == "failed"
+    assert worker.cleanup_summary == {"cleaned_count": 0, "kept_count": 1, "left_count": 0}
+
+    target.unlink()
+    repository.items = [item(source, target, preview)]
+    repository.operation_state = "running"
+    worker._drain()
+
+    assert not cache.exists()
+    assert worker.cleanup_summary == {"cleaned_count": 1, "kept_count": 0, "left_count": 0}

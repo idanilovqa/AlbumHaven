@@ -52,6 +52,9 @@ class GeneratedPreviewRelocationWorker:
         self._cleanup_checked_at_start = False
         self._next_cleanup_at = 0.0
         self._discovered_operation_id: str | None = None
+        # The album cache folders this move emptied and removed as their last preview moved, so the cleanup that
+        # follows counts them as cleaned up too (they are gone by the time it looks).
+        self._move_removed_folders: tuple[str, set[str]] = ("", set())
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -214,6 +217,8 @@ class GeneratedPreviewRelocationWorker:
                                     remove_empty_album_preview_directories(
                                         parent, emptied_directory=source_to_delete.parent,
                                     )
+                                    if not parent.exists():
+                                        self._record_move_removed_folder(operation_id, parent)
                                 except OSError as exc:
                                     self._logger.warning(
                                         "Generated preview moved, but empty directory cleanup failed: %s",
@@ -252,8 +257,10 @@ class GeneratedPreviewRelocationWorker:
                 for path in self._repository.covered_source_paths(operation_id=operation_id)
             ) if directory is not None
         ]
+        removed_operation, removed_folders = self._move_removed_folders
         summary = clean_album_preview_folders(
             directories, Path(root), operation_id=operation_id, stop_requested=self._stop_requested.is_set,
+            removed_by_move=removed_folders if removed_operation == operation_id else set(),
         )
         self.cleanup_summary = {
             "cleaned_count": summary["cleaned"],
@@ -268,6 +275,14 @@ class GeneratedPreviewRelocationWorker:
         # Folders on a drive that was unreachable are cleaned on a later pass.
         self._cleanup_pending = (operation_id, root) if summary["left"] else None
         self._next_cleanup_at = time.monotonic() + _CLEANUP_RETRY_SECONDS
+
+
+    def _record_move_removed_folder(self, operation_id: str, folder: Path) -> None:
+        recorded_operation, folders = self._move_removed_folders
+        if recorded_operation != operation_id:
+            folders = set()
+            self._move_removed_folders = (operation_id, folders)
+        folders.add(os.path.normcase(str(folder)))
 
 
 _CLEANUP_RETRY_SECONDS = 300.0
@@ -431,6 +446,7 @@ def clean_album_preview_folders(
     *,
     operation_id: str,
     stop_requested=None,
+    removed_by_move: Iterable[str] = (),
 ) -> dict[str, object]:
     """Owner (11-09): a move to a custom folder leaves no ``.album-haven`` folders behind in the album folders it
     covered. App previews still there (written after the move passed) move to the custom folder with the move's
@@ -439,6 +455,8 @@ def clean_album_preview_folders(
     deleted."""
     summary: dict[str, object] = {"cleaned": 0, "kept": [], "left": []}
     seen: set[str] = set()
+    # Folders the move removed as it emptied them (normcased) were cleaned up by this move as well.
+    removed = set(removed_by_move)
     for directory in cache_directories:
         if stop_requested is not None and stop_requested():
             break
@@ -450,7 +468,11 @@ def clean_album_preview_folders(
             if not _drive_reachable(directory):
                 summary["left"].append(str(directory))
                 continue
-            if not directory.is_dir() or _is_link(directory):
+            if not directory.is_dir():
+                if key in removed and not directory.exists():
+                    summary["cleaned"] += 1
+                continue
+            if _is_link(directory):
                 continue
             keep = False
             for file_path in _iter_regular_files(directory):

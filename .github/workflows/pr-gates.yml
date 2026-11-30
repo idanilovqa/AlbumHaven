@@ -262,6 +262,10 @@ jobs:
           cat "$RUNNER_TEMP/real-server.log"
           exit 1
 
+      # Records how the API 36 emulator's process ends if it does (scripts/ci/android-real-server-e2e.sh).
+      - name: Install strace
+        run: command -v strace || sudo apt-get install -y --no-install-recommends strace
+
       # The API 29 image's WebView predates the bridge, so the cases that need the page run here:
       # leaving for system Settings, the in-app update with Android's real package replacement, and
       # the real-server cases (scripts/ci/android-real-server-e2e.sh).

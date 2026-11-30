@@ -176,7 +176,7 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
         frames = await artistPageSettingsActions.recordLooseTracksFrames(async () => {}, async () => {
           await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible({ timeout: FIRST_START_BUILD_TIMEOUT_MS });
           await expect(artistPageSettings.looseTracksPreparationNote).toHaveCount(0);
-          await expect.poll(() => status.samples.at(-1)?.percent ?? 'none', {
+          await expect.poll(() => (status.samples.length ? status.samples.at(-1).percent : 'none'), {
             timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [250],
           }).toBe(null);
         });

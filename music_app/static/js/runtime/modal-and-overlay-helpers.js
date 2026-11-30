@@ -511,6 +511,18 @@ function syncLooseTracksPreparationNote() {
   }
 }
 
+// A watched change (owner LIB-011: a loose track deleted on disk) moves the inventory revision, so the open
+// library-wide page no longer holds its current scope: it asks once for it and repaints, with no reload.
+function syncOpenLooseTracksToInventory() {
+  const { overlay } = getNonAlbumModalElements();
+  if (!overlay || overlay.hidden || state.ui?.nonAlbumLibraryWide !== true) return;
+  if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
+  const view = state.view || {};
+  if (!view.library_non_album_tracks_hydrated_scope || hasHydratedLibraryNonAlbumTracks()) return;
+  hydrateLibraryNonAlbumTracks({ resolveLibrary: true })
+    .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to refresh after a library change.', error));
+}
+
 // The bounded wait ran out with no stored row (owner-approved wording, 2026-11-22).
 const LOOSE_TRACKS_STILL_PREPARING = 'Loose tracks are still being prepared. Open Loose Tracks again in a moment.';
 

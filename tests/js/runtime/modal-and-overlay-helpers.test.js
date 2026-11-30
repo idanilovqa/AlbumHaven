@@ -616,6 +616,35 @@ test('library loose tracks automatically retry a deferred snapshot and follow in
   assert.equal(context.hasHydratedLibraryNonAlbumTracks(), false);
 });
 
+test('an open library-wide Loose Tracks page asks again when the inventory moves (a file deleted on disk)', async () => {
+  const { context } = loadHelper();
+  const requested = [];
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
+  context.state.ui.nonAlbumLibraryWide = true;
+  context.state.status = { inventory_mutation_revision: 7 };
+  context.state.view = { visible_library_categories: ['main_library'], library_non_album_tracks: [
+    { path: '/music/one.flac', title: 'One' }, { path: '/music/two.flac', title: 'Two' }] };
+  context.state.view.library_non_album_tracks_hydrated_scope = context.getLibraryNonAlbumScopeKey();
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: [{ path: '/music/one.flac', title: 'One' }] }) };
+  };
+
+  context.syncOpenLooseTracksToInventory();
+  assert.equal(requested.length, 0, 'the same inventory asks nothing');
+  context.state.status.inventory_mutation_revision = 8;
+  context.syncOpenLooseTracksToInventory();
+  context.syncOpenLooseTracksToInventory();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(requested.length, 1);
+  assert.equal(requested[0].searchParams.get('inventory_revision'), '8');
+  assert.deepEqual(context.state.view.library_non_album_tracks.map((track) => track.title), ['One']);
+  assert.equal(context.hasHydratedLibraryNonAlbumTracks(), true);
+});
+
 test('deferred non-album hydration accepts an equivalent reordered category scope', async () => {
   const { context } = loadHelper();
   let resolveRequest;

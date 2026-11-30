@@ -76,7 +76,7 @@ test.describe('Loose Tracks owner defects on the web', () => {
     await stepLogger.step('The option opens exactly the artist\'s loose track', async () => {
       await artistPageSettingsActions.openNonAlbumTracksFromOpenMenu(1);
       expect(await artistPageSettingsActions.readNonAlbumTrackTitles()).toEqual([RARITY_TRACK]);
-      await expect(artistPageSettings.nonAlbumSubtitle).toHaveText('1 track');
+      await expect(artistPageSettings.nonAlbumSubtitle).toHaveText(`1 track · ${RARITY_ARTIST} and family`);
     });
   });
 
@@ -116,16 +116,6 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await navigationPanelActions.expectLooseTracksRailSelected();
     });
 
-    await stepLogger.step('PERF-LOOSE-URL: Back returns to the gallery it left, Forward to the same Loose Tracks', async () => {
-      await page.goBack();
-      await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
-      expect(page.url()).toBe(galleryUrl);
-      await expect(navigation.libraryWideLooseTracksSideBarButton).toHaveAttribute('aria-pressed', 'false');
-      await page.goForward();
-      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
-      await navigationPanelActions.expectLooseTracksRailSelected();
-    });
-
     await stepLogger.step('NEW-LOOSE-RETURN-01: after an artist from the tree, Loose Tracks shows its rows again', async () => {
       await navigationPanelActions.selectSidebarArtistByName(NO_LOOSE_ARTIST);
       await navigationPanelActions.waitForSidebarSelection(NO_LOOSE_ARTIST);
@@ -144,7 +134,7 @@ test.describe('Loose Tracks owner defects on the web', () => {
       }).toEqual({ looseTracks: false, artist: null, q: null });
       await expect(navigation.libraryWideLooseTracksSideBarButton).toHaveAttribute('aria-pressed', 'false');
     });
-  
+
     await stepLogger.step('BUGFIX-08 / LT-ROW-DENSITY: title then "artist • year", rows between Album Details and 50px', async () => {
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
@@ -155,6 +145,20 @@ test.describe('Loose Tracks owner defects on the web', () => {
       expect(loose.rowHeight, JSON.stringify(loose)).toBeLessThanOrEqual(50);
       expect(loose.gap, JSON.stringify(loose)).toBeGreaterThanOrEqual(1);
       expect(loose.gap, JSON.stringify(loose)).toBeLessThanOrEqual(3);
+    });
+
+    await stepLogger.step('PERF-LOOSE-URL: Back returns to the gallery it left, Forward to the same Loose Tracks', async () => {
+      await galleryActions.goto(galleryUrl);
+      await galleryActions.waitForGalleryReady();
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await page.goBack();
+      await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
+      expect(page.url()).toBe(galleryUrl);
+      await expect(navigation.libraryWideLooseTracksSideBarButton).toHaveAttribute('aria-pressed', 'false');
+      await page.goForward();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await navigationPanelActions.expectLooseTracksRailSelected();
     });
   });
 
@@ -196,7 +200,7 @@ test.describe('Loose Tracks owner defects on the web', () => {
     });
 
     await stepLogger.step('An album search opens no Loose Tracks in any frame', async () => {
-      await artistPageSettingsActions.closeNonAlbumTracks();
+      // From the open loose-only search's page: a new search leaves it, and an album match opens nothing again.
       const frames = await artistPageSettingsActions.recordLooseTracksFrames(
         () => searchToolbarActions.search(RARITY_ALBUM, { submitWithEnter: true }),
         async () => {
@@ -204,7 +208,9 @@ test.describe('Loose Tracks owner defects on the web', () => {
           await galleryActions.waitForAlbumVisible(RARITY_ALBUM);
         },
       );
-      expect(frames.filter((frame) => frame.looseTracksOpen || frame.nothingFound)).toEqual([]);
+      const left = frames.findIndex((frame) => !frame.looseTracksOpen);
+      expect(left, 'the new search left Loose Tracks').toBeGreaterThanOrEqual(0);
+      expect(frames.slice(left).filter((frame) => frame.looseTracksOpen || frame.nothingFound)).toEqual([]);
     });
 
     await stepLogger.step('INT-009 / P2-SEARCH-7: leaving an emptied field clears both search dots', async () => {
@@ -252,9 +258,8 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await utilityProblematicFilesActions.expectTrackVisibleInDetail(RARITY_TRACK);
       const detail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       expect(detail.title).toBe(RARITY_ALBUM);
-      for (const reason of reasons.split(', ')) {
-        expect(detail.problemReasons.map((text) => text.trim()), JSON.stringify(detail)).toContain(reason);
-      }
+      expect([...new Set(detail.problemReasons.map((text) => text.trim()))].join(', '), JSON.stringify(detail))
+        .toBe(reasons);
     });
   });
 

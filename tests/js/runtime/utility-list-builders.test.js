@@ -324,6 +324,19 @@ test('the player opens nothing when the track changed while its album loaded', a
   assert.deepEqual(context.opened, []);
 });
 
+test('the player art of a loose track reopens the Loose Tracks it was played from without a request', async () => {
+  const context = loadPlayerAlbumOpener(new Error('no request expected'));
+  const opened = [];
+  context.openNonAlbumModal = (options) => opened.push(options);
+  const looseTrack = { path: 'C:\Music\Strays\01 Stray.mp3', album: '', looseTracksOrigin: { libraryWide: true } };
+  context.state.player.current = looseTrack;
+
+  assert.equal(await context.openPlayerTrackAlbum(looseTrack, { foreground: true }), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), [{ libraryWide: true }]);
+  assert.deepEqual(context.requests, []);
+  assert.deepEqual(context.opened, []);
+});
+
 test('player queue retains the canonical album ref for a hydrated path-bearing snapshot', () => {
   const context = loadPlayerAlbumResolutionHelpers();
   const identityHelperStart = albumIdentityHelperSource.indexOf('function getAlbumRequestKey(album)');

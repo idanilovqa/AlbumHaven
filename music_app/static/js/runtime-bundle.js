@@ -2071,6 +2071,7 @@ function applyStatusPayload(payload, fallbackStatus = null) {
   state.status = nextStatus;
   if (typeof syncLooseTracksPartialNote === 'function') syncLooseTracksPartialNote();
   if (typeof syncLooseTracksPreparationNote === 'function') syncLooseTracksPreparationNote();
+  if (typeof syncOpenLooseTracksToInventory === 'function') syncOpenLooseTracksToInventory();
   const loopCreateAllowed = nextStatus.allowed_actions?.['library.loops.create'] === true;
   const loopCreateCapabilityChanged = state.loopCreateAllowed !== loopCreateAllowed;
   state.loopCreateAllowed = loopCreateAllowed;
@@ -9681,23 +9682,6 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {
   shouldOpenCompactPlayerAlbum,
 };
 
-// The player's album art and album link return to where the current track
-// lives: its album, or the Loose Tracks collection it was played from.
-function openCurrentPlayerTrackSource(openOptions) {
-  const track = state.player.current;
-  const album = resolveAlbumForPlayerTrack(track);
-  if (album) {
-    if (openOptions) openTrackModal(album, openOptions);
-    else openTrackModal(album);
-    return true;
-  }
-  if (track?.looseTracksOrigin && typeof openNonAlbumModal === 'function') {
-    openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
-    return true;
-  }
-  return false;
-}
-
 // END js/runtime/compact-player-helpers.js
 
 // BEGIN js/runtime/player-streaming-decoders.js
@@ -16591,6 +16575,18 @@ function syncLooseTracksPreparationNote() {
     settleDeferredNonAlbumRetry(libraryWide ? 'library' : 'artist');
     openNonAlbumModal({ libraryWide, syncNavigation: false });
   }
+}
+
+// A watched change (owner LIB-011: a loose track deleted on disk) moves the inventory revision, so the open
+// library-wide page no longer holds its current scope: it asks once for it and repaints, with no reload.
+function syncOpenLooseTracksToInventory() {
+  const { overlay } = getNonAlbumModalElements();
+  if (!overlay || overlay.hidden || state.ui?.nonAlbumLibraryWide !== true) return;
+  if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
+  const view = state.view || {};
+  if (!view.library_non_album_tracks_hydrated_scope || hasHydratedLibraryNonAlbumTracks()) return;
+  hydrateLibraryNonAlbumTracks({ resolveLibrary: true })
+    .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to refresh after a library change.', error));
 }
 
 // The bounded wait ran out with no stored row (owner-approved wording, 2026-11-22).
@@ -25952,10 +25948,16 @@ function resolveAlbumForPlayerTrack(track) {
 
 // The player's album opens on the first tap: from the albums this page already holds, else from
 // the server by the playing file. A miss says why instead of doing nothing.
+// The player's art and album link return to where the current track lives: its album, or the Loose Tracks it
+// was played from (owner SMALL-18).
 async function openPlayerTrackAlbum(track, modalOptions = {}) {
   const local = resolveAlbumForPlayerTrack(track);
   if (local) {
     openTrackModal(local, modalOptions);
+    return true;
+  }
+  if (track?.looseTracksOrigin && typeof openNonAlbumModal === 'function') {
+    openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
     return true;
   }
   const path = String(track?.path || '');

@@ -5130,15 +5130,15 @@ def test_asgi_cover_lookup_save_remote_saves_prior_generation_choice_on_the_reus
     )
     asgi_app = _make_wave_d_app(app)
 
-    def save(candidate_id):
+    def save(candidate_id, *, named_task=generation_a):
         return _run_asgi_request(
             asgi_app,
             "POST",
             "/utilities/cover-lookup/save-remote",
             json_body={
                 "album": {**_album_payload(track_path), "album_id": 41},
-                # The client names generation A, the generation the user chose from, not the reused task.
-                "task_id": generation_a,
+                # An older client names generation A as the task; the current one names the reused task.
+                "task_id": named_task,
                 "snapshot_generation": generation_a,
                 "candidate_id": candidate_id,
             },
@@ -5156,6 +5156,16 @@ def test_asgi_cover_lookup_save_remote_saves_prior_generation_choice_on_the_reus
     assert len(queued_calls) == 1
     assert queued_calls[0]["args"][4]["url"] == "https://images.example/a.jpg"
     assert queued_calls[0]["kwargs"]["notification_action_taken"] is True, "a completed search's choice reads Art chosen"
+
+    queued_calls.clear()
+    cover_lookup_tasks.update_cover_lookup_task(
+        task_id, status="running", search_generation=generation_b,
+        possible_matches=[choice_a, candidate_b], retained_candidate_count=1,
+    )
+    status, _headers, body = save("candidate-a", named_task=task_id)
+    assert status == 200
+    assert _decode_json(body)["task"]["selected_candidate_id"] == "candidate-a"
+    assert queued_calls[0]["kwargs"]["notification_action_taken"] is True
 
 
 def test_asgi_cover_lookup_save_remote_recovers_task_from_snapshot_generation(

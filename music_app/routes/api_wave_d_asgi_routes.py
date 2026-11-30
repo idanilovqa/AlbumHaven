@@ -875,6 +875,19 @@ def _is_valid_split_choice(
     )
 
 
+def _retained_prior_run_match(task_payload: Mapping[str, object], candidate_id: str) -> dict[str, object] | None:
+    """The card a reused task kept from its earlier, finished run (its retained prefix), or None."""
+    matches = task_payload.get("possible_matches")
+    retained_count = task_payload.get("retained_candidate_count")
+    if not isinstance(matches, list) or not isinstance(retained_count, int):
+        return None
+    return next(
+        (dict(item) for item in matches[:retained_count]
+         if isinstance(item, Mapping) and str(item.get("id") or "") == candidate_id),
+        None,
+    )
+
+
 def _same_cover_lookup_generation(left: object, right: object) -> bool:
     left_text = str(left or "").strip()
     right_text = str(right or "").strip()
@@ -2480,6 +2493,15 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             ),
             None,
         )
+        if (
+            selected_match is not None
+            and snapshot_generation
+            and not _same_cover_lookup_generation(task_payload.get("search_generation"), snapshot_generation)
+            and _retained_prior_run_match(task_payload, candidate_id) is not None
+        ):
+            # FTC-COVERS-031: the choice came from the reused task's earlier, finished run, so it reads Art
+            # chosen although the task's newer run is still searching.
+            notification_action_taken = True
     if selected_match is None and snapshot_generation:
         repository, album_id, identity_error = await run_in_threadpool(
             _resolved_snapshot_album_context,
@@ -2531,17 +2553,7 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
                 album_id=album_id,
                 album_key=str((album or {}).get("key") or (album or {}).get("album_ref") or ""),
             ):
-                owner_matches = owner_payload.get("possible_matches")
-                retained_count = owner_payload.get("retained_candidate_count")
-                retained = (
-                    owner_matches[:retained_count]
-                    if isinstance(owner_matches, list) and isinstance(retained_count, int) else []
-                )
-                selected_match = next(
-                    (dict(item) for item in retained
-                     if isinstance(item, Mapping) and str(item.get("id") or "") == candidate_id),
-                    None,
-                )
+                selected_match = _retained_prior_run_match(owner_payload, candidate_id)
             if selected_match is None:
                 return _json_response(
                     ({"ok": False, "error": "Saved cover candidate generation was not found"}, 404)

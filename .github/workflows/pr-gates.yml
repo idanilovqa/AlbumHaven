@@ -276,7 +276,9 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          # Rendered inside the guest: with swiftshader_indirect, one of qemu's host RenderThreads
+          # segfaults (SEGV_MAPERR) about one run in three while the WebView draws, and the emulator ends.
+          emulator-options: -no-window -gpu guest -no-snapshot -noaudio -no-boot-anim
           working-directory: apps/android-shell
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |

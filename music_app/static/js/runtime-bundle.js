@@ -52438,6 +52438,11 @@ class VirtualArtistGrid {
   }
 
   patchRenderedSections(records, options = {}) {
+    // A Sources or Artist Family selection with nothing to show keeps its message through every repaint.
+    if (!records.length && this.emptySelectionMessage && this.containerEl) {
+      this.containerEl.innerHTML = buildGalleryEmptySelectionHtml(this.emptySelectionMessage);
+      return;
+    }
     // An uninitialized model must not clear the server-rendered startup preview.
     if (this._renderGeneration === 0 && !records.length) return;
     if (
@@ -52960,7 +52965,17 @@ function renderArtistGroups(options = {}) {
   // Home hides the gallery; restore its visibility before measuring virtual rows.
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const model = getFilteredGalleryMainModel();
-  const modeConfig = getGalleryModeConfig(state.gallery.mainState.view);
+  const mainState = state.gallery.mainState;
+  const modeConfig = getGalleryModeConfig(mainState.view);
+  const emptySelectionMessage = galleryEmptySourcesMessage({
+    mainState,
+    view: state.view,
+    albumCount: model.totals.albumCount,
+    hydrationPending: Boolean(state.gallery.pendingSourceHydrationCategories),
+  }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
+    ? 'Select at least one artist in Artist Family.'
+    : '');
+  if (virtualGrid) virtualGrid.emptySelectionMessage = emptySelectionMessage;
   const renderOptions = {
     ...options,
     showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
@@ -52971,15 +52986,6 @@ function renderArtistGroups(options = {}) {
     renderOptions,
     modeConfig.layoutConfig,
   );
-  const mainState = state.gallery.mainState;
-  const emptySelectionMessage = galleryEmptySourcesMessage({
-    mainState,
-    view: state.view,
-    albumCount: model.totals.albumCount,
-    hydrationPending: Boolean(state.gallery.pendingSourceHydrationCategories),
-  }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
-    ? 'Select at least one artist in Artist Family.'
-    : '');
   if (emptySelectionMessage && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
     virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml(emptySelectionMessage);

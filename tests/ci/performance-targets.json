@@ -898,11 +898,11 @@
       "runnerClass": "synthetic",
       "workers": 1,
       "defaultMember": true,
-      "calibrationState": "uncalibrated",
+      "calibrationState": "approved",
       "blocking": true,
-      "targetMs": null,
-      "graceMs": null,
-      "ceilingMs": null,
+      "targetMs": 1297,
+      "graceMs": 400,
+      "ceilingMs": 1697,
       "cases": [
         {
           "config": "playwright.synthetic-large-library.config.cjs",

@@ -471,15 +471,19 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
         onBeforeResponse: async () => {
           await expect(tagEditorActions.tagEditor.overlay).toBeHidden();
           await trackModalActions.closeIfOpen();
-          await openArtist(galleryActions, band, { exclusive: false });
+          // Without leaving the page (a navigation would abandon the save): the new artist's own card is gone at
+          // Save, so the page's Shadowland card is the band's merged album, under Featured On.
+          await expect(galleryPage.albumCard.cardByAlbumName(album)).toHaveCount(1);
           const merged = new AlbumDetailsFrames(page);
           await merged.start();
+          let seen;
           try {
-            await galleryActions.selectAlbumDetailsByIdentity({ artist: band, album, year: '2026' });
+            await galleryActions.clickAlbumDetailsByAlbumName(album);
             await trackModalActions.waitForExactAlbumDetails({ title: `${band} • ${album} • 2026`, trackTitles: titles });
           } finally {
-            expectEveryAlbumDetailsFrame((await merged.stop()).frames, { title: album, rows: rows([1, 2]) });
+            seen = (await merged.stop()).frames;
           }
+          expectEveryAlbumDetailsFrame(seen, { title: album, rows: rows([1, 2]) });
           await gate.release();
         },
       });
@@ -604,11 +608,11 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       ...albumTracks(band, album, ['Path One', 'Path Two'], {
         folder: `${band}/${album}/Disc A - Waiting Paths`, extra: disc(2, { discTitle: 'Waiting Paths' }),
       }),
-      // A second album whose second disc is tagged as another album, in disc folders named against their disc
-      // tags: Edit Tags misses the second disc until asked, then orders by the tags.
-      ...albumTracks(band, partial, ['Harbor Main One', 'Harbor Main Two'], { folder: `${band}/${partial}/CD 2 - Main`, extra: disc(1) }),
+      // A second album whose second disc is tagged as another album, in a folder whose name sorts first: Edit
+      // Tags misses the second disc until asked, then lists CD 1 before CD 2 (REC-005, whatever the names).
+      ...albumTracks(band, partial, ['Harbor Main One', 'Harbor Main Two'], { folder: `${band}/${partial}/CD 1 - Main`, extra: disc(1) }),
       ...albumTracks(band, `${partial} Extras`, ['Harbor Extra One', 'Harbor Extra Two'], {
-        folder: `${band}/${partial}/CD 1 - Extras`, extra: disc(2),
+        folder: `${band}/${partial}/Bonus CD 2`, extra: disc(2),
       }),
     ]);
     await openArtist(galleryActions, band);
@@ -635,8 +639,8 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.expectFolderLinkPresentation();
     await tagEditorActions.loadAllFilesFromFolder({ expectedTrackCount: 4 });
     expect((await tagEditorActions.readTrackPaths()).map(path => path.split(/[\\/]/u).slice(-2).join('/'))).toEqual([
-      'CD 2 - Main/01. Harbor Main One.mp3', 'CD 2 - Main/02. Harbor Main Two.mp3',
-      'CD 1 - Extras/01. Harbor Extra One.mp3', 'CD 1 - Extras/02. Harbor Extra Two.mp3',
+      'CD 1 - Main/01. Harbor Main One.mp3', 'CD 1 - Main/02. Harbor Main Two.mp3',
+      'Bonus CD 2/01. Harbor Extra One.mp3', 'Bonus CD 2/02. Harbor Extra Two.mp3',
     ]);
     await tagEditorActions.close();
   });

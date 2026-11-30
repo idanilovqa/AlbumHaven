@@ -64,13 +64,17 @@ export function findPathExposures(text, contentType, markers) {
     if (lowered.includes(marker)) findings.push({ kind: 'library-location', marker });
   }
   if (/json/iu.test(contentType) || /^[[{]/u.test(text.trim())) {
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch (error) {
-      if (/json/iu.test(contentType)) findings.push({ kind: 'unreadable-json', error: String(error.message) });
+    // A streamed (NDJSON) body is one JSON document per line.
+    const chunks = /ndjson/iu.test(contentType) ? text.split('\n').filter((line) => line.trim()) : [text];
+    for (const chunk of chunks) {
+      let parsed;
+      try {
+        parsed = JSON.parse(chunk);
+      } catch (error) {
+        if (/json/iu.test(contentType)) findings.push({ kind: 'unreadable-json', error: String(error.message) });
+      }
+      if (parsed !== undefined) scanJson(parsed, '$', findings);
     }
-    if (parsed !== undefined) scanJson(parsed, '$', findings);
   }
   return findings;
 }

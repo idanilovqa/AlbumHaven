@@ -64,15 +64,13 @@ export async function enrollListenerMember(ownerPage, freshBrowserSession, { ori
   await editor.submitCreateUser();
   await ownerPage.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const invitation = await editor.copyInviteLink(username);
-  // The member accepts and signs in on a tab of its own browser that then closes, so the page the scenario
-  // browses has nothing of an earlier page in flight: a body the browser drops when a page moves on (the
-  // sign-in POST, a status poll) cannot be read (runs 46472191335, 46526108848).
-  const signInPage = await session.context.newPage();
-  await signInPage.goto(invitationPathFrom(invitation));
-  await new InvitationPage(signInPage).complete(identity.password);
-  await signIn(signInPage, identity, '/');
-  await signInPage.close();
-  // Everything the member's page receives is recorded, from its first library page on.
+  await session.page.goto(invitationPathFrom(invitation));
+  await new InvitationPage(session.page).complete(identity.password);
+  await signIn(session.page, identity, '/');
+  // The signed-in page is left for a blank one before recording starts, so nothing of it is still in flight: a
+  // body the browser drops when a page moves on (the sign-in POST, a status poll) cannot be read (runs
+  // 46472191335, 46526108848). Everything the member's page receives is recorded from its next library page on.
+  await session.page.goto('about:blank');
   const markers = memberPathMarkers(fixture);
   const exposure = observePathExposure(session.page, { origin, markers });
   await editor.openEditUser(username);

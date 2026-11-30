@@ -6208,8 +6208,8 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
 
 def test_rescan_cover_pass_reports_itself_as_the_cover_phase_and_stops_when_cancelled(config, logger, monkeypatch):
     """FTC-OPS-003C: the pass a user-started rescan runs over the albums whose art is missing or poor is the
-    scan's cover phase: the status reports it running (and cancellable) for its whole length, completed after,
-    and Cancel Album Cover Scan ends it."""
+    scan's cover phase: the status shows cover work, cancellable, for its whole length, without holding the
+    cover-run slot (a background refresh the scan starts still runs), and Cancel Album Cover Scan ends it."""
     from music_app.services.cover_refresh_runtime import build_cover_progress_status, cancel_cover_refresh
 
     paths_by_album = {key: {f"{key}/track.flac"} for key in ("a", "b", "c")}
@@ -6218,7 +6218,8 @@ def test_rescan_cover_pass_reports_itself_as_the_cover_phase_and_stops_when_canc
     cancel_at = [2]
 
     def refresh(**kwargs):
-        seen.append(build_cover_progress_status(library_state)["covers_in_progress"])
+        status = build_cover_progress_status(library_state)
+        seen.append((status["covers_in_progress"], status["covers_cancelable"], library_state.get("covers_in_progress")))
         if cancel_at and len(seen) == cancel_at[0]:
             cancel_at.clear()
             cancel_cover_refresh(lambda: library_state)  # the user cancels during the second album
@@ -6229,16 +6230,13 @@ def test_rescan_cover_pass_reports_itself_as_the_cover_phase_and_stops_when_canc
     state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
     submissions[0]()
 
-    assert seen == [True, True], "running through each album; the cancelled pass searches no further album"
-    assert library_state["covers_in_progress"] is False
-    assert library_state["covers_outcome"] == "cancelled"
+    assert seen == [(True, True, None), (True, True, None)], "cover work shown; the cancelled pass searches no further"
+    assert build_cover_progress_status(library_state)["covers_in_progress"] is False
 
-    library_state.update({"scan_generation": 3, "cover_generation": 4})
+    library_state.update({"scan_generation": 3})
     seen.clear()
     submissions.clear()
     state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
     submissions[0]()
-    assert seen == [True, True, True]
-    assert library_state["covers_in_progress"] is False
-    assert library_state["covers_outcome"] == "completed"
-    assert library_state["covers_processed"] == 3
+    assert [entry[:2] for entry in seen] == [(True, True)] * 3
+    assert build_cover_progress_status(library_state)["covers_in_progress"] is False

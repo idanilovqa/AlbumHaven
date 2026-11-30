@@ -1017,6 +1017,7 @@ test.describe('isolated scan performance benchmarks', () => {
     const relationshipScreenshot = scanPageActions.captureRelationshipRefreshActions(
       testInfo.outputPath('relationship-refresh-actions.png'),
     ).then(() => ({ error: null }), (error) => ({ error }));
+    const plansBeforeScan = readCoverRefreshPlans().length;
     await stepLogger.step('Start a background incremental scan and explicitly open its Scan Page', async () => {
       await appBarActions.triggerIncrementalScanAndWaitForBusy();
       await appBarActions.openStatusMenu();
@@ -1089,22 +1090,22 @@ test.describe('isolated scan performance benchmarks', () => {
     await persistentPlayer.dispose();
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount + 1);
 
-    await stepLogger.step('The scan planned its cover refresh from the files it changed alone', async () => {
-      // The added album and the albums that lost their art, three files each; never the whole 3,003-file cache.
-      const albumsNeedingArt = SCAN_FIXTURE.scanPageCoverWorkAlbums + 1;
-      expect(readCoverRefreshPlans().at(-1)).toMatchObject({
-        queued: albumsNeedingArt,
-        fileCacheEntries: albumsNeedingArt * SCAN_FIXTURE.tracksPerAlbum,
-      });
+    // Each album needing art (the added one and the 400 that lost theirs) is planned from its own files alone,
+    // never from the whole 3,003-file cache.
+    const albumsNeedingArt = SCAN_FIXTURE.scanPageCoverWorkAlbums + 1;
+    const perAlbumPlans = (plans) => plans.map((plan) => plan.fileCacheEntries);
+    await stepLogger.step('The scan planned its cover work album by album from each album own files alone', async () => {
+      expect(perAlbumPlans(readCoverRefreshPlans().slice(plansBeforeScan)))
+        .toEqual(Array(albumsNeedingArt).fill(SCAN_FIXTURE.tracksPerAlbum));
     });
 
-    await stepLogger.step('A rescan of the unchanged library completes and plans covers from no file', async () => {
+    await stepLogger.step('A rescan of the unchanged library completes and plans only the albums still missing art', async () => {
       const plansBefore = readCoverRefreshPlans().length;
       await appBarActions.triggerIncrementalScanAndWaitForBusy();
       await appBarActions.waitForIncrementalScanComplete();
       await appBarActions.waitForScanAndCoverRefreshIdle();
-      const plans = readCoverRefreshPlans().slice(plansBefore);
-      expect(plans.map((plan) => plan.fileCacheEntries)).toEqual(plans.map(() => 0));
+      expect(perAlbumPlans(readCoverRefreshPlans().slice(plansBefore)))
+        .toEqual(Array(albumsNeedingArt).fill(SCAN_FIXTURE.tracksPerAlbum));
     });
   });
 

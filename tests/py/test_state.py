@@ -6204,3 +6204,41 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
 
     assert calls == [{"a/track.flac"}, {"a/track.flac"}], "the overtaken batch runs again; the new scan ends the pass"
     assert ttls == [True, False], "the rerun reuses what the first search just found"
+
+
+def test_rescan_cover_pass_reports_itself_as_the_cover_phase_and_stops_when_cancelled(config, logger, monkeypatch):
+    """FTC-OPS-003C: the pass a user-started rescan runs over the albums whose art is missing or poor is the
+    scan's cover phase: the status reports it running (and cancellable) for its whole length, completed after,
+    and Cancel Album Cover Scan ends it."""
+    from music_app.services.cover_refresh_runtime import build_cover_progress_status, cancel_cover_refresh
+
+    paths_by_album = {key: {f"{key}/track.flac"} for key in ("a", "b", "c")}
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
+    seen = []
+    cancel_at = [2]
+
+    def refresh(**kwargs):
+        seen.append(build_cover_progress_status(library_state)["covers_in_progress"])
+        if cancel_at and len(seen) == cancel_at[0]:
+            cancel_at.clear()
+            cancel_cover_refresh(lambda: library_state)  # the user cancels during the second album
+        return {"changed": False, "failed": 0}
+
+    submissions, _reads, _stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+
+    assert seen == [True, True], "running through each album; the cancelled pass searches no further album"
+    assert library_state["covers_in_progress"] is False
+    assert library_state["covers_outcome"] == "cancelled"
+
+    library_state.update({"scan_generation": 3, "cover_generation": 4})
+    seen.clear()
+    submissions.clear()
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+    assert seen == [True, True, True]
+    assert library_state["covers_in_progress"] is False
+    assert library_state["covers_outcome"] == "completed"
+    assert library_state["covers_processed"] == 3

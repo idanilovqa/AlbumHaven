@@ -22,6 +22,7 @@ from music_app.services.cover_refresh_jobs import (
 )
 from music_app.services.cover_refresh_runtime import (
     PreparedCoverRefresh,
+    _reset_cover_refresh_progress,
     refresh_cover_artwork_for_track_paths_request,
     refresh_cover_artwork_request,
     refresh_unsuccessful_cover_artwork_request,
@@ -436,11 +437,20 @@ def _run_poor_art_cover_lookup(
     scan ends the pass, since its own end starts the next one."""
     with _CACHE_LOCK:
         scan_generation = int(library_state.get("scan_generation") or 0)
+        cover_generation = int(library_state.get("cover_generation") or 0)
+        # The pass is the scan's cover phase (FTC-OPS-003C): reported as running and cancellable like any cover
+        # run, unless another run already reports itself.
+        reported = not library_state.get("covers_in_progress")
+        if reported:
+            _reset_cover_refresh_progress(library_state, in_progress=True)
+
+    def cancelled() -> bool:
+        return reported and int(library_state.get("cover_generation") or 0) != cover_generation
 
     def superseded() -> bool:
         return bool(library_state.get("scan_in_progress")) or int(
             library_state.get("scan_generation") or 0
-        ) != scan_generation
+        ) != scan_generation or cancelled()
 
     searched = 0
     try:
@@ -458,9 +468,22 @@ def _run_poor_art_cover_lookup(
                     continue
                 _refresh_poor_art_album(library_state, config, logger, key, track_paths, superseded)
                 searched += 1
+                if reported:
+                    with _CACHE_LOCK:
+                        if not cancelled():
+                            library_state["covers_processed"] = library_state["covers_completed"] = searched
     except Exception:
         logger.exception("Rescan cover lookup stopped.")
-    if superseded():
+    finally:
+        if reported:
+            with _CACHE_LOCK:
+                if not cancelled() and library_state.get("covers_in_progress"):
+                    library_state["covers_in_progress"] = False
+                    library_state["covers_outcome"] = "completed"
+                    library_state["covers_finished_monotonic"] = time.monotonic()
+    if cancelled():
+        logger.info("Rescan cover lookup stopped: cancelled.")
+    elif superseded():
         logger.info("Rescan cover lookup stopped: a newer scan started.")
     if searched:
         log_app_event(config, logger, "Cover art refresh after a rescan completed", level="info",

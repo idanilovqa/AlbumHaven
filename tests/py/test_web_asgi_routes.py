@@ -518,6 +518,70 @@ def test_index_bootstrap_defers_selected_artist_gallery_until_runtime_hydration(
     assert startup_preview["gallery_html"] == ""
 
 
+def _saved_sources_context(sources, surface="private_web"):
+    return {"client_surface_class": surface, "profiles": {
+        "web_desktop": {"gallerySources": sources},
+        "mobile": {"gallerySources": {"main_library": True, "new_arrivals": True, "hoard": True}},
+    }}
+
+
+@pytest.mark.parametrize("address, expected", [
+    ("surface=albums&q=Roots", ["main_library", "new_arrivals"]),
+    ("surface=albums&q=Roots&category=hoard", ["hoard"]),
+    ("surface=albums&gallery_scope=new_arrivals", []),
+    ("surface=home", []),
+])
+def test_a_gallery_address_naming_no_source_opens_with_the_saved_sources(address, expected):
+    from starlette.datastructures import QueryParams
+    from music_app.routes import web_asgi
+
+    context = _saved_sources_context({"main_library": True, "new_arrivals": True, "hoard": False})
+    query_args = web_asgi._with_saved_gallery_sources(QueryParams(address), context, "Mozilla/5.0 (Windows NT 10.0)")
+
+    assert query_args.getlist("category") == (expected or QueryParams(address).getlist("category"))
+    assert query_args.get("q") == QueryParams(address).get("q")
+
+
+def test_saved_sources_follow_the_request_profile_and_ignore_all_or_none():
+    from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
+
+    assert request_client_profile("Mozilla/5.0 (Windows NT 10.0)", "private_web") == "web_desktop"
+    assert request_client_profile("Mozilla/5.0 (Linux; Android 14)", "private_web") == "mobile"
+    assert request_client_profile("anything", "mobile") == "mobile"
+    assert request_client_profile("Mozilla/5.0 (Linux; Android 14)", "tv") == "tv"
+    hoard_only = _saved_sources_context({"main_library": False, "new_arrivals": False, "hoard": True})
+    assert saved_gallery_categories(hoard_only, "web_desktop") == ["hoard"]
+    assert saved_gallery_categories(hoard_only, "mobile") == []
+    assert saved_gallery_categories(_saved_sources_context({"main_library": False, "new_arrivals": False, "hoard": False}), "web_desktop") == []
+    assert saved_gallery_categories({"profiles": {}}, "tv") == []
+
+
+def test_saved_sources_reach_the_startup_hydration_request(monkeypatch):
+    from music_app.routes import web_asgi
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    query_args = web_asgi._with_saved_gallery_sources(
+        web_asgi.QueryParams("surface=albums&q=Roots"),
+        _saved_sources_context({"main_library": True, "new_arrivals": False, "hoard": False}),
+        "Mozilla/5.0 (Windows NT 10.0)",
+    )
+    payload, _, _ = web_asgi._build_bootstrap_payload(
+        query_args=query_args,
+        config={"MUSIC_DIR": "C:/Music", "APP_NAME": "Album Haven"},
+        logger=None,
+        library_state={},
+        query_raw="Roots",
+        selected_artist="",
+        refreshed=False,
+        request_started_epoch_ms=1,
+        defer_selected_artist_startup=True,
+    )
+
+    assert payload["initial_view"]["visible_library_categories"] == ["main_library"]
+    endpoint = payload["bootstrap"]["startupHydration"]["endpoint"]
+    assert parse_qs(urlsplit(endpoint).query)["category"] == ["main_library"]
+
+
 @pytest.mark.parametrize("requested_tier, expected_tier", [(None, "gallery_summary"), ("full", "full")])
 def test_selected_artist_startup_requests_summary_without_losing_repeated_filters(monkeypatch, requested_tier, expected_tier):
     from starlette.datastructures import QueryParams

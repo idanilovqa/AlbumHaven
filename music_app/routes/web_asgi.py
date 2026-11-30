@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams
 
 from music_app.routes.appearance_asgi import load_appearance_context
+from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
 from music_app.services.app_logging import log_app_message
 from music_app.services.auth_session_csrf import issue_session_csrf
 from music_app.services.covers import (
@@ -1018,6 +1019,21 @@ async def favicon() -> Response:
     return Response(status_code=204, headers={"Cache-Control": "public, max-age=86400"})
 
 
+def _with_saved_gallery_sources(query_args: Any, layout_context: dict[str, object], user_agent: object) -> Any:
+    """A gallery address naming no source opens with the Sources selection the account saved."""
+    if (
+        resolve_active_view_surface(query_args.get("surface")) != "albums"
+        or any(str(value or "").strip() for value in query_args.getlist("category"))
+        or normalize_gallery_scope(query_args.get("gallery_scope")) != "all"
+    ):
+        return query_args
+    profile = request_client_profile(user_agent, layout_context.get("client_surface_class"))
+    categories = saved_gallery_categories(layout_context, profile)
+    if not categories:
+        return query_args
+    return QueryParams([*query_args.multi_items(), *(("category", category) for category in categories)])
+
+
 @router.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> Response:
     if (
@@ -1039,6 +1055,12 @@ async def index(request: Request) -> Response:
         QueryParams([("surface", "albums"), *request.query_params.multi_items()])
         if request.url.path == "/albums"
         else request.query_params
+    )
+    appearance_started_at = time.perf_counter()
+    appearance_context = await load_appearance_context(request)
+    appearance_elapsed_ms = round((time.perf_counter() - appearance_started_at) * 1000, 2)
+    query_args = _with_saved_gallery_sources(
+        query_args, appearance_context["client_layout_preferences"], request.headers.get("user-agent"),
     )
     config = _app_config(request)
     route_logger = _app_logger(request)
@@ -1089,9 +1111,6 @@ async def index(request: Request) -> Response:
         fits_app_copy, bootstrap_payload, [value for _name, value in query_args.multi_items()],
     ):
         copy_account = app_copy_account(request.state.current_actor)
-    appearance_started_at = time.perf_counter()
-    appearance_context = await load_appearance_context(request)
-    appearance_elapsed_ms = round((time.perf_counter() - appearance_started_at) * 1000, 2)
     template_started_at = time.perf_counter()
     request.state.index_template_submitted_at = template_started_at
     response = await run_in_threadpool(

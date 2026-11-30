@@ -139,7 +139,9 @@ def _project_missing_album_actions_for_request(
                 value["duplicate_source_count"] = len(value["duplicate_sources"])
                 if not allowed_actions.as_payload().get("library.paths.read"):
                     value["duplicate_sources"] = []
-            if not allowed_actions.as_payload().get("library.paths.read"):
+            if not can_read_paths:
+                # An album's folders serve only Open in File Explorer, which needs path reading too.
+                value.pop("open_directory_paths", None)
                 for key in ("non_album_tracks", "library_non_album_tracks"):
                     for track in value.get(key) or ():
                         if isinstance(track, dict):

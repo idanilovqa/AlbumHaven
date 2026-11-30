@@ -46,6 +46,8 @@ export class TrackModal extends BasePage {
     this.fastCoverFetchButton = page.locator(this.fastCoverFetchButtonSelector);
     this.releaseTabs = page.locator('#track-modal-tabs [data-track-tab-index]');
     this.duplicateSourceTabs = page.locator('#track-modal-duplicate-tabs [data-track-duplicate-source-index]');
+    // The duplicate-files alert's numbered folder buttons; each names its folder in its tooltip.
+    this.duplicateFolderButtons = page.locator('#track-modal-duplicate-warning .track-modal-duplicate-folder');
     this.editTagsButton = page.getByRole('button', { name: 'Edit album tags', exact: true });
     this.coverLightboxButton = page.locator(this.coverLightboxButtonSelector);
     this.lightbox = page.locator(this.lightboxSelector);

@@ -11097,6 +11097,69 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/pathVisibilityByRole.functional.spec.js",
+    "case": "FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list in Problematic Files and in Loose Tracks and Album Details",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "path-visibility-by-role",
+    "databaseScenarios": [
+      "album-membership:owned-generated-sources",
+      "loose-tracks:owned-interview-exception-tag"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-path-visibility-sources"
+    ],
+    "expectedContracts": [
+      "owner-problematic-files-paths-one-indented-label",
+      "owner-loose-tracks-file-path-column",
+      "owner-album-details-duplicate-folder-tooltips"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:path-visibility-owner",
+      "filesystemCopy": "media/cases/path-visibility-owner"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/pathVisibilityByRole.functional.spec.js",
+    "case": "FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tracks or Album Details or Settings and still plays music",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "path-visibility-by-role",
+    "databaseScenarios": [
+      "album-membership:owned-generated-sources",
+      "loose-tracks:owned-interview-exception-tag",
+      "accounts:owned-listener-member"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-path-visibility-sources"
+    ],
+    "expectedContracts": [
+      "listener-enrolled-through-users-and-access",
+      "listener-sees-no-path-text-or-tooltip",
+      "listener-receives-no-path-in-any-response",
+      "listener-has-no-problematic-files",
+      "listener-playback-works"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:path-visibility-listener",
+      "filesystemCopy": "media/cases/path-visibility-listener"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/albumSourceOwnership.spec.js",
     "case": "FTC-COVERS-026 an explicit adequate local cover remains user-owned and makes no automatic provider queries after reload and rescan",
     "profile": "functional-core",

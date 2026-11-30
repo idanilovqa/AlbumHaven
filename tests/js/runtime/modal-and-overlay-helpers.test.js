@@ -364,6 +364,33 @@ test('populated Loose Tracks paints before deferred table enhancements run', () 
   ]);
 });
 
+test('an artist Loose Tracks Back takes the shared page Back slot, not a header row of its own', () => {
+  const { context } = loadHelper();
+  loadLooseTracksHeaderOwners(context);
+  const overlay = new FakeElement('non-album-modal');
+  const header = new FakeElement('non-album-modal-header');
+  const table = new FakeElement('non-album-modal-table');
+  overlay.addEventListener = () => {};
+  overlay.querySelector = () => null;
+  overlay.classList.toggle = () => {};
+  table.querySelectorAll = () => [];
+  context.document.querySelectorAll = () => [];
+  context.document.addEventListener = () => {};
+  context.document.removeEventListener = () => {};
+  context.document.body.appendChild(overlay);
+  context.document.body.appendChild(header);
+  context.document.body.appendChild(table);
+  context.buildLooseTracksHeaderActionsHtml = () => '';
+  context.URL = URL;
+  context.state.view.selected_artist = 'E2E Rarity Artist';
+  context.state.view.non_album_tracks_deferred = false;
+  context.state.view.non_album_tracks = [{ path: 'D:/Music/Loose.flac', title: 'Loose', duration_seconds: 60 }];
+
+  context.openNonAlbumModal({ libraryWide: false });
+
+  assert.match(header.innerHTML, /class="[^"]*\bnon-album-modal-back page-gallery-bar__back\b/);
+});
+
 test('empty Loose Tracks does not offer Edit Tags', () => {
   const { context } = loadHelper();
   loadLooseTracksHeaderOwners(context);

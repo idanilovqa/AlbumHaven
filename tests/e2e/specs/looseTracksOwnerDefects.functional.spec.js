@@ -164,9 +164,12 @@ test.describe('Loose Tracks owner defects on the web', () => {
 
     await stepLogger.step('BUGFIX-09: with Back, the artist\'s Loose Tracks header keeps the Gallery header lines', async () => {
       await artistPageSettingsActions.closeNonAlbumTracks();
-      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      // The Gallery header with title and summary only (an artist's adds its info button to the title line).
+      await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       const gallery = await artistPageSettingsActions.readHeaderGeometry(artistPageSettings.galleryHeader);
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
       await artistPageSettingsActions.openNonAlbumTracks(1);
       const loose = await artistPageSettingsActions.readHeaderGeometry(artistPageSettings.nonAlbumPageHeader);
       const label = JSON.stringify({ gallery, loose });
@@ -302,6 +305,7 @@ test.describe('Loose Tracks owner defects on the web', () => {
     galleryActions,
     globalPlayerActions,
     page,
+    playbackEvidence,
     stepLogger,
   }) => {
     const { artistPageSettings } = artistPageSettingsActions;
@@ -312,8 +316,12 @@ test.describe('Loose Tracks owner defects on the web', () => {
       await galleryActions.waitForGalleryReady();
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
-      await artistPageSettingsActions.playNonAlbumTrack(INTERVIEW_TO_PLAY);
+      const playMark = await playbackEvidence.playbackMark();
+      const playedPath = await artistPageSettingsActions.playNonAlbumTrack(INTERVIEW_TO_PLAY);
       await globalPlayerActions.waitForPlaybackState({ paused: false });
+      const audio = await playbackEvidence.waitForTrackPlaybackEvidence({ after: playMark, path: playedPath });
+      expect(audio.nonZeroSamples).toBeGreaterThan(0);
+      expect(audio.renderedFrameDelta).toBeGreaterThan(0);
       playedTo = await globalPlayerActions.waitForDisplayedPlaybackAdvance(0);
     });
 

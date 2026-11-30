@@ -78,7 +78,7 @@ export async function readHeaderGeometry(header, selectors) {
       return range.getBoundingClientRect();
     };
     const bounds = node.getBoundingClientRect();
-    const title = textBox(node.querySelector(sel.title));
+    const title = textBox(node.querySelector(sel.titleText) || node.querySelector(sel.title));
     const summary = textBox(node.querySelector(sel.summary));
     const leading = [...node.querySelectorAll(sel.leading)].find((element) => element.getClientRects().length);
     const leadingBox = leading?.getBoundingClientRect();

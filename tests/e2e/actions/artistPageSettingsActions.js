@@ -187,9 +187,13 @@ export class ArtistPageSettingsActions {
     else await expect(page.nonAlbumPathCells.first()).toBeHidden();
   }
 
+  // Plays a loose track from its row and returns its file path (the playback evidence's identity).
   async playNonAlbumTrack(trackTitle) {
-    await this.artistPageSettings.nonAlbumTrackRowByTitle(trackTitle).hover();
+    const row = this.artistPageSettings.nonAlbumTrackRowByTitle(trackTitle);
+    const path = String(await row.getAttribute('data-track-row-path') || '');
+    await row.hover();
     await this.artistPageSettings.nonAlbumPlayButtonByTitle(trackTitle).click();
+    return path;
   }
 
   // Library-wide Loose Tracks on its own route (PERF-LOOSE-URL), as a page (CHAT-25), with its content.

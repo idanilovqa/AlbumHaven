@@ -1140,7 +1140,8 @@ function openNonAlbumModal(options = {}) {
       icon: 'back',
       presentation: 'bare',
       ariaLabel: `Back to ${state.view.selected_artist}`,
-      className: 'non-album-modal-back',
+      // The shared page Back slot (gallery-main.css): text shifts sideways only, on the Gallery header lines (BUGFIX-09).
+      className: 'non-album-modal-back page-gallery-bar__back',
       attributes: { 'data-close-non-album-modal': '1' },
     })
     : '';

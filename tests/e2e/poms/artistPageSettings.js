@@ -88,6 +88,7 @@ export class ArtistPageSettings extends BasePage {
   get headerGeometrySelectors() {
     return {
       title: '.gallery-bar__title',
+      titleText: '.gallery-bar__title > [data-gallery-context-name]',
       summary: '.gallery-bar__summary',
       leading: '.non-album-modal-back:not([hidden]), [data-mobile-back]:not([hidden]), #mobile-back-button:not([hidden])',
     };

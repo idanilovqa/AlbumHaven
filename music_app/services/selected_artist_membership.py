@@ -313,8 +313,8 @@ def grouped_selected_artist_names_for_album(
             if album_artist_relationship(album, artist, alias_to_canonical) == "featured"
         ]
         return list(dict.fromkeys([combined_artist, *featured_members]))
-    if is_shared_artist_album(album) and combined_artist and not is_various_album(album) and matching_members:
-        return [combined_artist]
+    # ID-009 (owner, 2026-11-29): a shared album's "A / B" credit is never an artist group of its own;
+    # the album shows under each of its matching artists.
     return matching_members
 
 

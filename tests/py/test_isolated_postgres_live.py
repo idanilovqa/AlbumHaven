@@ -9359,6 +9359,9 @@ def test_live_joint_album_artist_credit_never_becomes_an_artist(watcher_repair_i
     searched = repository.build_search_payload(query_params={"q": "Joint Credit", "surface": "albums"})
     searched_artists = {item["artist"] for item in searched["artists_sidebar"]}
     assert {"Odric Vale", "Senna Hollis"} <= searched_artists and "Odric Vale / Senna Hollis" not in searched_artists
+    # A search that finds the neighbouring album lists its folder family, never the joint credit.
+    neighbour_search = repository.build_search_payload(query_params={"q": "Neighbour Record", "surface": "albums"})
+    assert "Odric Vale / Senna Hollis" not in {item["artist"] for item in neighbour_search["artists_sidebar"]}
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         album_key = connection.execute("select album_key from library.local_albums where title = 'Joint Credit'").fetchone()["album_key"]
     detail = repository.build_album_detail_payload(album_key)
@@ -9368,3 +9371,32 @@ def test_live_joint_album_artist_credit_never_becomes_an_artist(watcher_repair_i
     assert [row["secondary_artist"] for row in detail["track_rows"]] == [
         None if artist == owner else artist for artist in track_artists
     ]
+
+
+def test_live_two_joint_credit_albums_in_one_folder_never_list_the_credit(watcher_repair_inventory):
+    # ID-009, as FTC-SEARCH-NAV-052 lays the library out: an even and a majority "A / B" album
+    # beside unrelated albums in one folder.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    credit = "Odric Vale / Senna Hollis"
+    entries = []
+    for album, artists in (("Even Shares", ("Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis")),
+                           ("Majority Owner", ("Odric Vale", "Senna Hollis", "Odric Vale"))):
+        entries += [{**fixture.entry(f"Cases/Shared/Identity/{album}/0{index}.flac", artist=artist, album=album),
+                     "album_artist": credit, "track_number": index}
+                    for index, artist in enumerate(artists, start=1)]
+    for album, artist in (("Infinity Lantern", "Corvane Lights"), ("Neighbour Record", "Tamsin Oakhurst")):
+        entries.append({**fixture.entry(f"Cases/Shared/Identity/{album}/01.flac", artist=artist, album=album),
+                        "album_artist": artist})
+    fixture.seed(fixture.entry("Owner/Baseline/01.flac", album="Baseline"))
+    _live_reconcile(fixture, {entry["path"]: entry for entry in entries},
+                    *dict.fromkeys(Path(entry["path"]).parent for entry in entries))
+    _finish_live_reconciliation(fixture.config)
+
+    repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    trees = {"root": [item["artist"] for item in repository.build_root_sidebar_payload()["artists_sidebar"]]}
+    for query in ("infinity", "Neighbour Record", "Even Shares", "Majority Owner"):
+        trees[query] = [item["artist"] for item in
+                        repository.build_search_payload(query_params={"q": query, "surface": "albums"})["artists_sidebar"]]
+    assert {query: credit in tree for query, tree in trees.items()} == {query: False for query in trees}

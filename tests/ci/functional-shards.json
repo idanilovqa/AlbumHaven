@@ -753,6 +753,13 @@
               "test": "tests/e2e/specs/mobileTreeModeButtons.functional.spec.js",
               "case": "FTC-MOBILE-TREE-MODE-001 mode buttons switch the tree without loading; choosing an artist loads the gallery once",
               "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+              "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
+              "area": "gallery-search"
             }
           ]
         }
@@ -1595,6 +1602,27 @@
               "test": "tests/e2e/specs/albumMoves.functional.spec.js",
               "case": "FTC-LIBROOTS-008 / 008A / 012 / 013 a move is withheld without a year or for duplicate copies and a taken destination fails before anything moves",
               "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+              "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+              "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+              "case": "FTC-LIBROOTS-024 roots saved together index once and removing a root hides its albums until it is added back",
+              "area": "integrations"
             }
           ]
         },

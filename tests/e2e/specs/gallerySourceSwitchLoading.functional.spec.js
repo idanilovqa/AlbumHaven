@@ -7,6 +7,8 @@ import {
   materializeTaggedAlbum,
   materializeTaggedTrack,
 } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { createLibraryRootsFixture } from '../helpers/libraryRootsFixture.js';
+import { AlbumCard } from '../poms/albumCard.js';
 import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
 import { SettingsIntegrations } from '../poms/settingsIntegrations.js';
 
@@ -106,5 +108,101 @@ test('FTC-GALLERY-SOURCES-001 switching to only New Arrivals shows loading, neve
       await appBarActions.waitForIncrementalScanComplete();
     }
     if (ownedRoot && fs.existsSync(ownedRoot)) fs.rmSync(ownedRoot, { recursive: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+const SOURCES_ARTIST = 'Roots Sources Artist';
+const SOURCES_ALBUMS = Object.freeze({
+  'Main Library': 'Roots Sources Main Album',
+  Hoard: 'Roots Sources Hoard Album',
+  'New Arrivals': 'Roots Sources Arrival Album',
+});
+
+// Owner-approved 2026-11-29 (catalog N4, N5 / CHAT-01, FTC-LIBROOTS-009 / 010): the Sources selection is
+// carried by the address bar through Back, Forward and reload, is remembered for the account in a fresh
+// sign-in, and hiding then showing a source hides then restores exactly its albums.
+test('FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account', {
+  tag: '@area:gallery-search',
+}, async ({
+  page, freshBrowserSession, galleryActions, libraryRootsActions, searchToolbarActions, stepLogger,
+}) => {
+  test.setTimeout(420000);
+  const gallery = new GallerySourceSwitch(page);
+  const { albumCard } = galleryActions.galleryPage;
+  let before;
+  let fixture;
+  const expectAlbums = async (cards, visibleLabels) => {
+    for (const [label, album] of Object.entries(SOURCES_ALBUMS)) {
+      await expect(cards.cardByAlbumName(album)).toHaveCount(visibleLabels.includes(label) ? 1 : 0, { timeout: 60000 });
+    }
+  };
+  try {
+    await stepLogger.step('Save a Main Library, a Hoard and a New Arrivals root with one album each', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await libraryRootsActions.open();
+      before = await libraryRootsActions.readSettings();
+      fixture = createLibraryRootsFixture(await libraryRootsActions.readPickerBase());
+      for (const [label, album] of Object.entries(SOURCES_ALBUMS)) {
+        const root = fixture.root(`Roots E2E Sources ${label}`);
+        await fixture.album({ directory: path.join(root, album), artist: SOURCES_ARTIST, album, year: 2010, titles: [`${label} Signal`] });
+        await libraryRootsActions.chooseRoot(label, path.basename(root));
+      }
+      await libraryRootsActions.saveAndIndex();
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await searchToolbarActions.search(SOURCES_ARTIST, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(SOURCES_ARTIST);
+      await expectAlbums(albumCard, ['Main Library', 'Hoard', 'New Arrivals']);
+      await expect(albumCard.cardByAlbumName(SOURCES_ALBUMS['New Arrivals'])).toHaveAttribute('data-library-sources', 'new_arrivals');
+      await expect(albumCard.cardByAlbumName(SOURCES_ALBUMS.Hoard)).toHaveAttribute('data-library-sources', 'hoard');
+      await expect(albumCard.cardByAlbumName(SOURCES_ALBUMS['Main Library'])).toHaveAttribute('data-library-sources', 'main_library');
+    });
+
+    await stepLogger.step('Turning Hoard off, then New Arrivals off, hides exactly their albums and writes the address bar', async () => {
+      await gallery.toggle('Hoard');
+      await expectAlbums(albumCard, ['Main Library', 'New Arrivals']);
+      expect(gallery.urlCategories()).toEqual(['main_library', 'new_arrivals']);
+      await gallery.toggle('New Arrivals');
+      await expectAlbums(albumCard, ['Main Library']);
+      expect(gallery.urlCategories()).toEqual(['main_library']);
+    });
+
+    await stepLogger.step('Back restores Hoard-off, Forward New Arrivals-off, and reload keeps it', async () => {
+      await page.goBack();
+      await expectAlbums(albumCard, ['Main Library', 'New Arrivals']);
+      expect(gallery.urlCategories()).toEqual(['main_library', 'new_arrivals']);
+      await gallery.openSources();
+      expect(await gallery.readSourceStates()).toEqual({ 'Main Library': 'true', Hoard: 'false', 'New Arrivals': 'true' });
+      await page.goForward();
+      await expectAlbums(albumCard, ['Main Library']);
+      expect(gallery.urlCategories()).toEqual(['main_library']);
+      await page.reload();
+      await galleryActions.waitForGalleryReady();
+      await expectAlbums(albumCard, ['Main Library']);
+      await gallery.openSources();
+      expect(await gallery.readSourceStates()).toEqual({ 'Main Library': 'true', Hoard: 'false', 'New Arrivals': 'false' });
+    });
+
+    await stepLogger.step('A fresh sign-in without a selection in the address bar opens with the remembered sources', async () => {
+      const other = await freshBrowserSession.create();
+      const otherGallery = new GallerySourceSwitch(other.page);
+      const otherCards = new AlbumCard(other.page, test.info());
+      await other.page.goto(`/?surface=albums&q=${encodeURIComponent(SOURCES_ARTIST)}`);
+      await expect(otherCards.cardByAlbumName(SOURCES_ALBUMS['Main Library'])).toHaveCount(1, { timeout: 60000 });
+      await expectAlbums(otherCards, ['Main Library']);
+      await otherGallery.openSources();
+      expect(await otherGallery.readSourceStates()).toEqual({ 'Main Library': 'true', Hoard: 'false', 'New Arrivals': 'false' });
+    });
+
+    await stepLogger.step('Showing Hoard and New Arrivals again restores their albums', async () => {
+      await gallery.toggle('Hoard');
+      await expectAlbums(albumCard, ['Main Library', 'Hoard']);
+      await gallery.toggle('New Arrivals');
+      await expectAlbums(albumCard, ['Main Library', 'Hoard', 'New Arrivals']);
+    });
+  } finally {
+    if (before) await libraryRootsActions.restore(before);
+    fixture?.cleanup();
   }
 });

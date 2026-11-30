@@ -50,6 +50,13 @@ export class LibraryRootsActions {
     return this.settings.roots(title).last().inputValue();
   }
 
+  /** Type `value` into a new or the blank row of `title`, as a person pasting a path would. */
+  async typeRoot(title, value) {
+    const values = await this.settings.rootValues(title);
+    if (values.some((existing) => existing.trim())) await this.settings.add(title);
+    await this.settings.roots(title).last().fill(value);
+  }
+
   async chooseMoveDestination(label, rootPath) {
     const { title } = POLICIES[label];
     await this.settings.enableMovePolicy(label);

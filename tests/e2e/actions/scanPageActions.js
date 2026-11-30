@@ -57,6 +57,11 @@ export class ScanPageActions {
     await this.waitForDedicatedPageVisible();
   }
 
+  async backToLibrary() {
+    await this.scanPage.backButton.click();
+    await this.waitForDedicatedPageHidden();
+  }
+
   async expectUnavailableRootWarning() {
     await expect(this.scanPage.healthWarning).toBeVisible();
     await expect(this.scanPage.healthWarning).toContainText('A watched library folder became unavailable.');

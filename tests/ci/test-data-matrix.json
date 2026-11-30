@@ -17112,5 +17112,129 @@
       "filesystemCopy": "settings-root-picker-fixture/Roots E2E Blocked"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+    "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-roots-deletion-rules",
+    "databaseScenarios": [
+      "settings:owned-arrivals-and-hoard-roots"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-cleanup-roots"
+    ],
+    "expectedContracts": [
+      "new-arrivals-deletion-removes-card-live",
+      "new-arrivals-deletion-never-shows-missing",
+      "artist-tree-drops-removed-artist",
+      "hoard-deletion-keeps-album-not-found-card",
+      "confirmed-hoard-removal-is-durable"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-deletion-rules",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Cleanup"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+    "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-roots-unplugged-drive",
+    "databaseScenarios": [
+      "settings:owned-main-roots"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-health-roots",
+      "rename:unplugged-owned-root"
+    ],
+    "expectedContracts": [
+      "unplugged-root-raises-watcher-warning",
+      "unplugged-root-keeps-albums",
+      "dismissed-warning-stays-hidden-through-reconciliation",
+      "full-rescan-after-replug-clears-warning"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-unplugged-drive",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Health"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+    "case": "FTC-LIBROOTS-024 roots saved together index once and removing a root hides its albums until it is added back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-roots-membership",
+    "databaseScenarios": [
+      "settings:owned-root-membership-changes"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-membership-roots"
+    ],
+    "expectedContracts": [
+      "cross-category-duplicate-root-refused",
+      "nested-root-refused",
+      "multi-root-save-indexes-once",
+      "removed-root-hides-its-albums",
+      "re-added-root-restores-its-albums"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-membership",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Membership"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+    "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "gallery-sources-history",
+    "databaseScenarios": [
+      "settings:owned-three-category-roots"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-sources-roots"
+    ],
+    "expectedContracts": [
+      "sources-written-to-address-bar",
+      "back-forward-restore-sources",
+      "reload-keeps-sources",
+      "sources-remembered-for-account",
+      "re-enabled-source-restores-albums"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-sources-history",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Sources"
+    },
+    "ownerApproval": "approved"
   }
 ]

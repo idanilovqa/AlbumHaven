@@ -17,6 +17,9 @@ function recordFrames({ kind, albumName, warningText, selectors }) {
         artboxStates: cards.map((card) => card.querySelector(selectors.artbox)?.getAttribute('data-album-artbox-state') || ''),
         missingAlerts: cards.filter((card) => card.querySelector(selectors.missingAlert)).length,
       });
+    } else if (kind === 'scan-indicator') {
+      const title = String(document.querySelector(selectors.indicator)?.getAttribute('title') || '');
+      samples.push({ at: performance.now(), source, scanning: /^(?:Discovering music files|Library scan:)/mu.test(title) });
     } else {
       const warnings = [...document.querySelectorAll(selectors.warning)]
         .filter((node) => normalize(node.textContent).includes(warningText) && visible(node));
@@ -63,6 +66,16 @@ export function recordAlbumCardFrames(albumCard, albumName) {
 /** Every frame's count of visible system warnings containing `warningText`. */
 export function recordWatcherWarningFrames(page, selectors, warningText) {
   return startRecording(page, { kind: 'watcher-warning', warningText, selectors });
+}
+
+/** Every frame: whether the Library status indicator says a scan is running. */
+export function recordScanIndicatorFrames(appBar) {
+  return startRecording(appBar.page, { kind: 'scan-indicator', selectors: { indicator: appBar.scanIndicatorSelector } });
+}
+
+/** How many separate scans the frames show (each run of scanning frames counts once). */
+export function countScanCycles(frames) {
+  return frames.filter((frame, index) => frame.scanning && !frames[index - 1]?.scanning).length;
 }
 
 /** When (page clock) the last response for `pathname` finished arriving, from Resource Timing. */

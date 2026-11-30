@@ -32,6 +32,11 @@ export class ScanPage extends BasePage {
     this.galleryScroll = page.locator(this.galleryScrollSelector);
   }
 
+  /** Selectors the read-only warning frame recorder samples. */
+  get frameSelectors() {
+    return { warning: '#toast-layer .system-warning-notification' };
+  }
+
   get loaderSelector() {
     return '#library-loader';
   }

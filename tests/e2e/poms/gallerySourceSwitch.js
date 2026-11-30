@@ -1,3 +1,5 @@
+import { expect } from '@playwright/test';
+
 function observeSourceSwitchFrames({ source }) {
   const visible = node => Boolean(node) && !node.hidden && node.getClientRects().length > 0;
   const samples = [];
@@ -28,6 +30,26 @@ export class GallerySourceSwitch {
   }
 
   source(label) { return this.sourcesMenu.getByRole('switch', { name: label, exact: true }); }
+
+  async readSourceStates() {
+    const states = {};
+    for (const label of ['Main Library', 'Hoard', 'New Arrivals']) {
+      states[label] = await this.source(label).getAttribute('aria-checked');
+    }
+    return states;
+  }
+
+  /** The `category` values the address bar carries, sorted. */
+  urlCategories() {
+    return new URL(this.page.url()).searchParams.getAll('category').sort();
+  }
+
+  async toggle(label) {
+    await this.openSources();
+    const next = await this.source(label).getAttribute('aria-checked') === 'true' ? 'false' : 'true';
+    await this.source(label).click();
+    await expect(this.source(label)).toHaveAttribute('aria-checked', next);
+  }
 
   async openSources() {
     if (!await this.sourcesMenu.isVisible()) await this.sourcesTrigger.click();

@@ -184,8 +184,11 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.loaded = true;
       state.utility.problematicLoadError = '';
         stateCommitMs += roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
+        // A kept detail pinned past this page (its album sorts on a later one) is read again too: only its own
+        // detail can show what a change did to it (FTC-NON-ALBUM-014). An absent unpinned album is gone.
+        const pinnedSelection = Boolean(selectedDetail && pinnedAlbum === selectedDetail && selectedKey !== initialDetailKey);
         return { selectedKey, selectedDetail,
-          selectedSummary: (continuation && unchangedSelection) ? null : selectedSummary,
+          selectedSummary: (continuation && unchangedSelection) ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
           refreshChangedSelection };
       };
 

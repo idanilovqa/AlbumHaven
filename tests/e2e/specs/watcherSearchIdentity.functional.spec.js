@@ -5,7 +5,9 @@ import { featuredOnViolations } from '../helpers/navigationFrameChecks.js';
 
 // ID-001: a slash inside one band's name.
 const SLASH_BAND = Object.freeze({ artist: 'To/Die/For', album: 'Watcher Slash Identity', year: 2001 });
-// ID-009: a release credited to two artists whose tracks each name one of them.
+// ID-009: a release credited to two artists whose tracks each name one of them, in equal shares.
+// (A credit whose second artist has one track among the first artist's is that artist's album with a
+// guest, as FTC-SEARCH-NAV-031 and SMALL-SOUNDTRACK-ALBUM-ARTIST require.)
 const JOINT = Object.freeze({
   album: 'Watcher Joint Every Track', year: 2003, members: Object.freeze(['Odric Vale', 'Senna Hollis']),
 });
@@ -28,6 +30,18 @@ const INFINITY = Object.freeze({
   query: 'infinity',
   literal: { artist: 'Corvane Lights', album: 'Infinity Lantern', year: 2016 },
   symbol: { artist: 'Teslow Lights', album: '∞ Lantern', year: 2017 },
+});
+// UI-HELLOWEEN-VERSIONS: one artist's two same-titled albums from different years, with no song in common.
+const SAME_TITLE = Object.freeze({
+  artist: 'Kestrel Pumpkin', album: 'Kestrel Pumpkin',
+  releases: Object.freeze([
+    { year: 2021, tracks: ['Pumpkin Later First', 'Pumpkin Later Second'] },
+    { year: 1985, tracks: ['Pumpkin Early First', 'Pumpkin Early Second'] },
+  ]),
+});
+// CHAT-07: a name too long for its tree row, with descenders.
+const LONG_NAME = Object.freeze({
+  artist: 'Gwyneth Pengally and the Hyperborean Glyph Society Orchestra of Quaying Hollow', album: 'Glyph Society Signals', year: 2019,
 });
 // UI-025: Featured On releases whose alphabetical order is the reverse of their release order.
 const FEATURED_ARTIST = 'Pellam Ashgrove';
@@ -82,9 +96,8 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       });
       await fixture.createSiblingAlbum({
         album: JOINT.album, year: JOINT.year, albumArtist: JOINT_CREDIT,
-        trackTitles: ['Joint First Signal', 'Joint Second Signal', 'Joint Third Signal'],
-        // As in the owner's library: each track tag names one of the two artists the album credits.
-        trackArtists: [JOINT.members[0], JOINT.members[1], JOINT.members[0]],
+        trackTitles: ['Joint First Signal', 'Joint Second Signal', 'Joint Third Signal', 'Joint Fourth Signal'],
+        trackArtists: [...JOINT.members, ...JOINT.members],
       });
       await fixture.createSiblingAlbum({
         album: SCORE.album, year: SCORE.year, albumArtist: SCORE.composer,
@@ -107,6 +120,16 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
           albumArtist: target.artist, trackArtist: target.artist, trackTitles: ['Lantern Signal'],
         });
       }
+      for (const release of SAME_TITLE.releases) {
+        await fixture.createSiblingAlbum({
+          album: SAME_TITLE.album, folderName: `${SAME_TITLE.album} (${release.year})`, year: release.year,
+          albumArtist: SAME_TITLE.artist, trackArtist: SAME_TITLE.artist, trackTitles: release.tracks,
+        });
+      }
+      await fixture.createSiblingAlbum({
+        album: LONG_NAME.album, year: LONG_NAME.year, albumArtist: LONG_NAME.artist,
+        trackArtist: LONG_NAME.artist, trackTitles: ['Glyph Signal'],
+      });
       await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
       await appBarActions.waitForScanAndCoverRefreshIdle();
       // The library tree takes new artists on its next full load, as a reload gives.
@@ -115,7 +138,7 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
         await galleryActions.waitForGalleryReady();
         const names = await navigationPanelActions.readHydratedSidebarArtistNames();
         return [SLASH_BAND.artist, ...JOINT.members, SCORE.composer, UNACCENTED.artist, SHARED_FOLDER.artist,
-          INFINITY.literal.artist, INFINITY.symbol.artist].filter(name => !names.includes(name));
+          INFINITY.literal.artist, INFINITY.symbol.artist, SAME_TITLE.artist, LONG_NAME.artist].filter(name => !names.includes(name));
       }, { timeout: 90000, intervals: [1000, 2000] }).toEqual([]);
     });
 
@@ -130,16 +153,15 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       expect(searched.filter(name => ['To', 'Die', 'For'].includes(name))).toEqual([]);
     });
 
-    await stepLogger.step('ID-009: both artists of a joint credit are separate artists and every track shows both', async () => {
+    await stepLogger.step('ID-009: both artists of a joint credit are separate artists and every track shows its own artist', async () => {
       await searchFor(JOINT.album);
       const names = await navigationPanelActions.readHydratedSidebarArtistNames();
       expect(names).toEqual(expect.arrayContaining([...JOINT.members]));
       expect(names).not.toContain(JOINT_CREDIT);
       await openAlbum(JOINT.album);
       const credits = await readCredits();
-      expect(credits).toHaveLength(3);
-      // Every track carries both artists, never one of them alone.
-      expect(credits.filter(credit => !JOINT.members.every(member => credit.includes(member)))).toEqual([]);
+      // Neither artist is taken for the album's owner: every track names the artist its tag credits.
+      expect(credits).toEqual([...JOINT.members, ...JOINT.members]);
       await trackModalActions.close();
     });
 
@@ -191,6 +213,29 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       const names = await navigationPanelActions.readHydratedSidebarArtistNames();
       expect(names).toContain(INFINITY.literal.artist);
       expect(names).not.toContain(INFINITY.symbol.artist);
+    });
+
+    await stepLogger.step('UI-HELLOWEEN-VERSIONS: same-titled albums from different years open alike, neither as a version of the other', async () => {
+      await searchFor(SAME_TITLE.album);
+      await galleryActions.waitForAlbumVisible(SAME_TITLE.album, { timeout: 60000 });
+      // The later album first, as the owner opened it, and each straight from the search's gallery.
+      for (const release of SAME_TITLE.releases) {
+        const identity = { artist: SAME_TITLE.artist, album: SAME_TITLE.album, year: release.year };
+        expect(await galleryActions.readAlbumIdentityCardCount(identity)).toBe(1);
+        await galleryActions.selectAlbumDetailsByIdentity(identity);
+        expect((await trackModalActions.waitForInteractiveSummary()).trackRows).toBe(release.tracks.length);
+        expect(await trackModalActions.readTrackTitles()).toEqual(release.tracks);
+        await expect(trackModal.duplicateSourceTabs).toHaveCount(0);
+        await trackModalActions.close();
+      }
+    });
+
+    await stepLogger.step('CHAT-07: a long artist name stays on one line in its tree row, cut short, with no glyph cut off', async () => {
+      await searchFor(LONG_NAME.artist);
+      await galleryActions.waitForAlbumVisible(LONG_NAME.album, { timeout: 60000 });
+      expect(await navigationPanelActions.readSidebarArtistLabelLayout(LONG_NAME.artist)).toEqual({
+        lines: 1, truncated: true, textOverflow: 'ellipsis', inkInsideLabel: true,
+      });
     });
   } catch (error) {
     originalFailure = error;

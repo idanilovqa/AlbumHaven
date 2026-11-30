@@ -6451,6 +6451,7 @@ const state = {
     pendingStartupHydrationFollowup: null,
     pendingViewTransition: false,
     pendingViewTransitionRequestId: 0,
+    pendingViewTransitionKeepsGalleryBar: false,
     activeViewPayloadReady: false,
     pendingSearchCommitTimer: 0,
     recentSearchQueries: [],
@@ -7229,6 +7230,9 @@ function renderLibraryLoader(data = {}, options = {}) {
   // Tracks briefly showed the old selected artist). The tree shows again once it has rendered the new results.
   holdSearchPendingRail(searching);
   document.getElementById('shell-main-surface')?.classList.toggle('has-library-loader', shouldShow);
+  // SMALL-12: a source switch that loads its albums keeps the Gallery header, already showing the new count.
+  document.querySelector?.('[data-gallery-bar-instance="gallery"]')?.toggleAttribute('data-kept-over-library-loader',
+    shouldShow && pendingViewTransition && state.ui.pendingViewTransitionKeepsGalleryBar === true && !scanPageVisible);
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const galleryWasHidden = scroll.hidden;
   setDomPropertyIfChanged(scroll, 'hidden', shouldShow);
@@ -9069,6 +9073,7 @@ function transitionGalleryMain(action, options = {}) {
       // Loaded albums may not cover the new sources; load instead of flashing an empty Library.
       showViewTransition: getFilteredGalleryMainModel().totals.albumCount === 0,
       transitionDetail: 'Loading the selected sources...',
+      keepGalleryBar: true,
     });
   }
 }
@@ -19125,7 +19130,7 @@ function openTrackModal(album, options = {}) {
         return;
       }
       console.error('[AlbumHaven][AlbumDetails] Failed to load full album details.', error);
-      showToast('Unable to load album details.', 'error', 3200);
+      showAlbumDetailsLoadFailure();
     }).finally(() => {
       resumeGalleryCoverLoadsAfterTrackModalAction(coverLoadSuspensionToken);
     });
@@ -19274,7 +19279,7 @@ async function resolveHydratedTrackModalActionAlbum(button) {
     });
   } catch (error) {
     console.error('[AlbumHaven][AlbumDetails] Failed to load full album details for action.', error);
-    showToast('Unable to load album details.', 'error', 3200);
+    showAlbumDetailsLoadFailure();
     return null;
   }
 }
@@ -19645,6 +19650,12 @@ function attachModalEvents() {
       stepLightbox(1);
     }
   });
+}
+
+// a2 D4 (owner): while the Offline notice shows, it already says why album details cannot load.
+function showAlbumDetailsLoadFailure() {
+  if (globalThis.AlbumHavenAppCopy?.isReadOnly?.()) return;
+  showToast('Unable to load album details.', 'error', 3200);
 }
 
 // END js/runtime/track-modal-lightbox-helpers.js
@@ -21666,6 +21677,7 @@ function beginPendingViewTransition(requestId, options = {}) {
   state.ui.pendingGallerySearch = options.showSearchProgress === true;
   state.ui.pendingViewTransition = true;
   state.ui.pendingViewTransitionRequestId = Number(requestId || 0);
+  state.ui.pendingViewTransitionKeepsGalleryBar = options.keepGalleryBar === true;
   // Keep the current gallery mounted while the replacement payload is loading.
   // Removing image sources here forced already-decoded covers to be requested and
   // decoded again after every search or artist-family transition.

@@ -3642,7 +3642,8 @@
     ],
     "expectedContracts": [
       "title-only-search-selects-album-owner",
-      "q-only-url-matches-visible-search"
+      "q-only-url-matches-visible-search",
+      "settings-during-startup-keeps-owner"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:compilation-title-search",
@@ -17182,14 +17183,16 @@
       "watcher-production-revision",
       "slash-band-one-identity",
       "joint-credit-members-separate",
-      "no-single-member-track-credit",
+      "joint-credit-tracks-name-own-artist",
       "soundtrack-credited-to-composer",
       "guest-search-excludes-co-performers",
       "track-artist-match-highlights-track",
       "accent-insensitive-search",
       "folder-name-not-searchable",
       "folder-mates-separate-albums",
-      "infinity-matches-literal-text"
+      "infinity-matches-literal-text",
+      "same-title-years-separate-without-versions",
+      "long-tree-name-one-line-truncated-unclipped"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:watcher-search-identities",

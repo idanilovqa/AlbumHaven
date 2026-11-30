@@ -800,7 +800,10 @@ def _retry_failed_sql() -> str:
               last_error = null, started_at = null, finished_at = null
           from app.generated_preview_storage storage
           where item.operation_id = %(operation_id)s::uuid
-            and item.status in ('failed', 'skipped')
+            -- Failed items, and items a cancel left unfinished (skipped without a recorded checksum). A
+            -- preview the move itself skipped is finished and counted: retrying it counted it twice and
+            -- broke the counters check (FTC-PREVIEW-STORAGE-001).
+            and (item.status = 'failed' or (item.status = 'skipped' and item.actual_sha256 is null))
             and storage.storage_key = 1
             and storage.operation_id = item.operation_id
             and storage.operation_state in ('completed_with_failures', 'failed', 'canceled')

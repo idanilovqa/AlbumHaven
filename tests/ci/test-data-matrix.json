@@ -853,7 +853,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/artistCompilationFamily.spec.js",
-    "case": "FTC-TAGS-027 loads every disc when expanding an indexed album folder",
+    "case": "FTC-TAGS-027 opens an indexed two-disc album with both discs loaded and no folder action",
     "profile": "functional-core",
     "setupScope": "suite",
     "stateMode": "read-only",

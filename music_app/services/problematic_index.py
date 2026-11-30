@@ -1242,7 +1242,11 @@ def _with_pending_ignores(repository: Any, connection: Any, items: list[dict[str
     rebuilt = repository._build_problematic_files_payload_from_rows(
         connection=connection,
         rows=_browse()._lay_pending_ignored_repairs(
-            repository._load_problematic_file_rows(connection=connection, album_ids=sorted(set(album_ids.values()))),
+            # The page's approved statement budget has no room for the planner reset; what follows on this
+            # connection (the page's pending intents and payload) is read by key.
+            repository._load_problematic_file_rows(
+                connection=connection, album_ids=sorted(set(album_ids.values())), leave_seqscan_off=True,
+            ),
             connection,
         ),
         missing_rows=[],
@@ -1303,9 +1307,12 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
 
 
 def loose_group_detail(repository: Any, item_key: str) -> dict[str, object] | None:
-    """The detail of an indexed loose-track group, from its files alone."""
-    if not refresh(repository):
-        return None
+    """The detail of an indexed loose-track group, from its files alone; None while the index cannot be read."""
+    return indexed_loose_group_detail(repository, item_key) if refresh(repository) else None
+
+
+def indexed_loose_group_detail(repository: Any, item_key: str) -> dict[str, object] | None:
+    """``loose_group_detail`` for a caller that has just refreshed the index: None when it lists no such group."""
     browse = _browse()
     with repository._browse_connection_context() as connection:
         row = connection.execute(

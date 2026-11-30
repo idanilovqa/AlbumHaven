@@ -173,3 +173,25 @@ test('request capture: closing Settings resumes a deferred view on its own endpo
     },
   });
 });
+
+// Review fix (release 0.12.0): Problematic Files indexing keeps one poll, asked only while its tab is open.
+test('Problematic Files indexing keeps one poll and stops asking once another Settings tab is open', async () => {
+  const capture = createRequestCapture(() => jsonResponse({ indexing: { done: 1, total: 4 } }));
+  const timers = new Map();
+  let nextTimer = 0;
+  const context = loadUtilityLoaders(capture, utilityState(), {
+    getUtilityModalElements: () => ({ overlay: { hidden: false } }),
+    scheduleBrowserTimeout: (callback) => { nextTimer += 1; timers.set(nextTimer, callback); return nextTimer; },
+    clearBrowserTimeout: (id) => { timers.delete(id); },
+  });
+  await context.loadProblematicFiles(true);
+  await context.loadProblematicFiles(true);
+  await context.loadProblematicFiles(true);
+  assert.equal(timers.size, 1, 'one indexing poll however many loads saw the index filling');
+
+  context.state.utility.activeTab = 'loops';
+  const before = capture.urls().length;
+  [...timers.values()].forEach((poll) => poll());
+  await new Promise(setImmediate);
+  assert.equal(capture.urls().length, before, 'no poll while another Settings tab is open');
+});

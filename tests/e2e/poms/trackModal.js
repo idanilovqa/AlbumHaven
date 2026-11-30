@@ -75,6 +75,29 @@ export class TrackModal extends BasePage {
     this.missingEditButton = this.dialog.getByRole('button', { name: 'Edit album tags unavailable while album is missing' });
     this.missingFolderButton = this.dialog.getByRole('button', { name: 'Open album folder unavailable while album is missing' });
     this.appConfirmDialog = new AppConfirmDialog(page);
+    this.folderButton = this.dialog.locator('#track-modal-folder');
+    this.mobilePageTitle = this.albumSurface.locator('#mobile-page-title');
+    // The album cover's artbox and the optional second artbox beside it.
+    this.mainCoverShell = page.locator('#track-modal-cover .track-modal-cover-shell:not(.track-modal-additional-artbox)');
+    this.additionalCoverShell = page.locator('#track-modal-cover .track-modal-additional-artbox');
+  }
+
+  coverShellArtbox(shell) { return shell.locator('.album-artbox'); }
+  coverShellLookupButton(shell) { return shell.locator('[data-open-track-modal-cover-lookup="1"]'); }
+  coverShellAdditionalArtboxButton(shell) { return shell.locator('[data-open-additional-artbox="1"]'); }
+  coverShellCoverButton(shell) { return shell.locator('.track-modal-cover-button'); }
+  coverShellImage(shell) { return shell.locator('img').first(); }
+
+  /** Samples the decoded image's centre-left pixel: 'loading' until decoded, else 'booklet' for solid red art. */
+  async readCoverImageTone(image) {
+    // parity-check: allow-read-only-measurement-evaluate -- sample the decoded Album Details artwork's color
+    return image.evaluate((node) => {
+      if (!node.complete || !node.naturalWidth) return 'loading';
+      const context = new OffscreenCanvas(4, 4).getContext('2d');
+      context.drawImage(node, 0, 0, 4, 4);
+      const [red, green, blue] = context.getImageData(1, 1, 1, 1).data;
+      return red > 180 && green < 80 && blue < 80 ? 'booklet' : `other:${red},${green},${blue}`;
+    });
   }
 
   get dialogSelector() {
@@ -95,6 +118,46 @@ export class TrackModal extends BasePage {
 
   get titleSelector() {
     return '#track-modal-title';
+  }
+
+  // Records, on every frame until the open dialog has loaded, its header layout and whether details were loading.
+  async startAlbumDetailsLayoutFrameObservation() {
+    const handle = await this.page.evaluateHandle((selectors) => {
+      const frames = [];
+      const read = () => {
+        const dialog = document.querySelector(selectors.openDialog);
+        const header = dialog?.querySelector(selectors.headerWithinDialog);
+        const subtitle = document.querySelector(selectors.subtitle)?.textContent?.trim() || '';
+        if (dialog) {
+          const entry = `${header?.getAttribute('data-album-details-layout') || 'none'}|${subtitle === 'Loading album details...' ? 'loading' : 'loaded'}`;
+          if (frames.at(-1) !== entry) frames.push(entry);
+        }
+        if (!(dialog && frames.at(-1)?.endsWith('|loaded')) && frames.length < 50) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { frames };
+    }, {
+      openDialog: '#track-modal:not([hidden]) .track-modal-dialog',
+      headerWithinDialog: ':scope > .track-modal-header > .album-details-header',
+      subtitle: '#track-modal-subtitle',
+    });
+    return {
+      finish: async () => {
+        // parity-check: allow-read-only-measurement-evaluate -- read the recorded header-layout frames
+        const frames = await handle.evaluate((observation) => [...observation.frames]);
+        await handle.dispose();
+        return frames;
+      },
+    };
+  }
+
+  async readPlayingRowVisualState(row) {
+    // parity-check: allow-read-only-measurement-evaluate -- inspect the rendered playing outline and pseudo-element animation
+    return row.evaluate((element, spectrumSelector) => ({
+      outlineColor: getComputedStyle(element).outlineColor,
+      beforeAnimation: getComputedStyle(element.querySelector(spectrumSelector), '::before').animationName,
+      afterAnimation: getComputedStyle(element.querySelector(spectrumSelector), '::after').animationName,
+    }), '.album-track-table__spectrum');
   }
 
   async readCanonicalAlbumIdentity() {

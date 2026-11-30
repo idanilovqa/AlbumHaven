@@ -17,6 +17,8 @@ const saveFoldDecisions = (() => {
   // Finished saves whose fold the library may not show yet: its view right after the commit can still
   // list the copy as its own card. Kept in this page only, until a view holds the fold itself.
   let settling = [];
+  // The view the saves were last laid over: a render of the same view finds nothing new to lay.
+  let shownView = null;
 
   function readSaves() {
     try {
@@ -68,20 +70,36 @@ const saveFoldDecisions = (() => {
     return question;
   }
 
-  function isAlbum(card, key, paths) {
-    if (key && String(card?.key || '') === String(key)) return true;
-    const cardPaths = Array.from(getAlbumTrackPaths(card));
+  // A card is an album when it has the album's key, or when every track it lists is one of the album's.
+  function albumMatcher(key, paths) {
+    const keyText = String(key || '');
     const albumPaths = new Set(paths || []);
-    return cardPaths.length > 0 && cardPaths.every((path) => albumPaths.has(path));
+    return (card, cardPaths) => (Boolean(keyText) && String(card?.key || '') === keyText)
+      || (cardPaths().length > 0 && cardPaths().every((path) => albumPaths.has(path)));
+  }
+
+  // Each card's track paths are read at most once per scan.
+  function cardPathsReader(card) {
+    let paths = null;
+    return () => (paths ||= Array.from(getAlbumTrackPaths(card)));
+  }
+
+  function foldMatchers(decision) {
+    const folds = decision.albums.filter((album) => album.folds_into);
+    return folds.map((album) => ({
+      target: albumMatcher(album.folds_into_key, album.folds_into),
+      copy: albumMatcher(album.album_key, album.track_paths),
+    }));
   }
 
   function showFolds(decision) {
-    const folds = decision.albums.filter((album) => album.folds_into);
+    const folds = foldMatchers(decision);
     const unfolds = decision.albums.filter((album) => album.card);
     if (!folds.length && !unfolds.length) return false;
-    const owns = (card) => folds.some((album) => isAlbum(card, album.folds_into_key, album.folds_into));
-    const owned = (card) => unfolds.some((album) => isAlbum(card, album.was_folded_into_key, album.was_folded_into));
-    const isFolded = (card) => !owns(card) && folds.some((album) => isAlbum(card, album.album_key, album.track_paths));
+    const unfoldTargets = unfolds.map((album) => albumMatcher(album.was_folded_into_key, album.was_folded_into));
+    const owns = (card, paths) => folds.some((fold) => fold.target(card, paths));
+    const owned = (card, paths) => unfoldTargets.some((matches) => matches(card, paths));
+    const isFolded = (card, paths) => !owns(card, paths) && folds.some((fold) => fold.copy(card, paths));
     const removed = new Set();
     let changed = false;
     const patch = {};
@@ -90,12 +108,13 @@ const saveFoldDecisions = (() => {
       patch[field] = state.view[field].map((group) => ({
         ...group,
         albums: (group.albums || []).flatMap((card) => {
-          if (isFolded(card)) {
+          const paths = cardPathsReader(card);
+          if (isFolded(card, paths)) {
             removed.add(String(card.key || card.name));
             changed = true;
             return [];
           }
-          const marked = owns(card) ? true : (owned(card) ? false : null);
+          const marked = owns(card, paths) ? true : (owned(card, paths) ? false : null);
           if (marked === null || (card.has_duplicate_files === true) === marked) return [card];
           changed = true;
           return [{ ...card, has_duplicate_files: marked }];
@@ -109,21 +128,24 @@ const saveFoldDecisions = (() => {
       }, { trackSidebarReveal: false });
       synchronizeCurrentViewAlbumIndex();
     }
-    const visible = collectVisibleAlbumsUnique();
+    const visible = collectVisibleAlbumsUnique().map((card) => [card, cardPathsReader(card)]);
     const appearing = unfolds
-      .filter((album) => !visible.some((card) => isAlbum(card, album.album_key, album.track_paths)))
+      .filter((album) => {
+        const matches = albumMatcher(album.album_key, album.track_paths);
+        return !visible.some(([card, paths]) => matches(card, paths));
+      })
       .map((album) => album.card);
     if (appearing.length) applyUpdatedAlbumsToCurrentView(appearing, { skipRender: true });
     return changed || appearing.length > 0;
   }
 
   function listsFoldedCopy(decision) {
-    const folds = decision.albums.filter((album) => album.folds_into);
+    const folds = foldMatchers(decision);
     return ['artist_groups', 'primary_artist_groups', 'family_artist_groups'].some((field) => (
-      (Array.isArray(state.view[field]) ? state.view[field] : []).some((group) => (group.albums || []).some((card) => (
-        folds.some((album) => !isAlbum(card, album.folds_into_key, album.folds_into)
-          && isAlbum(card, album.album_key, album.track_paths))
-      )))
+      (Array.isArray(state.view[field]) ? state.view[field] : []).some((group) => (group.albums || []).some((card) => {
+        const paths = cardPathsReader(card);
+        return folds.some((fold) => !fold.target(card, paths) && fold.copy(card, paths));
+      }))
     ));
   }
 
@@ -152,7 +174,7 @@ const saveFoldDecisions = (() => {
     // Another page's save is over once the library moves past it; that page may have closed before saying so.
     saves = saves.filter((save) => save.own || !save.revision || knownRevision() <= save.revision);
     settling = settling.filter((save) => Date.now() - save.at < SAVE_FOLD_PENDING_MS);
-    if (showing || (!saves.length && !settling.length)) return false;
+    if (showing || (!saves.length && !settling.length) || state.view === shownView) return false;
     showing = true;
     try {
       const changedSaves = saves.reduce((changed, save) => {
@@ -171,6 +193,7 @@ const saveFoldDecisions = (() => {
       return changedSaves || changedSettled;
     } finally {
       showing = false;
+      shownView = state.view;
     }
   }
 
@@ -187,11 +210,12 @@ const saveFoldDecisions = (() => {
       };
       saves.push(save);
       storeSaves();
+      shownView = null;
       let failed = false;
       const shown = {
         fail() {
           failed = true;
-          this.finish();
+          shown.finish();
         },
         // Owner (2026-11-29, "Fold immediately"): a save whose decision failed or was outdated folds its copy
         // at once from its own answer's committed folds. True when that changed the cards.
@@ -199,6 +223,7 @@ const saveFoldDecisions = (() => {
           if (!saves.includes(save)) return false;
           saves = saves.filter((item) => item !== save);
           storeSaves();
+          shownView = null;
           let folded = false;
           if (!failed && !save.decision && Array.isArray(committedFolds?.albums) && committedFolds.albums.length) {
             save.decision = { albums: committedFolds.albums };
@@ -225,6 +250,7 @@ const saveFoldDecisions = (() => {
             if (save.decision === decision) return;
             save.decision = decision;
             storeSaves();
+            shownView = null;
             if (showFolds(decision)) render();
           });
         },
@@ -237,6 +263,7 @@ const saveFoldDecisions = (() => {
       const before = saves;
       const own = before.filter((save) => save.own);
       saves = [...own, ...readSaves().filter((save) => !own.some((item) => item.id === save.id))];
+      shownView = null;
       const ended = before.some((save) => !saves.some((item) => item.id === save.id));
       if (ended && typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
         void refreshCurrentViewAfterBackgroundCompletion();

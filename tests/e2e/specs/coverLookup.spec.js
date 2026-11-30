@@ -2,7 +2,11 @@ import { expect, test } from '../support/baseFixtures.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { createSameAlbumArtwork, createUndersizedAlbumArtwork } from '../helpers/albumSourceOwnershipFixture.js';
+import {
+  createSameAlbumArtwork,
+  createUndersizedAlbumArtwork,
+  writeNonSquarePastedImage,
+} from '../helpers/albumSourceOwnershipFixture.js';
 import {
   buildFixtureManualUrls,
   COVER_LOOKUP_TEST_TARGETS,
@@ -290,14 +294,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     await coverLookupActions.selectOnlyCover(stagedCover);
     await expect(lookup.taskCardByTitle(USER_OWNED_IMPROVEMENT_TARGET.album)).not.toContainText('Art chosen');
 
-    const localHeading = lookup.sectionTitles.filter({ hasText: /^LOCAL(?:\s|·|$)/ }).first();
-    const localGallery = localHeading.locator(
-      'xpath=../following-sibling::div[contains(concat(" ", normalize-space(@class), " "), " cover-lookup-gallery ")][1]',
-    );
-    const otherArtHeading = lookup.modalBody.locator('.cover-lookup-subsection-title', { hasText: 'Other art' });
-    const otherArtGallery = otherArtHeading.locator(
-      'xpath=following-sibling::div[contains(concat(" ", normalize-space(@class), " "), " cover-lookup-gallery ")][1]',
-    );
+    const otherArtGallery = lookup.otherArtGallery;
 
     const saveRequestPromise = page.waitForRequest((request) => (
       request.method() === 'POST'
@@ -330,7 +327,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
       expect(new Set(sample.paths).size).toBe(sample.paths.length);
       expect(sample.activeIndexes).toEqual([sample.paths.length - 1]);
     }
-    const immediateDeleteButtons = lookup.localCoverCards.locator('[data-delete-local-cover]');
+    const immediateDeleteButtons = lookup.localCoverDeleteButtons;
     await expect(immediateDeleteButtons).toHaveCount(await lookup.localCoverCards.count());
     for (let index = 0; index < await immediateDeleteButtons.count(); index += 1) {
       await expect(immediateDeleteButtons.nth(index)).toBeEnabled();
@@ -505,19 +502,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex').toUpperCase();
     const pastedSize = /^547\s*[x×]\s*365$/;
     const imagePath = path.join(test.info().outputPath('owner-paste'), 'image.png');
-    fs.mkdirSync(path.dirname(imagePath), { recursive: true });
-    const pngBase64 = await page.evaluate(() => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 547;
-      canvas.height = 365;
-      const context = canvas.getContext('2d');
-      context.fillStyle = '#7a1f2b';
-      context.fillRect(0, 0, 547, 365);
-      context.fillStyle = '#f0c040';
-      context.fillRect(40, 40, 200, 120);
-      return canvas.toDataURL('image/png').split(',')[1];
-    });
-    fs.writeFileSync(imagePath, Buffer.from(pngBase64, 'base64'));
+    await writeNonSquarePastedImage(imagePath);
     const assertOnePastedCover = (cards, stage) => {
       expect(cards.map(card => card.name), stage).not.toContain('image.png');
       expect(new Set(cards.map(card => card.sourcePath)).size,
@@ -528,11 +513,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
       expect(cards.filter(card => card.isActive).map(card => card.name), stage).toEqual(['cover.jpg']);
       return pasted[0];
     };
-    const otherArtNames = () => lookup.modalBody
-      .locator('.cover-lookup-subsection-title', { hasText: 'Other art' })
-      .locator('xpath=following-sibling::div[contains(concat(" ", normalize-space(@class), " "), " cover-lookup-gallery ")][1]')
-      .locator('[data-cover-lookup-item-key]')
-      .allInnerTexts();
+    const otherArtNames = () => lookup.otherArtItems.allInnerTexts();
 
     await page.setViewportSize(test.info().project.use.viewport || { width: 1440, height: 900 });
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -644,7 +625,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     const reopened = await coverLookupActions.readLocalSectionCoverCandidates();
     expect(reopened.map(card => card.sourcePath)).toEqual(afterDelete.map(card => card.sourcePath));
     expect(reopened.find(card => card.isActive)?.sourcePath).toBe(fallback.sourcePath);
-    await expect(page.locator('.toast, [role="alert"]').filter({ hasText: /delete|failed/i })).toHaveCount(0);
+    await expect(lookup.deleteFailureAlerts).toHaveCount(0);
   });
 
   // Owner, 2026-11-15: most problems happen right after Save, before the write lands. Deleting the pasted
@@ -677,6 +658,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
       response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/utilities/cover-lookup/local-delete'
     ), { timeout: 60_000 });
+    // parity-check: allow-read-only-measurement-evaluate -- find the rendered card index for the pasted cover reference
     const card = await lookup.localCoverCards.evaluateAll((cards, reference) => cards.findIndex(
       item => item.getAttribute('data-select-local-cover') === reference,
     ), await coverReferenceForPath(pasted[0].sourcePath));
@@ -704,7 +686,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     const reopened = await coverLookupActions.readLocalSectionCoverCandidates();
     expect(reopened.filter(item => pastedSize.test(item.resolution))).toHaveLength(0);
     expect(reopened.map(item => item.name)).toEqual(immediately.map(item => item.name));
-    await expect(page.locator('.toast, [role="alert"]').filter({ hasText: /delete|failed/i })).toHaveCount(0);
+    await expect(lookup.deleteFailureAlerts).toHaveCount(0);
   });
 
 });
@@ -2485,14 +2467,7 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       expect(fallback?.sourcePath).toBeTruthy();
       expect(fallback?.sourcePath).not.toBe(deletedPath);
       await expect(coverLookupActions.coverLookup.saveRemoteButton).toBeEnabled();
-      const otherArtHeading = coverLookupActions.coverLookup.modalBody
-        .locator('.cover-lookup-subsection-title', { hasText: 'Other art' });
-      const otherArtGallery = otherArtHeading.locator(
-        'xpath=following-sibling::div[contains(concat(" ", normalize-space(@class), " "), " cover-lookup-gallery ")][1]',
-      );
-      expect(await otherArtGallery.locator('[data-cover-lookup-item-key^="local:"]').evaluateAll((cards) => (
-        cards.map((card) => String(card.getAttribute('data-cover-lookup-item-key') || '').slice(6))
-      ))).not.toContain(deletedPath);
+      expect(await coverLookupActions.coverLookup.readOtherArtLocalPaths()).not.toContain(deletedPath);
 
       const fallbackSaveResponse = page.waitForResponse((response) => (
         response.request().method() === 'POST'
@@ -2509,9 +2484,7 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       expect(deletedReopen.map((item) => item.sourcePath)).toEqual(orderedPaths(deletedReopen));
       expect(deletedReopen.map((item) => item.sourcePath)).not.toContain(deletedPath);
       expect(deletedReopen.find((item) => item.isActive)?.sourcePath).toBe(fallback.sourcePath);
-      expect(await otherArtGallery.locator('[data-cover-lookup-item-key^="local:"]').evaluateAll((cards) => (
-        cards.map((card) => String(card.getAttribute('data-cover-lookup-item-key') || '').slice(6))
-      ))).not.toContain(deletedPath);
+      expect(await coverLookupActions.coverLookup.readOtherArtLocalPaths()).not.toContain(deletedPath);
     });
 
     await stepLogger.step('Reload and prove the deleted local cover does not return', async () => {

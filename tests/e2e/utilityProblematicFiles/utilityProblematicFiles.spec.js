@@ -176,7 +176,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       }).toContain('Album not found');
       const startedAt = performance.now();
       await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
-      await expect(page.locator('#utility-problematic-list [data-problematic-album-key]').first()).toBeVisible();
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
       const missingSelection = await utilityProblematicFilesActions.selectListItemByIndex(0);
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
@@ -185,10 +185,10 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const activeBefore = await utilityProblematicFilesActions.readActiveListItem();
       expect(activeBefore.key).toBe(missingSelection.key);
       expect(activeBefore.title).toBe(missingDetail.title);
-      await page.locator('#utility-problem-filter-button').click();
-      await expect(page.locator('#utility-problem-filter-menu')).toBeVisible();
-      await page.locator('#utility-problem-filter-button').click();
-      await expect(page.locator('#utility-problem-filter-menu')).toBeHidden();
+      await utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterButton.click();
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterMenu).toBeVisible();
+      await utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterButton.click();
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterMenu).toBeHidden();
       expect(await utilityProblematicFilesActions.readActiveListItem()).toEqual(activeBefore);
       expect(
         (await utilityProblematicFilesActions.readVisibleListItems()).some((item) => item.key === activeBefore.key),
@@ -333,22 +333,23 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await boundedResponse;
       await utilityProblematicFilesActions.waitForFirstVisible({ timeout: 120000 });
       const firstPageReadiness = evaluateTimingBudget(performance.now() - firstPageStartedAt, READY_BUDGET);
-      await expect(page.locator('#utility-problematic-list [data-problematic-album-key]').first()).toBeVisible();
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
       expectTimingBudgetOutcome(expect, firstPageReadiness, 'Problematic Files first populated page readiness');
       expect(
         completeResponseReceived,
         'The bounded first page must paint before the complete background tree response arrives.',
       ).toBe(false);
 
-      const earlyFilterButton = page.locator('#utility-problem-filter-button');
-      const earlyFilterMenu = page.locator('#utility-problem-filter-menu');
+      const filterSection = utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection;
+      const earlyFilterButton = filterSection.problemFilterButton;
+      const earlyFilterMenu = filterSection.problemFilterMenu;
       await earlyFilterButton.click();
       await expect(earlyFilterMenu).toBeVisible();
       expect(
         completeResponseReceived,
         'The filter must open from bounded metadata before the complete response arrives.',
       ).toBe(false);
-      const earlyOptions = earlyFilterMenu.locator('[data-problem-filter-value]');
+      const earlyOptions = filterSection.problemFilterMenuOptions;
       expect(await earlyOptions.count(), 'The bounded response must provide multiple usable filter types.').toBeGreaterThanOrEqual(2);
       const boundedDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       const normalizeReason = (reason) => {
@@ -357,9 +358,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         return value.startsWith('Incomplete track order:') ? 'Incomplete track order' : value;
       };
       const boundedReasons = new Set(boundedDetail.problemReasons.map(normalizeReason));
-      const earlyOptionValues = await earlyOptions.evaluateAll((options) => (
-        options.map((option) => String(option.getAttribute('data-problem-filter-value') || ''))
-      ));
+      const earlyOptionValues = await filterSection.readProblemFilterMenuValues();
       const retainedIndex = earlyOptionValues.findIndex((value) => boundedReasons.has(value));
       expect(retainedIndex, 'The bounded selected detail must expose one usable matching filter.').toBeGreaterThanOrEqual(0);
       const secondIndex = retainedIndex === 0 ? 1 : 0;
@@ -390,10 +389,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       ).toBe(true);
       await earlyFilterButton.click();
       await expect(earlyFilterMenu).toBeVisible();
-      const settledOptions = earlyFilterMenu.locator('[data-problem-filter-value]');
-      const settledOptionValues = await settledOptions.evaluateAll((options) => (
-        options.map((option) => String(option.getAttribute('data-problem-filter-value') || ''))
-      ));
+      const settledOptions = filterSection.problemFilterMenuOptions;
+      const settledOptionValues = await filterSection.readProblemFilterMenuValues();
       expect(settledOptionValues.length).toBeGreaterThanOrEqual(earlyOptionValues.length);
       const settledRetainedIndex = settledOptionValues.indexOf(earlyOptionValues[retainedIndex]);
       expect(settledRetainedIndex).toBeGreaterThanOrEqual(0);
@@ -404,12 +401,10 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await earlyFilterButton.click();
       await expect(earlyFilterMenu).toBeHidden();
 
-      const filterButton = page.locator('#utility-problem-filter-button');
-      const filterControl = filterButton.locator(
-        'xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " search-field-control ")][1]',
-      );
-      const filterIcon = filterButton.locator('svg');
-      const filterMenu = page.locator('#utility-problem-filter-menu');
+      const filterButton = filterSection.problemFilterButton;
+      const filterControl = filterSection.problemFilterControl;
+      const filterIcon = filterSection.problemFilterIcon;
+      const filterMenu = filterSection.problemFilterMenu;
       const baseline = await filterIcon.boundingBox();
       expect(baseline, 'Expected a measurable Problematic Files filter icon.').toBeTruthy();
 

@@ -2397,7 +2397,9 @@ def test_lastfm_total_answers_from_memory_and_only_a_refresh_contacts_lastfm(mon
 
     monkeypatch.setattr(routes, "get_lastfm_total_scrobbles", total)
     routes._LASTFM_TOTAL_CACHE.pop(987, None)
-    read = lambda refresh: routes._lastfm_total_scrobbles({}, account_id=987, session="s", refresh=refresh)
+    read = lambda refresh, scrobbled=5: routes._lastfm_total_scrobbles(
+        {}, account_id=987, session="s", refresh=refresh, scrobbled=scrobbled,
+    )
     try:
         # Opening the page never waits on Last.fm: nothing remembered yet, not current.
         assert read(False) == (None, False)
@@ -2406,8 +2408,11 @@ def test_lastfm_total_answers_from_memory_and_only_a_refresh_contacts_lastfm(mon
         assert read(True) == (1234, True)
         assert read(False) == (1234, True)
         assert len(calls) == 1
+        # A scrobble recorded since the total was read makes it stale at once.
+        assert read(False, scrobbled=6) == (1234, False)
+        assert len(calls) == 1
         # An expired total is still shown at once; a failed refresh keeps it.
-        routes._LASTFM_TOTAL_CACHE[987] = (0.0, 1234)
+        routes._LASTFM_TOTAL_CACHE[987] = (0.0, 5, 1234)
         assert read(False) == (1234, False)
         assert len(calls) == 1
         assert read(True) == (1234, False)

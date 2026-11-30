@@ -207,7 +207,7 @@ def _seed_library(base: Path, album_count: int):
         os.utime(folder, (long_ago, long_ago))
     config = {
         "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://inventory.invalid/contract",
-        "IMAGE_EXTENSIONS": {".jpg"}, "CACHE_PATH": base / "cache", "CACHE_MAX_AGE_SECONDS": 0,
+        "IMAGE_EXTENSIONS": {".jpg"}, "CACHE_MAX_AGE_SECONDS": 0,
         "_library_root_paths_snapshot": tuple(Path(root["path"]) for root in roots),
     }
     worker = LocalCoverInventoryWorker(
@@ -223,7 +223,7 @@ def _seed_library(base: Path, album_count: int):
 
 def _scan(monkeypatch, library, checked_at: dict[str, float], *, full_rescan=False, away="", incomplete="") -> None:
     class Adapter:
-        def load_snapshot(self, _cache_path, _identity):
+        def load_snapshot(self, _identity):
             return {}, 0.0, {}, 0.0, None
 
         def load_cover_inventory_checked_at(self):
@@ -427,7 +427,7 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
     rescanned = []
 
     class Adapter:
-        def load_snapshot(self, _cache_path, _identity):
+        def load_snapshot(self, _identity):
             return {}, 0.0, {}, 0.0, None
 
         def load_cover_inventory_checked_at(self):
@@ -454,7 +454,7 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
         state,
         config={
             "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://inventory.invalid/contract", "IMAGE_EXTENSIONS": {".jpg"},
-            "CACHE_PATH": tmp_path / "cache", "CACHE_MAX_AGE_SECONDS": 0,
+            "CACHE_MAX_AGE_SECONDS": 0,
             "_library_root_paths_snapshot": tuple(Path(root["path"]) for root in roots),
             "_LOCAL_COVER_INVENTORY": SimpleNamespace(
                 rescan=lambda readable, *, configured: rescanned.append((readable, configured)),

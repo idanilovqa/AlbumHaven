@@ -201,12 +201,12 @@ async function findCoverLookupLocalCardShowingPicture(picture) {
   return cardKey.startsWith('local:') ? cardKey : '';
 }
 
-// A kept image that is already one of the album's LOCAL images is forgotten instead of listed twice.
+// Forgets a kept image: one the user removed, or one already among the album's LOCAL images (never listed twice).
 function forgetCoverLookupKeptImage(albumId, imageId) {
   fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
     album_id: albumId, image_id: imageId,
   })).then(readCoverLookupPastedImagesResponse).catch((error) => {
-    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image the album already holds.', error);
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image.', error);
   });
 }
 
@@ -233,10 +233,14 @@ async function loadCoverLookupPastedImages(album, session) {
     listed.forEach((item, index) => {
       if (localCopies[index]) forgetCoverLookupKeptImage(albumId, item.stored_id);
     });
+    // Images pasted or removed while the pictures loaded stay as the user left them.
+    const latest = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
+    const showing = new Set(latest.map((item) => item.stored_id).filter(Boolean));
     const kept = listed.filter((item, index) => pictures[index] && !localCopies[index]
+      && !showing.has(item.stored_id)
       && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${item.stored_id}`));
     if (!kept.length) return;
-    state.coverLookup.modal.pastedImages = [...current, ...kept];
+    state.coverLookup.modal.pastedImages = [...latest, ...kept];
     renderCoverLookupModal();
   } catch (error) {
     console.warn('[AlbumHaven][CoverLookup] Failed to load kept pasted images.', error);
@@ -272,7 +276,11 @@ async function keepCoverLookupPastedImages(album, items) {
     const evicted = new Set((data.evicted_ids || []).map(String));
     let images = state.coverLookup.modal.pastedImages || [];
     const copy = images.find((image) => image !== item && image.stored_id === storedId);
-    if (copy) {
+    if (!images.includes(item)) {
+      // Removed before the server kept it: the removal had no id to forget, so forget it now, unless another
+      // card shows the same kept image.
+      if (storedId && !copy) forgetCoverLookupKeptImage(albumId, storedId);
+    } else if (copy) {
       images = images.filter((image) => image !== item);
       if (String(item.object_url || '').startsWith('blob:')) URL.revokeObjectURL(item.object_url);
       state.coverLookup.modal.suggestedCardKey = `pasted:${copy.id}`;
@@ -521,13 +529,7 @@ function removePastedImageFromCoverLookup(imageId) {
   if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
   state.coverLookup.modal.pastedImages = items.filter(item => String(item?.id || '') !== id);
   const albumId = coverLookupAlbumId(state.coverLookup.modal.album);
-  if (removed.stored_id && albumId && typeof fetch === 'function') {
-    fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
-      album_id: albumId, image_id: removed.stored_id,
-    })).then(readCoverLookupPastedImagesResponse).catch((error) => {
-      console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image.', error);
-    });
-  }
+  if (removed.stored_id && albumId && typeof fetch === 'function') forgetCoverLookupKeptImage(albumId, removed.stored_id);
   if (String(state.coverLookup.modal.pendingPastedImageId || '') === id) {
     state.coverLookup.modal.pendingPastedImageId = '';
   }
@@ -1356,7 +1358,7 @@ function syncCoverLookupSaveButton() {
   if (!saveButton) return;
   const mutationPending = isCoverLookupMutationBlockingControls();
   getCoverLookupModalElements().overlay?.querySelectorAll?.('[data-delete-local-cover]').forEach(button => {
-    button.disabled = mutationPending;
+    ButtonComponent.setDisabled(button, mutationPending);
   });
   const selectedRemoteId = String(state.coverLookup.modal.selectedRemoteId || '');
   const pendingPastedImageId = String(state.coverLookup.modal.pendingPastedImageId || '');
@@ -3922,7 +3924,7 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
 }
 
 let coverLookupGalleryRequest = 0;
-let coverLookupLocalInventoryTimer = null;
+let coverLookupGalleryRetryTimer = null;
 let coverLookupModalSession = 0;
 const coverLookupGalleryCache = new Map();
 const coverLookupLocalInventoryMutations = new Map();
@@ -4522,7 +4524,7 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
     coverLookupGalleryFlight.queued = true;
     return;
   }
-  if (typeof clearTimeout === 'function') clearTimeout(coverLookupLocalInventoryTimer);
+  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
   const flight = { album, queued: false };
   coverLookupGalleryFlight = flight;
   const request = ++coverLookupGalleryRequest;
@@ -4548,10 +4550,13 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
     // the search to end.
     if (isSplit && state.coverLookup.modal.album === album) {
       // Owner (UI-5): an optimistic merge wins; the server still sees the split until the tags are written.
+      // One retry at a time (the gallery's one retry timer, which the next read and closing the lookup cancel);
+      // it joins a read in flight.
       if (hasPendingCoverLookupMerge(album)) {
         if (typeof setTimeout === 'function') {
-          setTimeout(() => {
-            if (state.coverLookup.modal.album === album) void refreshCoverLookupGallery(false);
+          clearTimeout(coverLookupGalleryRetryTimer);
+          coverLookupGalleryRetryTimer = setTimeout(() => {
+            if (state.coverLookup.modal.album === album) void refreshCoverLookupGallery(false, { coalesce: true });
           }, 2000);
         }
         return;
@@ -4569,7 +4574,7 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
     state.coverLookup.modal.loading = false;
     renderCoverLookupModal();
     if (state.coverLookup.modal.localInventoryPending && typeof setTimeout === 'function') {
-      coverLookupLocalInventoryTimer = setTimeout(() => {
+      coverLookupGalleryRetryTimer = setTimeout(() => {
         if (isCurrent()) void refreshCoverLookupGallery(false);
       }, 1000);
     }
@@ -5218,7 +5223,7 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   const sheetOverlay = getCoverLookupModalElements().overlay;
   if (!immediate && isCoverLookupMobileSheet(sheetOverlay) && !sheetOverlay.hidden && typeof runBottomSheetExit === 'function'
       && runBottomSheetExit(sheetOverlay, () => closeCoverLookupModal({ immediate: true }))) return;
-  if (typeof clearTimeout === 'function') clearTimeout(coverLookupLocalInventoryTimer);
+  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
   coverLookupGalleryRequest += 1;
   coverLookupModalSession += 1;
   const els = getCoverLookupModalElements();

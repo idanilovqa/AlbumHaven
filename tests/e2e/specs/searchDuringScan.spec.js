@@ -21,6 +21,7 @@ test(
       for (let attempt = 0; attempt < 3 && !servedDuringScan; attempt += 1) {
         await appBarActions.triggerFullRescanAndWaitForBusy();
         await galleryActions.goto(PASTED_QUERY_URL);
+        // parity-check: allow-read-only-measurement-evaluate -- read whether the served document saw a running scan
         servedDuringScan = await page.evaluate(() => Boolean(bootstrap?.scanInProgress));
         if (!servedDuringScan) await appBarActions.waitForScanAndCoverRefreshIdle();
       }

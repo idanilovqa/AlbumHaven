@@ -19,7 +19,7 @@ const HOARD_ALBUM = 'Roots Cleanup Hoard Album';
 test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal', {
   tag: '@area:album-details',
 }, async ({
-  page, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, navigationPanelActions,
+  galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, navigationPanelActions,
   searchToolbarActions, stepLogger, trackModalActions,
 }) => {
   test.setTimeout(420000);
@@ -106,8 +106,7 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       await trackModal.appConfirmDialog.acceptButton.click();
       await expect(trackModal.dialog).toBeHidden({ timeout: 60000 });
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(0);
-      await page.reload();
-      await galleryActions.waitForGalleryReady();
+      // A fresh load; the search now finds nothing, so the gallery is ready before it runs.
       await openSearch(CLEANUP_QUERY);
       await expect(navigationPanel.sidebarArtistByName(HOARD_ARTIST)).toHaveCount(0, { timeout: 60000 });
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(0);

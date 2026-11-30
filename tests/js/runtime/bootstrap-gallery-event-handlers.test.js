@@ -2577,6 +2577,8 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
     ],
   };
   const { event } = createSidebarArtistEvent('Transatlantic');
+  let galleryControlRefreshes = 0;
+  context.updateGalleryMainControls = () => { galleryControlRefreshes += 1; };
 
   context.handleSidebarArtistSelectionClick(event);
 
@@ -2584,6 +2586,11 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
   assert.deepEqual(calls.applyViewPayload, []);
   assert.deepEqual(calls.renderView, []);
   assert.deepEqual(calls.fetchAndRender, []);
+  // Choosing the artist in the tree makes the search's top match the user's own selection, which offers the
+  // artist's Non-album tracks (FTC-LOOSE-PERF-001P).
+  assert.equal(context.state.view.search_context.selected_artist_source, 'requested_artist');
+  assert.deepEqual(context.state.view.search_context.artist_name_match_artists, ['Transatlantic']);
+  assert.equal(galleryControlRefreshes, 1);
 });
 
 test('handleSidebarArtistSelectionClick ignores a complete cached family view for a content-only search match', () => {

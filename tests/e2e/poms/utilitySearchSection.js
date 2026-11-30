@@ -8,6 +8,7 @@ export class UtilitySearchSection extends BasePage {
     this.problemFilterMenu = page.locator('#utility-problem-filter-menu');
     this.problemFilterOptions = page.locator(this.problemFilterOptionSelector);
     this.problemFilterMenuOptions = this.problemFilterMenu.locator(this.problemFilterOptionSelector);
+    this.selectedProblemFilterOptions = page.locator(`${this.problemFilterOptionSelector}[aria-selected="true"]`);
     this.problemFilterIcon = this.problemFilterButton.locator('svg');
     this.problemFilterControl = this.problemFilterButton.locator(
       'xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " search-field-control ")][1]',

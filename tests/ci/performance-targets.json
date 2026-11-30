@@ -618,6 +618,12 @@
           "project": "utility-problematic-files",
           "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
           "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › Problematic Files paints its bounded first page before the complete tree and keeps the filter icon stable"
+        },
+        {
+          "config": "playwright.utility-problematic-files.config.cjs",
+          "project": "utility-problematic-files",
+          "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
+          "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing"
         }
       ]
     },

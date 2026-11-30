@@ -101,6 +101,11 @@ export class ArtistPageSettings extends BasePage {
     });
   }
 
+  // A Loose Tracks row's "!": shown only for a track Problematic Files lists.
+  looseTrackProblemButton(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-open-track-problematic]');
+  }
+
   nonAlbumTrackTitleByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__title');
   }

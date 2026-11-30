@@ -159,6 +159,84 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   get detailEmptyStateSelector() { return '#utility-problematic-detail .utility-empty-state'; }
 
+  // What a search or filter that matches nothing says, in the list and in the detail.
+  get nothingFoundText() { return 'Nothing found.'; }
+
+  get frameRecorderSelectors() {
+    return {
+      modal: this.modalSelector,
+      activeTab: this.activeTabSelector,
+      list: this.sidebarListSelector,
+      row: this.listItemSelector,
+      title: this.listItemTitleSelector,
+      subtitle: this.listItemSubtitleSelector,
+      year: this.listItemYearSelector,
+      ruleRow: '[data-utility-rule-key]',
+      emptyState: '.utility-empty-state',
+      footer: '[data-problematic-list-footer]',
+      count: '#utility-problematic-count',
+      active: this.activeListItemSelector,
+      detail: this.detailScrollerSelector,
+      detailTitle: '.utility-detail-title',
+      detailEmpty: '.utility-empty-state',
+      selectedFilter: `${this.searchSection.problemFilterOptionSelector}[aria-selected="true"]`,
+      filterButton: '#utility-problem-filter-button',
+      search: '#utility-problematic-search',
+    };
+  }
+
+  // Tags shown converted or as stored, for an album with encoding repairs.
+  get tagDisplayToggle() { return this.page.locator('#utility-problematic-detail [data-toggle-problematic-display-repair]'); }
+
+  get detailTrackLabels() { return this.page.locator(`${this.problematicTrackRowSelector} .utility-track-problem-file`); }
+
+  get detailTrackCount() {
+    return this.page.locator('#utility-problematic-detail .utility-detail-summary .utility-detail-meta')
+      .filter({ hasText: /^Tracks: \d+$/u }).first();
+  }
+
+  get detailSearchMarks() { return this.page.locator('#utility-problematic-detail mark'); }
+
+  get detailEditTagsIcon() { return this.detailEditTagsButton.locator('.album-details-header__action-icon').first(); }
+
+  // The missing album's alert actions in reading order, with where each one ends on screen.
+  async readMissingAlbumActions() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the alert's action labels and their positions
+    return this.page.locator('#utility-problematic-detail .on-page-alert__actions button').evaluateAll((buttons) => (
+      buttons.map((button) => ({
+        label: String(button.textContent || '').replace(/\s+/g, ' ').trim(),
+        right: button.getBoundingClientRect().right,
+      }))));
+  }
+
+  // The first album-level problem label, the height the tag display toggle matches.
+  get firstAlbumProblemPill() { return this.page.locator(this.albumProblemPillSelector).first(); }
+
+  async readDetectedTrackTable() {
+    // parity-check: allow-read-only-measurement-evaluate -- one atomic snapshot of the rendered problem table
+    return this.page.locator('#utility-problematic-detail').evaluate((detail, selectors) => {
+      const text = (element) => String(element?.textContent || '').replace(/\s+/g, ' ').trim();
+      const tables = Array.from(detail.querySelectorAll(selectors.table));
+      return {
+        tableCount: tables.length,
+        headers: Array.from(tables[0]?.querySelectorAll(selectors.header) || []).map(text),
+        rows: Array.from(detail.querySelectorAll(selectors.row)).map((row) => ({
+          path: String(row.getAttribute('data-problematic-track-path') || ''),
+          neighborAlbumKey: row.getAttribute('data-problematic-folder-neighbor'),
+          label: text(row.querySelector('.utility-track-problem-file')),
+          reasons: Array.from(row.querySelectorAll('[data-cdt-column="reason"] .alert-label')).map(text),
+          values: text(row.querySelector('[data-cdt-column="suggested"]')),
+          reasonLabelWidths: Array.from(row.querySelectorAll('[data-cdt-column="reason"] .alert-label'))
+            .map((label) => label.getBoundingClientRect().width),
+        })),
+      };
+    }, {
+      table: this.trackProblemTableSelector,
+      header: this.columnHeaderSelector,
+      row: this.problematicTrackRowSelector.replace('#utility-problematic-detail ', ''),
+    });
+  }
+
   async waitForSearchProjection(term, options = {}) {
     // Read-only: query state can change before the debounced DOM projection commits.
     await this.waitForPageCondition((expected) => {
@@ -420,6 +498,10 @@ export class UtilityProblematicFilesTab extends BasePage {
       label: String(label.textContent || '').trim(),
       selected: label.getAttribute('aria-pressed') === 'true',
     })));
+  }
+
+  listItemByKey(key) {
+    return this.page.locator(`${this.sidebarListSelector} [data-problematic-album-key="${cssAttributeValue(key)}"]`).first();
   }
 
   listItemByTitle(albumTitle) {

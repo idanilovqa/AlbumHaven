@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
 const LASTFM_JOURNEY_PATHS = new Set([
   '/playback/session/now-playing',
@@ -496,6 +497,18 @@ export class TrackModalActions {
     const trackRow = this.trackModal.trackRowByTitle(trackTitle);
     await expect(trackRow).toBeVisible();
     return String(await trackRow.getAttribute('data-track-row-path') || '');
+  }
+
+  // Hovers a track's "!" and returns what its tooltip says.
+  async readProblemLinkTooltip(trackTitle) {
+    const button = this.trackModal.problemButtonByTrackTitle(trackTitle);
+    await expect(button).toBeVisible();
+    await button.hover();
+    return String(await button.getAttribute('title') || '');
+  }
+
+  async readEditTagsButtonPresentation() {
+    return readActionButtonPresentation(this.trackModal.editTagsButton, this.trackModal.editTagsIcon);
   }
 
   async openProblematicFilesForTrack(trackTitle) {

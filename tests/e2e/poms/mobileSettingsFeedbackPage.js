@@ -63,6 +63,11 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     expect(popup.y + popup.height).toBeLessThanOrEqual((await this.player.boundingBox()).y);
   }
 
+  async readMountedProblemCardKeys() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the mounted card keys before any scroll input
+    return this.problemCards.evaluateAll(cards => cards.map(card => card.getAttribute('data-problematic-album-key')));
+  }
+
   problemCardTitle(card) {
     return card.locator('.utility-list-item-title');
   }

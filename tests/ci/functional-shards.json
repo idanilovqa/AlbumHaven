@@ -1857,6 +1857,48 @@
               "test": "tests/e2e/specs/playerArtworkSearchContext.spec.js",
               "case": "FTC-PLAYER-015 player artwork reopens the playing album after selecting an unrelated search result",
               "area": "playback"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+              "case": "FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+              "case": "FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+              "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+              "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+              "case": "FTC-UTIL-PROBLEMS-021 a search shows why each entry matched and the detail controls match Album Details",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+              "case": "FTC-UTIL-PROBLEMS-022 the phone Problematic Files list scrolls by touch past its first screen",
+              "area": "problematic-files"
             }
           ]
         }

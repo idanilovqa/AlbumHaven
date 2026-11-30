@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { readActionButtonPresentation, readControlAppearance } from '../helpers/problematicDetailEvidence.js';
 
 export class UtilityProblematicFilesActions {
   constructor(utilityProblematicFilesTab) {
@@ -420,6 +421,118 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return this.readVisibleResultCount();
   }
 
+  // Wheels the list down until it holds at least `rowCount` rows; its pages load as it scrolls. At normal speed
+  // the wheel moves most of a screen and lets a frame paint between moves; fast throws the whole way at once.
+  async wheelListUntilRowCount(rowCount, { speed = 'normal', timeout = 120000 } = {}) {
+    const tab = this.utilityProblematicFilesTab;
+    const box = await tab.sidebar.list.boundingBox();
+    assert.ok(box, 'The Problematic Files list must be visible');
+    await tab.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const deadline = Date.now() + timeout;
+    while (await this.readVisibleResultCount() < rowCount) {
+      assert.ok(Date.now() < deadline, `The Problematic Files list did not reach ${rowCount} rows by scrolling.`);
+      await tab.page.mouse.wheel(0, speed === 'fast' ? 20000 : Math.round(box.height * 0.8));
+      await tab.page.waitForFunction(() => new Promise((resolve) => requestAnimationFrame(() => resolve(true))));
+    }
+    return this.readVisibleResultCount();
+  }
+
+  // Ticks or unticks one problem type in the open filter menu, without waiting for the list to answer.
+  async clickProblemFilterOption(problemType) {
+    await this.openProblemFilterMenu();
+    await this.utilityProblematicFilesTab.searchSection.filterOptionByValue(problemType).click();
+  }
+
+  async readSelectedProblemFilters() {
+    const options = this.utilityProblematicFilesTab.searchSection.selectedProblemFilterOptions;
+    return (await Promise.all((await options.all()).map((option) => option.getAttribute('data-problem-filter-value'))))
+      .filter(Boolean);
+  }
+
+  async readFilterButtonLabel() {
+    return this.utilityProblematicFilesTab.searchSection.problemFilterButton.getAttribute('aria-label');
+  }
+
+  // The rendered problem table of the open entry: its rows' tracks, problems and current or suggested values.
+  async readDetectedTrackTable() {
+    return this.utilityProblematicFilesTab.readDetectedTrackTable();
+  }
+
+  async readTagDisplayToggle() {
+    return readControlAppearance(this.utilityProblematicFilesTab.tagDisplayToggle);
+  }
+
+  async toggleTagDisplay() {
+    const before = await this.utilityProblematicFilesTab.tagDisplayToggle.getAttribute('aria-pressed');
+    await this.utilityProblematicFilesTab.tagDisplayToggle.click();
+    await expect(this.utilityProblematicFilesTab.tagDisplayToggle)
+      .toHaveAttribute('aria-pressed', before === 'true' ? 'false' : 'true');
+    return this.readTagDisplayToggle();
+  }
+
+  // Waits until the server lists entries for this search that satisfy `ready` (a watcher change is indexed),
+  // reading the same route the list reads. Returns those entries.
+  async waitForServerListing(term, ready, options = {}) {
+    const page = this.utilityProblematicFilesTab.page;
+    let items = [];
+    await expect.poll(async () => {
+      const response = await authenticatedPageGet(
+        page, `/utilities/problematic-files?q=${encodeURIComponent(term)}&limit=50`,
+      );
+      items = response.ok() ? ((await response.json()).items || []) : [];
+      return ready(items);
+    }, {
+      message: `Problematic Files must list the expected entries for "${term}".`,
+      timeout: options.timeout || 120000,
+      intervals: [500, 1000, 2000],
+    }).toBe(true);
+    return items;
+  }
+
+  async readDetailTrackCount() {
+    const text = String(await this.utilityProblematicFilesTab.detailTrackCount.textContent() || '');
+    return Number(text.replace(/^Tracks:\s*/u, ''));
+  }
+
+  async readDetailEmptyText() {
+    return String(await this.utilityProblematicFilesTab.detailEmptyState.textContent() || '').trim();
+  }
+
+  async readMissingAlbumActions() {
+    return this.utilityProblematicFilesTab.readMissingAlbumActions();
+  }
+
+  async readFirstAlbumProblemLabelHeight() {
+    return (await this.utilityProblematicFilesTab.firstAlbumProblemPill.boundingBox())?.height ?? Number.NaN;
+  }
+
+  async readEditTagsButtonPresentation() {
+    return readActionButtonPresentation(
+      this.utilityProblematicFilesTab.detailEditTagsButton,
+      this.utilityProblematicFilesTab.detailEditTagsIcon,
+    );
+  }
+
+  // The highlighted search matches in the open entry, and where each one sits.
+  async readDetailSearchMarks() {
+    // parity-check: allow-read-only-measurement-evaluate -- read each highlighted match and the cell that holds it
+    return this.utilityProblematicFilesTab.detailSearchMarks.evaluateAll((marks) => marks.map((mark) => ({
+      text: String(mark.textContent || ''),
+      inTrackLabel: Boolean(mark.closest('.utility-track-problem-file')),
+      background: getComputedStyle(mark).backgroundColor,
+    })));
+  }
+
+  // Selects the listed row with this key (revealing it first), and waits for its detail.
+  async selectListItemByKey(key) {
+    await this.revealListItemByIdentity({ key });
+    const row = this.utilityProblematicFilesTab.listItemByKey(key);
+    const title = ((await this.utilityProblematicFilesTab.titleForListItem(row).textContent()) || '').trim();
+    await row.click();
+    await this.waitForSelectedDetailSelection({ expectedKey: key, expectedTitle: title });
+    return { key, title };
+  }
+
   async readMountedListItemCount() {
     return this.utilityProblematicFilesTab.listItems.count();
   }
@@ -677,19 +790,30 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async readDetectedTrackRows() {
     return this.utilityProblematicFilesTab.readDetectedTrackRows();
   }
+  // The answered search found nothing: the list and the detail both say "Nothing found." ("Searching..." or
+  // "Loading more results…" is a search still running, never its answer; BUGFIX-13).
   async waitForNoSearchResults(searchTerm, options = {}) {
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       if (typeof state === 'undefined') return false;
       if ((state.utility?.searchQuery || '') !== expected.term) return false;
+      if (state.utility?.problematicServerSearchPendingQuery) return false;
+      const text = (selector) => Array.from(document.querySelectorAll(selector))
+        .map((element) => String(element.textContent || '').trim());
+      const listTexts = text(expected.listEmptyStateSelector);
+      const detailTexts = text(expected.detailEmptyStateSelector);
       return document.querySelectorAll(expected.listItemSelector).length === 0
-        && document.querySelector(expected.listEmptyStateSelector) !== null;
+        && listTexts.length === 1 && listTexts[0] === expected.nothingFound
+        && detailTexts.length === 1 && detailTexts[0] === expected.nothingFound;
     }, {
       timeout: options.timeout || 60000,
     }, {
       term: searchTerm,
+      nothingFound: this.utilityProblematicFilesTab.nothingFoundText,
       listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
       listEmptyStateSelector: this.utilityProblematicFilesTab.listEmptyStateSelector,
+      detailEmptyStateSelector: this.utilityProblematicFilesTab.detailEmptyStateSelector,
     });
+    await expect(this.utilityProblematicFilesTab.listEmptyState).toHaveText(this.utilityProblematicFilesTab.nothingFoundText);
   }
 
   async waitForTargetAlbumBelowSidebarViewport(albumTitle, options = {}) {

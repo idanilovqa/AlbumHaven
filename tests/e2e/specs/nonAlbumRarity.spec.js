@@ -1315,11 +1315,11 @@ test('FTC-TAGS-024 completes a verified Album and Exception intent during app re
     });
 
     await stepLogger.step('Yes clears the Album tag and sets the exception: the track becomes loose', async () => {
+      // The confirm already cleared the Album, so applying has no album to warn about leaving.
       await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles({
         savedNotificationDelivery: 'status-page',
         beforeSavedNotification: () => trackModalActions.close(),
-        expectNonAlbumRarityWarning: true,
       });
       expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
         album: '',

@@ -40,9 +40,10 @@ export function expectEveryAlbumDetailsFrame(frames, { title, rows }) {
 export function expectShownWithinBudgetAndKept(frames, shows, what, { since = 0, within = OPTIMISTIC_BUDGET_MS } = {}) {
   const later = frames.filter(frame => frame.at >= since);
   const first = later.findIndex(shows);
-  expect(first, `${what} never showed.`).toBeGreaterThanOrEqual(0);
+  expect(first, `${what} never showed; the last frames: ${JSON.stringify(later.slice(-2)).slice(0, 2000)}`)
+    .toBeGreaterThanOrEqual(0);
   expect(later[first].at - since, `${what} showed too long after the click.`).toBeLessThanOrEqual(within);
-  expect(later.slice(first).filter(frame => !shows(frame)).map(({ at }) => Math.round(at)),
+  expect(later.slice(first).filter(frame => !shows(frame)).map(({ at, ...shown }) => ({ at: Math.round(at), ...shown })),
     `${what} went away again.`).toEqual([]);
 }
 

@@ -3376,6 +3376,7 @@ test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stag
     tracks: [{ path: trackPath, album: 'Album' }],
   };
   const alerts = [];
+  const refreshes = [];
   const closedModal = { hidden: true };
   const context = loadHelper([album], {
     document: {
@@ -3384,6 +3385,7 @@ test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stag
     },
     getTagEditConfirmElements() { return { overlay: closedModal }; },
     getTagEditorElements() { return { overlay: closedModal }; },
+    async refreshCurrentViewAfterBackgroundCompletion(options) { refreshes.push(options); return true; },
     buildChangedTagEditorUpdates() {
       return { [trackPath]: { album: 'Failed Rename' } };
     },
@@ -3421,6 +3423,8 @@ test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stag
     logHistoryEntryId: 'tag-edit-failure-42',
     logHistoryLink: true,
   });
+  // FAILED-SAVE-GALLERY (owner, 11-29): the restored Gallery is re-read in place, never behind Loading selection.
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshes)), [{ preserveScroll: true }]);
 });
 }
 

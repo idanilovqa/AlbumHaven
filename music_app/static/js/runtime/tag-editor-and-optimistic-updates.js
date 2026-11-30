@@ -1167,7 +1167,9 @@ async function confirmManualTagEdit() {
       tagEditOriginStillOwnsView(originatingViewStateRevision)
       && typeof refreshCurrentViewAfterBackgroundCompletion === 'function'
     ) {
-      await refreshCurrentViewAfterBackgroundCompletion();
+      // Owner (2026-11-29, FAILED-SAVE-GALLERY): the restored Gallery stays on screen while it is re-read; the
+      // re-read never covers it with the Loading selection page.
+      await refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
     }
   } finally {
     saveFolds?.finish();

@@ -2326,7 +2326,7 @@ test('scan-add-album explicitly selects the offline production cover-provider gr
   assert.deepEqual(
     performanceRunner.PERFORMANCE_TARGETS['scan-page'].env,
     {
-      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
+      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'scan-page',
       ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
     },
   );
@@ -2382,7 +2382,7 @@ test('buildRunnerArgs maps scan-page to both isolated Scan Page contracts', () =
 
   assert.deepEqual(target.aliasNames, ['scan-page', 'scan-page-context']);
   assert.deepEqual(target.env, {
-    ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
+    ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'scan-page',
     ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
   });
   assert.equal(target.measurementExpected, false);
@@ -3025,7 +3025,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
   assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
   assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
-  assert.equal(calls[24].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
+  assert.equal(calls[24].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
   const scanSamplePaths = calls.slice(20, 27).map(
     (call) => call.options.env.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH,
   );

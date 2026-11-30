@@ -609,7 +609,7 @@ const PERFORMANCE_TARGETS = {
     casePatterns: ['FTC-OPS-003C', 'FTC-OPS-003E'],
     measurementExpected: false,
     env: {
-      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
+      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'scan-page',
       ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
     },
   },
@@ -2409,7 +2409,10 @@ function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
     `${targetLabel}-port-${scanAppPort}-attempt-${attemptNumber}-${crypto.randomUUID()}.jsonl`,
   );
   fs.rmSync(samplesPath, { force: true });
-  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath };
+  // The managed scan app's own log, copied as it runs, so a case can read what the scan logged (read-only).
+  const appLogPath = samplesPath.replace(/\.jsonl$/u, '.app.log');
+  fs.rmSync(appLogPath, { force: true });
+  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath, ALBUM_HAVEN_SCAN_APP_LOG_PATH: appLogPath };
 }
 
 function cleanupManagedScanStatusSamples(samplesEnv) {
@@ -2422,6 +2425,7 @@ function cleanupManagedScanStatusSamples(samplesEnv) {
     return;
   }
   fs.rmSync(resolvedSamplesPath, { force: true });
+  if (samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH) fs.rmSync(path.resolve(samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH), { force: true });
 }
 
 function runSinglePerformanceAttempt(target, options, verificationGroup, attemptNumber, targetPorts) {

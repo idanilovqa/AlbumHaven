@@ -926,8 +926,11 @@ async function startManagedScanApp(childEnv, options = {}) {
       windowsHide: true,
     },
   );
-  child.stdout?.on('data', (chunk) => stdout.write(chunk));
-  child.stderr?.on('data', (chunk) => stderr.write(chunk));
+  // A copy of the app's log for the case to read (ALBUM_HAVEN_SCAN_APP_LOG_PATH), when the runner names one.
+  const appLogPath = String(managedEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  const appendAppLog = appLogPath ? (chunk) => fs.appendFileSync(appLogPath, chunk) : () => {};
+  child.stdout?.on('data', (chunk) => { stdout.write(chunk); appendAppLog(chunk); });
+  child.stderr?.on('data', (chunk) => { stderr.write(chunk); appendAppLog(chunk); });
   let launchError = null;
   child.once('error', (error) => {
     launchError = error;
@@ -1445,8 +1448,11 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
     options.onSpawnFn(child);
     spawnHandedOff = true;
   }
-  child.stdout?.on('data', (chunk) => stdout.write(chunk));
-  child.stderr?.on('data', (chunk) => stderr.write(chunk));
+  // A copy of the app's log for the case to read (ALBUM_HAVEN_SCAN_APP_LOG_PATH), when the runner names one.
+  const appLogPath = String(managedEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  const appendAppLog = appLogPath ? (chunk) => fs.appendFileSync(appLogPath, chunk) : () => {};
+  child.stdout?.on('data', (chunk) => { stdout.write(chunk); appendAppLog(chunk); });
+  child.stderr?.on('data', (chunk) => { stderr.write(chunk); appendAppLog(chunk); });
   let launchError = null;
   child.once('error', (error) => {
     launchError = error;

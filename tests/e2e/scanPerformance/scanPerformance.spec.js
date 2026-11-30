@@ -9,6 +9,7 @@ import {
   expectTerminalScanStatus,
   measureActionTime,
   performanceTimingBudget,
+  readCoverRefreshPlans,
   SCAN_FIXTURE,
   waitForScanDrivenGalleryReady,
   waitForStatusCoverScan,
@@ -1087,6 +1088,24 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(await globalPlayerActions.globalPlayer.isConnected(persistentPlayer)).toBe(true);
     await persistentPlayer.dispose();
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount + 1);
+
+    await stepLogger.step('The scan planned its cover refresh from the files it changed alone', async () => {
+      // The added album and the albums that lost their art, three files each; never the whole 3,003-file cache.
+      const albumsNeedingArt = SCAN_FIXTURE.scanPageCoverWorkAlbums + 1;
+      expect(readCoverRefreshPlans().at(-1)).toMatchObject({
+        queued: albumsNeedingArt,
+        fileCacheEntries: albumsNeedingArt * SCAN_FIXTURE.tracksPerAlbum,
+      });
+    });
+
+    await stepLogger.step('A rescan of the unchanged library completes and plans covers from no file', async () => {
+      const plansBefore = readCoverRefreshPlans().length;
+      await appBarActions.triggerIncrementalScanAndWaitForBusy();
+      await appBarActions.waitForIncrementalScanComplete();
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+      const plans = readCoverRefreshPlans().slice(plansBefore);
+      expect(plans.map((plan) => plan.fileCacheEntries)).toEqual(plans.map(() => 0));
+    });
   });
 
   test(`${SCAN_CANCEL_CASE_ID} dedicated Scan Page cancels regular and full scans`, async ({

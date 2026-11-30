@@ -978,8 +978,9 @@ async def _with_problematic_files_origin_album(
     # edited all of them does the entry follow the edited files (FTC-NON-ALBUM-014: a track whose
     # Album was cleared leaves, and the album keeps its sibling).
     origin_album = payload.get("album")
+    origin_track_paths = origin_album.get("track_paths") if isinstance(origin_album, Mapping) else None
     origin_paths = {
-        str(path) for path in (origin_album.get("track_paths") or [] if isinstance(origin_album, Mapping) else [])
+        path for path in (origin_track_paths if isinstance(origin_track_paths, list) else [])
         if isinstance(path, str) and path.strip()
     }
     try:

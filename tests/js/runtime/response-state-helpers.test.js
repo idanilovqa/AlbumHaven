@@ -2738,15 +2738,17 @@ test('a same-scope view response keeps the artist loose-track count it already a
     visible_library_categories: categories, artist_groups: [],
     non_album_tracks: [], library_non_album_tracks: [], non_album_tracks_deferred: true,
   });
+  // The modal helpers own the scope check; here the answered scope is the artist's own.
+  context.hasHydratedArtistNonAlbumAvailability = (view) => view.non_album_track_count_scope === `${view.selected_artist}-scope`;
   context.applyViewPayload(artistView('Neal Morse'));
   Object.assign(context.state.view, {
-    non_album_track_count: 0, non_album_track_count_scope: 'neal-morse-scope',
+    non_album_track_count: 0, non_album_track_count_scope: 'Neal Morse-scope',
     non_album_tracks: [], non_album_tracks_deferred: false,
   });
 
   const refreshed = context.applyViewPayload(artistView('Neal Morse'));
   assert.equal(refreshed.non_album_track_count, 0);
-  assert.equal(refreshed.non_album_track_count_scope, 'neal-morse-scope');
+  assert.equal(refreshed.non_album_track_count_scope, 'Neal Morse-scope');
   assert.equal(refreshed.non_album_tracks_deferred, false);
 
   assert.equal(context.applyViewPayload(artistView('Art Zoyd')).non_album_tracks_deferred, true);

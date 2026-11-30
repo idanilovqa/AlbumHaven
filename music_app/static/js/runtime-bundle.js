@@ -1912,15 +1912,17 @@ function applyViewPayload(payload, options = {}) {
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
     nextView.non_album_tracks_deferred = false;
   }
-  // The artist's loose-track count answered for this scope stays answered: nothing asks it again
-  // after a same-scope view response, and a count of 0 means its empty list is complete.
-  if (sameNonAlbumScope && previousView.non_album_track_count_scope) {
-    nextView.non_album_track_count = previousView.non_album_track_count;
-    nextView.non_album_track_count_scope = previousView.non_album_track_count_scope;
-    if (Number(nextView.non_album_track_count) === 0) {
-      nextView.non_album_tracks = [];
-      nextView.non_album_tracks_deferred = false;
-    }
+  // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks
+  // it again after a same-scope view response: a count of 0 keeps the artist's empty list complete.
+  if (
+    sameNonAlbumScope
+    && nextView.non_album_tracks_deferred
+    && Number(nextView.non_album_track_count) === 0
+    && typeof hasHydratedArtistNonAlbumAvailability === 'function'
+    && hasHydratedArtistNonAlbumAvailability(nextView)
+  ) {
+    nextView.non_album_tracks = [];
+    nextView.non_album_tracks_deferred = false;
   }
   if (nextView.gallery_page && !options.rootGalleryContinuation && !nextPayload?.gallery_page_scope) {
     // Source hydration may retain the navigation URL. Continuations must follow

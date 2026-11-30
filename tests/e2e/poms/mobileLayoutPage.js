@@ -542,7 +542,9 @@ export class MobileLayoutPage {
     const target = this.railArtistNamed(name).first();
     await target.scrollIntoViewIfNeeded();
     await target.click();
-    await expect(this.galleryContextName).toHaveText(name);
+    // An artist with family shows "<artist> family" while its family is combined.
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    await expect(this.galleryContextName).toHaveText(new RegExp(`^${escaped}(?: family)?$`, 'u'));
   }
 
   async openAlbumBody(title) {

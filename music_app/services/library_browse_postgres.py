@@ -10737,6 +10737,16 @@ def _headers_visible_albums_sql() -> str:
     """
 
 
+def _file_root_active_sql(file_ref: str) -> str:
+    """A file is shown unless its root was removed (inactive): kept for its return, never shown
+    (FTC-LIBROOTS-026). One primary-key lookup per file."""
+    return f"""not exists (
+            select 1 from library.library_roots as inactive_root
+            where inactive_root.id = {file_ref}.library_root_id
+              and inactive_root.is_active is false
+          )"""
+
+
 def _eligible_album_tracks_cte_sql(
     *,
     materialized: bool = True,
@@ -10819,12 +10829,7 @@ def _eligible_album_tracks_cte_sql(
             ''
           ))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
           and coalesce(source_file_classification.local_album_membership_problem, '') = ''
-          -- A removed (inactive) root's files are kept for its return but never shown (FTC-LIBROOTS-026).
-          and not exists (
-            select 1 from library.library_roots as inactive_root
-            where inactive_root.id = library.local_track_files.library_root_id
-              and inactive_root.is_active is false
-          )
+          and {_file_root_active_sql("library.local_track_files")}
           {track_grouping}
         )
     """.strip()
@@ -12455,6 +12460,7 @@ def _search_preview_sql(
         file_name_matches as materialized (
             select
               library.local_track_files.track_id,
+              library.local_track_files.library_root_id,
               library.local_track_files.scan_cache_stale
             from library.local_track_files
             where ({file_path_prefilter_sql}(
@@ -12472,6 +12478,7 @@ def _search_preview_sql(
             -- A CD name match uses its own partial index (migration 0118).
             select
               library.local_track_files.track_id,
+              library.local_track_files.library_root_id,
               library.local_track_files.scan_cache_stale
             from library.local_track_files
             where btrim(library.local_track_files.metadata #>> '{{scan_cache,file_entry,disc_subtitle}}') <> ''
@@ -12736,7 +12743,8 @@ def _search_preview_sql(
             join library.local_track_files
               on library.local_track_files.track_id = library.local_tracks.id
              and library.local_track_files.scan_cache_stale is true
-            where not exists (
+            where {_file_root_active_sql("library.local_track_files")}
+              and not exists (
               select 1
               from library.local_tracks as active_tracks
               join library.local_track_files as active_files
@@ -12758,6 +12766,7 @@ def _search_preview_sql(
             join bootstrap_context
               on bootstrap_context.library_id = library.local_tracks.library_id
             where file_name_matches.scan_cache_stale is true
+              and {_file_root_active_sql("file_name_matches")}
               and not exists (
                 select 1
                 from library.local_tracks as active_tracks
@@ -13372,6 +13381,7 @@ def _missing_album_order_sql(*, after: bool = False) -> str:
          and tracks.library_id = albums.library_id
         join library.local_track_files files on files.track_id = tracks.id
         __EXCEPTION_OVERRIDE__
+        where __ACTIVE_ROOT__
         group by albums.id, artists.name
         having bool_and(files.scan_cache_stale)
            and bool_or(__REPORTABLE_EXCEPTION__)
@@ -13396,7 +13406,7 @@ def _missing_album_order_sql(*, after: bool = False) -> str:
     ).replace(
         "__AFTER__",
         after_clause,
-    )
+    ).replace("__ACTIVE_ROOT__", _file_root_active_sql("files"))
 
 
 def _missing_albums_sql(
@@ -13460,6 +13470,7 @@ def _missing_albums_sql(
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
           where (%(album_key)s::text is null or library.local_albums.album_key = %(album_key)s::text)
+            and __ACTIVE_ROOT__
           __ARTIST_SCOPE__
           group by library.local_albums.id, missing_album_artist.name
           having bool_and(library.local_track_files.scan_cache_stale)
@@ -13512,8 +13523,9 @@ def _missing_albums_sql(
         left join library.library_roots on library.library_roots.id = library.local_track_files.library_root_id
         __EXCEPTION_OVERRIDE__
         where __REPORTABLE_EXCEPTION__
+          and __ACTIVE_ROOT__
         order by library.local_albums.album_key, library.local_tracks.id;
-    """.replace("__STALE_ALBUM_SCOPE__", """
+    """.replace("__ACTIVE_ROOT__", _file_root_active_sql("library.local_track_files")).replace("__STALE_ALBUM_SCOPE__", """
             and exists (select 1 from library.local_albums scoped_album
               where scoped_album.id = stale_tracks.album_id
                 and scoped_album.library_id = stale_tracks.library_id

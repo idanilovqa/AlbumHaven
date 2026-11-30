@@ -17,6 +17,9 @@ from tests.py.test_problematic_albums import (
 KEPT = "Kept Root Album"
 REMOVED = "Removed Root Album"
 REMOVED_ARTIST = "Removed Root Owner"
+# Already "Album not found" (its file deleted) before its root is removed.
+MISSING = "Missing Root Album"
+MISSING_ARTIST = "Missing Root Owner"
 
 
 @pytest.fixture
@@ -32,13 +35,27 @@ def two_root_library(watcher_repair_inventory, monkeypatch):
     for entry in removed:
         entry["album_artist"] = REMOVED_ARTIST
         entry["year"] = None
-    fixture.seed(kept, *removed)
+    missing = fixture.entry(f"{MISSING_ARTIST}/Missing/01.flac", root=1, artist=MISSING_ARTIST, album=MISSING)
+    missing["album_artist"] = MISSING_ARTIST
+    fixture.seed(kept, *removed, missing)
     fixture.database_url = fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"]
     _ready_problematic_index(fixture.database_url)
     problematic_index.wait_for_background_work()
     # Marks stay where the test reads them; the drain below is the production one.
     monkeypatch.setattr(problematic_index, "queue_maintenance", lambda _repository: None)
+    _delete_on_disk(fixture, missing["path"])
     return fixture
+
+
+def _delete_on_disk(fixture, path):
+    """What the watcher writes and runs after a file under the hoard root is deleted."""
+    from music_app.services.state import invalidate_targeted_library_projections
+
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-hoard", active_file_entries={}, deleted_paths=(path,))
+    invalidate_targeted_library_projections(
+        {}, fixture.config, revision=0, affected_album_keys=(), track_paths=(path,))
+    _drain(fixture, require_update=False)
 
 
 def _rows(fixture, sql, params=()):
@@ -74,7 +91,8 @@ def _surfaces(fixture):
 
     return {
         "gallery": sorted(item["album_title"] for item in served[0]),
-        "search": search(REMOVED) + search(REMOVED_ARTIST) + search(KEPT),
+        "search": search(REMOVED) + search(REMOVED_ARTIST) + search(MISSING) + search(KEPT),
+        "missing": sorted(row["album_title"] for row in repository._load_missing_album_rows()),
         "tree": sorted(item["artist"] for item in sidebar["artists_sidebar"]),
         "problematic": sorted(item["name"] for item in _indexed_problematic_items(fixture.database_url, limit=50)),
     }
@@ -85,7 +103,7 @@ def _journaled(fixture):
             for table in ("local_relation_dirty_albums", "problematic_index_dirty_albums")}
 
 
-def _drain(fixture):
+def _drain(fixture, *, require_update=True):
     """The keyed drains production queues for a journaled save: relations with gallery membership, then the
     Problematic Files index's marks."""
     from music_app.services import library_browse_postgres as browse
@@ -93,7 +111,7 @@ def _drain(fixture):
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
 
     result = ensure_pending_relation_projection_ready(fixture.config)
-    assert result.get("updated") and not result.get("gallery_rebuild_required"), result
+    assert (result.get("updated") or not require_update) and not result.get("gallery_rebuild_required"), result
     assert problematic_index.refresh(browse.PostgresLibraryBrowseRepository({
         "ALBUM_HAVEN_APP_DATABASE_URL": fixture.database_url, problematic_index.ENABLED_KEY: "1"}))
     assert _journaled(fixture) == {"local_relation_dirty_albums": [], "problematic_index_dirty_albums": []}
@@ -105,12 +123,14 @@ def test_live_removing_a_root_hides_its_albums_everywhere_and_adding_it_back_res
     from music_app.services import gallery_projection_postgres as gallery
 
     fixture = two_root_library
-    removed_album = _rows(fixture, "select id from library.local_albums where title = %s", (REMOVED,))[0]["id"]
+    root_albums = [row["id"] for row in _rows(
+        fixture, "select id from library.local_albums where title = any(%s) order by id", ([REMOVED, MISSING],))]
     before = _surfaces(fixture)
-    assert before["gallery"] == [KEPT, REMOVED]
-    assert before["search"] == [REMOVED, REMOVED, KEPT]
-    assert REMOVED_ARTIST in before["tree"]
-    assert before["problematic"] == [KEPT, REMOVED]
+    assert before["gallery"] == [KEPT, MISSING, REMOVED]
+    assert before["search"] == [REMOVED, REMOVED, MISSING, KEPT]
+    assert before["missing"] == [MISSING]
+    assert {REMOVED_ARTIST, MISSING_ARTIST} <= set(before["tree"])
+    assert before["problematic"] == [KEPT, MISSING, REMOVED]
 
     # Only the removed root's album is journaled and drained: no whole-library gallery, relation or
     # Problematic Files pass.
@@ -122,17 +142,18 @@ def test_live_removing_a_root_hides_its_albums_everywhere_and_adding_it_back_res
         "A save that keeps every root journals nothing.")
     _save_roots(fixture, with_hoard=False)
     assert _journaled(fixture) == {
-        "local_relation_dirty_albums": [removed_album], "problematic_index_dirty_albums": [removed_album]}
+        "local_relation_dirty_albums": root_albums, "problematic_index_dirty_albums": root_albums}
     _drain(fixture)
     removed = _surfaces(fixture)
     assert removed["gallery"] == [KEPT]
     assert removed["search"] == [KEPT]
-    assert REMOVED_ARTIST not in removed["tree"]
+    assert removed["missing"] == []
+    assert REMOVED_ARTIST not in removed["tree"] and MISSING_ARTIST not in removed["tree"]
     assert "Kept Owner" in removed["tree"]
     assert removed["problematic"] == [KEPT]
 
     _save_roots(fixture, with_hoard=True)
     assert _journaled(fixture) == {
-        "local_relation_dirty_albums": [removed_album], "problematic_index_dirty_albums": [removed_album]}
+        "local_relation_dirty_albums": root_albums, "problematic_index_dirty_albums": root_albums}
     _drain(fixture)
     assert _surfaces(fixture) == before

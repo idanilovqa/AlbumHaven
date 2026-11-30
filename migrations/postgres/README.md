@@ -567,7 +567,8 @@ under that root is journaled through `library.mark_relation_album_dirty`, which
 also marks it for the Problematic Files index. The lookup is keyed by the root
 (`local_track_files_library_root_id_idx`); the drains then rebuild only those
 albums. The gallery, search, Artist Tree and Problematic Files readers skip files
-under an inactive root. A save that leaves every root as it was journals nothing;
+under an inactive root, including the files of an album already shown as "Album
+not found". A save that leaves every root as it was journals nothing;
 a root with no files still journals album zero, as before.
 
 The migration changes no rows and infers nothing. Rollback: restore the 0312

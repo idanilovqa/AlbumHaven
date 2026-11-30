@@ -5050,7 +5050,8 @@
       "removed-root-albums-leave-problematic-files",
       "no-frame-shows-removed-root-albums",
       "removed-root-folder-kept-on-disk",
-      "re-added-root-albums-return"
+      "re-added-root-albums-return",
+      "removed-root-missing-albums-leave-every-surface"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:library-roots-removal",

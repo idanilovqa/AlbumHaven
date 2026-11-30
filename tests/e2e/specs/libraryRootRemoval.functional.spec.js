@@ -15,14 +15,17 @@ const MEMBERSHIP_ALBUMS = Object.freeze({
 // Only the second root holds this artist, so the Artist Tree must drop and restore it with the root.
 const DEPARTING_ARTIST = 'Roots Removal Departing Artist';
 const DEPARTING_ALBUM = 'Roots Removal Departing Album';
+// Deleted on disk before the root is removed, so it already shows "Album not found".
+const MISSING_ALBUM = 'Roots Removal Missing Album';
 
 // Owner-reported 2026-11-29 (FTC-LIBROOTS-026): removing a library root in Settings › Integrations › Library takes
 // that root's albums out of the gallery, search, the Artist Tree and Problematic Files, without a single frame of
-// them; its folder stays on disk, and adding the root back brings the albums back.
+// them, an album already shown as "Album not found" included; its folder stays on disk, and adding the root back
+// brings the albums back.
 test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back', {
   tag: '@area:integrations',
 }, async ({
-  page, appBarActions, galleryActions, libraryRootsActions, navigationPanelActions, searchToolbarActions,
+  page, appBarActions, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, navigationPanelActions, searchToolbarActions,
   settingsModalAppBarActions, stepLogger, utilityProblematicFilesActions, utilityTabBarActions,
 }) => {
   test.setTimeout(600000);
@@ -32,9 +35,13 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
   const removedTargets = {
     secondCard: { selector: albumCard.cardSelector, labelSelector: albumCard.titleButtonSelector, name: MEMBERSHIP_ALBUMS.second },
     departingCard: { selector: albumCard.cardSelector, labelSelector: albumCard.titleButtonSelector, name: DEPARTING_ALBUM },
+    missingCard: { selector: albumCard.cardSelector, labelSelector: albumCard.titleButtonSelector, name: MISSING_ALBUM },
     departingArtist: { selector: navigationPanel.sidebarArtistSelectorByName(DEPARTING_ARTIST), name: '' },
     secondProblem: {
       selector: problematicTab.listItemSelector, labelSelector: problematicTab.listItemTitleSelector, name: MEMBERSHIP_ALBUMS.second,
+    },
+    missingProblem: {
+      selector: problematicTab.listItemSelector, labelSelector: problematicTab.listItemTitleSelector, name: MISSING_ALBUM,
     },
   };
   let before;
@@ -68,7 +75,7 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
       frames = await recording.finish();
     }
     expect(frames.length).toBeGreaterThan(1);
-    expect(framesShowing(frames, ['secondCard', 'departingCard', 'departingArtist'])).toEqual([]);
+    expect(framesShowing(frames, ['secondCard', 'departingCard', 'missingCard', 'departingArtist'])).toEqual([]);
   };
   // Problematic Files, searched by the shared artist: every listed title, and every frame of the list.
   const readProblemTitles = async () => {
@@ -111,6 +118,10 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
         });
       }
       await fixture.album({
+        directory: path.join(roots.second, MISSING_ALBUM), artist: MEMBERSHIP_ARTIST, album: MISSING_ALBUM, year: 2007,
+        titles: ['Missing Removal Signal'],
+      });
+      await fixture.album({
         directory: path.join(roots.second, DEPARTING_ALBUM), artist: DEPARTING_ARTIST, album: DEPARTING_ALBUM, year: 2009,
         titles: ['Departing Removal Signal'],
       });
@@ -121,11 +132,21 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
       await libraryRootsActions.saveAndIndex();
       await openMembership();
       await expectAlbums(['first', 'second', 'hoard', 'arrivals']);
+      await expect(albumCard.cardByAlbumName(MISSING_ALBUM)).toHaveCount(1);
       await openSearch(DEPARTING_ARTIST);
       await expect(albumCard.cardByAlbumName(DEPARTING_ALBUM)).toHaveCount(1, { timeout: 60000 });
       await expect(navigationPanel.sidebarArtistByName(DEPARTING_ARTIST)).toHaveCount(1);
+    });
+
+    await stepLogger.step('An album deleted on disk shows Album not found before its root is removed', async () => {
+      const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+      fs.rmSync(path.join(roots.second, MISSING_ALBUM), { recursive: true });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+      await openMembership();
+      await expect(albumCard.artboxByAlbumName(MISSING_ALBUM)).toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
       const { titles } = await readProblemTitles();
       expect(listed(titles, MEMBERSHIP_ALBUMS.second)).toBe(true);
+      expect(listed(titles, MISSING_ALBUM)).toBe(true);
     });
 
     await stepLogger.step('Removing a root hides only its album from the gallery and the artist tree', async () => {
@@ -143,7 +164,10 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
     });
 
     await stepLogger.step('No frame of the gallery, search or Artist Tree shows the removed root', async () => {
-      await expectRemovedNeverShown(MEMBERSHIP_ARTIST, () => expectAlbums(['first', 'hoard', 'arrivals']));
+      await expectRemovedNeverShown(MEMBERSHIP_ARTIST, async () => {
+        await expectAlbums(['first', 'hoard', 'arrivals']);
+        await expect(albumCard.cardByAlbumName(MISSING_ALBUM)).toHaveCount(0);
+      });
       await expectRemovedNeverShown(DEPARTING_ARTIST, async () => {
         await expect(albumCard.cardByAlbumName(DEPARTING_ALBUM)).toHaveCount(0);
         await expect(navigationPanel.sidebarArtistByName(DEPARTING_ARTIST)).toHaveCount(0);
@@ -153,8 +177,9 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
     await stepLogger.step('Problematic Files no longer lists the removed root, in any frame', async () => {
       const { titles, frames } = await readProblemTitles();
       expect(listed(titles, MEMBERSHIP_ALBUMS.second)).toBe(false);
+      expect(listed(titles, MISSING_ALBUM)).toBe(false);
       expect(frames.length).toBeGreaterThan(1);
-      expect(framesShowing(frames, ['secondProblem'])).toEqual([]);
+      expect(framesShowing(frames, ['secondProblem', 'missingProblem'])).toEqual([]);
     });
 
     await stepLogger.step('Adding the root back brings its album back', async () => {
@@ -166,11 +191,13 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
       await openMembership();
       await expectAlbums(['first', 'second', 'hoard', 'arrivals']);
       await expect(albumCard.artboxByAlbumName(MEMBERSHIP_ALBUMS.second)).not.toHaveAttribute('data-album-artbox-state', 'missing');
+      await expect(albumCard.artboxByAlbumName(MISSING_ALBUM)).toHaveAttribute('data-album-artbox-state', 'missing');
       await openSearch(DEPARTING_ARTIST);
       await expect(albumCard.cardByAlbumName(DEPARTING_ALBUM)).toHaveCount(1, { timeout: 60000 });
       await expect(navigationPanel.sidebarArtistByName(DEPARTING_ARTIST)).toHaveCount(1);
       const { titles } = await readProblemTitles();
       expect(listed(titles, MEMBERSHIP_ALBUMS.second)).toBe(true);
+      expect(listed(titles, MISSING_ALBUM)).toBe(true);
     });
   } finally {
     if (before) {

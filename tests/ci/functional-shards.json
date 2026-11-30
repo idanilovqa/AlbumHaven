@@ -339,6 +339,13 @@
               "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
               "case": "FTC-UTIL-PROBLEMS-050 a Problematic Files search with no match says Nothing found and stops",
               "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-054 a dropped connection keeps the selected artist its mounted gallery and its position",
+              "area": "gallery-search"
             }
           ]
         }

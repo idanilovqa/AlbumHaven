@@ -21,6 +21,25 @@ export class NavigationFrameActions {
     return this.frames.start();
   }
 
+  readSummarySeparatorGaps() {
+    return this.frames.readSummarySeparatorGaps();
+  }
+
+  readTreeHeaderTop() {
+    return this.frames.readTreeHeaderTop();
+  }
+
+  // Takes the browser offline for `ms`, as a dropped connection or a stopped server would, then back online.
+  async dropConnectionFor(ms) {
+    const context = this.page.context();
+    await context.setOffline(true);
+    try {
+      await this.page.waitForTimeout(ms);
+    } finally {
+      await context.setOffline(false);
+    }
+  }
+
   async holdStill(ms) {
     await this.page.waitForTimeout(ms);
   }

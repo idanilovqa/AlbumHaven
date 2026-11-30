@@ -122,8 +122,7 @@ export class NavigationFrames extends BasePage {
   }
 
   // Starts recording in the current document. A recording does not survive a navigation, so a
-  // caller recording a load starts it once the new document exists and proves, from the first
-  // frame, that the gallery had not painted yet.
+  // caller recording a load starts it once the new document exists.
   async start() {
     // parity-check: allow-read-only-measurement-evaluate -- sample the rendered navigation surfaces per frame and per mutation without changing them
     const handle = await this.page.evaluateHandle(recordNavigationFrames, this.selectors);
@@ -142,5 +141,38 @@ export class NavigationFrames extends BasePage {
         return finished;
       },
     };
+  }
+
+  // The rendered space before and after each "·" in the Gallery header summary.
+  async readSummarySeparatorGaps() {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the rendered separator spacing in the header summary
+    return this.page.locator(this.selectors.summary).evaluate((summary) => {
+      const gaps = [];
+      const walker = document.createTreeWalker(summary, NodeFilter.SHOW_TEXT);
+      const characterBox = (node, offset) => {
+        const range = document.createRange();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + 1);
+        return range.getBoundingClientRect();
+      };
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const value = node.textContent;
+        for (let index = value.indexOf('·'); index >= 0; index = value.indexOf('·', index + 1)) {
+          const before = value.slice(0, index).search(/\S\s*$/u);
+          const after = index + 1 + value.slice(index + 1).search(/\S/u);
+          if (before < 0 || after <= index) continue;
+          const dot = characterBox(node, index);
+          gaps.push({
+            before: Math.round((dot.left - characterBox(node, before).right) * 10) / 10,
+            after: Math.round((characterBox(node, after).left - dot.right) * 10) / 10,
+          });
+        }
+      }
+      return gaps;
+    });
+  }
+
+  async readTreeHeaderTop() {
+    return (await this.navigationPanel.navigationTreeHeader.boundingBox())?.y ?? null;
   }
 }

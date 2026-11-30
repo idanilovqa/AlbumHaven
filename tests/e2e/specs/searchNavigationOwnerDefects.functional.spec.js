@@ -117,6 +117,12 @@ test('FTC-SEARCH-NAV-051 a typed search a search link and a reload show the same
     return frames.readSettled();
   });
 
+  await stepLogger.step('UI-SUBTITLE: the Gallery header summary has even space on both sides of every separator', async () => {
+    const gaps = await frames.readSummarySeparatorGaps();
+    expect(gaps.length).toBeGreaterThan(0);
+    expect(gaps.filter(({ before, after }) => Math.abs(before - after) > 1)).toEqual([]);
+  });
+
   await stepLogger.step('INT-001: the Gallery header stays on screen, unchanged, on every frame while a search is typed', async () => {
     const recording = await frames.record();
     await searchToolbarActions.typeDraftQuery(SHARED_WORD_QUERY);
@@ -177,7 +183,7 @@ test('FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gall
 }, async ({ appBarActions, artistFamilyActions, galleryActions, navigationPanelActions, page, searchToolbarActions, stepLogger }, testInfo) => {
   const frames = new NavigationFrameActions(page, testInfo);
 
-  await stepLogger.step('SMALL-10: select an artist with a family, scroll the tree, and open Artist Family', async () => {
+  await stepLogger.step('SMALL-10 and UI-STICKY-TREE: select an artist with a family, open Artist Family, and scroll the tree', async () => {
     await galleryActions.goto('/');
     await galleryActions.waitForGalleryReady();
     await navigationPanelActions.selectSidebarArtistByName(FAMILY_ARTIST);
@@ -186,9 +192,12 @@ test('FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gall
     await artistFamilyActions.waitForViewReady(FAMILY_ARTIST);
     await artistFamilyActions.expand();
     await artistFamilyActions.waitForVisible();
+    const headerTop = await frames.readTreeHeaderTop();
     await navigationPanelActions.scrollArtistTreeToEnd();
     const settled = await frames.readSettled();
     expect(settled.treeScrollTop).toBeGreaterThan(0);
+    // UI-STICKY-TREE: the tree header stays where it was while the list scrolls under it.
+    expect(Math.abs((await frames.readTreeHeaderTop()) - headerTop)).toBeLessThanOrEqual(0.5);
   });
 
   await stepLogger.step('BUGFIX-13: a search with no match says Nothing found and then stays still', async () => {
@@ -283,4 +292,36 @@ test('FTC-GALLERY-NAV-051 context menus opened just above the player open above 
       await menus.closeMenu(menu);
     });
   }
+});
+
+test('FTC-SEARCH-NAV-054 a dropped connection keeps the selected artist its mounted gallery and its position', {
+  tag: '@area:gallery-search',
+}, async ({ galleryActions, navigationPanelActions, page, stepLogger }, testInfo) => {
+  const frames = new NavigationFrameActions(page, testInfo);
+  const selected = CLEAR_ROUNDS[0].selected;
+
+  const before = await stepLogger.step('Select an artist', async () => {
+    await galleryActions.goto('/');
+    await galleryActions.waitForGalleryReady();
+    await navigationPanelActions.selectSidebarArtistByName(selected);
+    await navigationPanelActions.waitForSidebarSelection(selected);
+    await galleryActions.waitForSelectedArtistGallery(selected);
+    return frames.readSettled();
+  });
+
+  await stepLogger.step('REC-003: ten seconds offline and the reconnect change neither the selection, the cards nor the scroll', async () => {
+    const recording = await frames.record();
+    await frames.dropConnectionFor(10000);
+    await frames.holdStill(5000);
+    const recorded = await frames.finishWhenQuiet(recording);
+    expect(recorded.filter(frame => frame.activeArtist !== selected || frame.allArtistsActive
+      || frame.loaderVisible || !frame.galleryVisible
+      || recorded[0].cardNodes.some(node => !frame.cardNodes.includes(node))
+      || frame.galleryScrollTop !== before.galleryScrollTop
+      || frame.contextName !== before.contextName)
+      .map(({ at, activeArtist, loaderVisible, galleryScrollTop, contextName }) => ({
+        at, activeArtist, loaderVisible, galleryScrollTop, contextName,
+      }))).toEqual([]);
+    expect(recorded.at(-1).cardTitles).toEqual(before.cardTitles);
+  });
 });

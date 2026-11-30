@@ -17253,5 +17253,26 @@
       "filesystemCopy": "settings-root-picker-fixture/New Arrivals source switch"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+    "case": "FTC-SEARCH-NAV-054 a dropped connection keeps the selected artist its mounted gallery and its position",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "search:selected-artist-connection-drop"
+    ],
+    "filesystemScenarios": [
+      "media:neal-morse-family"
+    ],
+    "expectedContracts": [
+      "selection-kept-through-reconnect",
+      "mounted-cards-kept-through-reconnect",
+      "scroll-kept-through-reconnect"
+    ],
+    "ownerApproval": "approved"
   }
 ]

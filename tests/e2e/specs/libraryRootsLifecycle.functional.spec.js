@@ -129,8 +129,8 @@ const WATCHER_WARNING = 'Library watcher needs attention';
 test('FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it', {
   tag: '@area:album-details',
 }, async ({
-  page, appBarActions, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, scanPageActions,
-  searchToolbarActions, stepLogger, trackModalActions,
+  page, appBarActions, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, managedAppLifecycle,
+  scanPageActions, searchToolbarActions, stepLogger, trackModalActions,
 }) => {
   test.setTimeout(480000);
   const { albumCard } = galleryActions.galleryPage;
@@ -163,10 +163,18 @@ test('FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watche
       await galleryActions.waitForAlbumVisible(UNPLUGGED_ALBUM, { timeout: 60000 });
     });
 
-    await stepLogger.step('Unplugging the drive raises the watcher warning and keeps the album', async () => {
-      drive = unplugOwnedRoot(roots.drive);
+    // A drive unplugged while the app is down (a laptop started without its USB drive); a renamed
+    // folder keeps an open Windows watch handle, so it cannot stand in for a live unplug.
+    await stepLogger.step('Starting with the drive unplugged raises the watcher warning and keeps the album', async () => {
+      await managedAppLifecycle.stop();
+      try {
+        drive = unplugOwnedRoot(roots.drive);
+      } finally {
+        await managedAppLifecycle.restart();
+      }
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
       await expect(libraryRootsActions.watcherWarning).toBeVisible({ timeout: 60000 });
-      await expect(albumCard.cardByAlbumName(UNPLUGGED_ALBUM)).toHaveCount(1);
       await openHealthArtist();
       await expect(albumCard.cardByAlbumName(UNPLUGGED_ALBUM)).toHaveCount(1);
       await expect(appBarActions.appBar.scanIndicator).toHaveClass(/is-warning/u, { timeout: 60000 });

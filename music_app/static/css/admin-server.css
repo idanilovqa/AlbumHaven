@@ -1,7 +1,8 @@
 /* Server settings compose the shared Settings section, radio, path-input, and button components. */
 .server-preview-settings .account-section { display: grid; gap: 14px; }
 .server-preview-settings .account-section > :is(h2, p) { margin-bottom: 0; }
-.server-storage-choices { max-width: 46rem; }
+/* The choices, the path and the note about a move share one column width. */
+.server-storage-choices, .server-preview-settings .on-page-alert--compact { max-width: 46rem; }
 .server-path-field { max-width: 46rem; margin-bottom: 0; }
 .server-preview-summary,
 .server-preview-failure { margin: 0; color: var(--muted); font-size: 12px; }

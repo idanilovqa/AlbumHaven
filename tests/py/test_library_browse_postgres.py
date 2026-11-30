@@ -703,6 +703,14 @@ def test_postgres_selected_full_and_preview_payloads_use_owned_precedence():
     )[0]["artist_relationship"] == "owned"
 
 
+def test_selected_artist_full_album_payload_names_its_release_by_album_id():
+    """INT-036: a full gallery album asks Album Details for its own track rows by its release id."""
+    from music_app.services import library_browse_postgres as browse
+
+    row = _browse_album_row(artist="Solo One", album_id=82, album_key="shared-release", title="Shared Release")
+    assert browse._selected_artist_album_payloads([row], "Solo One")[0]["album_id"] == 82
+
+
 @pytest.mark.parametrize("preview", [False, True])
 @pytest.mark.parametrize("guest_owner", ["Various Artists", "Other Composer / Guest Composer"])
 def test_spirit_explicit_joint_owner_is_not_featured_and_distinct_score_remains(preview, guest_owner):

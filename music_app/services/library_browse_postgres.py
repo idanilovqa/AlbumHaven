@@ -9892,6 +9892,8 @@ def _selected_artist_album_payloads(
                 "key": album_key,
                 "album_ref": album_key,
                 "_persisted_album_key": persisted_album_key,
+                # INT-036: Album Details asks for this release's own track rows by its id (a key can name several).
+                **({"album_id": album_id} if (album_id := _coerce_int(row_payload.get("album_id"))) else {}),
                 "name": str(row_payload.get("album_title") or "").strip(),
                 "album_artist": album_artist,
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],

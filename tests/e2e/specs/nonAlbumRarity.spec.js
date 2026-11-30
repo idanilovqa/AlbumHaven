@@ -66,6 +66,8 @@ test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and
         artist: INFERRED_ARTIST,
         pathSuffix: INFERRED_TRACK_FILENAME,
         number: 1,
+        // Owner-approved (2026-11-30): the blank-Album track is problematic, so its row has the "!" slot.
+        problematic: true,
       }],
     });
     await artistPageSettingsActions.closeNonAlbumTracks();

@@ -243,6 +243,20 @@ function getAlbumRequestKey(album) {
   return String(album?.album_ref || album?.key || '').trim() || getAlbumPathSignature(album);
 }
 
+// What history and addresses may keep of an album: its reference or key, else its id, never its file paths
+// (the path signature names an album only in memory). Empty when it has none of those.
+function getAlbumHistoryKey(album) {
+  const named = String(album?.album_ref || album?.key || '').trim();
+  if (named) return named;
+  const id = Number(album?.album_id);
+  return Number.isInteger(id) && id > 0 ? `id:${id}` : '';
+}
+
+// A path signature kept by an earlier build: one or more track paths.
+function isPathLikeAlbumKey(value) {
+  return /\.(?:mp3|flac|m4a|mp4|ogg|oga|opus|wav|aac|wma|ape|aiff?|alac|dsf|wv)(?:\||$)/i.test(String(value || ''));
+}
+
 function getAlbumIdentity(album) {
   return getAlbumPathSignature(album) || getAlbumRequestKey(album);
 }
@@ -253,9 +267,11 @@ function indexGalleryAlbums(groupsList, albumIndex) {
       const key = getAlbumIdentity(album);
       const requestKey = getAlbumRequestKey(album);
       const versionKey = getAlbumCardVersionKey(album);
+      const historyKey = getAlbumHistoryKey(album);
       if (key) albumIndex.set(key, album);
       if (requestKey) albumIndex.set(requestKey, album);
       if (versionKey) albumIndex.set(versionKey, album);
+      if (historyKey) albumIndex.set(historyKey, album);
     });
   });
   return albumIndex;
@@ -306,6 +322,9 @@ const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
+const VIRTUAL_GRID_SCROLL_SETTLE_MS = 96;
+// How late the settle timer may fire before a blocked main thread is assumed.
+const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
 const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
@@ -431,6 +450,7 @@ class VirtualArtistGrid {
     this._albumCardPointerReleaseRaf = 0;
     this._deferredPointerGestureRender = null;
     this._measureTimeout = 0;
+    this._settleRecheckFrame = 0;
     this._touchScrollGestureActive = false;
     this._touchScrollGestureHadScroll = false;
     this._touchScrollGestureTarget = null;
@@ -576,6 +596,7 @@ class VirtualArtistGrid {
       clearBrowserTimeout(this._measureTimeout);
       this._measureTimeout = 0;
     }
+    this.cancelSettleRecheck();
     this.resumeSelectedArtistCoverLoadsAfterUserAction(0, { force: true });
     this.albumCardNodeCache.clear();
     if (typeof galleryCoverPreviewCache !== 'undefined' && typeof galleryCoverPreviewCache.destroy === 'function') {
@@ -1357,6 +1378,9 @@ class VirtualArtistGrid {
   replayDeferredAppends(deferredAppends) {
     this._renderGeneration += 1;
     this._preserveExistingChildrenGeneration = this._renderGeneration;
+    // The replay completes the scroll that deferred it, as a setGroups render does.
+    const scrollRenderOwner = Number(this.diagnostics.latestScroll?.renderRafOwner || 0);
+    if (scrollRenderOwner) this.updateScrollDiagnostic(scrollRenderOwner, true);
     for (const { groups, replacedGroups, regroup } of deferredAppends) {
       if (this.appendGroupsNow(groups, replacedGroups)) continue;
       regroup?.();
@@ -1837,11 +1861,20 @@ class VirtualArtistGrid {
     }
   }
 
+  cancelSettleRecheck() {
+    if (!this._settleRecheckFrame) return;
+    cancelBrowserAnimationFrame(this._settleRecheckFrame);
+    this._settleRecheckFrame = 0;
+  }
+
   scheduleSettledMeasurement() {
     if (this._measureTimeout) clearBrowserTimeout(this._measureTimeout);
-    this._measureTimeout = scheduleBrowserTimeout(() => {
-      this._measureTimeout = 0;
-      if (this._touchScrollGestureActive) return;
+    this.cancelSettleRecheck();
+    const readNow = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? () => performance.now()
+      : null;
+    const dueAt = readNow ? readNow() + VIRTUAL_GRID_SCROLL_SETTLE_MS : 0;
+    const settle = () => {
       this.isScrollSettled = true;
       const deferredSetGroups = this._deferredSetGroups;
       const deferredAppends = this._deferredAppends;
@@ -1881,7 +1914,22 @@ class VirtualArtistGrid {
       }
       if (deferredSetGroups) return;
       this.scheduleMeasureRows(true);
-    }, 96);
+    };
+    this._measureTimeout = scheduleBrowserTimeout(() => {
+      this._measureTimeout = 0;
+      if (this._touchScrollGestureActive) return;
+      // A settle timer that fires late means the main thread was blocked, and the input of a
+      // continuing gesture may still be queued behind it. Queued input is dispatched before the
+      // next frame's callbacks, so settle there unless that input restarts the window.
+      if (readNow && readNow() - dueAt > VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS) {
+        this._settleRecheckFrame = scheduleBrowserAnimationFrame(() => {
+          this._settleRecheckFrame = 0;
+          if (!this._touchScrollGestureActive) settle();
+        });
+        return;
+      }
+      settle();
+    }, VIRTUAL_GRID_SCROLL_SETTLE_MS);
   }
 
   stabilizeReflowAnchor(anchor) {
@@ -2982,6 +3030,9 @@ function renderArtistGroups(options = {}) {
   ) {
     rebuildAlbumIndex([]);
     virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml();
+  } else if (state.ui?.galleryUnreachable && virtualGrid.containerEl) {
+    rebuildAlbumIndex([]);
+    virtualGrid.containerEl.innerHTML = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
   }
   if (typeof updateGalleryMainChrome === 'function' && typeof document?.querySelector === 'function') updateGalleryMainChrome();
 }

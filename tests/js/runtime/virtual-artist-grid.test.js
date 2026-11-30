@@ -468,6 +468,8 @@ function createRuntimeContext() {
 
   vm.createContext(context);
   vm.runInContext(alertComponentSource, context, { filename: alertComponentPath });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(alertComponentPath), 'offline-notice.js'), 'utf8'), context);
+  require('../helpers/pending-projection-fetch').loadPendingProjectionFetch(context);
   vm.runInContext(albumArtboxSource, context, { filename: albumArtboxPath });
   vm.runInContext(galleryMainComponentsSource, context, { filename: galleryMainComponentsPath });
   vm.runInContext(galleryCardSource, context, { filename: galleryCardPath });
@@ -1232,6 +1234,61 @@ test('ordinary wheel intent preserves accumulated visual phase', () => {
 
   assert.equal(scrollEl.scrollTop, 4200);
   assert.equal(containerEl.style.translate, '0 -120.25px');
+});
+
+function createSettleClockContext() {
+  const runtime = createRuntimeContext();
+  const clock = { now: 1000 };
+  runtime.context.performance = { now: () => clock.now };
+  const frames = [];
+  runtime.context.scheduleBrowserAnimationFrame = (callback) => {
+    frames.push(callback);
+    return frames.length;
+  };
+  const virtualGrid = vm.runInContext('virtualGrid', runtime.context);
+  virtualGrid.scheduleMeasureRows = () => {};
+  return { ...runtime, clock, frames, virtualGrid };
+}
+
+test('a settle timer delayed by a blocked main thread settles on the next frame', () => {
+  const { context, clock, frames, virtualGrid } = createSettleClockContext();
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  const settleTimer = context.__scheduledBrowserTimeouts.at(-1);
+  assert.equal(settleTimer.delay, 96);
+
+  clock.now += 96 + 400;
+  settleTimer.callback();
+  assert.equal(virtualGrid.isScrollSettled, false, 'a stalled timer must not settle the gesture at once');
+  assert.equal(frames.length, 1);
+
+  frames[0]();
+  assert.equal(virtualGrid.isScrollSettled, true);
+});
+
+test('wheel input queued behind a stall restarts the settle window', () => {
+  const { context, clock, frames, virtualGrid } = createSettleClockContext();
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  clock.now += 96 + 400;
+  context.__scheduledBrowserTimeouts.at(-1).callback();
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+
+  assert.deepEqual(context.canceledBrowserAnimationFrames.slice(-1), [1]);
+  assert.equal(virtualGrid._settleRecheckFrame, 0);
+  assert.equal(virtualGrid.isScrollSettled, false);
+  assert.equal(frames.length, 1);
+});
+
+test('a settle timer firing on time settles the scroll', () => {
+  const { context, clock, frames, virtualGrid } = createSettleClockContext();
+
+  virtualGrid.onUserScrollIntent({ type: 'wheel' });
+  clock.now += 96 + 10;
+  context.__scheduledBrowserTimeouts.at(-1).callback();
+
+  assert.equal(virtualGrid.isScrollSettled, true);
+  assert.equal(frames.length, 0);
 });
 
 test('ordinary scrolling preserves visual phase at the clamped gallery end', () => {
@@ -4034,6 +4091,30 @@ test('canonical same-artist reconciliation retains mounted cards without an opti
   assert.match(containerEl.innerHTML, /data-gallery-empty-selection/);
   assert.match(containerEl.innerHTML, /Select at least one artist in Artist Family\./);
   assert.doesNotMatch(containerEl.innerHTML, /Neal Morse|Cosmic Cathedral/);
+}
+
+// A view the server could not be reached for says why it is empty.
+{
+  const { context, containerEl } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.state.view.selected_artist = 'Chris Buck';
+  context.state.view.primary_artist_groups = [];
+  context.state.view.artist_groups = [];
+  context.state.ui = { ...(context.state.ui || {}), galleryUnreachable: null };
+  context.state.ui.galleryUnreachable = "Can't load Chris Buck, check your network or try again later";
+  virtualGrid.setGroups = () => {
+    containerEl.children = [];
+    containerEl.innerHTML = '';
+  };
+
+  context.renderArtistGroups();
+
+  assert.match(containerEl.innerHTML, /data-gallery-unreachable/);
+  assert.match(containerEl.innerHTML, /data-offline-notice="message"/);
+  assert.match(containerEl.innerHTML, /offline-notice__cloud/);
+  assert.doesNotMatch(containerEl.innerHTML, /on-page-alert/, 'plain text, never the yellow alert');
+  assert.match(containerEl.innerHTML, /<p class="offline-notice__title"><span class="offline-notice__cloud">.*<\/span>Offline<\/p>/);
+  assert.match(containerEl.innerHTML, /<p class="offline-notice__text">Can(&#39;|')t load Chris Buck, check your network or try again later<\/p>/);
 }
 
 {
@@ -7334,4 +7415,45 @@ test('a root gallery continuation during a held touch defers its append until th
     Array.from(context.state.view.artist_groups, group => group.artist),
     'the replayed append follows the loaded groups',
   );
+});
+
+test('a page appended after a scroll settles leaves that scroll reported as rendered', async () => {
+  const { context, prepareNextPage, runFrame, scrollEl, virtualGrid } = loadCountedRootContinuation(40);
+  const timers = new Map();
+  let timerId = 0;
+  context.scheduleBrowserTimeout = (callback) => { timers.set(++timerId, callback); return timerId; };
+  context.clearBrowserTimeout = (id) => { timers.delete(id); };
+  const pomSource = fs.readFileSync(path.join(__dirname, '..', '..', 'e2e', 'poms', 'galleryPage.js'), 'utf8');
+  const predicateSource = pomSource.slice(
+    pomSource.indexOf('export function hasSettledVirtualGalleryRender'),
+    pomSource.indexOf('export function hasSettledVirtualGalleryMeasurement'),
+  ).replace('export ', '');
+  class ScrollSurface {}
+  const gallery = Object.assign(new ScrollSurface(), { clientHeight: scrollEl.clientHeight });
+  const waitIsSatisfied = new Function(
+    'document', 'HTMLElement', 'globalThis',
+    `${predicateSource}; return hasSettledVirtualGalleryRender;`,
+  )(
+    { querySelector: () => gallery },
+    ScrollSurface,
+    { __ALBUM_HAVEN_VIRTUAL_GRID__: virtualGrid.diagnostics },
+  );
+  prepareNextPage();
+  const priorPosition = scrollEl.scrollTop;
+  scrollEl.scrollTop += 240;
+  virtualGrid.onScroll();
+  runFrame(virtualGrid._raf);
+  await settleRootContinuation();
+  assert.equal(virtualGrid.hasDeferredMountedGroupUpdate(), true, 'the page waits for the scroll to settle');
+  const settled = () => {
+    Object.assign(gallery, { scrollTop: scrollEl.scrollTop, scrollHeight: virtualGrid.totalHeight });
+    return waitIsSatisfied({ priorPosition, expectedDirection: 1 });
+  };
+  assert.equal(settled(), true, 'the scroll itself rendered');
+
+  for (const [id, callback] of [...timers]) {
+    if (timers.delete(id)) callback();
+  }
+  assert.equal(virtualGrid.hasDeferredMountedGroupUpdate(), false);
+  assert.equal(settled(), true, 'the replayed page must not strand the scroll-render signal');
 });

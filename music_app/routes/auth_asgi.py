@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from asyncio import sleep as _sleep
 import hmac
+import logging
 import ipaddress
 import threading
 from collections.abc import Mapping
@@ -18,6 +19,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
+from music_app.services.app_copy import app_copy_enabled
+from music_app.services.current_actor_asgi import current_actor_from_request
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
 from music_app.services.auth_login_postgres import LoginOutcome, PostgresLoginAuthService
 from music_app.services.auth_password_reset_request_postgres import (
@@ -49,6 +52,7 @@ from music_app.services.auth_session_csrf import (
 )
 from music_app.services.auth_reset_csrf import issue_reset_csrf, matches_reset_csrf
 from music_app.services.auth_tokens import hash_opaque_token
+from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
 
 
 router = APIRouter()
@@ -89,6 +93,7 @@ def _render_login(
     token: str,
     *,
     failed: bool,
+    expired: bool,
     return_to: str,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
@@ -99,7 +104,9 @@ def _render_login(
             "request": request,
             "csrf_token": token,
             "failed": failed,
+            "expired": expired,
             "return_to": return_to,
+            "app_copy_enabled": app_copy_enabled(),
         },
     )
 
@@ -339,6 +346,7 @@ async def _login_page(
     *,
     status_code: int,
     failed: bool,
+    expired: bool = False,
     return_to: object | None = None,
 ) -> Response:
     try:
@@ -352,12 +360,13 @@ async def _login_page(
             request.query_params.get("return_to") if return_to is None else return_to
         )
         response = (
-            JSONResponse({"csrf_token": issued.raw_token})
+            JSONResponse({"csrf_token": issued.raw_token, **({"expired": True} if expired else {})})
             if _wants_json(request)
             else _render_login(
                 request,
                 issued.raw_token,
                 failed=failed,
+                expired=expired,
                 return_to=resolved_return_to,
             )
         )
@@ -386,7 +395,35 @@ def _generic_unavailable() -> HTMLResponse:
 
 @router.get("/login", response_class=HTMLResponse)
 async def get_login(request: Request) -> HTMLResponse:
+    # Someone already signed in opens the app (or the page they were sent from) instead of the form.
+    # The form's own token refresh asks for JSON and always gets a token.
+    if not _wants_json(request) and await _signed_in(request):
+        return _no_store(RedirectResponse(_safe_return_path(request.query_params.get("return_to")), status_code=303))
     return await _login_page(request, status_code=200, failed=False)
+
+
+async def _signed_in(request: Request) -> bool:
+    """Whether the request carries a live session; any failure to tell shows the form."""
+    if not request.cookies.get(_SESSION_COOKIE):
+        return False
+    try:
+        actor = await current_actor_from_request(request)
+    except Exception:
+        return False
+    return bool(actor.is_authenticated)
+
+
+async def _expired_login_page(request: Request, payload: Mapping[str, str]) -> Response:
+    """A same-origin post whose one-time token expired, was replaced by another
+    tab, or was already used gets a fresh token instead of a dead end. Nothing
+    is authenticated; the client must post again with the new token."""
+    return await _login_page(
+        request,
+        status_code=400,
+        failed=False,
+        expired=True,
+        return_to=payload.get("return_to"),
+    )
 
 
 @router.post("/login")
@@ -404,7 +441,7 @@ async def post_login(request: Request) -> Response:
     cookie_token = request.cookies.get(_PREAUTH_COOKIE)
     form_token = payload["csrf_token"]
     if not _tokens_match(cookie_token, form_token):
-        return _generic_bad_request()
+        return await _expired_login_page(request, payload)
 
     try:
         preauth, login = _services(request)
@@ -412,7 +449,7 @@ async def post_login(request: Request) -> Response:
     except Exception:
         return _generic_unavailable()
     if consumed is not True:
-        return _generic_bad_request()
+        return await _expired_login_page(request, payload)
 
     source_key, source_class = _request_source(request, config)
     try:
@@ -1021,6 +1058,7 @@ async def post_logout(request: Request) -> Response:
         )
     except Exception:
         return _no_store(HTMLResponse("Logout is temporarily unavailable.", status_code=503))
+    await _forget_last_played(request, config)
 
     response = RedirectResponse("/login", status_code=303)
     for cookie_name, httponly in (
@@ -1035,6 +1073,19 @@ async def post_logout(request: Request) -> Response:
             samesite="lax",
         )
     return _no_store(response)
+
+
+async def _forget_last_played(request: Request, config: Mapping[str, object]) -> None:
+    """Sign-out clears the player: the account's last-played song and place go. A live claim stays, as its
+    holder may still sound. The sign-out itself never fails for it."""
+    actor = getattr(request.state, "current_actor", None)
+    if actor is None:
+        return
+    claims = PostgresPlaybackClaims({**(getattr(request.app.state, "config", None) or {}), **config})
+    try:
+        await run_in_threadpool(claims.forget_last_played, actor)
+    except Exception:  # noqa: BLE001 - a record left behind is replaced by the next play.
+        logging.getLogger(__name__).warning("The last-played record was not cleared at sign-out.")
 
 
 def _safe_text_match(left: object, right: object) -> bool:

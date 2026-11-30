@@ -17,6 +17,10 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from scripts.migration_compat import source_indicator_ledger
+from tests.e2e.support import localPostgresGuard
+from tests.e2e.support.backgroundWork import quiesce_background_executors
+
+localPostgresGuard.install()
 
 if os.name == "nt":
     import msvcrt
@@ -832,6 +836,9 @@ def _reset_owned_table_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def reset_application_tables(setup_database_url: str) -> None:
     from psycopg import sql
 
+    # A background refresh the test queued still reads these tables; the truncate
+    # below would deadlock with it.
+    quiesce_background_executors()
     with _connect(setup_database_url) as connection:
         _assert_connected_role(connection, SETUP_ROLE)
         rows = connection.execute(

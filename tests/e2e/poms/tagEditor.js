@@ -176,6 +176,12 @@ export class TagEditor extends BasePage {
     return this.repairAlert.evaluate(inspectRepairAlert);
   }
 
+  // True once the current alert has been put on screen (or has already closed again).
+  async readRepairAlertPresentationSettled() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the alert's own presentation state without changing it
+    return this.repairAlert.evaluate((alert) => alert.hidden || alert.classList.contains('is-visible'));
+  }
+
   // A live list of each presentation from now on, measured as readRepairAlertOverlap does while it is
   // shown, so a timed toast that closes before it can be read is still proven rendered and placed.
   async recordRepairAlertPresentations(options = {}) {
@@ -332,6 +338,7 @@ export class TagEditor extends BasePage {
           phase,
           text: String(message?.textContent || '').trim(),
           visible: !alert.hidden && style.display !== 'none' && style.visibility !== 'hidden',
+          shown: alert.classList.contains('is-visible'),
         });
       };
       inspect('initial');

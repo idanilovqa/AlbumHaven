@@ -6,14 +6,23 @@ from datetime import datetime, timezone
 from inspect import isawaitable
 import logging
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import AsyncIterator
 
-from music_app.services.app_copy import APP_COPY_HEADER
+from music_app.services.app_copy import APP_COPY_HEADER, mark_app_copy_data
 
 
 _POSTGRES_RELATION_WARMUP_DELAY_SECONDS = 5.0
+# Startup stages are logged with the time since this package was imported, so a slow cold start
+# shows where its time went.
+_STARTUP_STARTED = time.perf_counter()
+
+
+def _startup_timing(logger, stage: str) -> None:
+    logger.info("Startup timing stage=%s elapsed_ms=%d", stage,
+                round((time.perf_counter() - _STARTUP_STARTED) * 1000))
 
 
 class _BoundedExecutorAdmission:
@@ -68,6 +77,8 @@ def _start_library_warmup(
     prewarm_postgres,
     hydrate_metadata=None,
     recover_persistence=None,
+    import_attestation_revocations=None,
+    import_cover_cache=None,
 ):
     stop_requested = threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
@@ -87,10 +98,12 @@ def _start_library_warmup(
                     prewarm_postgres(database_url)
                 except Exception:
                     runtime.logger.exception("Postgres connection pool prewarm failed.")
+                _startup_timing(runtime.logger, "warmup-pool")
                 if stop_requested.is_set():
                     return
                 if recover_persistence is not None:
                     recover_persistence(runtime)
+                _startup_timing(runtime.logger, "warmup-recovery")
                 if stop_requested.is_set():
                     return
                 if hydrate_metadata is not None:
@@ -100,9 +113,23 @@ def _start_library_warmup(
                         raise
                     except Exception:
                         runtime.logger.exception("Postgres scan timestamp hydration failed.")
+                _startup_timing(runtime.logger, "warmup-scan-metadata")
+                if import_attestation_revocations is not None:
+                    try:
+                        import_attestation_revocations(runtime.config, stop_requested=stop_requested)
+                    except Exception:
+                        runtime.logger.exception("Attestation status list import failed.")
+                _startup_timing(runtime.logger, "warmup-attestations")
                 if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
                     return
                 ensure_relations(runtime, cancel_requested=stop_requested)
+                _startup_timing(runtime.logger, "warmup-relations-ready")
+                # After relation readiness: the one-time backfill never delays artist pages at startup.
+                if import_cover_cache is not None and not stop_requested.is_set():
+                    try:
+                        import_cover_cache(runtime.config, stop_requested=stop_requested)
+                    except Exception:
+                        runtime.logger.exception("Cover provider cache import failed.")
                 return
             hydrated = hydrate(runtime)
             if stop_requested.is_set():
@@ -275,7 +302,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.saved_loop_waveform_peak_cache_postgres import (
         PostgresSavedLoopWaveformPeakCacheRepository,
     )
-    from music_app.services.waveform_peaks import WaveformPeaksRegistry
+    from music_app.services.waveform_peaks import WaveformDecoderPool, WaveformPeaksRegistry
     from music_app.services.cover_reference_boundary import CoverReferenceBoundary
     from music_app.services.cover_references import CoverReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
@@ -313,7 +340,8 @@ def _configure_asgi_app(app, runtime) -> None:
         else None
     )
     app.state.waveform_peaks_registry = WaveformPeaksRegistry(
-        cache_repository=waveform_cache_repository
+        cache_repository=waveform_cache_repository,
+        decoder_pool=WaveformDecoderPool(),
     )
     app.state.saved_loop_waveform_peak_cache_repository = (
         PostgresSavedLoopWaveformPeakCacheRepository(runtime.config)
@@ -367,17 +395,18 @@ def _configure_asgi_app(app, runtime) -> None:
             or path.startswith("/static/js/")
             or path.startswith("/static/css/")
         ):
-            requested_versions = request.query_params.getlist("v")
             runtime_asset_version = app.state.runtime_asset_version
             if (
                 response.status_code == 200
                 and is_versioned_live_asset(path)
                 and runtime_asset_version != "missing"
-                and requested_versions == [runtime_asset_version]
+                and request.query_params.multi_items() == [("v", runtime_asset_version)]
             ):
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             else:
                 response.headers["Cache-Control"] = "no-store, max-age=0"
+        # Outside the private boundary, so the actor it resolved is known here.
+        mark_app_copy_data(request, response)
         if (
             str(response.headers.get("content-type") or "").lower().startswith("text/html")
             and APP_COPY_HEADER not in response.headers
@@ -451,6 +480,12 @@ def create_asgi_app():
     from music_app.services.runtime_shutdown import request_runtime_shutdown
     from music_app.services.runtime_asset_versions import runtime_asset_version_cache
     from music_app.services.postgres_connections import prewarm_connection_pool
+    from music_app.services.android_attestation_revocations import import_status_list_on_startup
+    from music_app.services.cover_provider_cache import (
+        configure_shared_cover_search_cache,
+        import_cover_search_cache_file,
+    )
+    from music_app.services.mp3_stream_map import configure_stream_map_store
     from music_app.services.state import (
         ensure_runtime_relation_projection_ready,
         hydrate_runtime_library_state_on_startup,
@@ -477,11 +512,14 @@ def create_asgi_app():
     )
 
     runtime = _create_asgi_runtime_state()
+    _startup_timing(runtime.logger, "imports")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        _startup_timing(runtime.logger, "lifespan")
         for template_name in _app.state.templates.env.list_templates():
             _app.state.templates.env.get_template(template_name)
+        _startup_timing(runtime.logger, "templates")
         from music_app.services.log_history import resolve_media_host_history_scope
         host_scope = resolve_media_host_history_scope(runtime.config)
         _app.state.media_host_library_id = host_scope.library_id if host_scope is not None else None
@@ -563,6 +601,9 @@ def create_asgi_app():
             _app.state.generated_preview_relocation.start()
         else:
             _app.state.cover_preview_backfill.start()
+        configure_shared_cover_search_cache(runtime.config)
+        configure_stream_map_store(runtime.config)
+        _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
             runtime,
             hydrate_runtime_library_state_on_startup,
@@ -571,6 +612,8 @@ def create_asgi_app():
             prewarm_connection_pool,
             hydrate_metadata=hydrate_runtime_scan_metadata_on_startup,
             recover_persistence=recover_runtime_library_persistence_on_startup,
+            import_attestation_revocations=import_status_list_on_startup,
+            import_cover_cache=import_cover_search_cache_file,
         )
         lastfm_started = False
         welcome_worker = None
@@ -860,6 +903,7 @@ def create_asgi_app():
         except BaseException:
             await shutdown_resources()
             raise
+        _startup_timing(runtime.logger, "ready")
         try:
             yield
         finally:
@@ -874,4 +918,5 @@ def create_asgi_app():
         openapi_url=None,
     )
     _configure_asgi_app(app, runtime)
+    _startup_timing(runtime.logger, "configured")
     return app

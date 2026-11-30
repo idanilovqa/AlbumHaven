@@ -310,6 +310,12 @@ metadata markers to listen history.
 
 Apply `0104` and then `0105`, with their checksums recorded, before starting an
 application version that reads or writes playback claims or reload handoffs.
+
+Migration `0202_create_playback_last_played.sql` adds one keyed record per account
+and library: the song a claim last played and the place it was last heard at, once
+no client can take that claim up any more. Play here continues it; any start and
+sign-out remove it. It stores no holder, token or credential. The table is
+additive, and older application versions leave it unused.
 Existing application versions remain compatible with both additive migrations.
 For rollback, stop or roll back the claim-aware application before changing this
 schema. Prefer retaining the table and nullable columns: expired claim and
@@ -337,6 +343,16 @@ checksum sandboxes may already have recorded. Existing rows keep null; nothing i
 inferred for them, so those devices are refused until the app attests again. The
 table's existing grants cover the column. For rollback, roll back the application
 first; the column can stay.
+
+Migration `0299_create_android_attestation_revocations.sql` adds
+`app.android_attestation_revocations`, the revoked attestation certificate serials
+(lowercase hex, keyed by serial, from Google's status list or the operator), and
+`app.android_attestation_revocation_sources`, which records when Google's list was
+last imported; a server configured to use that list fails closed until it has a row. It replaces the status file the server parsed on every attest request. The
+application role may read both tables and insert into them: when the list is configured but
+has never been loaded, startup imports the old file once, off the request path, and records it.
+`scripts/android_attestation_revocations.py` makes later updates through the migrator role. For rollback, roll back the application first
+(the older version reads the file again); the tables can stay.
 
 Migration `0086_create_root_gallery_projection.sql` adds the derived,
 library-scoped Gallery projection and its transactional invalidation boundary.
@@ -442,3 +458,12 @@ the table under an exclusive lock, so apply it in a controlled migration window
 before starting application writers. Problematic Files falls back to the inline
 expressions on databases without these columns, so rollback only drops the index
 and the columns; a running server retries with the inline form once it finds them gone.
+
+Migration `0308_create_mp3_stream_maps.sql` adds `library.mp3_stream_maps`, the frame
+map of an MP3 file (where each frame starts, its sample rate and gapless trim), one row per
+media file keyed by path and valid only while the file's size and modified time match. The
+server reads a row on a stream's first open and writes one after scanning a file it had no row
+for, so the first play after a restart reads one row instead of the whole file. Nothing is
+filled at startup. A browse-only app reads rows but never writes them. Rows are derived from
+the files and hold no user choice. For rollback, roll back the application first; the table
+can stay unused.

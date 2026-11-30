@@ -26,6 +26,76 @@ test('a stale gallery projection does not count applying inventory revision', as
   assert.equal(context.state.view.artist_groups[0].albums[0].identity_revision, undefined);
 });
 
+test('FTC-SEARCH-NAV-031: a stale gallery is fetched again by an idle poll though the revision stays', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  let now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  context.buildApiUrl = () => '/view-data?surface=albums';
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  // The page loads after the watcher's revision: status will never report a newer one.
+  context.state.status = { ...idle, inventory_mutation_revision: 2 };
+
+  const load = context.fetchAndRender('/view-data?surface=albums&omit_sidebar=1', false, { preserveScroll: true });
+  pendingRequests[0].resolveWith({
+    artist_groups: [{ artist: 'Watcher Artist One', albums: [{ key: 'one' }] }],
+    inventory_mutation_revision: 2,
+    gallery_page: { projection_stale: true },
+  });
+  await load;
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, now + 3000);
+
+  // A poll before the first back-off step asks nothing more.
+  const early = context.pollStatus();
+  pendingRequests[1].resolveWith({ ...idle, inventory_mutation_revision: 2 });
+  await early;
+  for (let attempt = 0; attempt < 5; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 2);
+
+  now += 3000;
+  const due = context.pollStatus();
+  pendingRequests[2].resolveWith({ ...idle, inventory_mutation_revision: 2 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 4; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests.length, 4, 'the due idle poll asks for the view again');
+  pendingRequests[3].resolveWith({
+    artist_groups: [
+      { artist: 'Watcher Artist One', albums: [{ key: 'one' }] },
+      { artist: 'Watcher Artist Two', albums: [{ key: 'two' }] },
+    ],
+    inventory_mutation_revision: 2,
+    gallery_page: { projection_stale: false },
+  });
+  await due;
+
+  assert.deepEqual(calls.fetchRequests.map(request => request.url).slice(1, 3), ['/status', '/status']);
+  assert.deepEqual(context.state.view.artist_groups.map(group => group.artist), ['Watcher Artist One', 'Watcher Artist Two']);
+  assert.equal(context.state.ui.pendingInventoryMutationViewRefresh, false);
+  assert.equal(context.state.ui.staleProjectionViewRefreshCount, 0);
+  assert.equal(context.state.ui.staleProjectionViewRefreshDueAt, null);
+});
+
+test('a gallery that stays stale is refetched six times, each wait twice as long', async () => {
+  const { context, pendingRequests } = createContext();
+  const now = 1_000_000;
+  vm.runInContext('Date', context).now = () => now;
+  const staleResponse = {
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    inventory_mutation_revision: 2,
+    gallery_page: { projection_stale: true },
+  };
+  const delays = [];
+  for (let index = 0; index < 7; index += 1) {
+    context.state.ui.staleProjectionViewRefreshDueAt = null;
+    const applied = context.fetchAndRender('/view-data?surface=albums', false, { preserveScroll: true });
+    pendingRequests[index].resolveWith(staleResponse);
+    await applied;
+    delays.push(context.state.ui.staleProjectionViewRefreshDueAt === null
+      ? null : context.state.ui.staleProjectionViewRefreshDueAt - now);
+  }
+
+  assert.deepEqual(delays, [3000, 6000, 12000, 24000, 48000, 96000, null]);
+  assert.equal(Boolean(context.state.ui.pendingInventoryMutationViewRefresh), false);
+});
+
 const galleryEventHandlersPath = path.join(path.dirname(helperPath), 'bootstrap-gallery-event-handlers.js');
 const galleryEventHandlersSource = fs.readFileSync(galleryEventHandlersPath, 'utf8');
 const tagMutationSource = fs.readFileSync(path.join(path.dirname(helperPath), 'utility-list-builders.js'), 'utf8');
@@ -878,6 +948,60 @@ test('initial startup readiness waits for its successful full render', async () 
   pendingRequests[0].resolveWith({ artist_groups: [], initial_view_partial: false });
   assert.equal(await startup, true);
   assert.equal(context.startupMetrics.completed, 1);
+});
+
+for (const revision of ['albumCoverMutationRevision', 'tagEditOptimisticMutationRevision']) {
+  test(`a startup response discarded for ${revision} is requested again and completes readiness`, async () => {
+    const { context, pendingRequests } = createContext();
+    const url = '/view-data?surface=albums&artist=Current';
+    const startup = context.fetchAndRender(url, false, { startupRefresh: true, startupHydrationTier: 'full' });
+    context.state.ui[revision] = Number(context.state.ui[revision] || 0) + 1;
+    pendingRequests[0].resolveWith({ selected_artist: 'Current', artist_groups: [], initial_view_partial: false });
+
+    assert.equal(await startup, false, 'the stale response is still not applied');
+    assert.equal(pendingRequests.length, 2, 'startup asks again for the current state');
+    assert.equal(context.startupMetrics.completed, 0);
+
+    pendingRequests[1].resolveWith({ selected_artist: 'Current', artist_groups: [], initial_view_partial: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(context.startupMetrics.completed, 1);
+    assert.equal(pendingRequests.length, 2);
+  });
+}
+
+test('a discarded startup response is not requested again over a pending tag edit', async () => {
+  const { context, pendingRequests } = createContext();
+  context.hasPendingTagEditViewMutations = () => true;
+  const startup = context.fetchAndRender('/view-data?surface=albums', false, { startupRefresh: true });
+  context.state.ui.tagEditOptimisticMutationRevision = 1;
+  pendingRequests[0].resolveWith({ artist_groups: [] });
+
+  assert.equal(await startup, false);
+  assert.equal(pendingRequests.length, 1);
+});
+
+test('a discarded response outside startup is not requested again', async () => {
+  const { context, pendingRequests } = createContext();
+  const request = context.fetchAndRender('/view-data?artist=Current', false, {});
+  context.state.ui.albumCoverMutationRevision = 1;
+  pendingRequests[0].resolveWith({ selected_artist: 'Current', artist_groups: [] });
+
+  assert.equal(await request, false);
+  assert.equal(pendingRequests.length, 1);
+});
+
+test('a discarded startup response leaves an already queued navigation in charge', async () => {
+  const { context, pendingRequests } = createContext();
+  const startup = context.fetchAndRender('/view-data?surface=albums', false, { startupRefresh: true });
+  context.state.ui.albumCoverMutationRevision = 1;
+  context.state.ui.pendingViewRequest = {
+    url: '/view-data?artist=Chosen', push: true, options: {}, originatingViewStateRevision: 0,
+  };
+  pendingRequests[0].resolveWith({ artist_groups: [] });
+
+  assert.equal(await startup, false);
+  assert.equal(pendingRequests.length, 2);
+  assert.match(pendingRequests[1].url, /artist=Chosen/);
 });
 
 test('current canonical navigation completes startup readiness and a late superseded response cannot repeat it', async () => {
@@ -3883,6 +4007,25 @@ test('a failed health refresh remains pending even when the utility loader clear
   assert.equal(attempts, 2);
   await fixture.observe(watcherWarning());
   assert.equal(attempts, 2);
+});
+
+test('the first watcher health observation is a baseline, not a change that reloads Problematic Files', async () => {
+  // FTC-UTIL-PROBLEMS-009: Settings opened right after page load; the first status poll landed during
+  // the utility's own load and forced a second complete summary 140 ms after it.
+  const fixture = watcherRefreshFixture();
+  fixture.context.state.status = {};
+  const utility = fixture.context.state.utility;
+  utility.loaded = false;
+  utility.loading = true;
+  utility.loadPromise = Promise.resolve(['summary from the page load']);
+  await fixture.observe({ state: 'healthy', problems: [] });
+  utility.loading = false;
+  utility.loaded = true;
+  utility.loadPromise = null;
+  await fixture.observe({ state: 'healthy', problems: [] });
+  assert.deepEqual(fixture.refreshes, [], 'the page load already reflects the first observed health');
+  await fixture.observe(watcherWarning());
+  assert.deepEqual(fixture.refreshes, [true], 'a later real health change still refreshes the loaded list');
 });
 
 test('pollStatus treats the first inventory revision observation as a baseline', async () => {
@@ -7139,6 +7282,31 @@ test('request capture: gallery navigation fetches its own endpoint once and disp
   });
 });
 
+test('request capture: browsing scanned results requests the root gallery once, however often it is pressed', async () => {
+  const id = 'js:runtime/gallery-refresh-and-status.js#browseScannedLibrarySnapshot';
+  const scannedRoot = { surface: { active: 'albums' }, artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }], album_count: 1 };
+  const pressRepeatedly = async ({ context }, presses) => {
+    await Promise.all(Array.from({ length: presses }, () => context.browseScannedLibrarySnapshot()));
+    await settleRequests();
+  };
+  await measureInteractionContract(id, {
+    // The scanned gallery is already shown from the browse cache while scan work continues: nothing to load.
+    async alreadyShown(presses) {
+      const gallery = capturedGallery(() => jsonResponse(scannedRoot));
+      gallery.context.getReusableRootBrowseView = () => JSON.parse(JSON.stringify(scannedRoot));
+      gallery.context.state.status = { ...gallery.context.state.status, scan_in_progress: true };
+      await pressRepeatedly(gallery, presses);
+      return { requests: gallery.capture.urls() };
+    },
+    setup: presses => ({ gallery: capturedGallery(() => jsonResponse(scannedRoot)), presses }),
+    async act({ gallery, presses }) {
+      const pass = await capturedPass(gallery, () => pressRepeatedly(gallery, presses));
+      assert.deepEqual(pass.requests.map(url => new URL(url, 'http://localhost').pathname), ['/view-data']);
+      return pass;
+    },
+  });
+});
+
 test('request capture: startup hydration follow-ups dispatch one request after busy retries', async () => {
   const id = 'js:runtime/gallery-refresh-and-status.js#runDispatch';
   await measureInteractionContract(id, {
@@ -7604,3 +7772,419 @@ test('BI scan completion refresh retry requests the current view once at product
 test('BI cover completion refresh retry requests the current view once at production scale', () => (
   measureCompletionRefreshRetry('Cover')
 ));
+
+// ---- Server unreachable (server down while the device is online, or the device offline) ----
+
+function unreachableGallery() {
+  const fixture = createContext();
+  useRealViewUrls(fixture.context);
+  fixture.context.state.view = {
+    ...fixture.context.state.view, selected_artist: '3 Crows', query: '',
+    artist_groups: [{ artist: '3 Crows', albums: [{ key: 'crows::one' }] }],
+  };
+  return fixture;
+}
+
+for (const [cause, fail] of [
+  ['no answer at all', request => request.rejectWith(new TypeError('Failed to fetch'))],
+  ['a gateway answering for it (530)', request => request.resolveWith({ status: 530, ok: false })],
+]) {
+  test(`IAR-W10: an artist opened while the server cannot be reached is named and says why it is empty (${cause})`, async () => {
+    const { context, pendingRequests, calls } = unreachableGallery();
+
+    const navigation = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+    fail(pendingRequests[0]);
+
+    assert.equal(await navigation, false);
+    assert.equal(context.state.view.selected_artist, 'Chris Buck', 'the bar names the artist asked for');
+    assert.equal(context.state.view.artist_groups.length, 0, 'the previous artist is never left on screen');
+    assert.equal(context.state.ui.galleryUnreachable, "Can't load Chris Buck, check your network or try again later");
+    assert.equal(calls.pushBrowserViewState.at(-1).selected_artist, 'Chris Buck');
+    assert.deepEqual(calls.showToast, []);
+  });
+}
+
+test('IAR-W10: a background refresh that cannot reach the server leaves the view as it is', async () => {
+  const { context, pendingRequests } = unreachableGallery();
+  const before = context.state.view;
+
+  const refresh = context.fetchAndRender('/view-data?artist=3+Crows', false, { preserveScroll: true });
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+
+  await assert.rejects(refresh, { serverUnreachable: true });
+  assert.equal(context.state.view, before);
+  assert.equal(context.state.ui.galleryUnreachable ?? null, null);
+});
+
+// The flag belongs to the view on screen: an artist selected from loaded albums, or a server
+// answer, replaces the unreachable view rather than staying covered by its alert.
+test('IAR-W10: any view applied replaces one the server could not be reached for', async () => {
+  const { context, pendingRequests } = createArtistFamilyOwnershipContext();
+  useRealViewUrls(context);
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+  assert.equal(context.state.ui.galleryUnreachable, "Can't load Chris Buck, check your network or try again later");
+
+  context.applyViewPayload({ ...context.state.view, selected_artist: 'Mono', artist_groups: [{ artist: 'Mono', albums: [{ key: 'mono::one' }] }] });
+
+  assert.equal(context.state.ui.galleryUnreachable, null);
+});
+
+// FTC-COVERS-019P: a `body:has(...)` rule hid the kept-library line above the unreachable view and
+// made Chrome re-check style on every change anywhere in the page (Cover Lookup's save went over
+// its 200 ms task budget). <body> is marked instead, written only when the view starts or ends.
+test('the unreachable view marks <body> while it shows, and the stylesheet never uses body:has()', async () => {
+  const { context, pendingRequests } = createArtistFamilyOwnershipContext();
+  useRealViewUrls(context);
+  const marks = [];
+  context.document.body = {
+    toggleAttribute(name, on) {
+      marks.push([name, on]);
+    },
+  };
+  const navigation = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await navigation;
+  context.applyViewPayload({ ...context.state.view, selected_artist: 'Mono', artist_groups: [{ artist: 'Mono', albums: [{ key: 'mono::one' }] }] });
+  context.applyViewPayload({ ...context.state.view });
+
+  assert.deepEqual(marks, [['data-gallery-view-unreachable', true], ['data-gallery-view-unreachable', false]]);
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'gallery-main.css'), 'utf8');
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /body:has\(/);
+  assert.match(css, /body\[data-gallery-view-unreachable\] #app-copy-offline-notice \{ display: none; \}/);
+});
+
+test('IAR-W10: the app\'s own "not ready yet" (503) is never taken for an unreachable server', async () => {
+  const { context, pendingRequests } = createContext();
+  const request = context.fetchRetryingPendingProjection('/view-data', {});
+  pendingRequests[0].resolveWith({ status: 503, ok: false, error: 'unavailable' });
+  const response = await request;
+  assert.equal(response.status, 503);
+});
+
+// A dead network behind a VPN fails no request: it hangs. Four seconds without an answer check the
+// server; no answer to that either gives the request up as unreachable instead of waiting a minute.
+function hangingRequestContext({ healthAnswers }) {
+  const { context } = createContext();
+  const due = [];
+  context.AbortController = AbortController;
+  context.AbortSignal = { timeout: () => { const controller = new AbortController(); due.push(controller); return controller.signal; } };
+  const urls = [];
+  context.fetch = (url, init = {}) => {
+    urls.push(String(url));
+    if (url === '/health') return healthAnswers ? Promise.resolve({ status: 200 }) : Promise.reject(new TypeError('Failed to fetch'));
+    return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+  };
+  return { context, due, urls };
+}
+
+test('a request unanswered for 4 s with no answer to the health check either fails as unreachable', async () => {
+  const { context, due, urls } = hangingRequestContext({ healthAnswers: false });
+  const request = context.fetchRetryingPendingProjection('/view-data', {});
+  due[0].abort();
+  await assert.rejects(request, error => error.serverUnreachable === true);
+  assert.deepEqual(urls, ['/view-data', '/health']);
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+test('once the server is known unreachable, data requests tell the device copy so', async () => {
+  const { context } = createContext();
+  context.Headers = Headers;
+  const sent = [];
+  context.fetch = async (url, init = {}) => {
+    sent.push(new Headers(init.headers).get('X-Album-Haven-Unreachable'));
+    return { status: 200, ok: true, headers: { get: () => null }, json: async () => ({}) };
+  };
+  await context.fetchRetryingPendingProjection('/view-data', { headers: { Accept: 'application/json' } });
+  context.noteServerUnreachable();
+  await context.fetchRetryingPendingProjection('/view-data', { headers: { Accept: 'application/json' } });
+  assert.deepEqual(sent, [null, '1']);
+});
+
+test('a slow request is waited on while the server answers its health check', async () => {
+  const { context, due, urls } = hangingRequestContext({ healthAnswers: true });
+  let settled = false;
+  context.fetchRetryingPendingProjection('/view-data', {}).then(() => { settled = true; }, () => { settled = true; });
+  due[0].abort();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(urls, ['/view-data', '/health']);
+  assert.equal(settled, false);
+  assert.equal(context.isServerUnreachable(), false);
+});
+
+// v003: the end of the kept gallery says why nothing more loads, and stays
+// until more albums do; the short-lived error toast is gone for this case.
+test('IAR-W10: more albums that cannot load end the gallery with the offline line until some do', async () => {
+  let online = false;
+  const gallery = capturedGallery(async () => {
+    if (!online) throw new TypeError('Failed to fetch');
+    return jsonResponse(rootPage);
+  });
+  const text = { textContent: '' };
+  const endNotice = { hidden: true, querySelector: selector => (selector === '.offline-notice__text' ? text : null) };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (id === 'gallery-end-offline' ? endNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(3);
+
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+
+  assert.equal(endNotice.hidden, false);
+  assert.equal(text.textContent, "Offline. Can't load more albums, check your network or try again later");
+  assert.deepEqual(gallery.calls.showToast, []);
+
+  online = true;
+  await gallery.context.loadNextRootGalleryPage();
+  assert.equal(endNotice.hidden, true, 'albums that load take the line away');
+});
+
+// While the page already says Offline (here: started from its device copy, no answer yet), a server
+// error for more albums ends the gallery with the offline line instead of a red error alert.
+test('more albums failing while the page says Offline show the offline line, not an error alert', async () => {
+  const gallery = capturedGallery(async () => jsonResponse({ error: 'unavailable' }, { status: 500 }));
+  const text = { textContent: '' };
+  const endNotice = { hidden: true, querySelector: selector => (selector === '.offline-notice__text' ? text : null) };
+  const pageNotice = { hidden: false };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (
+    id === 'gallery-end-offline' ? endNotice : id === 'app-copy-offline-notice' ? pageNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(3);
+
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+
+  assert.deepEqual(gallery.calls.showToast, []);
+  assert.equal(endNotice.hidden, false);
+  assert.equal(text.textContent, "Offline. Can't load more albums, check your network or try again later");
+});
+
+// ---- Recovery (after the network returns, Offline does not stay for minutes) ----
+
+// [fixture] with timers that run only when the test says, and a window that records listeners.
+function recoveringGallery() {
+  const fixture = unreachableGallery();
+  const { context } = fixture;
+  const timers = [];
+  const windowListeners = new Map();
+  context.setTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
+  context.clearTimeout = () => {};
+  context.window.addEventListener = (name, listener) => windowListeners.set(name, listener);
+  context.window.location.pathname = '/';
+  context.window.location.search = '?artist=Chris+Buck';
+  const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await flushMicrotasks(); };
+  const probeAt = delay => timers.filter(timer => timer.delay === delay).at(-1);
+  return { ...fixture, timers, windowListeners, settle, probeAt };
+}
+
+test('IAR-W15: an artist that could not load loads by itself once the server answers again', async () => {
+  const { context, pendingRequests, calls, settle, probeAt } = recoveringGallery();
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+
+  probeAt(2500).callback();
+  await settle();
+  assert.equal(pendingRequests[1].url, '/health');
+  assert.equal(pendingRequests[1].options.cache, 'no-store');
+  pendingRequests[1].resolveWith({ status: 502, ok: false });
+  await settle();
+  assert.equal(pendingRequests.length, 2, 'a gateway answer is not the server: no reload yet');
+
+  probeAt(2500).callback();
+  await settle();
+  pendingRequests[2].resolveWith({ healthy: true });
+  await settle();
+
+  const reload = pendingRequests[3];
+  assert.match(reload.url, /^\/view-data\?.*artist=Chris\+Buck/);
+  reload.resolveWith({ selected_artist: 'Chris Buck', artist_groups: [{ artist: 'Chris Buck', albums: [{ key: 'buck::one' }] }] });
+  await settle();
+  assert.equal(calls.applyViewPayload.at(-1).artist_groups.length, 1);
+});
+
+test('IAR-W15: the browser coming back online probes at once instead of waiting', async () => {
+  const { context, pendingRequests, windowListeners, settle } = recoveringGallery();
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+
+  windowListeners.get('online')();
+  await settle();
+
+  assert.equal(pendingRequests[1].url, '/health');
+});
+
+test('IAR-W15: a probe that gets no answer is given up after 4 s, so a held request never stalls recovery', async () => {
+  const { context, pendingRequests, settle, timers } = recoveringGallery();
+  const failed = context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  pendingRequests[0].rejectWith(new TypeError('Failed to fetch'));
+  await failed;
+
+  timers.filter(timer => timer.delay === 2500).at(-1).callback();
+  await settle();
+  const giveUp = timers.filter(timer => timer.delay === 4000).at(-1);
+  assert.ok(giveUp, 'the probe has a 4 s limit');
+  giveUp.callback();
+  await settle();
+
+  assert.ok(timers.filter(timer => timer.delay === 2500).length >= 2, 'the next probe is scheduled');
+});
+
+test('IAR-W15: the end of a gallery that could not load more continues by itself once the server answers', async () => {
+  let online = false;
+  const gallery = capturedGallery(async (url) => {
+    if (new URL(url, 'http://localhost').pathname === '/health') return online ? jsonResponse({ status: 'ok' }) : Promise.reject(new TypeError('Failed to fetch'));
+    if (!online) throw new TypeError('Failed to fetch');
+    return jsonResponse(rootPage);
+  });
+  const text = { textContent: '' };
+  const endNotice = { hidden: true, querySelector: selector => (selector === '.offline-notice__text' ? text : null) };
+  const getElementById = gallery.context.document.getElementById;
+  gallery.context.document.getElementById = id => (id === 'gallery-end-offline' ? endNotice : getElementById(id));
+  gallery.context.state.view = retainedRootView(3);
+  assert.equal(await gallery.context.loadNextRootGalleryPage(), false);
+  assert.equal(endNotice.hidden, false);
+
+  online = true;
+  const probe = gallery.timers.at(-1);
+  probe();
+  await settleRequests();
+
+  assert.equal(endNotice.hidden, true, 'the line goes');
+  const pages = gallery.capture.urls().filter(url => new URL(url, 'http://localhost').searchParams.get('gallery_cursor'));
+  assert.equal(pages.length, 2, 'the next page is asked for again without a scroll');
+});
+
+// Request-capture contracts for recovery (tests/ci/bounded-interactions.json).
+function unreachableCapturedGallery() {
+  let up = false;
+  const gallery = capturedGallery(async (url) => {
+    if (!up) throw new TypeError('Failed to fetch');
+    return new URL(url, 'http://localhost').pathname === '/health' ? jsonResponse({ status: 'ok' }) : jsonResponse({ artist_groups: [], payload_tier: 'full' });
+  });
+  gallery.context.window.location.search = '?artist=Chris+Buck';
+  return { ...gallery, bringUp: () => { up = true; }, cutOff: () => { up = false; } };
+}
+
+test('request capture: once the server answers again, a view that could not load reloads once, however many failed', async () => {
+  const id = 'js:runtime/gallery-refresh-and-status.js#resumeGalleryAfterServerReachable';
+  const failNavigation = gallery => gallery.context.fetchAndRender('/view-data?artist=Chris+Buck', true);
+  await measureInteractionContract(id, {
+    async setup(failedNavigations) {
+      const gallery = unreachableCapturedGallery();
+      for (let index = 0; index < failedNavigations; index += 1) await failNavigation(gallery);
+      return gallery;
+    },
+    // Each pass is one recovery; a later pass is cut off again first.
+    async act(gallery, pass) {
+      if (pass > 1) {
+        gallery.cutOff();
+        await failNavigation(gallery);
+      }
+      assert.ok(gallery.context.state.ui.galleryUnreachable);
+      gallery.bringUp();
+      const before = gallery.capture.urls().length;
+      const metrics = await gallery.capture.counter.measure(async () => {
+        gallery.timers.at(-1)();
+        await settleRequests();
+      });
+      const urls = gallery.capture.urls().slice(before);
+      assert.deepEqual(urls.map(url => new URL(url, 'http://localhost').pathname), ['/health', '/view-data']);
+      return { requests: urls.slice(1), metrics: { ...metrics, requests: metrics.requests - 1 /* the /health probe */ } };
+    },
+  });
+});
+
+test('request capture: while the server is unreachable, one /health probe per tick, however many requests failed', async () => {
+  const id = 'js:runtime/pending-projection-fetch.js#serverReachability';
+  const failRequest = gallery => gallery.context.fetchRetryingPendingProjection('/view-data', {}).catch(() => {});
+  await measureInteractionContract(id, {
+    async setup(failedRequests) {
+      const gallery = unreachableCapturedGallery();
+      const session = { gallery, surfacesTold: 0 };
+      gallery.context.onServerReachableAgain(() => { session.surfacesTold += 1; });
+      for (let index = 0; index < failedRequests; index += 1) await failRequest(gallery);
+      return session;
+    },
+    // Each pass is one failed probe and one answered probe; a later pass is cut off again first.
+    async act(session, pass) {
+      const { gallery } = session;
+      if (pass > 1) {
+        gallery.cutOff();
+        await failRequest(gallery);
+      }
+      const told = session.surfacesTold;
+      const timersBefore = gallery.timers.length;
+      const before = gallery.capture.urls().length;
+      const metrics = await gallery.capture.counter.measure(async () => {
+        gallery.timers.at(-1)();
+        await settleRequests();
+        gallery.bringUp();
+        gallery.timers.at(-1)();
+        await settleRequests();
+        gallery.capture.counter.count('timers', gallery.timers.length - timersBefore);
+        gallery.capture.counter.count('outputEmissions', session.surfacesTold - told);
+      });
+      const urls = gallery.capture.urls().slice(before);
+      assert.deepEqual(urls, ['/health', '/health']);
+      assert.equal(session.surfacesTold - told, 1, 'each surface is told once');
+      return { requests: urls, metrics };
+    },
+  });
+});
+
+// The offline-data follow-up's worker answers some requests from the device copy, marked
+// `X-Album-Haven-App-Copy: cache`: the server was not reached, and those views refresh on recovery.
+const deviceCopyAnswer = body => ({
+  ok: true, status: 200,
+  headers: { get: name => (name === 'X-Album-Haven-App-Copy' ? 'cache' : null) },
+  json: async () => body, clone() { return deviceCopyAnswer(body); },
+});
+
+test('IAR-W15: an answer from the device copy is shown but starts probing, and never counts as the server answering', async () => {
+  const { context } = createContext();
+  context.fetch = async () => deviceCopyAnswer({ artist_groups: [] });
+  const response = await context.fetchRetryingPendingProjection('/view-data?artist=Kept', {});
+
+  assert.equal(response.status, 200, 'the kept data is returned as usual');
+  assert.equal(context.isServerUnreachable(), true);
+});
+
+test('IAR-W15: a view shown from the device copy is brought up to date in place once the server answers', async () => {
+  const { context } = createContext();
+  let refreshed = 0;
+  context.refreshCurrentViewAfterBackgroundCompletion = async () => { refreshed += 1; return true; };
+  context.fetch = async () => deviceCopyAnswer({ artist_groups: [] });
+  await context.fetchRetryingPendingProjection('/view-data?artist=Kept', {});
+
+  context.noteServerReachable();
+  await flushMicrotasks();
+
+  assert.equal(refreshed, 1);
+});
+
+test('a refreshed root window anchors on the section of the card on screen, not the first group holding its album', () => {
+  // FTC-TAGS-011/012: the card at the top of the screen was a jointly credited album, also listed
+  // under an artist far above; anchoring there ended the window before the artist on screen.
+  const { context } = createContext();
+  const joint = { key: 'joint-album' };
+  const groups = [
+    { artist: 'Compilation Signal Guest', albums: [{ key: 'guest-1' }, joint] },
+    { artist: 'Control Signal Lead', albums: [{ key: 'lead-1' }] },
+    { artist: 'Control Signal Partner', albums: [joint, { key: 'partner-2' }] },
+    { artist: 'E2E Rarity Artist', albums: [{ key: 'rarity-1' }] },
+  ];
+  // The captured key is the grid's own rendered section key; derive it from the real grid.
+  const gridContext = vm.createContext({});
+  const gridSource = fs.readFileSync(path.join(path.dirname(helperPath), 'virtual-artist-grid.js'), 'utf8');
+  // The class only; the file's last statement mounts the live grid on the page.
+  vm.runInContext(gridSource.slice(0, gridSource.indexOf('const virtualGrid = new VirtualArtistGrid();')), gridContext);
+  const renderedKey = vm.runInContext(
+    "VirtualArtistGrid.prototype.getRenderedSectionKey({ kind: 'artist', sectionKey: 'all:Control Signal Partner:0' })",
+    gridContext,
+  );
+  context.virtualGrid = { sectionByRenderedKey: new Map([[renderedKey, { group: groups[2] }]]) };
+  const anchor = { albumKey: 'joint-album', sectionOccurrenceKey: renderedKey };
+  assert.equal(context.rootGalleryViewportArtists(groups, anchor, 900).artists[0], 'Control Signal Partner');
+  // Without a known section the first group holding the album still anchors the window.
+  assert.equal(context.rootGalleryViewportArtists(groups, { albumKey: 'joint-album' }, 900).artists[0], 'Compilation Signal Guest');
+});

@@ -749,3 +749,26 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
     assert elapsed_ms < 1000, f"first anchored gallery request took {elapsed_ms:.0f} ms"
     assert "Nested Loop" not in json.dumps(explained)
     assert explained["Plan"]["Shared Hit Blocks"] + explained["Plan"]["Shared Read Blocks"] < 1000
+
+
+def test_stale_projection_page_drops_an_album_deleted_since_publication(gallery_inventory):
+    """A deleted album on a stale projection page must not 409 every continuation until republish."""
+    fixture = gallery_inventory
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    params = {"gallery_page_size": "50"}
+    before = repository.build_root_startup_preview_payload(query_params=params, queue_projection_refresh=False)
+    second_key = next(
+        album["key"] for group in before["artist_groups"] for album in group["albums"]
+        if album.get("name") == "Second"
+    )
+    fixture.seed(fixture.first)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        page = gallery.load_gallery_projection_page(connection, fixture.view_state, params, allow_stale=True)
+    assert page[3].get("projection_stale") is True
+    assert second_key in {row["album_key"] for row in page[0]}, "the stale page still lists the deleted album"
+
+    after = repository.build_root_startup_preview_payload(query_params=params, queue_projection_refresh=False)
+
+    keys = {album["key"] for group in after["artist_groups"] for album in group["albums"]}
+    assert second_key not in keys
+    assert fixture.first_album_key in keys

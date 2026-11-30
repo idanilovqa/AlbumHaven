@@ -298,6 +298,8 @@ jobs:
           sudo dmesg -T > "$RUNNER_TEMP/reports/emulator/host-dmesg.txt" 2>&1 || true
           sudo journalctl --since "-3h" --no-pager 2>&1 | grep -iE "qemu|emulator|coredump|segfault|trap|killed|oom|signal" > "$RUNNER_TEMP/reports/emulator/host-journal.txt" || true
           (coredumpctl list --no-pager || true) > "$RUNNER_TEMP/reports/emulator/host-coredumps.txt" 2>&1
+          # Each crash's faulting thread and every thread's stack, by library and offset.
+          (sudo coredumpctl info --no-pager || true) > "$RUNNER_TEMP/reports/emulator/host-coredump-info.txt" 2>&1
           ls -laR "$RUNNER_TEMP/reports/emulator"
 
       - name: Upload instrumentation reports

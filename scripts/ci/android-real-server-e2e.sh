@@ -42,6 +42,11 @@ if [ -n "$qemu" ]; then
   sudo strace -f -tt -e trace=none -e 'signal=!SIGALRM,SIGIO,SIGUSR1,SIGUSR2,SIGCHLD,SIGPROF,SIGVTALRM,SIGWINCH,SIGURG,SIGPIPE' \
     -o "$reports/qemu-strace.txt" -p "$qemu" 2> "$reports/qemu-strace-attach.txt" &
   { echo "qemu pid $qemu"; ps -o pid,ppid,etime,args -p "$qemu"; } > "$reports/qemu-process.txt" 2>&1 || true
+  # Its threads' names by id, so the thread a crash names can be told apart (vCPU, render, audio...).
+  while kill -0 "$qemu" 2>/dev/null; do
+    { date -u +%T.%N; ps -T -o tid=,comm= -p "$qemu"; } >> "$reports/qemu-threads.txt" 2>&1
+    sleep 5
+  done &
 fi
 trap 'kill "$logcat" "$memory" "$devicetop" "$audio" 2>/dev/null || true; sudo pkill -INT -x strace 2>/dev/null || true; sudo dmesg -T 2>/dev/null | grep -iE "killed process|out of memory|oom" > "$reports/host-kills.txt" || true' EXIT
 { adb devices -l; adb shell getprop | grep -iE "adb|qemu"; adb shell ip -br addr; } > "$reports/device-before.txt" 2>&1 || true

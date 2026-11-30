@@ -3,6 +3,8 @@ import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 
 // The functional-core album with one main disc and an explicitly labelled bonus disc (FTC-ALBUM-DETAILS-005).
 const MAIN_AND_BONUS_ALBUM = 'Explicit Disc Label Control';
+// The functional-core album the playback cases play (FTC-ALBUM-DETAILS components).
+const PLAYBACK_ALBUM = 'Featured Signal Collection';
 const summaryKey = (item) => (item.kind === 'row' ? 'row' : `${item.kind}:${item.text}`);
 
 test.describe('phone Album Details totals', () => {
@@ -49,6 +51,58 @@ test.describe('phone Album Details totals', () => {
         'Total Main Album Length: 3:00', 'Bonus Disc Length: 22:30', 'Total Length: 25m 30s',
       ]);
       for (const line of lines) expect(line, line.text).toMatchObject({ lineBoxes: 1, overflows: false });
+    });
+  });
+});
+
+test.describe('phone played track row', () => {
+  // A real touch phone: no hover, so a tap leaves :hover and focus on the row that a touch screen never clears.
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('FTC-ALBUM-DETAILS-044 on a phone the tapped track looks exactly like an idle track once playback moves on', { tag: '@area:album-details' }, async ({
+    galleryActions,
+    globalPlayerActions,
+    page,
+    searchToolbarActions,
+    stepLogger,
+    trackModalActions,
+  }) => {
+    const mobileLayout = new MobileLayoutPage(page);
+    const table = trackModalActions.trackModal.albumTrackTable;
+    let idle;
+    let second;
+
+    await stepLogger.step('Open a several-track album on a phone', async () => {
+      await galleryActions.goto('/');
+      await expect(mobileLayout.home).toBeVisible();
+      await mobileLayout.search(PLAYBACK_ALBUM);
+      await searchToolbarActions.waitForQuery(PLAYBACK_ALBUM);
+      await galleryActions.waitForAlbumVisible(PLAYBACK_ALBUM);
+      await galleryActions.clickAlbumDetailsByAlbumName(PLAYBACK_ALBUM);
+      await trackModalActions.waitForLoadedSummary();
+      await expect(mobileLayout.albumPage).toBeVisible();
+      expect(await table.rows.count(), 'a tapped, a next and an untouched track').toBeGreaterThanOrEqual(3);
+      idle = await table.readRowLook(2);
+      expect(idle).toMatchObject({ number: 'visible', play: '0' });
+    });
+
+    await stepLogger.step('Tap the first track; it plays', async () => {
+      const first = await trackModalActions.readTrackAt(0);
+      await table.playButtons.nth(0).tap();
+      await globalPlayerActions.waitForCurrentTrack({ path: first.path, trackTitle: first.title });
+      await expect(table.rows.nth(0)).toHaveClass(/album-track-table__row--playing/u);
+      second = await trackModalActions.readTrackAt(1);
+    });
+
+    await stepLogger.step('PHONE-PLAYED-ROW-TINT: after playback moves to the next track the tapped row is left untinted', async () => {
+      await mobileLayout.nextTrackButton.tap();
+      await globalPlayerActions.waitForCurrentTrack({ path: second.path, trackTitle: second.title });
+      await expect(table.rows.nth(1)).toHaveClass(/album-track-table__row--playing/u);
+      await expect(table.rows.nth(0)).not.toHaveClass(/album-track-table__row--(current|playing)/u);
+      await expect(table.rowNumbers.nth(0)).toBeVisible();
+      await expect.poll(() => table.readRowLook(0), 'the tapped row looks like an untouched one').toEqual(idle);
+      await expect(table.playingRows).toHaveCount(1);
+      await globalPlayerActions.pauseIfPlaying();
     });
   });
 });

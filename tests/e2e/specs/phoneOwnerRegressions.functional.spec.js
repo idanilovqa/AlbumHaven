@@ -5,10 +5,13 @@ import { framesFrom, startFrameStateRecorder } from '../helpers/frameStateRecord
 import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { expectSquareCorners, measureAnchorCorners } from '../helpers/anchorCornerMeasure.js';
+import { RARITY_ALBUM } from '../helpers/looseTracksScenario.js';
 
 // Artists of the functional-core fixture: Mastodon has artist information; Neal Morse is another artist to search.
 const INFO_ARTIST = 'Mastodon';
 const SEARCH_ARTIST = 'Neal Morse';
+// The looseTracks fixture scenario seeds loose tracks named "Rarity ..." beside the "Two Track Rarity Fixture" album.
+const LOOSE_MATCH_QUERY = 'Rarity';
 const artistPage = (artist) => `/?surface=albums&artist=${encodeURIComponent(artist)}`;
 // Owner-approved timing contracts (2026-11-29): Home after a search keeps FTC-MOBILE-HOME-003's main-thread
 // budget; the Admin page and its first-tap menu answer within the page and control budgets.
@@ -112,6 +115,53 @@ test.describe('phone owner regressions', () => {
       }
       expect(new URL(page.url()).searchParams.get('q')).toBeNull();
       expectTimingBudget(expect, work.mainThreadMs, HOME_MAIN_THREAD, 'FTC-MOBILE-HOME-005 Home main-thread task time');
+    });
+  });
+
+  test('FTC-MOBILE-HOME-007 a phone search with loose-track matches shows the Loose Tracks dot with the first results frame and Home clears both dots at once', { tag: '@area:gallery-search' }, async ({
+    galleryActions,
+    page,
+    searchToolbarActions,
+    stepLogger,
+  }) => {
+    const mobileLayout = new MobileLayoutPage(page);
+    let initialFirstCard = '';
+
+    await stepLogger.step('Open an artist page with no search', async () => {
+      await galleryActions.goto(artistPage(INFO_ARTIST));
+      await galleryActions.waitForGalleryReady();
+      initialFirstCard = String(await mobileLayout.galleryCardTitles.first().textContent()).trim();
+      await expect(mobileLayout.looseTracksTab).not.toHaveAttribute('data-search-match', 'true');
+    });
+
+    await stepLogger.step('P2-MOB-1 / INT-016: the Artists dot and the Loose Tracks dot are present in every frame from the first results frame', async () => {
+      const recorder = await startFrameStateRecorder(page, mobileLayout.searchStateProbes);
+      await mobileLayout.search(LOOSE_MATCH_QUERY);
+      await searchToolbarActions.waitForQuery(LOOSE_MATCH_QUERY);
+      await galleryActions.waitForAlbumVisible(RARITY_ALBUM);
+      await page.waitForTimeout(300);
+      const frames = await recorder.finish();
+      const results = framesFrom(frames, ({ state }) => state.firstCard.present && state.firstCard.text !== initialFirstCard);
+      expect(results.length, 'the search results rendered while recorded').toBeGreaterThan(0);
+      for (const { at, state } of results) {
+        expect(state.libraryButton['data-search-results'], `Artists dot at ${at} ms after the submit`).toBe('true');
+        expect(state.looseTracksTab['data-search-match'], `Loose Tracks dot at ${at} ms after the submit`).toBe('true');
+        expect(state.looseTracksTab['aria-description'], `Loose Tracks dot description at ${at} ms`).toBe('Contains tracks matching your search');
+      }
+    });
+
+    await stepLogger.step('INT-016/INT-021: Home clears the query and both dots in its first frame', async () => {
+      const recorder = await startFrameStateRecorder(page, mobileLayout.searchStateProbes);
+      await mobileLayout.homeLink.tap();
+      await expect(mobileLayout.home).toBeVisible();
+      await page.waitForTimeout(1000);
+      const home = framesFrom(await recorder.finish(), ({ state }) => state.home.visible);
+      expect(home.length, 'Home rendered while recorded').toBeGreaterThan(0);
+      for (const { at, state } of home) {
+        expect(state.input.value, `search field at ${at} ms`).toBe('');
+        expect(state.libraryButton['data-search-results'], `Artists dot at ${at} ms`).toBeNull();
+        expect(state.looseTracksTab['data-search-match'], `Loose Tracks dot at ${at} ms`).not.toBe('true');
+      }
     });
   });
 

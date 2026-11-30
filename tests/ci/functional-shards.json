@@ -231,6 +231,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-044 on a phone the tapped track looks exactly like an idle track once playback moves on",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/albumTrackCredits.spec.js",
               "case": "FTC-ALBUM-DETAILS-005 ignores a sole bonus-labeled group",
               "area": "album-details"
@@ -716,6 +723,13 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-HOME-007 a phone search with loose-track matches shows the Loose Tracks dot with the first results frame and Home clears both dots at once",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
               "case": "FTC-MOBILE-SEARCH-001 phone search reopens with the query intact and the caret at its end every time",
               "area": "gallery-search"
             },
@@ -1084,6 +1098,13 @@
               "project": "functional",
               "test": "tests/e2e/specs/coverLookup.spec.js",
               "case": "FTC-COVERS-036 notification cards keep independent album identity after cover save",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneCoverLookupSheet.functional.spec.js",
+              "case": "FTC-COVERS-061 on a phone Cover Look Up opened from a notification slides up as a bottom sheet and slides down on X, a backdrop tap and a drag",
               "area": "cover-providers"
             },
             {

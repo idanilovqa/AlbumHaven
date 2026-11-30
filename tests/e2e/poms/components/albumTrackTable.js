@@ -13,6 +13,8 @@ export class AlbumTrackTable {
     this.mainTotalDiscHeadings = this.mainTotalDisc.locator('.album-track-table__disc-heading');
     this.bonusTotal = this.root.locator('.album-track-table__bonus-total');
     this.playButtons = this.root.locator('.album-track-table__play');
+    this.playingRows = this.root.locator('.album-track-table__row--playing');
+    this.rowNumbers = this.rows.locator('.album-track-table__number');
     this.problemHeaders = this.tables.locator('.compact-data-table-header [data-cdt-column="problem"][aria-hidden="true"]');
     this.problemCells = this.rows.locator('[data-cdt-column="problem"]');
     this.durationCells = this.rows.locator('[data-cdt-column="duration"]');
@@ -58,6 +60,21 @@ export class AlbumTrackTable {
   }
 
   /** Each per-track credit: its text, whether it overflows its row, and its running-line animation. */
+  /** How a row looks at rest: its fill, outline, number and Play button (PHONE-PLAYED-ROW-TINT). */
+  async readRowLook(index) {
+    // parity-check: allow-read-only-measurement-evaluate -- read one rendered row's tint, outline, number and Play visibility
+    return this.rows.nth(index).evaluate((row) => {
+      const style = getComputedStyle(row);
+      return {
+        background: style.backgroundColor,
+        outline: style.outlineStyle,
+        boxShadow: style.boxShadow,
+        number: getComputedStyle(row.querySelector('.album-track-table__number')).visibility,
+        play: getComputedStyle(row.querySelector('.album-track-table__play')).opacity,
+      };
+    });
+  }
+
   async readRowPlacement() {
     // parity-check: allow-read-only-measurement-evaluate -- read each rendered row's path and place
     return this.rows.evaluateAll((rows) => rows.map((row) => ({

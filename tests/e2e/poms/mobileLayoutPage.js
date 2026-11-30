@@ -69,6 +69,8 @@ export class MobileLayoutPage {
     this.artistsTree = page.locator('#sidebar-list');
     this.collectionsTree = page.locator('#sidebar-collections');
     this.galleryTracklistOpeners = page.locator('#artist-groups [data-open-tracklist]');
+    this.looseTracksTab = page.locator(this.looseTracksTabSelector);
+    this.nextTrackButton = page.locator('[data-compact-player-next]:visible').first();
     this.currentTreeEntries = this.artistTreeEntries.and(page.locator('[aria-current="true"]'));
     this.galleryContextMetadata = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]');
     this.nonAlbumPage = page.locator('#non-album-modal');
@@ -160,7 +162,13 @@ export class MobileLayoutPage {
       searchButton: { selector: '#mobile-search-button', attributes: ['data-has-query'] },
       input: { selector: '#search-input', properties: ['value'] },
       firstCard: { selector: '#artist-groups .album-card .album-title-button', visibleOnly: true, text: true },
+      looseTracksTab: { selector: this.looseTracksTabSelector, attributes: ['data-search-match', 'aria-description'] },
     };
+  }
+
+  /** The phone Artists panel's Loose Tracks tab, which carries the search dot for loose-track matches. */
+  get looseTracksTabSelector() {
+    return '.mobile-artists-mode-button[data-navigation-mode="collections"]';
   }
 
   /** Frame-recorder probes for the Artists drawer sliding in: both possible scroll boxes and the selected row. */

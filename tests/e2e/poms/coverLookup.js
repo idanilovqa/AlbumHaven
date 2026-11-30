@@ -12,6 +12,7 @@ export class CoverLookup extends BasePage {
     this.splitReleaseOpenButton = this.splitReleaseChooser.getByRole('button', { name: 'Open Cover Look Up', exact: true });
     this.modalDialog = page.locator(this.modalDialogSelector);
     this.modalHeader = this.modal.locator('.cover-lookup-modal-header');
+    this.modalDialog = this.modal.locator('.cover-lookup-modal-dialog');
     this.modalBody = page.locator(this.modalBodySelector);
     this.modalSubtitle = page.locator(this.modalSubtitleSelector);
     this.albumDetailsLink = this.modalSubtitle.locator("[data-open-cover-lookup-album-details]");
@@ -93,6 +94,14 @@ export class CoverLookup extends BasePage {
       .filter({ hasText: 'Notification cleared.' });
     this.toolbarRight = page.locator(this.toolbarRightSelector);
     this.coverLookupStartedToastMessage = this.coverLookupStartedToast.locator('.on-page-alert__message');
+  }
+
+  /** Frame-recorder probes for the phone Cover Look Up bottom sheet: the sliding dialog and its backdrop overlay. */
+  get mobileSheetProbes() {
+    return {
+      sheet: { selector: '#cover-lookup-modal > .cover-lookup-modal-dialog', animations: true, rect: true },
+      overlay: { selector: '#cover-lookup-modal', attributes: ['class'], animations: true },
+    };
   }
 
   get modalSelector() {

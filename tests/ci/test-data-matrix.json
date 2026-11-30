@@ -2018,6 +2018,32 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/phoneCoverLookupSheet.functional.spec.js",
+    "case": "FTC-COVERS-061 on a phone Cover Look Up opened from a notification slides up as a bottom sheet and slides down on X, a backdrop tap and a drag",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:phone-notification-sheet"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:phone-notification-sheet"
+    ],
+    "expectedContracts": [
+      "phone-cover-lookup-sheet-slides-up",
+      "phone-cover-lookup-sheet-slides-down-on-x-backdrop-drag"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:phone-notification-sheet",
+      "filesystemCopy": "media/cases/phone-notification-sheet"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-039 stale split identity stays open and chooses an exact current release",
     "profile": "functional-core",
@@ -12827,6 +12853,22 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "INT-036: credits that arrive after the rows render join those same rows in place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "late-track-credits-keep-row-elements-order-and-place",
+      "late-long-credit-pans"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumTrackTableTouch.spec.js",
     "case": "after playback moves on, the tapped track looks exactly like an idle track on a phone",
     "profile": null,
@@ -17119,6 +17161,30 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-HOME-007 a phone search with loose-track matches shows the Loose Tracks dot with the first results frame and Home clears both dots at once",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-loose-tracks-dot-from-first-results-frame",
+      "phone-home-clears-both-search-dots"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:phone-loose-tracks-dot",
+      "filesystemCopy": "media/cases/phone-loose-tracks-dot"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
     "case": "FTC-MOBILE-SEARCH-001 phone search reopens with the query intact and the caret at its end every time",
     "profile": "functional-core",
     "setupScope": "suite",
@@ -17263,6 +17329,30 @@
     "expectedContracts": [
       "first-backdrop-click-after-tab-switch-closes-album-details"
     ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-044 on a phone the tapped track looks exactly like an idle track once playback moves on",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "playback:phone-played-row"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-played-row-returns-to-idle-look"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:phone-played-row-tint",
+      "filesystemCopy": "media/cases/phone-played-row-tint"
+    },
     "ownerApproval": "approved"
   },
   {

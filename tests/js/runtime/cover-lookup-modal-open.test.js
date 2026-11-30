@@ -1508,7 +1508,7 @@ test('Cover Lookup loading markup renders the exact persisted remote candidate c
   assert.doesNotMatch(markup, /data-cover-lookup-loading-section="other-art"/);
 });
 
-test('Cover Lookup loading markup keeps cached remote candidates usable while local art resolves', () => {
+test('Cover Lookup loading markup leaves cached remote candidates to POSSIBLE MATCHES while local art resolves', () => {
   const context = {
     URLSearchParams,
     window: {},
@@ -1530,8 +1530,9 @@ test('Cover Lookup loading markup keeps cached remote candidates usable while lo
     }],
   });
 
-  assert.match(markup, /cached-thumb\.jpg/);
-  assert.match(markup, /size=480/);
+  // FTC-COVERS-062: the cached card shows once, under POSSIBLE MATCHES; REMOTE only holds the one still unknown.
+  assert.doesNotMatch(markup, /cached-thumb\.jpg/);
+  assert.match(markup, />REMOTE · 1 image</);
   assert.match(markup, /cover-lookup-gallery-resolving[^>]*>\s*<h4 class="cover-lookup-section-title">LOCAL<\/h4>/);
   assert.doesNotMatch(markup, /data-cover-lookup-loading-section="local"/);
   assert.equal((markup.match(/data-cover-lookup-loading-section="remote"/g) || []).length, 1);

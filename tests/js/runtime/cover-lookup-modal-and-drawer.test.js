@@ -8951,6 +8951,46 @@ require('node:test')('progressive provider rendering appends without moving exis
   );
 });
 
+require('node:test')('loading Cover Lookup shows each cached candidate once, in its final POSSIBLE MATCHES place', () => {
+  const bodyElement = { innerHTML: '', scrollTop: 0 };
+  const context = loadHelper({ escapeHtml: (value) => String(value ?? '') });
+  context.getCoverLookupModalElements = () => ({
+    overlay: {},
+    body: bodyElement,
+    subtitle: { textContent: '' },
+    status: null,
+    saveRemote: null,
+  });
+  const candidates = ['first', 'second', 'third'].map((id) => ({
+    id,
+    source: 'apple',
+    art_kind: 'cover',
+    url: `https://images.example/${id}.jpg`,
+    thumbnail_url: `https://images.example/${id}-thumb.jpg`,
+  }));
+  context.state.coverLookup.modal = {
+    album: { album_artist: 'Artist', name: 'Album' },
+    loading: true,
+    expectedRemoteCount: 3,
+    localCovers: [],
+    pastedImages: [],
+    otherArt: [],
+    possibleMatches: candidates,
+  };
+
+  context.renderCoverLookupModal();
+
+  for (const { id } of candidates) {
+    assert.equal(
+      (bodyElement.innerHTML.match(new RegExp(`data-select-remote-cover="${id}"`, 'g')) || []).length,
+      1,
+      `${id} renders once while LOCAL loads`,
+    );
+  }
+  assert.doesNotMatch(bodyElement.innerHTML, />REMOTE ·/);
+  assert.match(bodyElement.innerHTML, />POSSIBLE MATCHES · 3 images</);
+});
+
 require('node:test')('loading Cover Lookup renders only known gallery card placeholders', () => {
   const bodyElement = { innerHTML: '', scrollTop: 0 };
   const context = loadHelper({ escapeHtml: (value) => String(value ?? '') });

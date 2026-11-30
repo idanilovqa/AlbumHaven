@@ -3066,17 +3066,19 @@ function buildCoverLookupGalleryLoadingMarkup(modalState) {
       String(candidate?.thumbnail_url || candidate?.url || '').trim()
     ))
     : [];
+  // FTC-COVERS-062 (BUGFIX-19): cached candidates already show in their final place under POSSIBLE MATCHES, so
+  // REMOTE holds placeholders only for the saved remote cover and for candidates not known yet.
   const remoteCount = Math.max(
     Number(modalState?.expectedRemoteCount || 0) || 0,
     Array.isArray(modalState?.possibleMatches) ? modalState.possibleMatches.length : 0,
-  ) + savedRemoteCount;
-  const section = (title, key, count, cards = '') => count > 0 ? `
+  ) + savedRemoteCount - cachedRemoteCandidates.length;
+  const section = (title, key, count) => count > 0 ? `
     <section class="cover-lookup-section">
       <h4 class="cover-lookup-section-title">${title} · ${formatCoverLookupImageCount(count)}</h4>
       <div class="cover-lookup-gallery cover-lookup-gallery-loading">
-        ${cards}${buildCoverLookupGalleryLoadingCards(
+        ${buildCoverLookupGalleryLoadingCards(
           key,
-          count - (key === 'remote' ? cachedRemoteCandidates.length : 0),
+          count,
           key === 'local' ? buildCoverLookupSelectedCoverPreviewUrl(album) : '',
         )}
       </div>
@@ -3091,12 +3093,7 @@ function buildCoverLookupGalleryLoadingMarkup(modalState) {
   `;
   return `<div role="status" aria-label="Loading cover art">
     ${localMarkup}
-    ${section(
-      'REMOTE',
-      'remote',
-      remoteCount,
-      cachedRemoteCandidates.map((candidate) => buildCoverLookupCard(candidate, 'remote')).join(''),
-    )}
+    ${section('REMOTE', 'remote', remoteCount)}
   </div>`;
 }
 

@@ -756,6 +756,7 @@ def test_selected_artist_album_payload_preserves_disc_total_and_subtitle():
         "disc_number_raw": "2/2",
         "total_discs": 2,
         "disc_subtitle": "Bonus",
+        "album_type": "Live",
     }
 
     track = browse._selected_artist_album_payloads([row], "Sherlock")[0]["tracks"][0]
@@ -764,6 +765,8 @@ def test_selected_artist_album_payload_preserves_disc_total_and_subtitle():
     assert track["disc_number_raw"] == "2/2"
     assert track["total_discs"] == 2
     assert track["disc_subtitle"] == "Bonus"
+    # UI-037 (owner): the Album Type round-trips into Edit Tags.
+    assert track["album_type"] == "Live"
 
 
 @pytest.mark.parametrize(

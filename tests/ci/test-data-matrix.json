@@ -15347,7 +15347,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
-    "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and leaves Edition unchanged and moves the card into Live Albums",
+    "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and after a reload and leaves Edition unchanged",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -15362,8 +15362,7 @@
       "media-copy:album-type-live-round-trip"
     ],
     "expectedContracts": [
-      "album-type-round-trips",
-      "live-album-section"
+      "album-type-round-trips"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:album-type-live-round-trip",

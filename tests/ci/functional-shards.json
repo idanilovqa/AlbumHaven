@@ -1455,7 +1455,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
-              "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and leaves Edition unchanged and moves the card into Live Albums",
+              "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and after a reload and leaves Edition unchanged",
               "area": "tag-edit"
             },
             {

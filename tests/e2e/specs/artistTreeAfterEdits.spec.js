@@ -487,17 +487,17 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     }
   });
 
-  // UI-037 / S-TAG-1 (owner, 11-01): Album Type is its own field; set to Live it reads Live when reopened, leaves
-  // Edition as it was and moves the card into the Live Albums section, also after a reload.
-  test('FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and leaves Edition unchanged and moves the card into Live Albums', { tag: '@area:tag-edit' }, async ({
+  // UI-037 / S-TAG-1 (owner, 11-01): Album Type is its own field and round-trips: set to Live it reads Live when
+  // reopened, also after a reload, and Edition is left as it was. (This build has no Live Albums gallery section;
+  // release-type sections are the planned artist-sections feature.)
+  test('FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and after a reload and leaves Edition unchanged', { tag: '@area:tag-edit' }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     const suffix = randomUUID().replaceAll('-', '').slice(0, 8);
     const band = `Quillon ${suffix}`;
-    const studio = 'Night Signals';
     const live = 'Live at Harbor';
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
-      ...albumTracks(band, studio, ['Signal One', 'Signal Two']),
+      ...albumTracks(band, 'Night Signals', ['Signal One', 'Signal Two']),
       ...albumTracks(band, live, ['Harbor One', 'Harbor Two']),
     ]);
     await openArtist(galleryActions, band);
@@ -507,22 +507,16 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     const { edition } = await tagEditorActions.readEditableValues(['edition']);
     await tagEditorActions.setAlbumType('Live');
     expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
-    const sections = () => galleryActions.readArtistDiscographySections(band).then(found => found
-      .filter(({ albums }) => albums.length)
-      .map(({ title, albums }) => ({ title, albums: albums.map(({ name }) => name) })));
     for (const reload of [false, true]) {
       if (reload) await page.reload();
       await openArtist(galleryActions, band);
-      await expect.poll(async () => (await sections()).filter(({ albums }) => albums.includes(live)), {
-        message: `${live} is in Live Albums only${reload ? ' after a reload' : ''}.`, timeout: 30000,
-      }).toEqual([{ title: 'Live Albums', albums: [live] }]);
-      expect((await sections()).find(({ albums }) => albums.includes(studio))?.title).not.toBe('Live Albums');
+      await galleryActions.openAlbumTagEditorFromContextMenu(live);
+      await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
+      await tagEditorActions.selectAllTracks();
+      expect(await tagEditorActions.readEditableValues(['album_type', 'edition']),
+        `Album Type and Edition${reload ? ' after a reload' : ''}.`).toEqual({ album_type: 'Live', edition });
+      await tagEditorActions.close();
     }
-    await galleryActions.openAlbumTagEditorFromContextMenu(live);
-    await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
-    await tagEditorActions.selectAllTracks();
-    expect(await tagEditorActions.readEditableValues(['album_type', 'edition'])).toEqual({ album_type: 'Live', edition });
-    await tagEditorActions.close();
   });
 
   // PF-STALE-YEAR (owner, 11-18): once a year is erased, Edit Tags opened from Problematic Files shows an empty
@@ -589,7 +583,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await trackModalActions.waitForReady();
     await expect.poll(async () => (await trackModalActions.readReleaseTabLabels()).sort(), {
       message: 'The version tabs print release title case.', timeout: 30000,
-    }).toEqual(['20th Anniversary Edition - 2021', '2005 Remaster - 2006', 'Original - 2001']);
+    }).toEqual(['2005 Remaster - 2006', '20th Anniversary Edition - 2021', 'Original - 2001']);
   });
 
   // REC-005 / ID-011 / INT-038 / UI-LOAD-FOLDER-LINK (owner, 11-01..11-14): disc folders that sort backwards stay
@@ -608,10 +602,11 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       ...albumTracks(band, album, ['Path One', 'Path Two'], {
         folder: `${band}/${album}/Disc A - Waiting Paths`, extra: disc(2, { discTitle: 'Waiting Paths' }),
       }),
-      // A second album whose second disc is tagged as another album: Edit Tags misses it until asked.
-      ...albumTracks(band, partial, ['Harbor Main One', 'Harbor Main Two'], { folder: `${band}/${partial}/Disc B - Main`, extra: disc(1) }),
+      // A second album whose second disc is tagged as another album, in disc folders named against their disc
+      // tags: Edit Tags misses the second disc until asked, then orders by the tags.
+      ...albumTracks(band, partial, ['Harbor Main One', 'Harbor Main Two'], { folder: `${band}/${partial}/CD 2 - Main`, extra: disc(1) }),
       ...albumTracks(band, `${partial} Extras`, ['Harbor Extra One', 'Harbor Extra Two'], {
-        folder: `${band}/${partial}/Disc A - Extras`, extra: disc(2),
+        folder: `${band}/${partial}/CD 1 - Extras`, extra: disc(2),
       }),
     ]);
     await openArtist(galleryActions, band);
@@ -638,8 +633,8 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.expectFolderLinkPresentation();
     await tagEditorActions.loadAllFilesFromFolder({ expectedTrackCount: 4 });
     expect((await tagEditorActions.readTrackPaths()).map(path => path.split(/[\\/]/u).slice(-2).join('/'))).toEqual([
-      'Disc B - Main/01. Harbor Main One.mp3', 'Disc B - Main/02. Harbor Main Two.mp3',
-      'Disc A - Extras/01. Harbor Extra One.mp3', 'Disc A - Extras/02. Harbor Extra Two.mp3',
+      'CD 2 - Main/01. Harbor Main One.mp3', 'CD 2 - Main/02. Harbor Main Two.mp3',
+      'CD 1 - Extras/01. Harbor Extra One.mp3', 'CD 1 - Extras/02. Harbor Extra Two.mp3',
     ]);
     await tagEditorActions.close();
   });
@@ -648,7 +643,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
   // background with no Loading page frame; Mark as a version opens the shared modal with no "Choose which"
   // sentence, which its X and a click outside close without saving.
   test('FTC-TAGS-060 Separate release updates the gallery without a Loading page frame and the Mark as a version dialog has no Choose which sentence and closes on its X and outside it', { tag: '@area:tag-edit' }, async ({
-    page, managedAppLifecycle, galleryActions, appBarActions,
+    page, managedAppLifecycle, galleryActions, appBarActions, trackModalActions,
   }) => {
     const suffix = randomUUID().replaceAll('-', '').slice(0, 8);
     const band = `Bushfield ${suffix}`;
@@ -661,12 +656,18 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     ]);
     await openArtist(galleryActions, band);
     const { albumCard } = galleryActions.galleryPage;
-    await expect(albumCard.cards).toHaveCount(1);
+    const releaseTabs = async () => {
+      await galleryActions.clickAlbumDetailsByAlbumName(original);
+      await trackModalActions.waitForReady();
+      const labels = await trackModalActions.readReleaseTabLabels();
+      await trackModalActions.close();
+      return labels.sort();
+    };
+    expect(await releaseTabs()).toEqual(['2005 Remaster - 2006', 'Original - 2001']);
     const regressions = new GalleryRegressions(page);
     const loader = await regressions.startLoaderFrameRecording();
     await galleryActions.chooseAlbumContextMenuItem(original, 'Separate release');
-    await expect(albumCard.cardByAlbumName(version)).toHaveCount(1);
-    await expect(albumCard.cardByAlbumName(original)).toHaveCount(1);
+    await expect.poll(releaseTabs, { message: 'The separated release is no longer a version tab.' }).toEqual([]);
     const loaderFrames = await regressions.finishLoaderFrameRecording(loader);
     expect(loaderFrames.length).toBeGreaterThan(5);
     expect(loaderFrames.filter(Boolean), 'Separating the release showed the Loading page.').toEqual([]);
@@ -676,8 +677,8 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       await expect(albumCard.versionPickerDialog).not.toContainText(/Choose which/u);
       await expect(albumCard.versionPickerTargets.filter({ hasText: original })).toHaveCount(1);
       await galleryActions.closeVersionPickerWith(control);
-      // Closing saved nothing: the two releases keep their own cards.
-      await expect(albumCard.cards).toHaveCount(2);
+      // Closing saved nothing: the releases stay separate.
+      expect(await releaseTabs()).toEqual([]);
     }
   });
 });

@@ -15,6 +15,7 @@ import {
 const BUDGET_MS = 150 + 200;
 const SAVE_PATH = '**/utilities/edit-tags';
 const SAVED_NOTICE = /^Saved changes to \d+ tracks? in “.+”\.$/u;
+const RUNNING_NOTICE = /^Updating \d+ tracks? in “.+”\.$/u;
 const FOLD_UNCHECKED = /fold couldn.t be checked/iu;
 const TWIN = 'Twin Release';
 // After TWIN by name: a scan numbers albums by name, and an equal-size fold keeps the older album's card.
@@ -162,8 +163,11 @@ test.describe('Cards change at Save', () => {
     expectShownWithinBudgetAndKept((await structure.stop()).frames,
       frame => JSON.stringify(cardCounts(frame)) === JSON.stringify([[NEW, 2], [TWIN, 2]]), 'Both cards with 2 tracks');
     await expect(tagEditorActions.tagEditor.repairAlertMessage).toHaveText(SAVED_NOTICE);
-    expect((await notices.finish()).some(sample => sample.visible && sample.shown && SAVED_NOTICE.test(sample.text)),
-      'The save never said Saved.').toBe(true);
+    // UI-001: the save is acknowledged while it runs, then says Saved.
+    const shown = (await notices.finish()).filter(sample => sample.visible && sample.shown).map(({ text }) => text);
+    const saving = shown.findIndex(text => RUNNING_NOTICE.test(text));
+    expect(saving, `The save was never acknowledged while it ran: ${JSON.stringify(shown)}`).toBeGreaterThanOrEqual(0);
+    expect(shown.slice(saving).some(text => SAVED_NOTICE.test(text)), 'The save never said Saved.').toBe(true);
   });
 
   test('FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards', { tag: '@area:tag-edit' }, async ({

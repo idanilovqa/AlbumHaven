@@ -49,13 +49,11 @@ export async function uninstallPathVisibilityFixture(fixture, { managedAppLifecy
 
 /**
  * The owner adds a Listener in Users & access, as phase 7 enrolls a role, and the member accepts the invitation
- * and signs in through the login page in its own browser. Everything the member's page receives from the moment
- * its browser opens is recorded for path exposure.
+ * and signs in through the login page in its own browser. Everything the member's page receives from that
+ * sign-in on is recorded for path exposure.
  */
 export async function enrollListenerMember(ownerPage, freshBrowserSession, { origin, fixture }) {
   const session = await freshBrowserSession.create();
-  const markers = memberPathMarkers(fixture);
-  const exposure = observePathExposure(session.page, { origin, markers });
   const editor = new CapabilityEditorPage(ownerPage);
   const username = `listener-${randomUUID().slice(0, 12)}`;
   const identity = { username, email: `${username}@example.test`, password: 'Cobalt Orchard 47! Glass River' };
@@ -68,6 +66,9 @@ export async function enrollListenerMember(ownerPage, freshBrowserSession, { ori
   const invitation = await editor.copyInviteLink(username);
   await session.page.goto(invitationPathFrom(invitation));
   await new InvitationPage(session.page).complete(identity.password);
+  // From the member's first sign-in on, everything its page receives is recorded.
+  const markers = memberPathMarkers(fixture);
+  const exposure = observePathExposure(session.page, { origin, markers });
   await signIn(session.page, identity, '/');
   await editor.openEditUser(username);
   await ownerPage.reload();

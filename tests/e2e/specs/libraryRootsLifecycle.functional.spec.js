@@ -29,11 +29,12 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
   let before;
   let fixture;
   let roots;
-  const openCleanupSearch = async () => {
+  // A search that names one artist opens that artist; the shared prefix lists both in the tree.
+  const openSearch = async (query) => {
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
-    await searchToolbarActions.search(CLEANUP_QUERY, { submitWithEnter: true });
-    await searchToolbarActions.waitForQuery(CLEANUP_QUERY);
+    await searchToolbarActions.search(query, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(query);
   };
   try {
     await stepLogger.step('Save a New Arrivals root and a Hoard root, each holding one album', async () => {
@@ -54,10 +55,13 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       await libraryRootsActions.chooseRoot('New Arrivals', path.basename(roots.arrivals));
       await libraryRootsActions.chooseRoot('Hoard', path.basename(roots.hoard));
       await libraryRootsActions.saveAndIndex();
-      await openCleanupSearch();
-      await expect(albumCard.cardByAlbumName(ARRIVAL_ALBUM)).toHaveAttribute('data-library-sources', 'new_arrivals', { timeout: 60000 });
+      await openSearch(CLEANUP_QUERY);
+      await expect(navigationPanel.sidebarArtistByName(ARRIVAL_ARTIST)).toHaveCount(1, { timeout: 60000 });
+      await expect(navigationPanel.sidebarArtistByName(HOARD_ARTIST)).toHaveCount(1);
+      await openSearch(HOARD_ARTIST);
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveAttribute('data-library-sources', 'hoard', { timeout: 60000 });
-      await expect(navigationPanel.sidebarArtistByName(ARRIVAL_ARTIST)).toHaveCount(1);
+      await openSearch(ARRIVAL_ARTIST);
+      await expect(albumCard.cardByAlbumName(ARRIVAL_ALBUM)).toHaveAttribute('data-library-sources', 'new_arrivals', { timeout: 60000 });
     });
 
     await stepLogger.step('Deleting the New Arrivals folder removes its card live, never showing it as missing', async () => {
@@ -74,14 +78,15 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       expect(frames.some((frame) => frame.cards === 1)).toBe(true);
       expect(frames.filter((frame) => frame.artboxStates.includes('missing') || frame.missingAlerts > 0)).toEqual([]);
       await expect(navigationPanel.sidebarArtistByName(ARRIVAL_ARTIST)).toHaveCount(0, { timeout: 60000 });
-      await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(1);
-      await openCleanupSearch();
-      await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(1);
-      await expect(albumCard.cardByAlbumName(ARRIVAL_ALBUM)).toHaveCount(0);
+      await openSearch(CLEANUP_QUERY);
+      await expect(navigationPanel.sidebarArtistByName(HOARD_ARTIST)).toHaveCount(1, { timeout: 60000 });
       await expect(navigationPanel.sidebarArtistByName(ARRIVAL_ARTIST)).toHaveCount(0);
+      await expect(albumCard.cardByAlbumName(ARRIVAL_ALBUM)).toHaveCount(0);
     });
 
     await stepLogger.step('Deleting the Hoard folder keeps its card with Album not found', async () => {
+      await openSearch(HOARD_ARTIST);
+      await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(1, { timeout: 60000 });
       const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
       fs.rmSync(path.join(roots.hoard, HOARD_ALBUM), { recursive: true });
       await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
@@ -89,7 +94,7 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       const alert = albumCard.missingAlertByAlbumName(HOARD_ALBUM);
       await alert.root.hover();
       await expect(alert.text).toHaveText('Album not found');
-      await openCleanupSearch();
+      await openSearch(HOARD_ARTIST);
       await expect(albumCard.artboxByAlbumName(HOARD_ALBUM)).toHaveAttribute('data-album-artbox-state', 'missing');
     });
 
@@ -103,7 +108,8 @@ test('FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a del
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(0);
       await page.reload();
       await galleryActions.waitForGalleryReady();
-      await openCleanupSearch();
+      await openSearch(CLEANUP_QUERY);
+      await expect(navigationPanel.sidebarArtistByName(HOARD_ARTIST)).toHaveCount(0, { timeout: 60000 });
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(0);
     });
   } finally {

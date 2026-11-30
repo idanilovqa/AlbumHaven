@@ -284,16 +284,6 @@ export class AlbumCard extends BasePage {
     return this.cardByAlbumName(albumName).locator('.gallery-source-action--duplicate');
   }
 
-  /** Selectors the read-only frame recorders sample. */
-  get frameSelectors() {
-    return {
-      card: this.cardSelector,
-      title: this.titleButtonSelector,
-      artbox: '.album-artbox',
-      missingAlert: '[data-small-alert="error"]',
-    };
-  }
-
   missingAlertByAlbumName(albumName) {
     return new SmallAlert(this.cardByAlbumName(albumName).locator('[data-small-alert="error"]').first());
   }

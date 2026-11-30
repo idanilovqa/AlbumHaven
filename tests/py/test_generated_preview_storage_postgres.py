@@ -380,7 +380,10 @@ def test_cancel_and_retry_are_idempotent_state_transitions():
     assert canceled["cancel_requested"] is True
     assert retried["operation_state"] == "queued"
     assert "in ('queued', 'running', 'cancel_requested')" in cancel_connection.calls[0][0]
-    assert "(item.status = 'failed' or (item.status = 'skipped' and item.actual_sha256 is null))" in retry_connection.calls[0][0]
+    assert "item.status in ('failed', 'skipped')" in retry_connection.calls[0][0]
+    # A preview the move skipped was counted as completed: Retry takes that count back before moving it again.
+    assert "completed_count = completed_count - (select item_count from counted_skips)" in retry_connection.calls[0][0]
+    assert "where status = 'skipped' and actual_sha256 is not null" in retry_connection.calls[0][0]
 
 
 def test_retry_resumes_canceled_items_before_another_destination_can_replace_them():
@@ -392,7 +395,7 @@ def test_retry_resumes_canceled_items_before_another_destination_can_replace_the
     state = repository_for(connection).retry_failed(operation_id)
 
     sql, _params = connection.calls[0]
-    assert "(item.status = 'failed' or (item.status = 'skipped' and item.actual_sha256 is null))" in sql
+    assert "item.status in ('failed', 'skipped')" in sql
     assert "operation_state in ('completed_with_failures', 'failed', 'canceled')" in sql
     assert state["operation_state"] == "queued"
 

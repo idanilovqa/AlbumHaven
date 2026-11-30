@@ -794,23 +794,37 @@ def _cancel_sql() -> str:
 
 def _retry_failed_sql() -> str:
     return """
-        with retried as (
+        with retryable as (
+          select item.id, item.status, item.actual_sha256, item.actual_bytes, item.expected_bytes
+          from app.generated_preview_relocation_items item
+          join app.generated_preview_storage storage
+            on storage.storage_key = 1 and storage.operation_id = item.operation_id
+          where item.operation_id = %(operation_id)s::uuid
+            and item.status in ('failed', 'skipped')
+            and storage.operation_state in ('completed_with_failures', 'failed', 'canceled')
+          for update of item
+        ), retried as (
           update app.generated_preview_relocation_items item
           set status = 'pending', actual_bytes = null, actual_sha256 = null,
               last_error = null, started_at = null, finished_at = null
-          from app.generated_preview_storage storage
-          where item.operation_id = %(operation_id)s::uuid
-            -- Failed items, and items a cancel left unfinished (skipped without a recorded checksum). A
-            -- preview the move itself skipped is finished and counted: retrying it counted it twice and
-            -- broke the counters check (FTC-PREVIEW-STORAGE-001).
-            and (item.status = 'failed' or (item.status = 'skipped' and item.actual_sha256 is null))
-            and storage.storage_key = 1
-            and storage.operation_id = item.operation_id
-            and storage.operation_state in ('completed_with_failures', 'failed', 'canceled')
+          from retryable
+          where item.id = retryable.id
           returning item.id
+        ), counted_skips as (
+          -- A preview the move itself skipped was completed and counted (complete_item); moving it again
+          -- takes its count back first, or completed_count passes total_count (FTC-PREVIEW-STORAGE-001).
+          -- A preview a cancel skipped was never completed: it has no recorded checksum.
+          select count(*) as item_count,
+                 coalesce(sum(actual_bytes), 0) as moved_bytes,
+                 coalesce(sum(actual_bytes - expected_bytes), 0) as planned_bytes_delta
+          from retryable
+          where status = 'skipped' and actual_sha256 is not null
         )
         update app.generated_preview_storage storage
         set operation_state = 'queued', failed_count = 0,
+            completed_count = completed_count - (select item_count from counted_skips),
+            completed_bytes = completed_bytes - (select moved_bytes from counted_skips),
+            total_bytes = total_bytes - (select planned_bytes_delta from counted_skips),
             failure_summary = '[]'::jsonb, cancel_requested = false,
             updated_at = now()
         where storage.storage_key = 1

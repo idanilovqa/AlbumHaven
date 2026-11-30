@@ -3246,7 +3246,8 @@ function shouldShowLibraryLoader(view, status = {}, options = {}) {
   if (pendingViewTransition) {
     return true;
   }
-  if (hasSearch && emptyView) {
+  // A search whose only matches are loose tracks found them: it is not "Nothing found" (they show in Loose Tracks).
+  if (hasSearch && emptyView && !options.looseSearchMatches) {
     return true;
   }
   if (sidebarOnlyRootPreview && awaitingInitialDataRefresh) {
@@ -7209,6 +7210,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     forceScanPageVisible: forcedScanPageVisible,
     awaitingInitialDataRefresh: state.awaitingInitialDataRefresh,
     pendingViewTransition,
+    looseSearchMatches: typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true }),
   });
   const finalizingActiveScan = scanPageVisible
     && Boolean(data.scan_in_progress)
@@ -16817,6 +16819,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
+    // Whether the search found only loose tracks decides the empty gallery's "Nothing found".
+    if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
     if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
     return tracks;
   })().finally(() => {
@@ -34167,8 +34171,11 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.loaded = true;
       state.utility.problematicLoadError = '';
         stateCommitMs += roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
+        // A kept detail pinned past this page (its album sorts on a later one) is read again too: only its own
+        // detail can show what a change did to it (FTC-NON-ALBUM-014). An absent unpinned album is gone.
+        const pinnedSelection = Boolean(selectedDetail && pinnedAlbum === selectedDetail && selectedKey !== initialDetailKey);
         return { selectedKey, selectedDetail,
-          selectedSummary: (continuation && unchangedSelection) ? null : selectedSummary,
+          selectedSummary: (continuation && unchangedSelection) ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
           refreshChangedSelection };
       };
 

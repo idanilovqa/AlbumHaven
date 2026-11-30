@@ -146,6 +146,17 @@ test('shouldShowLibraryLoader stays hidden for an idle empty root view', () => {
   }), false);
 });
 
+test('shouldShowLibraryLoader says Nothing found only when the search matched no loose track either', () => {
+  const { shouldShowLibraryLoader } = loadHelpers();
+  const emptySearch = {
+    album_count: 0, artists_sidebar: [], primary_artist_groups: [], family_artist_groups: [], artist_groups: [],
+    query: 'Two Track Rarity Fixture', selected_artist: '',
+  };
+  const idle = { scan_in_progress: false, relations_in_progress: false, covers_in_progress: false };
+  assert.equal(shouldShowLibraryLoader(emptySearch, idle, {}), true);
+  assert.equal(shouldShowLibraryLoader(emptySearch, idle, { looseSearchMatches: true }), false);
+});
+
 test('shouldShowLibraryLoader stays visible while the library is empty and startup work is active', () => {
   const { shouldShowLibraryLoader } = loadHelpers();
 

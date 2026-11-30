@@ -817,6 +817,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     forceScanPageVisible: forcedScanPageVisible,
     awaitingInitialDataRefresh: state.awaitingInitialDataRefresh,
     pendingViewTransition,
+    looseSearchMatches: typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true }),
   });
   const finalizingActiveScan = scanPageVisible
     && Boolean(data.scan_in_progress)

@@ -449,6 +449,11 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     # Added before the private boundary so it runs inside it, where the actor is resolved.
     app.add_middleware(CoverReferenceBoundary)
+    # Outside the cover boundary (which names cover paths first), inside the private boundary: a library path
+    # leaves only as a track reference for anyone who may not read paths, and comes back as the path (COL-07).
+    from music_app.services.track_path_references import TrackPathReferenceBoundary
+
+    app.add_middleware(TrackPathReferenceBoundary)
     install_private_route_boundary(app)
     immutable_nested_javascript_paths = {
         "/static/js/audio-worklets/gapless-playback-processor.js",

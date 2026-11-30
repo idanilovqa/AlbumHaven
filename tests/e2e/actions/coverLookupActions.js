@@ -1523,7 +1523,7 @@ export class CoverLookupActions {
   // Owner (COVER-PASTE-SCROLL-TO-MATCH): extracting a picture the lookup already lists adds no card; the
   // lookup scrolls to the existing card and it glows as the suggestion.
   async expectExistingCardRevealedAndSuggested(card) {
-    await expect(card).toHaveClass(/is-suggested/);
+    await expect(card).toHaveClass(/\bis-suggested\b/);
     await expect.poll(() => this.coverLookup.isCardInsideModalBody(card), {
       message: 'Expected the matching card to be scrolled into the lookup.',
     }).toBe(true);

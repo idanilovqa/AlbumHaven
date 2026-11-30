@@ -6,7 +6,7 @@ const { validatePerformanceChangeImpact } = require('./performance-change-impact
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 
 const EXPECTED_TARGET_COUNT = 31;
-const EXPECTED_CASE_COUNT = 63;
+const EXPECTED_CASE_COUNT = 64;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({

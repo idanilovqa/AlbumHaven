@@ -10027,3 +10027,53 @@ require('node:test')('LOCAL cover delete buttons use the shared Button disabled 
   context.syncCoverLookupSaveButton();
   assert.deepEqual(deleteButtons.map((item) => [item.disabled, item.attributes['aria-disabled']]), [[false, 'false'], [false, 'false']]);
 });
+
+require('node:test')('FTC-COVERS-061: an Other art picture saved as the cover reopens in LOCAL under its own name', async () => {
+  const sourcePath = 'C:/music/Mastodon/Art/Front-Larger.jpg';
+  const album = {
+    key: 'mastodon::crack-the-skye::2009',
+    cover_ref: 'C:/music/Mastodon/cover.jpg',
+    tracks: [{ path: 'C:/music/Mastodon/01.flac' }],
+  };
+  const signature = (value) => (value?.tracks || []).map((track) => String(track?.path || '')).join('|');
+  const context = loadHelper({
+    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
+    showToast: () => {},
+    buildTrackPathSignature: signature,
+    getAlbumPathSignature: signature,
+    persistCoverLookupNotificationTasks: () => {},
+    buildCoverUrl: () => '/cover?chosen',
+    fetch: () => new Promise(() => {}),
+  });
+  const otherArt = { candidate_cover_ref: sourcePath, filename: 'Front-Larger.jpg', relative_path: 'Art\Front-Larger.jpg' };
+  context.state.coverLookup = {
+    modal: {
+      album,
+      taskId: '',
+      pendingLocalRef: sourcePath,
+      selectedRemoteId: '',
+      localCovers: [{ candidate_cover_ref: album.cover_ref, relative_path: 'cover.jpg', is_active: true }],
+      otherArt: [otherArt],
+    },
+    tasks: [],
+    optimisticAlbumCovers: {},
+  };
+  context.closeCoverLookupModal = () => {};
+  context.markAlbumCoverRefsFresh = () => {};
+  context.syncCoverLookupAlbumReferences = () => {};
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  context.cacheCoverLookupGalleryPayload(album, {
+    ok: true,
+    local_inventory_complete: true,
+    selected_source_cover_ref: album.cover_ref,
+    local_covers: context.state.coverLookup.modal.localCovers,
+    other_art: [otherArt],
+  });
+
+  context.saveLocalCoverFromLookup(sourcePath);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const active = context.cachedCoverLookupGalleryPayload(album).local_covers.find((cover) => cover.is_active);
+  assert.equal(active.candidate_cover_ref, sourcePath);
+  assert.equal(active.relative_path, 'Art\Front-Larger.jpg', 'the reopened card is never an unnamed "Cover art" card');
+});

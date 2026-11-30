@@ -42782,7 +42782,8 @@ async function saveLocalCoverFromLookup(sourceRef) {
   if (!album || !sourceRef || state.coverLookup.modal.saving || isCoverLookupMutationBlockingControls(album)
       || repeatsPendingCoverLookupSave(album, choice)) return;
   const inventoryKey = buildCoverLookupGalleryCacheKey(album);
-  const listedCovers = state.coverLookup.modal.localCovers;
+  // An Other art picture chosen as the cover keeps its name in the reopened LOCAL section (FTC-COVERS-061).
+  const listedCovers = [...(state.coverLookup.modal.localCovers || []), ...(state.coverLookup.modal.otherArt || [])];
   let previousAlbum = null;
   let previousGallery = null;
   let previousInventoryMutationSnapshot = null;

@@ -1727,6 +1727,7 @@ export class CoverLookupActions {
       candidateFullSize,
       selectedCoverPath,
       updatedAlbum: payload.updated_album || null,
+      replacedCoverBackup: payload.replaced_cover_backup || null,
       immediateCoverState,
     };
   }

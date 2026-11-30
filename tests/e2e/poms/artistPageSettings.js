@@ -85,6 +85,37 @@ export class ArtistPageSettings extends BasePage {
     ), { timeout: options.timeout || 10000 });
   }
 
+  get nonAlbumPreparationNoteSelector() {
+    return '[data-loose-tracks-preparation-note]';
+  }
+
+  get nonAlbumTrackTotalSelector() {
+    return '.album-track-table__total';
+  }
+
+  // Every frame of the open Loose Tracks page until the preparation note has come and gone and a non-zero
+  // "N tracks" total shows (or the timeout): the note's text and the total on each frame.
+  async recordPreparationNoteFrames({ timeoutMs }) {
+    // parity-check: allow-read-only-measurement-evaluate records the visible note and total on every frame.
+    return this.nonAlbumTracksModal.evaluate((modal, { noteSelector, totalSelector, limitMs }) => new Promise((resolve) => {
+      const recorded = [];
+      const started = performance.now();
+      let sawNote = false;
+      const frame = () => {
+        const note = modal.querySelector(noteSelector);
+        const total = modal.querySelector(totalSelector);
+        const atMs = Math.round(performance.now() - started);
+        recorded.push({ atMs, note: note ? note.textContent.trim() : null, total: total ? total.textContent.trim() : null });
+        sawNote = sawNote || Boolean(note);
+        const done = sawNote && !note && /[1-9][\d,]* tracks?/.test(total?.textContent || '');
+        if (done || atMs > limitMs) resolve(recorded);
+        else requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    }), { noteSelector: this.nonAlbumPreparationNoteSelector, totalSelector: this.nonAlbumTrackTotalSelector,
+      limitMs: timeoutMs });
+  }
+
   async readLibraryWideSearchIndicatorWidth() {
     // parity-check: allow-read-only-measurement-evaluate measures the visible search-match dot.
     return this.libraryWideNonAlbumTracksButton.evaluate(node => getComputedStyle(node, '::after').width);

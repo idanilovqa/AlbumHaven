@@ -12575,6 +12575,30 @@
   {
     "config": "playwright.synthetic-large-library.config.cjs",
     "project": "synthetic-large-library",
+    "test": "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js",
+    "case": "FTC-GALLERY-STARTUP-008P synthetic-large cold first start after a deploy › Loose Tracks shows its preparation progress while start-up rebuilds an outdated store",
+    "profile": "synthetic-large-library",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "databaseScenarios": [
+      "large-library:loose-track-store-previous-builder"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-large-library"
+    ],
+    "expectedContracts": [
+      "loose-track-store-preparation-progress",
+      "loose-track-preparation-note-rises-then-gives-way-to-rows",
+      "one-finished-loose-track-list-request-after-the-build"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-gallery-startup-008p-loose-tracks"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.synthetic-large-library.config.cjs",
+    "project": "synthetic-large-library",
     "test": "tests/e2e/syntheticLargeLibrary/albumTitleSearchPerformance.spec.js",
     "case": "FTC-SEARCH-NAV-029P synthetic-large album-title search performance › correct album becomes visible within the approved budget",
     "profile": "synthetic-large-library",

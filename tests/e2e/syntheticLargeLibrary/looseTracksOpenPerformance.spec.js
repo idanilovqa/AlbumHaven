@@ -59,8 +59,10 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
     });
 
     await stepLogger.step('Open one artist Loose Tracks to every row on desktop', async () => {
+      // A search only auto-selects its top match; Non-album tracks belongs to an artist chosen in the tree.
       await searchToolbarActions.search(ARTIST);
       await navigationPanelActions.waitForSidebarSelection(ARTIST, { timeout: 120000 });
+      await navigationPanelActions.selectSidebarArtistByName(ARTIST);
       await galleryActions.waitForSelectedArtistGallery(ARTIST, { timeout: 120000, queryValue: ARTIST });
       await artistPageSettingsActions.prepareArtistNonAlbumTracks({ timeout: 120000 });
       measurements.artistOpenMs = await measureInteractionToPaint(
@@ -76,6 +78,7 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       await phoneSession.galleryActions.goto('/');
       await phoneSession.galleryActions.waitForGalleryReady();
       await phone.search(ARTIST);
+      await phone.selectRailArtist(ARTIST);
       await phoneSession.artistPageSettingsActions.prepareArtistNonAlbumTracks({ timeout: 120000 });
       measurements.artistPhoneOpenMs = await measureInteractionToPaint(
         phoneSession.page,

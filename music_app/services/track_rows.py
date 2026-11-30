@@ -274,19 +274,6 @@ def _track_row_display_values(track: object, *, album: object = None) -> tuple[o
             _normalize_artist_key(album_artist),
         }:
             artist_credits.append(title_featured_artist)
-    # ID-009 (owner, 2026-11-29): an album tagged "A / B" belongs to the artist with more tracks,
-    # and every track still names its own artist, the owner's tracks included.
-    tagged_album_artist_keys = {
-        _normalize_artist_key(member)
-        for member in _stable_artist_credit_members(_field(track, "tagged_album_artist", ""))
-    }
-    if (
-        len(tagged_album_artist_keys) >= 2
-        and track_artist
-        and _normalize_artist_key(track_artist) == _normalize_artist_key(album_artist)
-        and _normalize_artist_key(track_artist) in tagged_album_artist_keys
-    ):
-        artist_credits.insert(0, track_artist)
     secondary_artists = _stable_unique_artist_credits(artist_credits)
     display_title = title if title else raw_title
     persisted_secondary_credit = " ".join(

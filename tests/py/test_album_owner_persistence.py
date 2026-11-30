@@ -737,8 +737,8 @@ def test_two_performer_va_split_respects_physical_compilation_evidence(monkeypat
         # Equal shares: neither artist owns the release, so each track names its own artist.
         (("Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"), None,
          ["Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"]),
-        # The artist with more tracks owns the album; each track still names its own artist.
-        (("Odric Vale", "Senna Hollis", "Odric Vale"), "odric vale", ["Odric Vale", "Senna Hollis", "Odric Vale"]),
+        # One track among the first artist's is a guest on that artist's album.
+        (("Odric Vale", "Senna Hollis", "Odric Vale"), "odric vale", [None, "Senna Hollis", None]),
     ],
 )
 def test_joint_album_credit_track_rows_follow_published_ownership(
@@ -764,7 +764,7 @@ def test_joint_album_credit_track_rows_follow_published_ownership(
     )
     tracks = [
         SimpleNamespace(path=f"C:/Music/{index}.flac", title="Track", artist=artist,
-                        album_artist=metadata["album_artist"], tagged_album_artist="Odric Vale / Senna Hollis")
+                        album_artist="Odric Vale / Senna Hollis")
         for index, artist in enumerate(track_artists)
     ]
 

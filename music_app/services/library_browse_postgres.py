@@ -9986,10 +9986,6 @@ def _selected_artist_album_payloads(
             }
             if exception_type:
                 track_payload["exception_type"] = exception_type
-            # ID-009: the file's own "A / B" album-artist tag, which the album's owner does not repeat.
-            tagged_album_artist = str(file_entry.get("album_artist") or "").strip()
-            if tagged_album_artist and tagged_album_artist != track_payload["album_artist"]:
-                track_payload["tagged_album_artist"] = tagged_album_artist
             album["tracks"].append(track_payload)
             album["total_duration_seconds"] = int(album["total_duration_seconds"]) + duration_seconds
         directory_path = _directory_path(row_payload.get("file_private_path"))

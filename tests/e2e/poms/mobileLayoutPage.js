@@ -213,11 +213,14 @@ export class MobileLayoutPage {
     const point = await this.galleryCards.evaluateAll((cards, covered) => {
       for (const card of cards) {
         const box = card.getBoundingClientRect();
-        const x = box.left + box.width / 2;
         const y = box.top + Math.min(box.height / 2, 60);
-        const insideCover = covered && x >= covered.x && x <= covered.x + covered.width
-          && y >= covered.y && y <= covered.y + covered.height;
-        if (box.width > 0 && y > 0 && y < window.innerHeight - 120 && !insideCover) return { x, y };
+        const coversRow = covered && y >= covered.y && y <= covered.y + covered.height;
+        // An open surface leaves only the card's strips beside it; aim at the middle of the wider one.
+        const strips = coversRow
+          ? [[box.left, Math.min(box.right, covered.x - 4)], [Math.max(box.left, covered.x + covered.width + 4), box.right]]
+          : [[box.left, box.right]];
+        const [left, right] = strips.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0];
+        if (right - left >= 8 && y > 0 && y < window.innerHeight - 120) return { x: (left + right) / 2, y };
       }
       return null;
     }, coverBox);

@@ -17,6 +17,10 @@ class FakeCursor:
     def fetchall(self):
         return list(self._rows)
 
+    def fetchmany(self, size):
+        rows, self._rows = self._rows[:size], self._rows[size:]
+        return rows
+
     def fetchone(self):
         return self._rows[0] if self._rows else None
 
@@ -4561,6 +4565,35 @@ def test_postgres_scan_cache_load_uses_authoritative_private_path():
 
     assert set(file_cache) == {current_path}
     assert file_cache[current_path]["path"] == current_path
+
+
+def test_full_rescan_snapshot_hydrates_in_batches_stepping_aside_for_requests(monkeypatch):
+    from music_app.services import foreground_requests, scan_cache_persistence
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    paths = [f"C:/Library/Artist/Album/{index:02d}.mp3" for index in range(5)]
+    connection = FakeConnection(
+        snapshot_rows=[{"scan_cache": {"library_root_identity": "root-identity", "last_scan": 5.0}}],
+        file_rows=[{"private_path": path, "file_entry": {
+            "path": path, "album": "Album", "album_artist": "Artist", "artist": "Artist", "title": path,
+        }} for path in paths],
+    )
+    hydrated_before_each_pause = []
+    monkeypatch.setattr(scan_cache_persistence, "_SNAPSHOT_HYDRATION_BATCH", 2)
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: connection,
+    )
+    real_hydrate = scan_cache_persistence._hydrated_file_entry
+    hydrated = []
+    monkeypatch.setattr(scan_cache_persistence, "_hydrated_file_entry",
+                        lambda row: hydrated.append(row) or real_hydrate(row))
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: hydrated_before_each_pause.append(len(hydrated)))
+
+    file_cache, *_metadata = adapter.load_snapshot_strict("root-identity")
+
+    assert set(file_cache) == set(paths)
+    assert hydrated_before_each_pause == [2, 4, 5]
 
 
 def test_postgres_scan_cache_adapter_ignores_mismatched_root_identity(monkeypatch):

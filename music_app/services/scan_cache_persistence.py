@@ -13,6 +13,7 @@ import threading
 from typing import Any, Protocol
 
 from config import PERSISTENCE_BACKEND_POSTGRES
+from music_app.services import foreground_requests
 from music_app.services.album_local_cover_integrity import (
     inferred_local_cover_belongs_to_track,
     split_folder_covers,
@@ -83,6 +84,8 @@ ScanCacheSnapshot = tuple[dict[str, dict[str, object]], float, dict[str, object]
 _LOGGER = logging.getLogger(__name__)
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
+# A full rescan loads the whole file cache; it converts and hydrates this many rows between pauses for requests.
+_SNAPSHOT_HYDRATION_BATCH = 2_000
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -991,13 +994,17 @@ class PostgresScanCacheAdapter:
                 return {}, 0.0, {}, 0.0, None
             if not self._root_identity_matches(snapshot_payload.get("library_root_identity"), root_identity):
                 return {}, 0.0, {}, 0.0, None
-            file_rows = list(connection.execute(_load_file_entries_sql(), {"source": _SOURCE}).fetchall())
-
-        file_cache = dict(
-            hydrated
-            for row in file_rows
-            if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
-        )
+            # Rows are converted and hydrated a batch at a time, stepping aside for requests in between: the whole
+            # library at once held the interpreter for hundreds of milliseconds at a full rescan's start.
+            cursor = connection.execute(_load_file_entries_sql(), {"source": _SOURCE})
+            file_cache: dict[str, dict[str, object]] = {}
+            while rows := cursor.fetchmany(_SNAPSHOT_HYDRATION_BATCH):
+                file_cache.update(
+                    hydrated
+                    for row in rows
+                    if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
+                )
+                foreground_requests.step_aside()
 
         relation_views = deserialize_relation_views(snapshot_payload.get("relation_views"))
         return (

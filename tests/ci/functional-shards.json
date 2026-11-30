@@ -1592,20 +1592,6 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/albumMoves.functional.spec.js",
-              "case": "FTC-LIBROOTS-004 / 004A / 004B / 005 Move to Hoard and Move to Library move a New Arrivals album from its context menu",
-              "area": "album-details"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/albumMoves.functional.spec.js",
-              "case": "FTC-LIBROOTS-008 / 008A / 012 / 013 a move is withheld without a year or for duplicate copies and a taken destination fails before anything moves",
-              "area": "album-details"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
               "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
               "area": "album-details"

@@ -77,13 +77,3 @@ export function recordScanIndicatorFrames(appBar) {
 export function countScanCycles(frames) {
   return frames.filter((frame, index) => frame.scanning && !frames[index - 1]?.scanning).length;
 }
-
-/** When (page clock) the last response for `pathname` finished arriving, from Resource Timing. */
-export async function readResponseEnd(page, pathname) {
-  // parity-check: allow-read-only-measurement-evaluate -- read the browser's own resource timing entry
-  return page.evaluate((wanted) => {
-    const entries = performance.getEntriesByType('resource')
-      .filter((entry) => new URL(entry.name).pathname === wanted);
-    return entries.length ? entries.at(-1).responseEnd : null;
-  }, pathname);
-}

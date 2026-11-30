@@ -1,5 +1,3 @@
-import path from 'node:path';
-
 import { expect } from '@playwright/test';
 
 import { SettingsIntegrations } from '../poms/settingsIntegrations.js';
@@ -19,10 +17,9 @@ const POLICIES = Object.freeze({
 // Integrations › Library, the folder picker, the move switches, and Save.
 export class LibraryRootsActions {
   constructor(page, {
-    appBarActions, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
+    appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
   }) {
     this.page = page;
-    this.galleryActions = galleryActions;
     this.settings = new SettingsIntegrations(page);
     this.appBarActions = appBarActions;
     this.settingsModalAppBarActions = settingsModalAppBarActions;
@@ -57,31 +54,12 @@ export class LibraryRootsActions {
     await this.settings.roots(title).last().fill(value);
   }
 
-  async chooseMoveDestination(label, rootPath) {
-    const { title } = POLICIES[label];
-    await this.settings.enableMovePolicy(label);
-    if ((await this.settings.rootValues(title)).filter((value) => value.trim()).length > 1) {
-      await this.settings.choosePolicy(label, rootPath);
-    }
-  }
-
   /** Save the draft and wait for the indexing it starts to finish. */
   async saveAndIndex() {
     const result = await this.settings.saveResult();
     expect(result.status).toBe(200);
     await this.appBarActions.waitForIncrementalScanComplete({ timeout: 180000 });
     return result;
-  }
-
-  /** Add the three owned move roots, point both move destinations at them, and save. */
-  async saveMoveRoots(roots) {
-    const arrivalsPath = await this.chooseRoot('New Arrivals', path.basename(roots.arrivals));
-    const hoardPath = await this.chooseRoot('Hoard', path.basename(roots.hoard));
-    const mainPath = await this.chooseRoot('Main Library', path.basename(roots.main));
-    await this.chooseMoveDestination('Move to Hoard', hoardPath);
-    await this.chooseMoveDestination('Library destination', mainPath);
-    await this.saveAndIndex();
-    return { arrivalsPath, hoardPath, mainPath };
   }
 
   saveResult() { return this.settings.saveResult(); }
@@ -100,41 +78,6 @@ export class LibraryRootsActions {
       .nth(index)
       .click();
     await expect.poll(() => this.settings.rootValues(title)).not.toContain(rootPath);
-  }
-
-  /** The Move items the album's context menu offers, in order, then close the menu. */
-  async readMoveItems(albumName) {
-    const { albumCard } = this.galleryActions.galleryPage;
-    await this.galleryActions.openAlbumContextMenu(albumName);
-    const labels = (await albumCard.contextMoveItems.allTextContents()).map((label) => label.trim());
-    await this.galleryActions.dismissAlbumContextMenu();
-    return labels;
-  }
-
-  /**
-   * Choose a Move item from the album's context menu and answer the browser confirmation.
-   * Returns the confirmation text, the posted body, and the move response.
-   */
-  async moveFromContextMenu(albumName, label, { accept = true } = {}) {
-    const { albumCard } = this.galleryActions.galleryPage;
-    await this.galleryActions.openAlbumContextMenu(albumName);
-    const dialogPromise = this.page.waitForEvent('dialog');
-    const responsePromise = accept
-      ? this.page.waitForResponse((response) => response.request().method() === 'POST'
-        && new URL(response.url()).pathname === '/utilities/move-album', { timeout: 120000 })
-      : null;
-    await albumCard.contextMenuItem(label).click();
-    const dialog = await dialogPromise;
-    const confirmation = { type: dialog.type(), message: dialog.message() };
-    if (accept) await dialog.accept(); else await dialog.dismiss();
-    if (!responsePromise) return { confirmation };
-    const response = await responsePromise;
-    return {
-      confirmation,
-      requestBody: response.request().postDataJSON(),
-      status: response.status(),
-      payload: await response.json(),
-    };
   }
 
   /** Put the roots and move policy back exactly as `before` had them. */

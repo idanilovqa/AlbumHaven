@@ -57,15 +57,6 @@ export function createLibraryRootsFixture(pickerBase) {
       return directory;
     },
 
-    /** A New Arrivals, a Hoard and a Main Library root for album moves. */
-    moveRoots(prefix) {
-      return {
-        arrivals: this.root(`Roots E2E ${prefix} Arrivals`),
-        hoard: this.root(`Roots E2E ${prefix} Hoard`),
-        main: this.root(`Roots E2E ${prefix} Main`),
-      };
-    },
-
     /**
      * Write a tagged album into `directory` (a folder inside an owned root). A null year writes an
      * empty year tag. `cover` writes a folder cover.jpg in that colour.

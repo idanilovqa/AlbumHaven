@@ -294,18 +294,6 @@ export class AlbumCard extends BasePage {
     };
   }
 
-  sourceBadgeByAlbumName(albumName, category) {
-    return this.cardByAlbumName(albumName).locator(`.gallery-source-action--${category}`);
-  }
-
-  contextMenuItem(label) {
-    return this.contextMenu.getByRole('button', { name: label, exact: true });
-  }
-
-  get contextMoveItems() {
-    return this.contextMenu.locator('[data-album-card-action^="move_to_"]');
-  }
-
   missingAlertByAlbumName(albumName) {
     return new SmallAlert(this.cardByAlbumName(albumName).locator('[data-small-alert="error"]').first());
   }

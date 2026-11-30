@@ -641,10 +641,10 @@ export const test = base.extend({
   },
 
   libraryRootsActions: async ({
-    page, appBarActions, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
+    page, appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
   }, use) => {
     await use(new LibraryRootsActions(page, {
-      appBarActions, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
+      appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
     }));
   },
 

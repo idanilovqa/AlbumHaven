@@ -108,6 +108,9 @@ export class TagEditor extends BasePage {
     this.trackNameInput = this.overlay.locator('input[data-tag-field="title"]');
     this.genreInput = this.overlay.locator('input[data-tag-field="genre"]');
     this.yearInput = this.overlay.locator('input[data-tag-field="year"]');
+    this.editionInput = this.overlay.locator('input[data-tag-field="edition"]');
+    this.albumTypeInput = this.overlay.locator('input[data-tag-field="album_type"]');
+    this.title = this.overlay.locator('#tag-editor-title');
     this.trackNumberInput = this.overlay.locator('input[data-tag-field="track_number"]');
     this.discNumberInput = this.overlay.locator('input[data-tag-field="disc_number"]');
     this.exceptionSelect = this.overlay.locator('input[data-tag-field="exception_type"]');
@@ -339,6 +342,35 @@ export class TagEditor extends BasePage {
       throw new Error('The tag editor backdrop gesture point overlaps the dialog.');
     }
     return point;
+  }
+
+  // UI-LOAD-FOLDER-LINK (owner, 11-14): the folder link's type, colour, underline and box beside the path and the
+  // editor's title, read in one evaluation.
+  async readFolderLinkPresentation() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the rendered folder link, path and title styles
+    return this.folderLoadButton.evaluate((link, selectors) => {
+      const luminance = (color) => {
+        const [r, g, b] = (color.match(/[\d.]+/gu) || []).slice(0, 3).map(Number).map((value) => {
+          const channel = value / 255;
+          return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+      };
+      const style = getComputedStyle(link);
+      const path = document.querySelector(selectors.path);
+      const title = document.querySelector(selectors.title);
+      const box = link.getBoundingClientRect();
+      return {
+        fontSize: parseFloat(style.fontSize),
+        titleFontSize: parseFloat(getComputedStyle(title).fontSize),
+        pathFontSize: parseFloat(getComputedStyle(path).fontSize),
+        luminance: luminance(style.color),
+        pathLuminance: luminance(getComputedStyle(path).color),
+        underline: style.textDecorationLine,
+        background: style.backgroundColor,
+        box: { x: box.x, y: box.y, width: box.width, height: box.height },
+      };
+    }, { path: '#tag-editor-modal .tag-editor-folder-path', title: '#tag-editor-title' });
   }
 
   // SMALL-EDITTAGS-DELAYED-FAILURE (owner): records every animation frame in which the Edit Tags window is on

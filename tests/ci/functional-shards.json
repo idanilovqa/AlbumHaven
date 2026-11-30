@@ -1454,6 +1454,34 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and leaves Edition unchanged and moves the card into Live Albums",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-TAGS-057 Edit Tags opened from Problematic Files after the year was erased shows an empty Year",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-TAGS-058 version tabs print release title case with lower case ordinal suffixes",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-TAGS-059 disc folders that sort backwards stay one album in disc order with a named disc length and loading the rest of the folder adds the second disc after the first",
+              "area": "tag-edit"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/editTagsLayoutVisibility.spec.js",
               "case": "FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it",
               "area": "tag-edit"

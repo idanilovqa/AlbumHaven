@@ -15347,6 +15347,119 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and leaves Edition unchanged and moves the card into Live Albums",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-type-live-round-trip",
+    "databaseScenarios": [
+      "tag-edit:owned-album-type-live-round-trip"
+    ],
+    "filesystemScenarios": [
+      "media-copy:album-type-live-round-trip"
+    ],
+    "expectedContracts": [
+      "album-type-round-trips",
+      "live-album-section"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:album-type-live-round-trip",
+      "filesystemCopy": "media/cases/album-type-live-round-trip"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-057 Edit Tags opened from Problematic Files after the year was erased shows an empty Year",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "pf-erased-year-edit-tags",
+    "databaseScenarios": [
+      "tag-edit:owned-pf-erased-year-edit-tags"
+    ],
+    "filesystemScenarios": [
+      "media-copy:pf-erased-year-edit-tags"
+    ],
+    "expectedContracts": [
+      "pf-edit-tags-shows-erased-year-empty"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:pf-erased-year-edit-tags",
+      "filesystemCopy": "media/cases/pf-erased-year-edit-tags"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-058 version tabs print release title case with lower case ordinal suffixes",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "version-tab-title-case",
+    "databaseScenarios": [
+      "tag-edit:owned-version-tab-title-case"
+    ],
+    "filesystemScenarios": [
+      "media-copy:version-tab-title-case"
+    ],
+    "expectedContracts": [
+      "version-tabs-release-title-case",
+      "ordinal-suffix-lower-case"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:version-tab-title-case",
+      "filesystemCopy": "media/cases/version-tab-title-case"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-059 disc folders that sort backwards stay one album in disc order with a named disc length and loading the rest of the folder adds the second disc after the first",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "backward-disc-folders",
+    "databaseScenarios": [
+      "tag-edit:owned-backward-disc-folders"
+    ],
+    "filesystemScenarios": [
+      "media-copy:backward-disc-folders"
+    ],
+    "expectedContracts": [
+      "disc-tag-order-over-folder-name",
+      "named-disc-own-length",
+      "load-folder-adds-disc-in-order",
+      "load-folder-link-presentation"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:backward-disc-folders",
+      "filesystemCopy": "media/cases/backward-disc-folders"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
     "profile": "functional-core",
     "setupScope": "isolated",

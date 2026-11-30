@@ -684,6 +684,24 @@ test('loose-track search indicator follows confirmed custom-collection results a
   assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
 });
 
+test('decision A: the search answer drives the loose-track dot until the Loose Tracks read answers', async () => {
+  const { context } = loadHelper();
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.buildApiUrl = view => `/view-data?q=${encodeURIComponent(view.query || '')}`;
+  context.state.view = { query: 'Rarity', library_non_album_search_match: true };
+  assert.equal(context.hasHydratedLibraryNonAlbumTracks(), false);
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), true, 'the dot shows with the first results frame');
+  context.state.view.library_non_album_search_match = null;
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false, 'an unknown answer waits for the read');
+  context.state.view.library_non_album_search_match = true;
+  context.fetch = async () => ({ ok: true, json: async () => ({ non_album_tracks: [], library_non_album_tracks: [] }) });
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false, 'the hydrated read decides');
+  context.state.view.query = '';
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
+});
+
 test('library-wide non-album tracks hydrate after artist hydration completes', async () => {
   const { context } = loadHelper();
   const requested = [];

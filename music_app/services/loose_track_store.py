@@ -20,7 +20,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 # 3: rows keep every artist scope key the matcher tests (0300), so a selected artist reads only its own rows.
-BUILDER_VERSION = 3
+# 4: rows keep the text the search matcher tests (0318), so a search answer finds its loose matches by index.
+BUILDER_VERSION = 4
 # A read drains inline only while this few tracks wait; more wait for the background drain.
 INLINE_DRAIN_LIMIT = 50
 DRAIN_BATCH = 500
@@ -178,21 +179,62 @@ def read_candidates(connection: Any, *, limit: int) -> list[dict[str, object]]:
     return [dict(dict(row)["candidate"]) for row in rows]
 
 
+def read_search_candidates(
+    connection: Any,
+    *,
+    folded_pattern: str,
+    plain_pattern: str,
+    artist_keys: Iterable[str],
+    limit: int,
+) -> tuple[list[dict[str, object]], bool]:
+    """Active roots' stored candidate rows of at most ``limit`` tracks whose stored search text (the 0318 indexes)
+    or artist scope keys (the 0300 index) can meet a search, and whether more tracks can. The caller's matcher
+    decides which of them match."""
+    rows = [dict(row) for row in connection.execute(
+        f"""select track_rows.track_id,
+              coalesce(jsonb_agg(stored.value) filter (where roots.id is not null), '[]'::jsonb) as files
+            from (
+              select track_id, track from library.non_album_track_rows
+              where library_id = {_LIBRARY_SQL}
+                and (search_folded like %(folded)s or search_plain like %(plain)s
+                     or scope_keys && %(keys)s::text[])
+              order by track_id limit %(limit)s) track_rows
+            cross join lateral jsonb_array_elements(track_rows.track -> 'files') as stored(value)
+            left join library.library_roots roots
+              on roots.id = (stored.value ->> 'root_id')::bigint and roots.is_active is true
+            group by track_rows.track_id""",
+        {"folded": folded_pattern, "plain": plain_pattern, "keys": sorted(set(artist_keys)), "limit": int(limit) + 1},
+    ).fetchall()]
+    more = len(rows) > int(limit)
+    tracks = sorted(rows, key=lambda row: int(row["track_id"]))[: int(limit)]
+    return [dict(candidate) for row in tracks for candidate in row["files"]], more
+
+
 def _write_rows(connection: Any, rows: Mapping[int, Mapping[str, object]]) -> None:
     if not rows:
         return
+    from music_app.services.library_browse_postgres import non_album_search_text
+
+    items = []
+    # Written in track_id order, so concurrent drains lock rows in one order.
+    for track_id in sorted(rows):
+        files = rows[track_id]["files"]
+        search_folded, search_plain = non_album_search_text(files)
+        items.append({
+            "track_id": track_id, "track": rows[track_id], "scope_keys": scope_keys(files),
+            "search_folded": search_folded, "search_plain": search_plain,
+        })
     connection.execute(
-        f"""insert into library.non_album_track_rows (library_id, track_id, track, scope_keys, updated_at)
+        f"""insert into library.non_album_track_rows
+              (library_id, track_id, track, scope_keys, search_folded, search_plain, updated_at)
             select {_LIBRARY_SQL}, (item ->> 'track_id')::bigint, item -> 'track',
-              array(select jsonb_array_elements_text(item -> 'scope_keys')), now()
+              array(select jsonb_array_elements_text(item -> 'scope_keys')),
+              item ->> 'search_folded', item ->> 'search_plain', now()
             from jsonb_array_elements(%(rows)s::jsonb) as rows(item)
             on conflict (library_id, track_id) do update
-              set track = excluded.track, scope_keys = excluded.scope_keys, updated_at = now()""",
-        # Written in track_id order, so concurrent drains lock rows in one order.
-        {"rows": json.dumps([
-            {"track_id": track_id, "track": rows[track_id], "scope_keys": scope_keys(rows[track_id]["files"])}
-            for track_id in sorted(rows)
-        ])},
+              set track = excluded.track, scope_keys = excluded.scope_keys,
+                search_folded = excluded.search_folded, search_plain = excluded.search_plain, updated_at = now()""",
+        {"rows": json.dumps(items)},
     )
 
 

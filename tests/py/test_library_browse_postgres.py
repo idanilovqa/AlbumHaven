@@ -15,6 +15,17 @@ from music_app.services.utils import artist_collation_key
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
+@pytest.fixture(autouse=True)
+def _search_answers_without_the_loose_tracks_store(monkeypatch):
+    """This module's fake connections do not model the Loose Tracks store, so a search answer here carries no
+    loose-match flag; test_loose_track_search_match_postgres.py proves that flag on a real store."""
+    from music_app.services import library_browse_postgres as browse
+
+    monkeypatch.setattr(
+        browse.PostgresLibraryBrowseRepository, "_library_loose_tracks_search_match", lambda *_args: None,
+    )
+
+
 def test_duplicate_reconstruction_reuses_cover_paths_without_changing_payloads(monkeypatch, tmp_path):
     from copy import deepcopy
     from music_app.services import library_browse_postgres as browse
@@ -11880,6 +11891,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
             "key": "split artist::split album::year::1999",
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
+            "album_id": 501,
             "name": "Split Album",
             "album_artist": "Split Artist",
             "artists": ["Split Artist"],
@@ -12050,6 +12062,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
             "key": "exception-artist-exception-album",
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
+            "album_id": 601,
             "name": "Exception Album",
             "is_split_album": False,
             "album_artist": "Exception Artist",

@@ -117,9 +117,10 @@ test('FTC-COVERS-032 current 1200px cover clears stale poor-quality alert', { ta
       await trackModalActions.openCoverLookup();
       await coverLookupActions.waitForModalResultsReady();
       const frames = await modal.startArtQualityAlertObservation();
-      // Saving the 400px picture replaced cover.jpg; the original cover now lives in the backup it announced.
-      expect(poor.replacedCoverBackup?.filename).toMatch(/^cover-existing-\d+\.jpg$/u);
-      const restored = await coverLookupActions.selectLocalCoverByNameAndSave(poor.replacedCoverBackup.filename);
+      // Saving the 400px picture replaced cover.jpg. Its original bytes are also Art/CD.JPG, so the save made no
+      // cover-existing backup and the original picture is chosen as Art/CD.JPG.
+      expect(poor.replacedCoverBackup).toBeNull();
+      const restored = await coverLookupActions.selectLocalCoverByNameAndSave(path.join('Art', 'CD.JPG'));
       await coverLookupActions.readDisplayedImageEvidence(modal.detailedCoverImage, 'restored Album Details cover', {
         expectedCoverPath: restored.selectedCoverPath,
         expectedCoverRevision: restored.updatedAlbum?.cover_revision,

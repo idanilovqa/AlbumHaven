@@ -201,11 +201,15 @@ def _recover_existing_cover_selection(
         result = persist_cover_selection_in_shared_transaction(
             config, paths, selected, cover_revision=revision,
             cover_selection_origin="automatic", reject_if_user_controlled=True,
+            # A targeted run's job holds only its own album's files, so the folder's other albums are read here.
+            reject_if_mixed_album_folder=True,
             expected_cover_state=(expected_origin or None, expected_revision or None),
             expected_inventory_mutation_revision=expected_inventory_mutation_revision,
             commit_guard=commit_current,
         )
-        if result.get("blocked_by_user_selection") or result.get("blocked_by_expected_cover_state"):
+        if any(result.get(key) for key in (
+            "blocked_by_user_selection", "blocked_by_expected_cover_state", "blocked_by_mixed_album_folder",
+        )):
             return False, True
         return True, False
 

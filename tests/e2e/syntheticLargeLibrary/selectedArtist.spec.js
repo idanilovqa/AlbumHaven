@@ -144,13 +144,25 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     await page.evaluate(() => {
       const t0 = performance.now();
       let last = state.view?.artist_count;
+      let lastSelected = state.view?.selected_artist;
       const note = (label, extra) => {
         const now = state.view?.artist_count;
+        if (state.view?.selected_artist !== lastSelected) {
+          const stack = String(new Error().stack || '').split(String.fromCharCode(10)).slice(2, 9).map((l) => l.trim().replace(/https?:\/\/[^/]+/, '')).join(' < ');
+          console.log(`[005Q-diag] t=${Math.round(performance.now() - t0)} ${label} selected ${JSON.stringify(lastSelected)} -> ${JSON.stringify(state.view?.selected_artist)} count=${now} ${extra || ''} :: ${stack}`);
+          lastSelected = state.view?.selected_artist;
+        }
         if (now !== last) {
           const stack = String(new Error().stack || '').split(String.fromCharCode(10)).slice(2, 9).map((l) => l.trim().replace(/https?:\/\/[^/]+/, '')).join(' < ');
           console.log(`[005Q-diag] t=${Math.round(performance.now() - t0)} ${label} artist_count ${last} -> ${now} selected=${JSON.stringify(state.view?.selected_artist)} query=${JSON.stringify(state.view?.query)} ${extra || ''} :: ${stack}`);
           last = now;
         }
+      };
+      const originalFetch = window.fetchAndRender;
+      window.fetchAndRender = function wrappedFetch(url, ...rest) {
+        const stack = String(new Error().stack || '').split(String.fromCharCode(10)).slice(2, 7).map((l) => l.trim().replace(/https?:\/\/[^/]+/, '')).join(' < ');
+        console.log(`[005Q-diag] t=${Math.round(performance.now() - t0)} fetchAndRender ${String(url).slice(0, 160)} viewSelected=${JSON.stringify(state.view?.selected_artist)} :: ${stack}`);
+        return originalFetch.call(this, url, ...rest);
       };
       for (const name of ['applyViewPayload', 'mergeViewPayload']) {
         const original = window[name];

@@ -19,7 +19,7 @@ const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-1', 38],
-  ['gallery-search-visual-2', 62],
+  ['gallery-search-visual-2', 63],
   ['cover-providers-1', 29],
   ['cover-providers-2', 20],
   ['metadata-mutations', 36],
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 239-case assignment', () => {
+test('functional shard contract pins the approved eight-way 240-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 239-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 239);
+  assert.equal(total, 240);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -984,7 +984,7 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
     ['gallery-search-visual-1', { cases: 38, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 62, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 63, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 29, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 20, waves: [1, 2] }],
     ['metadata-mutations', { cases: 36, waves: [1, 2, 3] }],

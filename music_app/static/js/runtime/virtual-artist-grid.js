@@ -3070,11 +3070,14 @@ function renderArtistGroups(options = {}) {
     modeConfig.layoutConfig,
   );
   const mainState = state.gallery.mainState;
-  const emptySelectionMessage = activeGallerySourceCategories(mainState).length === 0
-    ? 'Select at least one of the sources to see the Library'
-    : mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
-      ? 'Select at least one artist in Artist Family.'
-      : '';
+  const emptySelectionMessage = galleryEmptySourcesMessage({
+    mainState,
+    view: state.view,
+    albumCount: model.totals.albumCount,
+    hydrationPending: Boolean(state.gallery.pendingSourceHydrationCategories),
+  }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
+    ? 'Select at least one artist in Artist Family.'
+    : '');
   if (emptySelectionMessage && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
     virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml(emptySelectionMessage);

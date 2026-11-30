@@ -67,3 +67,23 @@ test('the address bar carries the Sources selection for Back, Forward and reload
   assert.equal(new URL(next).searchParams.get('q'), 'Roots');
   assert.equal(runtime.gallerySourcesLocationHref(next, hoardOff), null);
 });
+
+test('New Arrivals alone with no loaded album says No new arrivals., and nothing else does', () => {
+  const runtime = loadRuntime();
+  const state = (sources) => runtime.createGalleryMainState({ sources });
+  const arrivalsOnly = state({ main_library: false, new_arrivals: true, hoard: false });
+  const view = { loaded_library_categories: ['new_arrivals'] };
+  const message = (options) => runtime.galleryEmptySourcesMessage({ mainState: arrivalsOnly, view, albumCount: 0, ...options });
+  assert.equal(message({}), 'No new arrivals.');
+  assert.equal(message({ albumCount: 1 }), '');
+  assert.equal(message({ hydrationPending: true }), '');
+  assert.equal(message({ view: { ...view, query: 'Roots' } }), '');
+  assert.equal(message({ view: { ...view, selected_artist: 'Roots' } }), '');
+  assert.equal(message({ view: { loaded_library_categories: ['main_library'] } }), '');
+  assert.equal(runtime.galleryEmptySourcesMessage({
+    mainState: state({ main_library: true, new_arrivals: true, hoard: false }), view, albumCount: 0,
+  }), '');
+  assert.equal(runtime.galleryEmptySourcesMessage({
+    mainState: state({ main_library: false, new_arrivals: false, hoard: false }), view, albumCount: 0,
+  }), 'Select at least one of the sources to see the Library');
+});

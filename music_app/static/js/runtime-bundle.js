@@ -5833,6 +5833,16 @@ function gallerySourcesLocationHref(href, mainState) {
   return url.href === new URL(href).href ? null : url.href;
 }
 
+// Owner (2026-11-29): New Arrivals alone, loaded and holding no album, says so.
+function galleryEmptySourcesMessage({ mainState, view = {}, albumCount = 0, hydrationPending = false } = {}) {
+  const active = activeGallerySourceCategories(mainState);
+  if (!active.length) return 'Select at least one of the sources to see the Library';
+  if (active.length !== 1 || active[0] !== 'new_arrivals' || albumCount > 0 || hydrationPending) return '';
+  if (String(view.query || '').trim() || String(view.selected_artist || '').trim()) return '';
+  const loaded = view.loaded_library_categories || view.visible_library_categories || [];
+  return loaded.includes('new_arrivals') ? 'No new arrivals.' : '';
+}
+
 function gallerySourceScopesEqual(left = [], right = []) {
   return left.length === right.length && left.every(source => right.includes(source));
 }
@@ -52957,11 +52967,14 @@ function renderArtistGroups(options = {}) {
     modeConfig.layoutConfig,
   );
   const mainState = state.gallery.mainState;
-  const emptySelectionMessage = activeGallerySourceCategories(mainState).length === 0
-    ? 'Select at least one of the sources to see the Library'
-    : mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
-      ? 'Select at least one artist in Artist Family.'
-      : '';
+  const emptySelectionMessage = galleryEmptySourcesMessage({
+    mainState,
+    view: state.view,
+    albumCount: model.totals.albumCount,
+    hydrationPending: Boolean(state.gallery.pendingSourceHydrationCategories),
+  }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
+    ? 'Select at least one artist in Artist Family.'
+    : '');
   if (emptySelectionMessage && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
     virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml(emptySelectionMessage);

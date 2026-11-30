@@ -760,6 +760,13 @@
               "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
               "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
               "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+              "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+              "area": "gallery-search"
             }
           ]
         }

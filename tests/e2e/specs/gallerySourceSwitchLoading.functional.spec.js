@@ -206,3 +206,73 @@ test('FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and
     fixture?.cleanup();
   }
 });
+
+const EMPTY_ARRIVALS_ARTIST = 'Roots Empty Arrivals Artist';
+const EMPTY_ARRIVALS_ALBUM = 'Roots Empty Arrivals Album';
+
+// Owner decision 2026-11-29 (catalog N6): New Arrivals alone with no album shows "No new arrivals.", a
+// newly copied album replaces it without a reload, and deleting that album brings it back.
+test('FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives', {
+  tag: '@area:gallery-search',
+}, async ({
+  page, galleryActions, libraryFilesystemWatcherActions, libraryRootsActions, stepLogger,
+}) => {
+  test.setTimeout(420000);
+  const gallery = new GallerySourceSwitch(page);
+  const { albumCard } = galleryActions.galleryPage;
+  let before;
+  let fixture;
+  let arrivals;
+  try {
+    await stepLogger.step('Save an empty New Arrivals root and show New Arrivals alone', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await libraryRootsActions.open();
+      before = await libraryRootsActions.readSettings();
+      fixture = createLibraryRootsFixture(await libraryRootsActions.readPickerBase());
+      arrivals = fixture.root('Roots E2E Empty Arrivals');
+      await libraryRootsActions.chooseRoot('New Arrivals', path.basename(arrivals));
+      await libraryRootsActions.saveAndIndex();
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await gallery.toggle('Hoard');
+      await gallery.toggle('Main Library');
+      await expect(gallery.emptySelection).toHaveText('No new arrivals.', { timeout: 60000 });
+      await expect(gallery.cards).toHaveCount(0);
+      await expect(gallery.loader).toBeHidden();
+    });
+
+    await stepLogger.step('A copied album replaces the message without a reload', async () => {
+      const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+      await fixture.album({
+        directory: path.join(arrivals, EMPTY_ARRIVALS_ALBUM), artist: EMPTY_ARRIVALS_ARTIST, album: EMPTY_ARRIVALS_ALBUM,
+        year: 2024, titles: ['Empty Arrivals Signal'],
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+      await expect(albumCard.cardByAlbumName(EMPTY_ARRIVALS_ALBUM)).toHaveAttribute('data-library-sources', 'new_arrivals', { timeout: 60000 });
+      await expect(gallery.emptySelection).toHaveCount(0);
+    });
+
+    await stepLogger.step('Deleting it leaves New Arrivals empty again', async () => {
+      const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+      fs.rmSync(path.join(arrivals, EMPTY_ARRIVALS_ALBUM), { recursive: true });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+      await expect(albumCard.cardByAlbumName(EMPTY_ARRIVALS_ALBUM)).toHaveCount(0, { timeout: 60000 });
+      await expect(gallery.emptySelection).toHaveText('No new arrivals.', { timeout: 60000 });
+      // The account remembers New Arrivals alone, so a reload opens on the same message.
+      await page.reload();
+      await expect(gallery.emptySelection).toHaveText('No new arrivals.', { timeout: 60000 });
+      await expect(gallery.cards).toHaveCount(0);
+    });
+  } finally {
+    if (before) {
+      await galleryActions.goto('/?surface=albums');
+      for (const label of ['Main Library', 'Hoard']) {
+        await gallery.openSources();
+        if (await gallery.source(label).getAttribute('aria-checked') !== 'true') await gallery.toggle(label);
+      }
+      await libraryRootsActions.restore(before);
+    }
+    fixture?.cleanup();
+  }
+});

@@ -17200,5 +17200,35 @@
       "filesystemCopy": "media/cases/watcher-reconciliation"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+    "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "gallery-sources-empty-arrivals",
+    "databaseScenarios": [
+      "settings:owned-empty-new-arrivals-root"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-empty-arrivals-root"
+    ],
+    "expectedContracts": [
+      "empty-new-arrivals-message",
+      "arrival-replaces-empty-message-live",
+      "deleted-arrival-restores-empty-message",
+      "empty-message-survives-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-sources-empty-arrivals",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Empty Arrivals"
+    },
+    "ownerApproval": "approved"
   }
 ]

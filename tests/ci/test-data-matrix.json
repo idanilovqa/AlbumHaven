@@ -17236,5 +17236,35 @@
       "filesystemCopy": "settings-root-picker-fixture/Roots E2E Sources"
     },
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "watcher-year-identity",
+    "databaseScenarios": [
+      "watcher:year-identity-retag"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-reconciliation"
+    ],
+    "expectedContracts": [
+      "watcher-production-revision",
+      "one-card-after-yearless-retag",
+      "established-year-kept",
+      "no-unresolved-year-card"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-year-identity",
+      "filesystemCopy": "media/cases/watcher-reconciliation"
+    },
+    "ownerApproval": "approved"
   }
 ]

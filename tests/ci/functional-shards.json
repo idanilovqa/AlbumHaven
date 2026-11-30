@@ -1623,6 +1623,13 @@
               "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
               "case": "FTC-LIBROOTS-024 roots saved together index once and removing a root hides its albums until it is added back",
               "area": "integrations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year",
+              "area": "album-details"
             }
           ]
         },

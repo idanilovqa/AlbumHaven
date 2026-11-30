@@ -7,6 +7,7 @@ import {
   queryPersistedAlbumTrackMetadata,
 } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { coverPathForReference } from '../helpers/coverReferences.js';
+import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -2028,6 +2029,83 @@ test('FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Pr
       expect(detail.problemReasons.length).toBeGreaterThan(0);
       // parity-check: allow-read-only-measurement-evaluate -- same document, no reload
       expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentMarker);
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const YEAR_IDENTITY_TARGET = Object.freeze({
+  artist: 'Watcher Year Identity Artist',
+  album: 'Watcher Year Identity Album',
+  year: 2006,
+});
+
+// Owner-approved 2026-11-29 (REC-001 / S-ROOT-2): when an external tag editor drops the year from one
+// file, the watcher keeps the album as one card with its established year and never shows a second,
+// yearless card.
+test('FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year', {
+  tag: '@area:album-details',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  searchToolbarActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const { albumCard } = galleryActions.galleryPage;
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('The watcher indexes a two-track album with one year', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...YEAR_IDENTITY_TARGET,
+        fixtureDirectory: 'watcher-year-identity',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await searchToolbarActions.search(YEAR_IDENTITY_TARGET.artist, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(YEAR_IDENTITY_TARGET.artist);
+      await galleryActions.waitForAlbumVisible(YEAR_IDENTITY_TARGET.album, { timeout: 60000 });
+      expect(await galleryActions.readAlbumYearByName(YEAR_IDENTITY_TARGET.album)).toBe('2006');
+    });
+
+    await stepLogger.step('Dropping the year from one file keeps one card, with its year and both tracks', async () => {
+      const recording = await recordAlbumCardFrames(albumCard, YEAR_IDENTITY_TARGET.album);
+      let frames;
+      try {
+        const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+        await fixture.retagTrackYear(0, '');
+        await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+        await expect(albumCard.trackCountByAlbumName(YEAR_IDENTITY_TARGET.album)).toHaveText('2 tracks', { timeout: 15000 });
+      } finally {
+        frames = await recording.finish();
+      }
+      expect(frames.some((frame) => frame.cards === 1)).toBe(true);
+      expect(frames.filter((frame) => frame.cards > 1)).toEqual([]);
+      expect(await galleryActions.readAlbumYearByName(YEAR_IDENTITY_TARGET.album)).toBe('2006');
+      await page.reload();
+      await galleryActions.waitForGalleryReady();
+      await searchToolbarActions.search(YEAR_IDENTITY_TARGET.artist, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(YEAR_IDENTITY_TARGET.artist);
+      await expect(albumCard.cardByAlbumName(YEAR_IDENTITY_TARGET.album)).toHaveCount(1, { timeout: 60000 });
+      expect(await galleryActions.readAlbumYearByName(YEAR_IDENTITY_TARGET.album)).toBe('2006');
+      await galleryActions.clickAlbumDetailsByAlbumName(YEAR_IDENTITY_TARGET.album);
+      await trackModalActions.waitForReady();
+      await expect(trackModalActions.trackModal.trackRows).toHaveCount(2);
+      await trackModalActions.close();
     });
   } catch (error) {
     originalFailure = error;

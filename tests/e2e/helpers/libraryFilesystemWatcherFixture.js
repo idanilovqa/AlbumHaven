@@ -375,6 +375,17 @@ async function buildWatchedAlbumFixture({
       });
       track.title = title;
     },
+    // An external tag editor rewrites one track with a different (or an empty) year.
+    async retagTrackYear(index, trackYear) {
+      const track = tracks[index];
+      await retag(track.path, {
+        trackArtist, albumArtist, album, year: trackYear, title: track.title, trackNumber: index + 1,
+        discTag: `${track.discNumber}/${track.discTotal}`,
+        discSubtitle: track.discSubtitle,
+        removeEmbeddedArtwork,
+        isCompilation,
+      });
+    },
     // Moves one track into another album on disk (the watcher then reports the album as split).
     async retagTrackAlbum(index, albumName) {
       const track = tracks[index];

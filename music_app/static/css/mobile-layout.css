@@ -294,12 +294,6 @@
   .mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
   .mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; }
   .mobile-home #mobile-home-tabs { justify-content: space-between; gap: 12px; }
-  /* Home's tab text starts under the hamburger's glyph, not its 40 px hit box: the 22 px icon is centred in the
-     button and its first stroke starts 4/24 in, less half its rounded 1.7 px cap. */
-  .mobile-home { --mobile-home-glyph-inset: calc((40px - 22px) / 2 + 22px * 4 / 24 - 1.7px * 22 / 24 / 2); }
-  .mobile-home .gallery-bar__home-tabs > [role="tablist"] { padding-inline-start: var(--mobile-home-glyph-inset); }
-  /* Home's own content already sits 2 px inside the bar (its margin-inline above). */
-  .mobile-home #mobile-home-tabs { padding-inline-start: calc(var(--mobile-home-glyph-inset) - 2px); }
   .mobile-home-empty { padding: 34px 12px; font-size: 14px; color: var(--muted, currentColor); }
   .mobile-home [hidden] { display: none !important; }
   .mobile-album-identity:not([hidden]) { display: block; min-width: 0; }

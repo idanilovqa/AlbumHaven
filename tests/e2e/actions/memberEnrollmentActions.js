@@ -3,6 +3,8 @@ import { CapabilityEditorPage } from '../phase7/poms/capabilityEditorPage.js';
 import { InvitationPage } from '../phase7/poms/authPages.js';
 import { invitationPathFrom, signIn } from '../phase7/actions/authActions.js';
 import { assignCapabilityProfile, expectExactCapabilityProfile } from '../phase7/actions/capabilityProfileEnrollment.js';
+import { SettingsModalAppBar } from '../poms/index.js';
+import { SettingsModalAppBarActions } from './settingsModalAppBarActions.js';
 
 // The owner (the suite's signed-in page) adds a member with a role profile in Users & access, as phase 7 enrolls
 // one; the member accepts the invitation and signs in through the login page in its own browser. Same flow as
@@ -25,5 +27,9 @@ export async function enrollMember(ownerPage, freshBrowserSession, profile) {
   await editor.openEditUser(username);
   await ownerPage.reload();
   await expectExactCapabilityProfile(editor, profile);
-  return { ...session, identity };
+  return {
+    ...session,
+    identity,
+    settingsModalAppBarActions: new SettingsModalAppBarActions(new SettingsModalAppBar(session.page)),
+  };
 }

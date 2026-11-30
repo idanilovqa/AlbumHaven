@@ -306,9 +306,9 @@ test('CI differs from local only for owner-approved environment-specific metrics
 test('sub-second Edit Tags and search jump-scroll budgets use the 200 ms grace band in both contracts', () => {
   const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'performance-times.json'), 'utf8'));
   for (const [metricId, targetMs] of [
-    ['edit-tags-split-merge.tagEditorOpenMs', 800],
-    ['edit-tags-split-merge.albumSearchVisibleMs', 800],
-    ['edit-tags-api-consecutive.statusProbeMs', 800],
+    ['edit-tags-split-merge.tagEditorOpenMs', 640],
+    ['edit-tags-split-merge.albumSearchVisibleMs', 360],
+    ['edit-tags-api-consecutive.statusProbeMs', 280],
     ['search-all-artists-local-managed-chrome.jumpScrollSettledMs', 550],
   ]) {
     for (const contractName of ['local', 'ci']) {

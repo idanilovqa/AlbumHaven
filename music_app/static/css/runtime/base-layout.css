@@ -62,7 +62,9 @@ body {
   background: transparent;
   min-width: 0;
 }
-/* CHAT-07 (owner): every tree row is one line, cut short with an ellipsis, in a short tree too. */
+/* CHAT-07 (owner): every tree row is one line, cut short with an ellipsis, in a short tree too.
+   The clip box reaches past the line box (padding, given back by the margin) so descenders such as
+   "g" are never cut off. */
 .artist-link .artist-name-label {
   flex: 1 1 auto;
   min-width: 0;
@@ -70,6 +72,8 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: 1.2;
+  padding-block: 0.2em;
+  margin-block: -0.2em;
 }
 .artist-list[data-sidebar-virtualized='true'] .artist-link { height: 41px; }
 .artist-link:hover, .artist-link.active { background: var(--panel); border-color: var(--border); }

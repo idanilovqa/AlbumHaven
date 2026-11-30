@@ -13,10 +13,11 @@ function isPagedRootGallery(view = state.view) {
   const surface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active || view?.surface_request || 'albums');
+  // A cleared search keeps the page-entry home surface while it shows the root gallery: it pages the same.
   return Boolean(view?.gallery_page
     && !String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
-    && surface === 'albums');
+    && (surface === 'albums' || surface === 'home'));
 }
 
 function isRootGalleryPageRequestLoading() {
@@ -117,7 +118,9 @@ function appendRootGalleryPage(artistGroups, galleryPage, renderOptions) {
 }
 
 function buildRootGalleryPageUrl(view) {
-  return buildApiUrl({ ...view, ...(view.gallery_page_scope || {}) });
+  return buildApiUrl({
+    ...view, ...(view.gallery_page_scope || {}), surface: { ...(view.surface || {}), active: 'albums' }, surface_request: 'albums',
+  });
 }
 
 // A root refresh reloads one anchored window around the artist on screen, whatever the scroll

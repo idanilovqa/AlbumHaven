@@ -32,6 +32,20 @@ test('root page appends split artist albums without duplicates and preserves aut
   assert.equal(f.renders[0].semanticScrollOwnerGeneration, 7);
 });
 
+test('a cleared search showing the root gallery on the home surface pages it as the albums surface', async () => {
+  const f = fixture();
+  const asked = [];
+  f.context.buildApiUrl = view => { asked.push(view.surface_request); return '/view-data?surface=albums'; };
+  f.state.view.surface_request = 'home';
+  f.state.view.surface = { active: 'home' };
+  const request = f.context.loadNextRootGalleryPage();
+  assert.equal(f.pending.length, 1);
+  assert.match(f.pending[0].url, /gallery_cursor=page-1/);
+  assert.deepEqual(asked, ['albums']);
+  f.pending[0].resolve(page([{ artist: 'B', albums: [{ key: 'b1' }] }]));
+  assert.equal(await request, true);
+});
+
 test('forward continuation preserves anchored backward-page ownership', async () => {
   const f = fixture();
   f.state.view.gallery_page = {

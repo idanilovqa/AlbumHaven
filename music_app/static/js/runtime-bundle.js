@@ -57611,9 +57611,12 @@ function handleSidebarArtistSelectionClick(event) {
     });
   }
   const resumeCoverLoads = beginSidebarArtistCoverLoadSuspension();
+  // The chosen artist shows as selected now, so the address names it now, as the optimistic path does:
+  // a reload before the response keeps the choice.
+  pushBrowserViewState(nextView);
   Promise.resolve(fetchAndRender(buildApiUrl(nextView, {
     omitSidebar: true,
-  }), true)).then(resumeCoverLoads, () => resumeCoverLoads(true));
+  }), false)).then(resumeCoverLoads, () => resumeCoverLoads(true));
   if (!sidebarSelectionUpdated) {
     renderSidebar();
   }

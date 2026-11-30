@@ -1915,8 +1915,10 @@ test('handleSidebarArtistSelectionClick closes the mobile drawer before loading 
   assert.equal(context.state.ui.pendingSidebarAllArtistsActive, false);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.fetchAndRender)), [{
     url: '/view-data?artist=&gallery_scope=all&omit_sidebar=1',
-    push: true,
+    push: false,
   }]);
+  // The address names the chosen artist when it shows as selected, before the response.
+  assert.deepEqual(calls.pushBrowserViewState.map((view) => view.selected_artist), ['Broadcast']);
 });
 
 test('sidebar artist navigation suspends old gallery covers until the selected view renders', async () => {
@@ -2094,8 +2096,10 @@ test('root sidebar selection keeps the current gallery mounted when no optimisti
   }]);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.fetchAndRender)), [{
     url: '/view-data?artist=&gallery_scope=all&omit_sidebar=1',
-    push: true,
+    push: false,
   }]);
+  // The address names the chosen artist when it shows as selected, before the response.
+  assert.deepEqual(calls.pushBrowserViewState.map((view) => view.selected_artist), ['Broadcast']);
 });
 
 test('unrelated sidebar artist selection clears the stale family panel while its view request loads', () => {

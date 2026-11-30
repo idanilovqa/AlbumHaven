@@ -1581,6 +1581,13 @@
               "test": "tests/e2e/specs/problemExclusionHeldPublication.spec.js",
               "case": "FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies",
               "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootRemoval.functional.spec.js",
+              "case": "FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back",
+              "area": "integrations"
             }
           ]
         },

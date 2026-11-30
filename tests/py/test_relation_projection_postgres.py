@@ -1525,6 +1525,14 @@ def test_relation_projection_source_query_does_not_multiply_memberships_by_track
     assert "library.local_album_featured_artists" not in location_branch
 
 
+def test_relation_projection_source_queries_read_only_files_under_active_roots():
+    """FTC-LIBROOTS-026: the Artist Tree drops a removed (inactive) root's albums."""
+    for sql in (projection.load_relation_alias_source_rows_sql(), projection.load_relation_source_rows_sql(),
+                projection._relation_source_rows_sql(scoped=True)):
+        normalized = " ".join(sql.split()).lower()
+        assert normalized.count("join library.library_roots") == normalized.count("roots.is_active is true") == 1
+
+
 def test_relation_projection_source_query_collapses_track_files_by_album_directory():
     sql = " ".join(projection.load_relation_source_rows_sql().split()).lower()
 

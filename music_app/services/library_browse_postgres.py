@@ -10819,6 +10819,12 @@ def _eligible_album_tracks_cte_sql(
             ''
           ))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
           and coalesce(source_file_classification.local_album_membership_problem, '') = ''
+          -- A removed (inactive) root's files are kept for its return but never shown (FTC-LIBROOTS-026).
+          and not exists (
+            select 1 from library.library_roots as inactive_root
+            where inactive_root.id = library.local_track_files.library_root_id
+              and inactive_root.is_active is false
+          )
           {track_grouping}
         )
     """.strip()
@@ -14261,9 +14267,19 @@ def _problematic_files_sql(
             limit %(limit)s::integer;
         """
     if selected_album_ids:
-        selected_album_filter = (
-            "where library.local_albums.id = any(%(album_ids)s::bigint[])"
-        )
+        # As the whole-library pass (active_problem_rows): an album lists only with a file under an active root,
+        # so a removed root's albums leave the list (FTC-LIBROOTS-026). A missing album's stale files count.
+        selected_album_filter = """
+          where library.local_albums.id = any(%(album_ids)s::bigint[])
+            and exists (
+              select 1 from library.local_tracks selected_track
+              join library.local_track_files selected_file on selected_file.track_id = selected_track.id
+              join library.library_roots selected_root
+                on selected_root.id = selected_file.library_root_id and selected_root.is_active is true
+              where selected_track.album_id = library.local_albums.id
+                and selected_track.library_id = library.local_albums.library_id
+            )
+        """
     if duplicate_sources_only:
         selected_album_projection = """
             library.local_albums.id,

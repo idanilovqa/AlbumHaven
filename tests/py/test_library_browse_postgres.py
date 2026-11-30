@@ -11634,6 +11634,17 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
     assert "sum(distinct library.local_tracks.duration_seconds)" not in sql
 
 
+def test_album_eligibility_and_selected_problematic_albums_skip_inactive_roots():
+    """FTC-LIBROOTS-026: a removed (inactive) root's albums leave the gallery, search and Problematic Files."""
+    from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql, _problematic_files_sql
+
+    eligible = " ".join(_eligible_album_tracks_cte_sql().split()).lower()
+    assert ("where inactive_root.id = library.local_track_files.library_root_id "
+            "and inactive_root.is_active is false") in eligible
+    selected = " ".join(_problematic_files_sql(candidate_summary=True, selected_album_ids=True).split()).lower()
+    assert ("on selected_root.id = selected_file.library_root_id and selected_root.is_active is true") in selected
+
+
 def test_album_eligibility_uses_index_addressable_override_precedence_without_or_scan():
     from music_app.services.library_browse_postgres import (
         _eligible_album_tracks_cte_sql,
@@ -20647,8 +20658,9 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
 
     assert digest(browse._visible_album_clause("album")) == "97445fc2d17b87f4"
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
-    assert digest(browse._root_gallery_membership_sql())[:12] == "321e8df262c3"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "514c549b948a"
+    # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
+    assert digest(browse._root_gallery_membership_sql())[:12] == "2e8e0932de2f"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "a421f2aeebfd"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():

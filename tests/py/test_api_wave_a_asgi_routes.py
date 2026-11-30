@@ -3259,7 +3259,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
         track_path: {
             "path": track_path,
             "title": "Exception Only",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -3297,7 +3297,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
                 track_path: {
                     "path": track_path,
                     "title": "Exception Only",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }
@@ -3400,7 +3400,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
                 track_path: {
                     "path": track_path,
                     "title": "Persisted Inventory",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }
@@ -3415,7 +3415,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
                         {
                             "path": track_path,
                             "title": "Persisted Inventory",
-                            "album": "Album",
+                            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                             "album_artist": "Artist",
                         }
                     ],
@@ -3482,7 +3482,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
         track_path: {
             "path": track_path,
             "title": "File Exception Seam",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -3517,7 +3517,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
                 track_path: {
                     "path": track_path,
                     "title": "File Exception Seam",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }
@@ -3583,7 +3583,7 @@ def test_asgi_edit_tags_mixed_media_write_requires_refresh_without_legacy_fragme
         track_path: {
             "path": track_path,
             "title": "Old Title",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -3861,7 +3861,7 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
         track_path: {
             "path": track_path,
             "title": "Unsupported Field",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -4144,7 +4144,7 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
         track_path: {
             "path": track_path,
             "title": "Save Task",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -4177,7 +4177,7 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
                 track_path: {
                     "path": track_path,
                     "title": "Save Task",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }

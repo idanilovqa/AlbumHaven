@@ -1249,13 +1249,13 @@ test('FTC-TAGS-024 completes a verified Album and Exception intent during app re
   artistPageSettingsActions,
   galleryActions,
   managedAppLifecycle,
-  navigationPanelActions,
   stepLogger,
   tagEditorActions,
   trackModalActions,
 }) => {
-  test.setTimeout(180000);
+  test.setTimeout(240000);
   let stagedIntent;
+  let fixtureRestored = false;
 
   await stepLogger.step('Stage the exact crash boundary after file verification and before Postgres publication', async () => {
     stagedIntent = await stageFilesVerifiedAlbumAndExceptionIntent({
@@ -1270,91 +1270,129 @@ test('FTC-TAGS-024 completes a verified Album and Exception intent during app re
     });
   });
 
-  await stepLogger.step('Restart the production app and reconcile the unfinished intent before hydration', async () => {
-    await managedAppLifecycle.restart();
-    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
-    await galleryActions.waitForGalleryReady();
-    await galleryActions.waitForAlbumVisibleUnderHeading(RARITY_ARTIST, RARITY_ALBUM);
-    expect(await galleryActions.readAlbumIdentityCardCount({
-      artist: RARITY_ARTIST,
-      album: RECOVERED_RARITY_ALBUM,
-      year: RARITY_YEAR,
-    })).toBe(0);
-    expect(await readTagEditIntentStatus(stagedIntent.intentId)).toEqual({
-      status: 'completed',
-      lastError: null,
+  try {
+    // Owner rule (2026-11-29): a track whose Album tag is non-empty belongs to that album; an exception and a
+    // non-empty Album tag never coexist. The verified file carries the Album, so recovery keeps it and clears
+    // the exception the intent also asked for.
+    await stepLogger.step('Restart the production app and reconcile the intent to one consistent state', async () => {
+      await managedAppLifecycle.restart();
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      expect(await readTagEditIntentStatus(stagedIntent.intentId)).toEqual({
+        status: 'completed',
+        lastError: null,
+      });
+      expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
+        album: RECOVERED_RARITY_ALBUM,
+        exceptionType: '',
+      });
+      expect(
+        (await readGeneratedMp3AlbumTags({ artist: RARITY_ARTIST, album: RARITY_ALBUM }))
+          .find((item) => item.filename === SIBLING_TRACK_FILENAME)?.albumValues,
+      ).toEqual([RECOVERED_RARITY_ALBUM]);
+      await galleryActions.waitForAlbumVisibleUnderHeading(RARITY_ARTIST, RECOVERED_RARITY_ALBUM);
+      expect(await galleryActions.readAlbumIdentityCardCount({
+        artist: RARITY_ARTIST,
+        album: RECOVERED_RARITY_ALBUM,
+        year: RARITY_YEAR,
+      })).toBe(1);
     });
-    expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
-      album: RECOVERED_RARITY_ALBUM,
-      exceptionType: 'Non-album rarity',
-    });
-  });
 
-  await stepLogger.step('Expose the recovered physical Album and app-owned Exception through Loose Tracks', async () => {
-    await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
-    await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
-    await artistPageSettingsActions.openNonAlbumTracks(1);
-    await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
-    await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
-    await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
-    await tagEditorActions.expectAlbumName(RECOVERED_RARITY_ALBUM);
-    expect((await tagEditorActions.readSummary()).exceptionType).toBe('Non-album rarity');
-    expect(
-      (await readGeneratedMp3AlbumTags({
+    await stepLogger.step('Choosing an exception for a track with an Album tag asks first; Cancel changes nothing', async () => {
+      await tagEditorActions.openForAlbum({
+        album: RECOVERED_RARITY_ALBUM,
+        artist: RARITY_ARTIST,
+        expectedTrackCount: 1,
+        galleryActions,
+        trackModalActions,
+        year: RARITY_YEAR,
+      });
+      await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
+      await tagEditorActions.expectAlbumName(RECOVERED_RARITY_ALBUM);
+      await tagEditorActions.setException('Non-album rarity', { albumRule: 'cancel' });
+      expect((await tagEditorActions.readSummary()).exceptionType).toBe('');
+      await tagEditorActions.expectAlbumName(RECOVERED_RARITY_ALBUM);
+    });
+
+    await stepLogger.step('Yes clears the Album tag and sets the exception: the track becomes loose', async () => {
+      await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
+      await tagEditorActions.applyAndWaitForSavedFiles({
+        savedNotificationDelivery: 'status-page',
+        beforeSavedNotification: () => trackModalActions.close(),
+        expectNonAlbumRarityWarning: true,
+      });
+      expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
+        album: '',
+        exceptionType: 'Non-album rarity',
+      });
+      expect(
+        (await readGeneratedMp3AlbumTags({ artist: RARITY_ARTIST, album: RARITY_ALBUM }))
+          .find((item) => item.filename === SIBLING_TRACK_FILENAME)?.albumValues,
+      ).toEqual([]);
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      expect(await galleryActions.readAlbumIdentityCardCount({
+        artist: RARITY_ARTIST,
+        album: RECOVERED_RARITY_ALBUM,
+        year: RARITY_YEAR,
+      })).toBe(0);
+    });
+
+    await stepLogger.step('Setting an Album on the exception track asks first; Cancel restores its blank Album', async () => {
+      await artistPageSettingsActions.openNonAlbumTracks(1);
+      await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
+      await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
+      await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
+      expect((await tagEditorActions.readSummary()).exceptionType).toBe('Non-album rarity');
+      await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'cancel' });
+      await tagEditorActions.expectAlbumName('');
+      expect((await tagEditorActions.readSummary()).exceptionType).toBe('Non-album rarity');
+    });
+
+    await stepLogger.step('Yes removes the exception: the track belongs to its album again', async () => {
+      await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      fixtureRestored = true;
+      expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
+        album: RARITY_ALBUM,
+        exceptionType: '',
+      });
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      await galleryActions.waitForAlbumVisibleUnderHeading(RARITY_ARTIST, RARITY_ALBUM);
+      await galleryActions.selectAlbumDetailsByIdentity({
         artist: RARITY_ARTIST,
         album: RARITY_ALBUM,
-      })).find((item) => item.filename === SIBLING_TRACK_FILENAME)?.albumValues,
-    ).toEqual([RECOVERED_RARITY_ALBUM]);
-  });
-
-  await stepLogger.step('Clear the recovered Exception and publish the recovered album card', async () => {
-    await tagEditorActions.clearException();
-    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
-    expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
-      album: RECOVERED_RARITY_ALBUM,
-      exceptionType: '',
+        year: RARITY_YEAR,
+      });
+      expect((await trackModalActions.waitForInteractiveSummary()).trackRows).toBe(2);
     });
-    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
-    await galleryActions.waitForGalleryReady();
-    await galleryActions.waitForAlbumVisibleUnderHeading(
-      RARITY_ARTIST,
-      RECOVERED_RARITY_ALBUM,
-    );
-    expect(await galleryActions.readAlbumIdentityCardCount({
-      artist: RARITY_ARTIST,
-      album: RECOVERED_RARITY_ALBUM,
-      year: RARITY_YEAR,
-    })).toBe(1);
-  });
-
-  await stepLogger.step('Restore the generated track to its original album through Edit Tags', async () => {
-    await tagEditorActions.openForAlbum({
-      album: RECOVERED_RARITY_ALBUM,
-      artist: RARITY_ARTIST,
-      expectedTrackCount: 1,
-      galleryActions,
-      trackModalActions,
-      year: RARITY_YEAR,
-    });
-    await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
-    await tagEditorActions.setAlbumName(RARITY_ALBUM);
-    await tagEditorActions.applyAndWaitForSavedFiles({
-      savedNotificationDelivery: 'status-page',
-      beforeSavedNotification: () => trackModalActions.close(),
-    });
-    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
-    await galleryActions.waitForGalleryReady();
-    await galleryActions.waitForAlbumVisibleUnderHeading(RARITY_ARTIST, RARITY_ALBUM);
-    expect(await galleryActions.readAlbumIdentityCardCount({
-      artist: RARITY_ARTIST,
-      album: RECOVERED_RARITY_ALBUM,
-      year: RARITY_YEAR,
-    })).toBe(0);
-    await galleryActions.selectAlbumDetailsByIdentity({
-      artist: RARITY_ARTIST,
-      album: RARITY_ALBUM,
-      year: RARITY_YEAR,
-    });
-    expect((await trackModalActions.waitForInteractiveSummary()).trackRows).toBe(2);
-  });
+  } finally {
+    if (stagedIntent && !fixtureRestored) {
+      // Return the generated track to its album for the following tests, from whichever state a failure left.
+      await tagEditorActions.dismissTopmostOverlayWithEscape();
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      const left = await readGeneratedTrackPostgresState(stagedIntent.trackPath);
+      if (left.exceptionType) {
+        await artistPageSettingsActions.openNonAlbumTracks(1);
+        await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
+        await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
+        await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
+        await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
+        await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      } else if (left.album && left.album !== RARITY_ALBUM) {
+        await tagEditorActions.openForAlbum({
+          album: left.album, artist: RARITY_ARTIST, expectedTrackCount: 1,
+          galleryActions, trackModalActions, year: RARITY_YEAR,
+        });
+        await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
+        await tagEditorActions.setAlbumName(RARITY_ALBUM);
+        await tagEditorActions.applyAndWaitForSavedFiles({
+          savedNotificationDelivery: 'status-page',
+          beforeSavedNotification: () => trackModalActions.close(),
+        });
+      }
+    }
+  }
 });

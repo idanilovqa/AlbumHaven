@@ -26,7 +26,7 @@ async function handleUtilityBootstrapClick(event) {
   const exceptionOption = event.target.closest('[data-tag-editor-exception-option]');
   if (exceptionOption) {
     event.preventDefault();
-    selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+    void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
     return;
   }
   const exceptionInput = event.target.closest('#tag-editor-form [data-tag-field="exception_type"]');
@@ -1060,6 +1060,12 @@ function handleUtilityBootstrapInput(event) {
   if (!field) return;
   const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
   if (!selectedPaths.length) return;
+  // The Album the tracks had before this edit, restored when the exception rule's confirm is declined.
+  if (field === 'album' && !state.tagEditor.albumBeforeEdit) {
+    state.tagEditor.albumBeforeEdit = Object.fromEntries(selectedPaths.map((path) => (
+      [path, String(state.tagEditor.values[path]?.album ?? '')]
+    )));
+  }
   selectedPaths.forEach((path) => {
     state.tagEditor.values[path] = {
       ...(state.tagEditor.values[path] || {}),
@@ -1214,6 +1220,11 @@ function handleUtilityBootstrapChange(event) {
   if (handleLibrarySettingsChange(event)) {
     return;
   }
+  const albumInput = event.target.closest('#tag-editor-form input[data-tag-field="album"]');
+  if (albumInput && typeof confirmTagEditorAlbumChange === 'function') {
+    void confirmTagEditorAlbumChange(albumInput);
+    return;
+  }
   const input = event.target.closest('#tag-editor-form select[data-tag-field]');
   if (!input) return;
   const field = input.getAttribute('data-tag-field') || '';
@@ -1358,7 +1369,7 @@ function handleUtilityBootstrapKeyDown(event) {
     }
     if (event.key === 'Enter' && exceptionOption) {
       event.preventDefault();
-      selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+      void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
       return true;
     }
     if (exceptionInput && ['Enter', ' '].includes(event.key)) {

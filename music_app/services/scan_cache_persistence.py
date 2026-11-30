@@ -1301,9 +1301,12 @@ class PostgresScanCacheAdapter:
             )
             for path in normalized_paths
         }
+        # Owner rule (2026-11-29): an exception track is loose; only a blank-Album track without one may keep
+        # its inferred album.
         retain_album_membership = bool(source_album_name) and all(
             str(inferred or "").casefold() == source_album_name.casefold()
-            for inferred in retained_memberships.values()
+            and not normalize_exception_value(updated_file_entries[path].get("exception_type"))
+            for path, inferred in retained_memberships.items()
         )
         delta_fields = delta_fields_by_path or _structural_changed_fields(previous_entries, updated_file_entries)
         identity_repairs = identity_repairs_by_path or {}

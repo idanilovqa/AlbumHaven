@@ -288,6 +288,15 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
                 else:
                     resolved_entry["exception_type"] = override or None
                     resolved_entry["custom_collection_name"] = None
+            # Owner rule (2026-11-29): the file's non-empty Album tag makes the track that album's; an
+            # exception recorded beside it is cleared, so the two never coexist after recovery.
+            if _text(resolved_entry.get("album")) and _text(resolved_entry.get("exception_type")):
+                resolved_entry["exception_type"] = None
+                resolved_entry["custom_collection_name"] = None
+                exception_updates[path] = (
+                    {"exception_type": "", "custom_collection_name": ""}
+                    if isinstance(exception_updates.get(path), dict) else ""
+                )
             changed_entries[path] = resolved_entry
 
         repository_hook = lambda connection: repository.complete_in_transaction(

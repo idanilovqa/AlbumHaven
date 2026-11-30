@@ -472,6 +472,12 @@ def test_startup_recovery_dispatches_from_exact_changed_field_set(
         field: previous_entry[field]
         for field in requested_updates
     }
+    # Owner rule (2026-11-29): the file's non-empty Album tag makes the track that album's, so an exception
+    # recovered beside it is cleared; the two never coexist after recovery.
+    expected_entry = (
+        {**resolved_entry, "exception_type": None, "custom_collection_name": None}
+        if resolved_entry["album"] and resolved_entry["exception_type"] else resolved_entry
+    )
 
     summary, structural_calls, generic_calls = run_startup_recovery(
         monkeypatch,
@@ -494,7 +500,7 @@ def test_startup_recovery_dispatches_from_exact_changed_field_set(
     call = structural_calls[0]
     assert call["changed_field_names"] == set(requested_updates)
     assert call["rebuild_relation_projection"] is False, "the keyed tag-save path (case 56)"
-    assert call["updated_file_entries"] == {track_path: resolved_entry}
+    assert call["updated_file_entries"] == {track_path: expected_entry}
     assert call["previous_file_entries"] == {track_path: previous_entry}
     assert callable(call["before_commit"])
 

@@ -1681,3 +1681,47 @@ def test_blank_album_edit_hands_the_finalizer_the_selected_albums_loaded_invento
     # The regression: the edited entry alone detaches the track, leaving 17.
     assert infer_blank_album_membership(snapshot[target], [snapshot[target]]) is None
     assert live_cache == {}, "the live cache is never copied or written by the request"
+
+
+def test_an_exception_save_on_a_track_with_an_album_tag_clears_that_tag_in_the_file(config):
+    """Owner rule (2026-11-29): the confirmed exception makes the track loose, in the file and the library."""
+    track_path = str((config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve())
+    state_payload = {
+        "file_cache": {track_path: {"path": track_path, "title": "Song", "album": "Album", "exception_type": ""}},
+        "separate_release_keys": set(),
+    }
+    written: list[dict[str, str]] = []
+    saved_overrides: list[tuple[str, str]] = []
+
+    def edit(updates):
+        return handle_edit_tags_request(
+            album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": track_path}]},
+            updates=updates,
+            requested_track_paths={track_path},
+            config=config,
+            logger=_logger_stub(),
+            get_state=lambda: state_payload,
+            create_save_task=lambda kind: f"task-{kind}",
+            queue_finalize_save_task=lambda **kwargs: None,
+            apply_repairs_worker=lambda raw_path, repairs: written.append(dict(repairs)) or (raw_path, True, list(repairs)),
+            update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs},
+            build_affected_album_dicts=lambda *args, **kwargs: [],
+            load_separate_release_keys=lambda config: set(),
+            normalize_exception_value=lambda value: str(value or "").strip(),
+            append_log_history=lambda config, entry: None,
+            log_app_event=lambda *args, **kwargs: None,
+            structural_edit_fields={"album", "exception_type"},
+            edit_write_workers=1,
+            save_track_exception_override=lambda config, raw_path, value: saved_overrides.append((str(raw_path), str(value)))
+            or str(value),
+        )
+
+    refused = edit({track_path: {"album": "Other Album", "exception_type": "Interview"}})
+    assert refused[1] == 400 and "can't also have an exception" in refused[0]["error"]
+    assert written == [] and saved_overrides == []
+
+    payload = edit({track_path: {"exception_type": "Interview"}})
+    assert not isinstance(payload, tuple), payload
+    assert payload["ok"] is True
+    assert written == [{"album": ""}]
+    assert saved_overrides == [(track_path, "Interview")]

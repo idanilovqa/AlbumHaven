@@ -12,9 +12,11 @@ test.use({ authenticateFreshBrowserSession: false, viewport: { width: 1440, heig
 const MEMBERS = ['Musician', 'Admin'].map((name) => ROLE_PROFILES.find((profile) => profile.name === name));
 
 test('FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Corrections and cannot read the library settings', { tag: '@area:tag-edit' }, async ({
-  page, freshBrowserSession, librarySettingsActions, settingsModalAppBarActions, stepLogger,
+  page, freshBrowserSession, galleryActions, librarySettingsActions, settingsModalAppBarActions, stepLogger,
 }) => {
   test.setTimeout(300000);
+  await galleryActions.goto('/');
+  await galleryActions.waitForGalleryReady();
   await settingsModalAppBarActions.openSettings();
   await librarySettingsActions.open();
   const ownerChoice = (await librarySettingsActions.readDataCorrections()).options;
@@ -37,6 +39,7 @@ test('FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Correct
 
   await stepLogger.step("The owner's choice is unchanged", async () => {
     await page.reload();
+    await galleryActions.waitForGalleryReady();
     await settingsModalAppBarActions.openSettings();
     await librarySettingsActions.open();
     expect((await librarySettingsActions.readDataCorrections()).options).toEqual(ownerChoice);

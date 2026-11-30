@@ -729,3 +729,45 @@ def test_two_performer_va_split_respects_physical_compilation_evidence(monkeypat
     expected = 'Various Artists' if physical_compilation is True else 'Jordsjø / Breidablik'
     assert rows[0]['metadata']['album_artist'] == expected
     assert rows[0]['metadata']['is_split_album'] is (physical_compilation is not True)
+
+
+@pytest.mark.parametrize(
+    ("track_artists", "expected_owner_key", "expected_credits"),
+    [
+        # Equal shares: neither artist owns the release, so each track names its own artist.
+        (("Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"), None,
+         ["Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"]),
+        # One track among the first artist's is a guest on that artist's album.
+        (("Odric Vale", "Senna Hollis", "Odric Vale"), "odric vale", [None, "Senna Hollis", None]),
+    ],
+)
+def test_joint_album_credit_track_rows_follow_published_ownership(
+    monkeypatch, track_artists, expected_owner_key, expected_credits,
+):
+    from types import SimpleNamespace
+
+    from music_app.services.library_browse_postgres import _album_is_split
+    from music_app.services.track_rows import build_track_rows
+
+    _album, rows = _published_rows(
+        monkeypatch,
+        album="Joint Credit Shares",
+        album_artist="Odric Vale / Senna Hollis",
+        track_artists=track_artists,
+    )
+    artist_rows, album_rows, _featured_rows, _track_rows, _track_file_rows = rows
+    metadata = album_rows[0]["metadata"]
+    published_album = SimpleNamespace(
+        album_artist=metadata["album_artist"],
+        artists=metadata["artists"],
+        is_split_album=_album_is_split(metadata),
+    )
+    tracks = [
+        SimpleNamespace(path=f"C:/Music/{index}.flac", title="Track", artist=artist,
+                        album_artist="Odric Vale / Senna Hollis")
+        for index, artist in enumerate(track_artists)
+    ]
+
+    assert album_rows[0]["artist_key"] == expected_owner_key
+    assert {row["artist_key"] for row in artist_rows} == {"odric vale", "senna hollis"}
+    assert [row["secondary_artist"] for row in build_track_rows(tracks, album=published_album)] == expected_credits

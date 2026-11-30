@@ -304,6 +304,41 @@
               "test": "tests/e2e/specs/galleryCoverStability.spec.js",
               "case": "FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions",
               "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-050 an emptied search applies only on a click outside and restores the full tree with the artist kept",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-051 a typed search a search link and a reload show the same alphabetical tree and albums and the reload paints once",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+              "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+              "case": "FTC-GALLERY-NAV-051 context menus opened just above the player open above it",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+              "case": "FTC-UTIL-PROBLEMS-050 a Problematic Files search with no match says Nothing found and stops",
+              "area": "problematic-files"
             }
           ]
         }
@@ -752,6 +787,27 @@
               "project": "functional",
               "test": "tests/e2e/specs/mobileTreeModeButtons.functional.spec.js",
               "case": "FTC-MOBILE-TREE-MODE-001 mode buttons switch the tree without loading; choosing an artist loads the gallery once",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits soundtrack guests accents and folder names apart",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in release order and an old search clears after a restart",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+              "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
               "area": "gallery-search"
             }
           ]

@@ -92,6 +92,8 @@ export class SearchToolbar extends BasePage {
     this.recentSearchPopover = page.getByRole('listbox', { name: 'Recent searches' });
     this.recentSearchOptions = this.recentSearchPopover.getByRole('option');
     this.mainContent = page.getByRole('main');
+    // A plain, non-focusable spot outside the search box: the Gallery header's name.
+    this.outsideSearchTarget = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
     this.productionViewObserver = getProductionViewObserver(page);
   }
 

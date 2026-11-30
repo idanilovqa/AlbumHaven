@@ -3191,9 +3191,11 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
   await stepLogger.step('Release B afterward and prove its terminal publication cannot replace persisted A', async () => {
     await coverLookupActions.releaseLaterProviderFixture();
     await coverLookupActions.openDrawer();
-    await coverLookupActions.waitForTaskStatusById(generationBTaskId, /^[1-9]\d* covers? found$/, {
+    // A and B share the reused task's card: after B is released it keeps the saved choice's Art chosen.
+    await coverLookupActions.waitForTaskStatusById(generationBTaskId, 'Art chosen', {
       timeout: 120000,
     });
+    await expect(coverLookupActions.coverLookup.taskCardById(generationBTaskId)).not.toHaveClass(/\bis-running\b/);
     await coverLookupActions.closeDrawer();
 
     await galleryActions.goto();

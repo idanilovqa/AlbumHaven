@@ -154,33 +154,37 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
     artistPageSettingsActions,
     galleryActions,
     managedAppLifecycle,
-    page,
     stepLogger,
   }, testInfo) => {
     requirePostgresRuntimeEnv('the Loose Tracks build progress check');
     const { artistPageSettings } = artistPageSettingsActions;
-    await stepLogger.step('Stop the app, seed many loose tracks on an outdated store, start without its deploy part', async () => {
-      await page.goto('about:blank');
-      await managedAppLifecycle.stop();
-      try {
-        await seedLooseTracksBuildScale();
-      } finally {
-        await managedAppLifecycle.restartWithoutLooseTracksDeployStep();
-      }
+    // The page stays open across the restart, as a listener's would: its status poll then carries the build.
+    await stepLogger.step('Open library-wide Loose Tracks on the built store', async () => {
+      await galleryActions.goto('/loose-tracks');
+      await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible({ timeout: FIRST_START_BUILD_TIMEOUT_MS });
     });
 
     const startedAt = performance.now();
     const status = sampleLooseTracksPreparationStatus(galleryActions, startedAt);
     let frames = [];
     try {
-      await stepLogger.step('Open library-wide Loose Tracks at once and record every frame until the build ends', async () => {
-        await galleryActions.goto('/loose-tracks');
-        frames = await artistPageSettingsActions.recordLooseTracksFrames(async () => {}, async () => {
-          await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible({ timeout: FIRST_START_BUILD_TIMEOUT_MS });
-          await expect(artistPageSettings.looseTracksPreparationNote).toHaveCount(0, { timeout: FIRST_START_BUILD_TIMEOUT_MS });
+      await stepLogger.step('Restart on many seeded loose tracks and an outdated store, skipping its deploy part, and record every frame until the build ends', async () => {
+        frames = await artistPageSettingsActions.recordLooseTracksFrames(async () => {
+          await managedAppLifecycle.stop();
+          try {
+            await seedLooseTracksBuildScale();
+          } finally {
+            await managedAppLifecycle.restartWithoutLooseTracksDeployStep();
+          }
+        }, async () => {
+          await expect.poll(() => status.samples.some((sample) => Number.isFinite(sample.percent)), {
+            timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [250],
+          }).toBe(true);
           await expect.poll(() => (status.samples.length ? status.samples.at(-1).percent : 'none'), {
             timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [250],
           }).toBe(null);
+          await expect(artistPageSettings.looseTracksPreparationNote).toHaveCount(0, { timeout: FIRST_START_BUILD_TIMEOUT_MS });
+          await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible({ timeout: FIRST_START_BUILD_TIMEOUT_MS });
         });
       });
     } finally {

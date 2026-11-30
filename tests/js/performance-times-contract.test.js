@@ -236,8 +236,8 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       ci: [550, 200, 750],
     },
     'search-during-scan.scanSearchMs': {
-      local: [1000, 400, 1400],
-      ci: [1000, 400, 1400],
+      local: [550, 200, 750],
+      ci: [550, 200, 750],
     },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],

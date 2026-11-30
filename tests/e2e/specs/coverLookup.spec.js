@@ -15,7 +15,7 @@ import {
 import { setCoverLookupGalleryHeld, setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
-import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
+import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { measureInteractionToPaint } from '../helpers/performanceHelpers.js';
@@ -70,6 +70,7 @@ test('FTC-COVERS-032 current 1200px cover clears stale poor-quality alert', { ta
 }) => {
   const modal = trackModalActions.trackModal;
   let currentCoverPath = '';
+  let artwork = null;
 
   await stepLogger.step('Problematic Files does not list the album for poor art', async () => {
     await galleryActions.goto('/?surface=albums');
@@ -85,6 +86,15 @@ test('FTC-COVERS-032 current 1200px cover clears stale poor-quality alert', { ta
   await stepLogger.step('Album Details never shows the poor-art alert for a current cover of at least 1200px', async () => {
     await galleryActions.goto(COVER_LOOKUP_FILTERED_URL);
     await galleryActions.waitForGalleryReady();
+    const cardCover = await galleryActions.waitForAlbumCoverReadyUnderHeading(
+      COVER_LOOKUP_TARGET.artist,
+      COVER_LOOKUP_TARGET.album,
+    );
+    currentCoverPath = await coverPathForReference(coverReferenceFromUrl(cardCover.productionSrc));
+    expect(currentCoverPath).toBeTruthy();
+    // Written before Album Details opens, which lists the album's local art; a later disk change reaches that
+    // persisted listing only through a library scan or the watcher.
+    artwork = await createUndersizedAlbumArtwork(currentCoverPath, randomUUID().replaceAll('-', ''), 400);
     const frames = await modal.startArtQualityAlertObservation();
     const opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(COVER_LOOKUP_TARGET);
     await trackModalActions.waitForLoadedSummary();
@@ -92,12 +102,10 @@ test('FTC-COVERS-032 current 1200px cover clears stale poor-quality alert', { ta
     const samples = await modal.finishArtQualityAlertObservation(frames);
     expect(samples.filter(sample => sample.alert), JSON.stringify(samples)).toEqual([]);
     await expect(modal.artQualityAlert).toHaveCount(0);
-    currentCoverPath = await coverPathForReference(opened.album.cover_ref);
-    expect(currentCoverPath).toBeTruthy();
+    expect(await coverPathForReference(opened.album.cover_ref)).toBe(currentCoverPath);
   });
 
   await stepLogger.step('Choosing the bigger cover clears the alert in the still-open Album Details', async () => {
-    const artwork = await createUndersizedAlbumArtwork(currentCoverPath, randomUUID().replaceAll('-', ''), 400);
     try {
       await trackModalActions.openCoverLookup();
       await coverLookupActions.waitForModalResultsReady();
@@ -4168,7 +4176,9 @@ test('FTC-COVERS-062 a new search card opens fast and its suggestion stays green
       expect(painted.filter(frame => frame.scrollTop !== 0 || frame.activeInView === false), JSON.stringify(painted))
         .toEqual([]);
       expect(painted.at(-1).activeInView).toBe(true);
-      await coverLookupActions.closeModal();
+      // On a phone Cover Look Up is a page of its own, left with its Back button.
+      if (viewport) await coverLookupActions.backFromMobilePage();
+      else await coverLookupActions.closeModal();
       if (viewport) await trackModalActions.backFromMobilePage();
       else await trackModalActions.close();
     });

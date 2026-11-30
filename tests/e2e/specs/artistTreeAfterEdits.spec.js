@@ -434,7 +434,9 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       expect(scrolls.filter(({ top, max }) => Math.abs(top - Math.min(scrolledTo, max)) > 2)
         .map(({ at, top, max }) => ({ at: Math.round(at), top, max })),
       `Moving ${moved} to ${owner} moved the gallery from ${scrolledTo}.`).toEqual([]);
-      const bandOrder = frame => (sectionOf(frame, band)?.blocks ?? []).flatMap(({ albums }) => albums.map(([name]) => name));
+      // The band's own albums: Tarot, still credited to the band's tracks, moves to its Featured On while away.
+      const bandOrder = frame => (sectionOf(frame, band)?.blocks ?? []).filter(({ title }) => title === null)
+        .flatMap(({ albums }) => albums.map(([name]) => name));
       if (expectedPlace === null) {
         expectShownWithinBudgetAndKept(seen, frame => !bandOrder(frame).includes(moved), `${moved} leaving the band`);
       } else {

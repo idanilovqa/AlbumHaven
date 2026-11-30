@@ -2224,10 +2224,8 @@ async def utilities_cover_lookup_pasted_image(request: Request, album_id: str, i
     if stored is None or stored[1] not in PASTED_IMAGE_MIME_TYPES:
         return _json_response(({"ok": False, "error": "This pasted image is no longer kept."}, 404))
     image, mime_type = stored
-    return Response(
-        image, media_type=mime_type,
-        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
-    )
+    # Owner (11-29): no-store like every private answer (the boundary's policy); the server keeps it 7 days.
+    return Response(image, media_type=mime_type, headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/utilities/cover-lookup/pasted-image-save")

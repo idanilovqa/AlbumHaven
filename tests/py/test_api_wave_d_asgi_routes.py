@@ -6724,6 +6724,10 @@ def test_asgi_pasted_images_are_kept_per_signed_in_user_and_read_back_by_key(app
     assert status == 200 and body == image
     assert dict(headers).get("content-type", "").startswith("image/jpeg")
     assert dict(headers).get("x-content-type-options") == "nosniff"
+    # Owner (11-29): a kept pasted image is served no-store, like every private answer: the route sets no
+    # storable policy of its own, so the private boundary's "private, no-store" applies
+    # (test_private_cache_policy checks that policy through the app's real middleware).
+    assert "cache-control" not in dict(headers)
 
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/utilities/cover-lookup/pasted-images/delete", json_body={"album_id": 41, "image_id": image_id},

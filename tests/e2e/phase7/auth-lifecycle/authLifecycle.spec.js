@@ -161,10 +161,13 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
   const firstSession = (await page.context().cookies()).find(
     (cookie) => cookie.name === '__Host-album_haven_session',
   );
-  await signIn(page);
-  const secondSession = (await page.context().cookies()).find(
+  // The sign-in page sends a signed-in browser on to the app, so the second session signs in elsewhere.
+  const otherBrowser = await freshBrowserSession.create();
+  await signIn(otherBrowser.page);
+  const secondSession = (await otherBrowser.context.cookies()).find(
     (cookie) => cookie.name === '__Host-album_haven_session',
   );
+  expect(secondSession.value).not.toBe(firstSession.value);
   expect((await databaseState()).owner.active_sessions).toBe(2);
 
   const recovery = new RecoveryPage(page);

@@ -1655,7 +1655,12 @@ function createManagedIsolatedAppRestartController(options = {}) {
         && !['watcher-reconciliation', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage'].includes(ownedDirectoryName)) {
       throw new Error('Watcher cleanup requires a runner-owned directory identity.');
     }
-    return { nonce, operation, ownedDirectoryName };
+    // A restart may start the app with its device copy switched off (ALBUM_HAVEN_APP_COPY=off).
+    const appCopy = request.appCopy ?? null;
+    if (appCopy !== null && (operation !== 'restart' || appCopy !== 'off')) {
+      throw new Error('A managed restart may only switch the device copy off.');
+    }
+    return { nonce, operation, ownedDirectoryName, appCopy };
   };
 
   const processPendingRequest = async () => {
@@ -1712,6 +1717,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
           ...childEnv,
           [MANAGED_ISOLATED_PRESERVE_ON_SHUTDOWN_ENV]: '1',
           [MANAGED_ISOLATED_REUSE_STATE_ENV]: '1',
+          ...(request.appCopy === 'off' ? { ALBUM_HAVEN_APP_COPY: 'off' } : {}),
         };
         const replacementChild = await startManagedIsolatedAppFn(replacementEnv, {
           port: resolvedAppPort,

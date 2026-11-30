@@ -72,6 +72,14 @@ export function inspectRepairAlert(alert, options) {
   return presentations;
 }
 
+// Relative luminance of a computed colour: rgb()/rgba() in 0-255 or color(srgb ...) in 0-1 (color-mix results).
+function relativeLuminance(color) {
+  const values = (String(color).match(/[\d.]+/gu) || []).map(Number);
+  const channels = /^color\(srgb/u.test(String(color)) ? values.slice(0, 3) : values.slice(0, 3).map(value => value / 255);
+  const [r, g, b] = channels.map(channel => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+  return (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+}
+
 export class TagEditor extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
@@ -108,6 +116,9 @@ export class TagEditor extends BasePage {
     this.trackNameInput = this.overlay.locator('input[data-tag-field="title"]');
     this.genreInput = this.overlay.locator('input[data-tag-field="genre"]');
     this.yearInput = this.overlay.locator('input[data-tag-field="year"]');
+    this.editionInput = this.overlay.locator('input[data-tag-field="edition"]');
+    this.albumTypeInput = this.overlay.locator('input[data-tag-field="album_type"]');
+    this.title = this.overlay.locator('#tag-editor-title');
     this.trackNumberInput = this.overlay.locator('input[data-tag-field="track_number"]');
     this.discNumberInput = this.overlay.locator('input[data-tag-field="disc_number"]');
     this.exceptionSelect = this.overlay.locator('input[data-tag-field="exception_type"]');
@@ -339,6 +350,62 @@ export class TagEditor extends BasePage {
       throw new Error('The tag editor backdrop gesture point overlaps the dialog.');
     }
     return point;
+  }
+
+  // UI-LOAD-FOLDER-LINK (owner, 11-14): the folder link's type, colour, underline and box beside the path and the
+  // editor's title, read in one evaluation.
+  async readFolderLinkPresentation() {
+    const { color, pathColor, ...presentation } = await this.readFolderLinkStyles();
+    return { ...presentation, luminance: relativeLuminance(color), pathLuminance: relativeLuminance(pathColor) };
+  }
+
+  async readFolderLinkStyles() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the rendered folder link, path and title styles
+    return this.folderLoadButton.evaluate((link, selectors) => {
+      const style = getComputedStyle(link);
+      const path = document.querySelector(selectors.path);
+      const title = document.querySelector(selectors.title);
+      const box = link.getBoundingClientRect();
+      return {
+        fontSize: parseFloat(style.fontSize),
+        titleFontSize: parseFloat(getComputedStyle(title).fontSize),
+        pathFontSize: parseFloat(getComputedStyle(path).fontSize),
+        color: style.color,
+        pathColor: getComputedStyle(path).color,
+        underline: style.textDecorationLine,
+        background: style.backgroundColor,
+        box: { x: box.x, y: box.y, width: box.width, height: box.height },
+      };
+    }, { path: '#tag-editor-modal .tag-editor-folder-path', title: '#tag-editor-title' });
+  }
+
+  // SMALL-EDITTAGS-DELAYED-FAILURE (owner): records every animation frame in which the Edit Tags window is on
+  // screen, so a reopening that lasts one frame is caught.
+  async startVisibilityFrames() {
+    // parity-check: allow-read-only-measurement-evaluate -- record whether the editor is painted per animation frame
+    return this.overlay.evaluateHandle((overlay) => {
+      const startedAt = performance.now();
+      const shownAt = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        if (!overlay.hidden && overlay.getClientRects().length && getComputedStyle(overlay).visibility !== 'hidden') {
+          shownAt.push(Math.round(performance.now() - startedAt));
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return { finish() { running = false; return shownAt; } };
+    });
+  }
+
+  async finishVisibilityFrames(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the editor visibility frames
+      return await handle.evaluate(observation => observation.finish());
+    } finally {
+      await handle.dispose();
+    }
   }
 
   async startRepairAlertLifecycleObservation() {

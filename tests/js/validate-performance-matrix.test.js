@@ -50,8 +50,8 @@ test('Edit Tags post-edit target uses the production synthetic-large application
   assert.equal(contractTarget.fixtureMode, 'preloaded-release');
   assert.equal(contractTarget.runnerClass, 'synthetic');
   assert.deepEqual(performanceTimes['edit-tags-post-edit.tagEditorOpenMs'], {
-    local: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
-    ci: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
+    local: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
+    ci: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
   });
 });
 
@@ -149,7 +149,8 @@ test('approved registry keeps 33 independently schedulable targets and 65 cases'
   );
   for (const target of contract.targets) {
     assert.equal(target.workers, 1, target.name);
-    assert.equal(target.blocking, target.name === 'paired-search-calibration', target.name);
+    // Calibrated 2026-11-30 (5 hosted runs, max x 1.3): the Edit Tags targets block like paired search.
+    assert.equal(target.blocking, ['paired-search-calibration', 'edit-tags-post-edit', 'edit-tags-split-merge', 'edit-tags-api-consecutive'].includes(target.name), target.name);
   }
 });
 

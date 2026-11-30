@@ -15376,6 +15376,284 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/ddtRemixesRenderer.spec.js",
+    "case": "FTC-TAGS-053 a split and merge round trip opens the release chooser after each split and Cover Look Up after each merge on the first notification click before the files are written and Album Details lists each album with its own track numbers from the first frame",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:ddt-remixes-split-merge-notification-round-trip"
+    ],
+    "filesystemScenarios": [
+      "media-copy:ddt-remixes"
+    ],
+    "expectedContracts": [
+      "split-notification-opens-only-chooser-before-write",
+      "merge-notification-opens-only-cover-lookup-before-write",
+      "album-details-own-track-numbers-from-first-frame",
+      "searching-card-label-truthful"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ddt-remixes-split-merge-round-trip",
+      "filesystemCopy": "media/cases/ddt-remixes-split-merge-round-trip"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-054 Dark Moor2 edits from Album Details show the new track artist on its rows at Save and an album moved away and back lands at its alphabetical place without a gallery jump and a track merged back leaves Album Details complete from its first frame",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "dark-moor2-album-details-moves",
+    "databaseScenarios": [
+      "tag-edit:owned-dark-moor2-album-details-moves"
+    ],
+    "filesystemScenarios": [
+      "media-copy:dark-moor2-album-details-moves"
+    ],
+    "expectedContracts": [
+      "track-artist-on-rows-at-save",
+      "moved-album-alphabetical-without-gallery-jump",
+      "merged-back-album-details-complete-from-first-frame"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:dark-moor2-album-details-moves",
+      "filesystemCopy": "media/cases/dark-moor2-album-details-moves"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/saveCards.spec.js",
+    "case": "FTC-TAGS-055 two scanned copies whose album tags differ only in case and accents show as one card with the Duplicate files marker and keep their own tags",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "save-cards",
+    "databaseScenarios": [
+      "tag-edit:owned-save-card-albums"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-save-card-albums"
+    ],
+    "expectedContracts": [
+      "case-and-accent-twins-one-card-with-marker",
+      "twin-copies-keep-own-tags-unwritten"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-tags-055",
+      "filesystemCopy": "media/cases/ftc-tags-055"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-056 an Album Type of Live set in Edit Tags reads Live when reopened and after a reload and leaves Edition unchanged",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-type-live-round-trip",
+    "databaseScenarios": [
+      "tag-edit:owned-album-type-live-round-trip"
+    ],
+    "filesystemScenarios": [
+      "media-copy:album-type-live-round-trip"
+    ],
+    "expectedContracts": [
+      "album-type-round-trips"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:album-type-live-round-trip",
+      "filesystemCopy": "media/cases/album-type-live-round-trip"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-057 Edit Tags opened from Problematic Files after the year was erased shows an empty Year",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "pf-erased-year-edit-tags",
+    "databaseScenarios": [
+      "tag-edit:owned-pf-erased-year-edit-tags"
+    ],
+    "filesystemScenarios": [
+      "media-copy:pf-erased-year-edit-tags"
+    ],
+    "expectedContracts": [
+      "pf-edit-tags-shows-erased-year-empty"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:pf-erased-year-edit-tags",
+      "filesystemCopy": "media/cases/pf-erased-year-edit-tags"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-058 version tabs print release title case with lower case ordinal suffixes",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "version-tab-title-case",
+    "databaseScenarios": [
+      "tag-edit:owned-version-tab-title-case"
+    ],
+    "filesystemScenarios": [
+      "media-copy:version-tab-title-case"
+    ],
+    "expectedContracts": [
+      "version-tabs-release-title-case",
+      "ordinal-suffix-lower-case"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:version-tab-title-case",
+      "filesystemCopy": "media/cases/version-tab-title-case"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-059 disc folders that sort backwards stay one album in disc order with a named disc length and loading the rest of the folder adds the second disc after the first",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "backward-disc-folders",
+    "databaseScenarios": [
+      "tag-edit:owned-backward-disc-folders"
+    ],
+    "filesystemScenarios": [
+      "media-copy:backward-disc-folders"
+    ],
+    "expectedContracts": [
+      "disc-tag-order-over-folder-name",
+      "named-disc-own-length",
+      "load-folder-adds-disc-in-order",
+      "load-folder-link-presentation"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:backward-disc-folders",
+      "filesystemCopy": "media/cases/backward-disc-folders"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-060 Separate release updates the gallery without a Loading page frame and the Mark as a version dialog has no Choose which sentence and closes on its X and outside it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "separate-release-version-picker",
+    "databaseScenarios": [
+      "tag-edit:owned-separate-release-version-picker"
+    ],
+    "filesystemScenarios": [
+      "media-copy:separate-release-version-picker"
+    ],
+    "expectedContracts": [
+      "separate-release-without-loading-page",
+      "version-picker-shared-modal-closes"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:separate-release-version-picker",
+      "filesystemCopy": "media/cases/separate-release-version-picker"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-061 an Edit Tags save made while a full rescan runs saves with the normal notice and the finished rescan keeps the new album name",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "edit-during-full-rescan",
+    "databaseScenarios": [
+      "tag-edit:owned-edit-during-full-rescan"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edit-during-full-rescan"
+    ],
+    "expectedContracts": [
+      "save-during-full-rescan-normal-notice",
+      "rescan-keeps-saved-album-name"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edit-during-full-rescan",
+      "filesystemCopy": "media/cases/edit-during-full-rescan"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryDataCorrectionsAccess.functional.spec.js",
+    "case": "FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Corrections and cannot read the library settings",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-corrections-member-access",
+    "databaseScenarios": [
+      "accounts:owned-musician-and-admin-members"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "members-not-offered-library-data-corrections",
+      "members-refused-library-settings",
+      "owner-correction-choice-unchanged"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-corrections-member-access"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
     "profile": "functional-core",

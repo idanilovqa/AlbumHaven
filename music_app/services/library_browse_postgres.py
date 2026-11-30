@@ -7126,6 +7126,7 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "cover_revision": file_entry.get("cover_revision", row_payload.get("album_cover_revision")),
         "year": raw_year,
         "edition": file_entry.get("edition"),
+        "album_type": file_entry.get("album_type"),
         "album_rating": file_entry.get("album_rating"),
         "exception_type": _effective_row_exception_type(row_payload),
         "_text_mojibake_candidate": row_payload.get("file_text_mojibake_candidate"),
@@ -9998,6 +9999,8 @@ def _selected_artist_album_payloads(
                 "disc_number_raw": file_entry.get("disc_number_raw"),
                 "total_discs": file_entry.get("total_discs"),
                 "disc_subtitle": file_entry.get("disc_subtitle"),
+                # UI-037 (owner): Edit Tags reads the Album Type the files hold.
+                "album_type": file_entry.get("album_type"),
                 "track_number": row_payload.get("track_number"),
                 "duration_seconds": duration_seconds,
                 "duration_display": format_duration(duration_seconds),

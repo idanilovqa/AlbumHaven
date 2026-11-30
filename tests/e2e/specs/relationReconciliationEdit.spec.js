@@ -32,7 +32,12 @@ async function editCredits({ galleryActions, trackModalActions, tagEditorActions
   await tagEditorActions.selectAllTracks();
   await tagEditorActions.setArtist(toArtist);
   await tagEditorActions.setAlbumArtist(toArtist);
+  // INT-018 / SMALL-EDITTAGS-ERROR / EDIT-TAGS-STUCK (owner): no notice of the save, even briefly, says the library
+  // is still being reconciled or that the save had warnings.
+  const notices = await tagEditorActions.tagEditor.startRepairAlertLifecycleObservation();
   expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
+  expect((await notices.finish()).filter(({ text, error }) => error || /reconcil|warning|retry/iu.test(text))
+    .map(({ text }) => text), 'A notice of the save refused or qualified it.').toEqual([]);
 }
 
 test('FTC-TAGS-050 saves edits while relations await reconciliation and parks the replay for initialization', { tag: '@area:tag-edit' }, async ({

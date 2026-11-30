@@ -85,7 +85,7 @@ _LOGGER = logging.getLogger(__name__)
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
 # A full rescan reads its file cache this many entries a page, stepping aside for requests between pages.
-_SNAPSHOT_PAGE_ROWS = 2_000
+_SNAPSHOT_PAGE_ROWS = 5_000
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -229,6 +229,7 @@ class ScanCacheAdapter(Protocol):
         expected_cover_mutation_revision: int | None = None,
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
+        rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
     ) -> dict[str, object]:
         ...
 
@@ -1004,7 +1005,9 @@ class PostgresScanCacheAdapter:
             connection.execute("set local enable_seqscan = off")
             file_cache: dict[str, dict[str, object]] = {}
             after = ""
+            started, pages, paused = perf_counter(), 0, 0.0
             while True:
+                pages += 1
                 rows = connection.execute(_load_file_entry_page_sql(), {
                     "source": _SOURCE, "after": after, "limit": _SNAPSHOT_PAGE_ROWS,
                 }).fetchall()
@@ -1015,7 +1018,9 @@ class PostgresScanCacheAdapter:
                 if len(rows) < _SNAPSHOT_PAGE_ROWS:
                     break
                 after = str(_row_mapping(rows[-1]).get("private_path") or "")
-                foreground_requests.step_aside()
+                paused += foreground_requests.step_aside()
+            _LOGGER.info("Scan cache read pages=%d entries=%d paused_ms=%.0f elapsed_ms=%.0f",
+                         pages, len(file_cache), paused * 1000, (perf_counter() - started) * 1000)
 
         relation_views = deserialize_relation_views(snapshot_payload.get("relation_views"))
         return (

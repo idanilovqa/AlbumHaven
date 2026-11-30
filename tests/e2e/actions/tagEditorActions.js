@@ -143,6 +143,18 @@ export class TagEditorActions {
     }
   }
 
+  // The closed editor never reopens on its own, for ``forMs`` from now: no frame paints it.
+  async expectEditorStaysClosed({ forMs }) {
+    const recording = await this.tagEditor.startVisibilityFrames();
+    let shownAt;
+    try {
+      await this.tagEditor.page.waitForTimeout(forMs);
+    } finally {
+      shownAt = await this.tagEditor.finishVisibilityFrames(recording);
+    }
+    expect(shownAt, 'The Edit Tags window reopened by itself (ms after the wait began).').toEqual([]);
+  }
+
   async expectTerminalFailureRemainsReadable(expectedText, options = {}) {
     const stableDuration = options.stableDuration || 1500;
     const timeout = options.timeout || 30000;
@@ -175,6 +187,8 @@ export class TagEditorActions {
       year: this.tagEditor.yearInput,
       album_artist: this.tagEditor.albumArtistInput,
       artist: this.tagEditor.artistInput,
+      edition: this.tagEditor.editionInput,
+      album_type: this.tagEditor.albumTypeInput,
     };
     const values = {};
     for (const field of fields) {
@@ -464,6 +478,35 @@ export class TagEditorActions {
     }
     await this.tagEditor.yearInput.fill(expectedYear);
     await expect(this.tagEditor.yearInput).toHaveValue(expectedYear);
+  }
+
+  async setAlbumType(albumType) {
+    await this.tagEditor.albumTypeInput.fill(albumType);
+    await expect(this.tagEditor.albumTypeInput).toHaveValue(albumType);
+  }
+
+  // Erases the selected tracks' year.
+  async clearYear() {
+    await this.tagEditor.yearInput.fill('');
+    await expect(this.tagEditor.yearInput).toHaveValue('');
+  }
+
+  // UI-LOAD-FOLDER-LINK (owner, 11-14): plain text at the path's size, smaller than the title, brighter than the
+  // path, underlined at rest; hovering only glows, never moving or resizing it.
+  async expectFolderLinkPresentation() {
+    const rest = await this.tagEditor.readFolderLinkPresentation();
+    expect(rest.fontSize).toBe(rest.pathFontSize);
+    expect(rest.fontSize).toBeLessThan(rest.titleFontSize);
+    expect(rest.luminance).toBeGreaterThan(rest.pathLuminance);
+    expect(rest.underline).toBe('underline');
+    expect(rest.background).toBe('rgba(0, 0, 0, 0)');
+    await this.tagEditor.folderLoadButton.hover();
+    const hovered = await this.tagEditor.readFolderLinkPresentation();
+    expect(hovered.fontSize).toBe(rest.fontSize);
+    expect(hovered.underline).toBe('underline');
+    for (const side of ['x', 'y', 'width', 'height']) {
+      expect(Math.abs(hovered.box[side] - rest.box[side]), `Hovering moved the link's ${side}.`).toBeLessThanOrEqual(0.5);
+    }
   }
 
   async setTrackNumber(trackNumber) {

@@ -57,19 +57,11 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 
-    let scanStartedAt = 0;
-    let scanStartupMs = 0;
     await stepLogger.step('Start a full rescan and search while it runs', async () => {
       await appBarActions.triggerFullRescanAndWaitForBusy();
-      scanStartedAt = Date.now();
       await timedSearch('scanSearchMs');
       // The comparison only means something if the scan was still running when the result showed.
       expect(await appBarActions.isScanIndicatorBusy(), 'the full rescan was still running at the result').toBe(true);
-    });
-
-    await stepLogger.step('Record how long the rescan took to load its cache and walk the roots', async () => {
-      await appBarActions.waitForScanPastPhase('discovering');
-      scanStartupMs = Date.now() - scanStartedAt;
     });
 
     for (const [key, measurement] of Object.entries(measurements)) {
@@ -83,13 +75,7 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
         },
       });
     }
-    await searchDuringScanLocalReport.recordTimingCheckpoint({
-      key: 'scanStartupMs',
-      label: 'Full rescan start-up (cache load and root walk), diagnostic',
-      timingMs: scanStartupMs,
-    });
     searchDuringScanLocalReport.setMetricsPayload({
-      scanStartupMs,
       query: QUERY,
       idleSearchMs: measurements.idleSearchMs.submittedMs,
       scanSearchMs: measurements.scanSearchMs.submittedMs,

@@ -4323,7 +4323,7 @@ def test_postgres_scan_cache_adapter_loads_snapshot_without_file_cache_json(monk
         params for sql, params in connection.executed if "metadata #>> '{scan_cache,source}' = %(source)s" in sql
     ]
     # One keyed page holds the whole (small) cache; the repeatable-read and index-walk settings come first.
-    assert load_file_entries == [{"source": "runtime_scan_cache", "after": "", "limit": 2000}]
+    assert load_file_entries == [{"source": "runtime_scan_cache", "after": "", "limit": 5000}]
     assert [sql for sql, _params in connection.executed if sql.startswith("set ")] == [
         "set transaction isolation level repeatable read, read only", "set local enable_seqscan = off"]
     assert len(connection.executed) == 5
@@ -4592,7 +4592,7 @@ def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them
     connection.execute = execute
     pauses = []
     monkeypatch.setattr(scan_cache_persistence, "_SNAPSHOT_PAGE_ROWS", 2)
-    monkeypatch.setattr(foreground_requests, "step_aside", lambda: pauses.append(len(pages)))
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: pauses.append(len(pages)) or 0.0)
     adapter = PostgresScanCacheAdapter(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
         connect=lambda _database_url: connection,

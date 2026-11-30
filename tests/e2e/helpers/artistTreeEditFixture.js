@@ -10,11 +10,12 @@ const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.
 const execFileAsync = promisify(execFile);
 const OWNER_PATTERN = /^E2E Artist Tree [a-z0-9]+$/u;
 
-// Each file is a tagged copy of a generated MP3 at its own relative path under the owned folder.
+// Each file is a tagged copy of a generated MP3 at its own relative path under the owned folder; a track may
+// name its ``year``, ``disc`` ("1/2") and ``discTitle``.
 const GENERATE = `
 import json, shutil, sys
 from pathlib import Path
-from mutagen.id3 import ID3, TALB, TPE1, TPE2, TIT2, TRCK, TDRC
+from mutagen.id3 import ID3, TALB, TPE1, TPE2, TIT2, TRCK, TDRC, TPOS, TSST
 root = Path(sys.argv[1]).resolve(strict=True)
 owner = root / sys.argv[2]
 if owner.exists():
@@ -28,9 +29,16 @@ for track in json.loads(sys.argv[3]):
     shutil.copyfile(source, destination)
     tags = ID3(destination)
     tags.clear()
-    for frame in [TALB(encoding=3, text=[track["album"]]), TPE1(encoding=3, text=[track["artist"]]),
-                  TPE2(encoding=3, text=[track["albumArtist"]]), TIT2(encoding=3, text=[track["title"]]),
-                  TRCK(encoding=3, text=[str(track["number"])]), TDRC(encoding=3, text=["2026"])]:
+    frames = [TALB(encoding=3, text=[track["album"]]), TPE1(encoding=3, text=[track["artist"]]),
+              TPE2(encoding=3, text=[track["albumArtist"]]), TIT2(encoding=3, text=[track["title"]]),
+              TRCK(encoding=3, text=[str(track["number"])])]
+    # Optional: a year other than 2026, a disc number and a disc title.
+    frames.append(TDRC(encoding=3, text=[track.get("year", "2026")]))
+    if track.get("disc"):
+        frames.append(TPOS(encoding=3, text=[track["disc"]]))
+    if track.get("discTitle"):
+        frames.append(TSST(encoding=3, text=[track["discTitle"]]))
+    for frame in frames:
         tags.add(frame)
     tags.save(destination)
 print(json.dumps({"owner": str(owner)}))

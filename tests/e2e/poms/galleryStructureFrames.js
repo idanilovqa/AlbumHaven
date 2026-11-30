@@ -17,6 +17,13 @@ export class GalleryStructureFrames extends BasePage {
       const seen = [];
       const trees = [];
       const details = [];
+      // ALBUM-MOVE-IN-PLACE (owner, 11-29): the Gallery's scroll position and the furthest it can scroll, so a
+      // jump is caught.
+      const scrolls = [];
+      const readScroll = () => {
+        const scroll = document.querySelector(selectors.scroll);
+        return scroll ? { top: Math.round(scroll.scrollTop), max: Math.round(scroll.scrollHeight - scroll.clientHeight) } : {};
+      };
       const readDetails = () => text(document.querySelector(selectors.details));
       let clickedAt = null;
       let running = true;
@@ -58,6 +65,7 @@ export class GalleryStructureFrames extends BasePage {
           seen.push({ at: 0, ...read() });
           trees.push({ at: 0, names: readTree() });
           details.push({ at: 0, title: readDetails() });
+          scrolls.push({ at: 0, ...readScroll() });
         }
       }, { capture: true });
       const sample = () => {
@@ -74,15 +82,19 @@ export class GalleryStructureFrames extends BasePage {
           }
           const title = readDetails();
           if (title !== details.at(-1).title) details.push({ at: performance.now() - clickedAt, title });
+          const scroll = readScroll();
+          if (scroll.top !== scrolls.at(-1).top || scroll.max !== scrolls.at(-1).max) {
+            scrolls.push({ at: performance.now() - clickedAt, ...scroll });
+          }
         }
         requestAnimationFrame(sample);
       };
       requestAnimationFrame(sample);
       return {
-        read: () => ({ elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen, trees, details }),
+        read: () => ({ elapsed: clickedAt === null ? 0 : performance.now() - clickedAt, frames: seen, trees, details, scrolls }),
         finish() {
           running = false;
-          return { frames: seen, trees, details };
+          return { frames: seen, trees, details, scrolls };
         },
       };
     }, {
@@ -93,6 +105,7 @@ export class GalleryStructureFrames extends BasePage {
       context: '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
       tree: '#sidebar-list',
       details: '#track-modal-title',
+      scroll: '#albums-scroll',
       confirmButton: '#tag-edit-confirm-modal button',
     });
   }

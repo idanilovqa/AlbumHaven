@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Condition
+from time import monotonic
 
 _changed = Condition()
 _in_flight = 0
@@ -45,13 +46,16 @@ def busy() -> bool:
     return _in_flight > 0
 
 
-def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> None:
+def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     """A background worker's pause point: while a request is in flight, wait for it (bounded) instead of
     competing with it for the interpreter and the database. Request code never waits here (11-29: a search
-    during a full rescan was twice as slow while the scan loaded and grouped its whole file cache)."""
+    during a full rescan was twice as slow while the scan loaded and grouped its whole file cache).
+    Returns the seconds it waited."""
     if _handling_request.get() or not busy():
-        return
+        return 0.0
+    started = monotonic()
     wait_until_idle(max_wait_seconds)
+    return monotonic() - started
 
 
 def wait_until_idle(timeout_seconds: float) -> bool:

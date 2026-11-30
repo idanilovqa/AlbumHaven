@@ -1,6 +1,13 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { finalizeResponseOverlapCleanup } from '../helpers/failureSafeCleanup.js';
 import { readGeneratedMp3AlbumTags } from '../helpers/physicalTagHelpers.js';
+import { holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
+import {
+  expectEveryAlbumDetailsFrame,
+  expectOnlyNotificationSurface,
+  expectTruthfulSearchLabels,
+} from '../helpers/editTagsFrameExpectations.js';
+import { AlbumDetailsFrames } from '../poms/albumDetailsFrames.js';
 
 const ARTIST = 'ДДТ';
 const SOURCE_ALBUM = 'Ремиксы';
@@ -416,5 +423,169 @@ test('FTC-TAGS-048 keeps every other search match on screen through a merge and 
         await galleryActions.waitForAlbumHidden(album);
       }
     }
+  }
+});
+
+// UI-5 / BUGFIX-05 / BUGFIX-07 / BUGFIX-16 / PERF-MERGE / MERGED-ALBUM-TRACKLIST (owner, 11-09..11-29): with a cover
+// lookup searching for Ремиксы, split five tracks into Ремиксы2 and merge them back, twice. Before the files are
+// written: the notification's first click opens the release chooser after each split and Cover Look Up for Ремиксы
+// after each merge, and the other surface never paints; each album's Album Details lists its own tracks with each
+// track's own number from its first frame. UI-5 #3: the searching card says Searching the whole time.
+test('FTC-TAGS-053 a split and merge round trip opens the release chooser after each split and Cover Look Up after each merge on the first notification click before the files are written and Album Details lists each album with its own track numbers from the first frame', { tag: ['@area:tag-edit', '@area:cover-providers'] }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  tagEditorActions,
+  trackModalActions,
+}) => {
+  test.setTimeout(420_000);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const SPLIT_ALBUM = 'Ремиксы2';
+  const splitTracks = TRACKS.filter((track) => MOVE_ORDER.includes(track.filename));
+  const keptTracks = TRACKS.filter((track) => !MOVE_ORDER.includes(track.filename));
+  const rowsOf = (tracks) => tracks.map((track) => ({
+    number: TRACKS.indexOf(track) + 1,
+    title: track.title,
+    artist: '',
+  }));
+  const identity = (album) => ({ artist: ARTIST, album, year: YEAR });
+  let taskId = '';
+  let statusRecording = null;
+  let saveGate = null;
+  let split = false;
+  let testFailure = null;
+
+  // Opens the album's card while the save is held and records Album Details from the click.
+  const expectAlbumDetailsFromFirstFrame = async (album, tracks) => {
+    const frames = new AlbumDetailsFrames(page);
+    await frames.start();
+    let seen;
+    try {
+      await galleryActions.selectAlbumDetailsByIdentity(identity(album));
+      await trackModalActions.waitForExactAlbumDetails({
+        title: albumDetailsTitle(album),
+        trackTitles: tracks.map((track) => track.title),
+        displayedTrackNumbers: rowsOf(tracks).map(({ number }) => number),
+      });
+    } finally {
+      seen = await frames.stop();
+    }
+    expectEveryAlbumDetailsFrame(seen.frames, { title: album, rows: rowsOf(tracks) });
+    await trackModalActions.close();
+  };
+
+  // Saves with the media write held; ``whileHeld`` runs before any file is written, then the write is released.
+  const saveHeld = async ({ album, trackCount, filenames, newName }, whileHeld) => {
+    await tagEditorActions.openForAlbum({ ...identity(album), expectedTrackCount: trackCount, galleryActions, trackModalActions });
+    if (filenames) await tagEditorActions.selectTracksByFilenames(filenames);
+    else await tagEditorActions.selectAllTracks();
+    await tagEditorActions.setAlbumName(newName);
+    saveGate = await holdSaveBeforeMediaWrite();
+    const accepted = await tagEditorActions.applyAndReturnAcceptedEdit({
+      onBeforeResponse: async () => {
+        await expect(tagEditorActions.tagEditor.overlay).toBeHidden();
+        await trackModalActions.closeIfOpen();
+        await whileHeld();
+        await saveGate.release();
+        saveGate = null;
+      },
+    });
+    await accepted.waitForCompletion({ timeout: 90000 });
+  };
+
+  try {
+    await stepLogger.step('Start a cover lookup for Ремиксы that keeps searching', async () => {
+      await galleryActions.goto(ARTIST_VIEW_URL);
+      await galleryActions.waitForGalleryReady();
+      await galleryActions.selectAlbumDetailsByIdentity(identity(SOURCE_ALBUM));
+      await trackModalActions.waitForLoadedSummary();
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.setProviderFixtureMode('split-identity');
+      await coverLookupActions.holdLaterProviderFixture();
+      const task = await coverLookupActions.startSearch();
+      taskId = String(task.task?.id || '').trim();
+      expect(taskId).not.toBe('');
+      await coverLookupActions.closeModal();
+      await trackModalActions.closeIfOpen();
+      await coverLookupActions.openDrawer();
+      statusRecording = await coverLookupActions.startTaskStatusRecording(taskId);
+      await coverLookupActions.waitForTaskStatusById(taskId, 'Searching');
+      await coverLookupActions.closeDrawer();
+    });
+
+    for (const round of [1, 2]) {
+      await stepLogger.step(`Round ${round}: split five tracks into ${SPLIT_ALBUM}; before the write the notification opens only the chooser`, async () => {
+        await saveHeld({ album: SOURCE_ALBUM, trackCount: TRACKS.length, filenames: splitTracks.map((track) => track.filename), newName: SPLIT_ALBUM }, async () => {
+          split = true;
+          await coverLookupActions.openDrawer();
+          const surfaces = await coverLookupActions.openTaskByIdRecordingSurfaces(taskId, 'chooser');
+          expectOnlyNotificationSurface(surfaces, 'chooser');
+          const names = (await coverLookupActions.coverLookup.splitReleaseChoices.allTextContents()).join(' ');
+          expect(names).toContain(SOURCE_ALBUM);
+          expect(names).toContain(SPLIT_ALBUM);
+          await coverLookupActions.closeSplitReleaseChooser();
+          await coverLookupActions.closeDrawer();
+          await expectAlbumDetailsFromFirstFrame(SOURCE_ALBUM, keptTracks);
+          await expectAlbumDetailsFromFirstFrame(SPLIT_ALBUM, splitTracks);
+        });
+      });
+
+      await stepLogger.step(`Round ${round}: merge ${SPLIT_ALBUM} back; before the write the notification opens only Cover Look Up for ${SOURCE_ALBUM}`, async () => {
+        await saveHeld({ album: SPLIT_ALBUM, trackCount: splitTracks.length, newName: SOURCE_ALBUM }, async () => {
+          split = false;
+          await coverLookupActions.openDrawer();
+          const surfaces = await coverLookupActions.openTaskByIdRecordingSurfaces(taskId, 'lookup');
+          expectOnlyNotificationSurface(surfaces, 'lookup', { album: SOURCE_ALBUM, notAlbum: SPLIT_ALBUM });
+          await coverLookupActions.closeModal();
+          await coverLookupActions.closeDrawer();
+          await expectAlbumDetailsFromFirstFrame(SOURCE_ALBUM, TRACKS);
+        });
+      });
+    }
+
+    await stepLogger.step('The card said Searching for the whole search, then found covers', async () => {
+      await coverLookupActions.releaseLaterProviderFixture();
+      await coverLookupActions.openDrawer();
+      await coverLookupActions.waitForTaskStatusById(taskId, /covers found$/u, { timeout: 120000 });
+      expectTruthfulSearchLabels(await coverLookupActions.finishTaskStatusRecording(statusRecording), {
+        finished: /covers found$/u,
+      });
+      statusRecording = null;
+    });
+  } catch (error) {
+    testFailure = error;
+  } finally {
+    await finalizeResponseOverlapCleanup(testFailure, [
+      () => saveGate?.dispose(),
+      () => (statusRecording ? coverLookupActions.finishTaskStatusRecording(statusRecording) : undefined),
+      () => coverLookupActions.releaseLaterProviderFixture(),
+      async () => {
+        if (await coverLookupActions.coverLookup.splitReleaseChooser.isVisible()) {
+          await coverLookupActions.closeSplitReleaseChooser();
+        }
+        if (await coverLookupActions.coverLookup.modal.isVisible()) await coverLookupActions.closeModal();
+        await coverLookupActions.closeDrawer();
+        await tagEditorActions.closeIfOpen();
+        await trackModalActions.closeIfOpen();
+      },
+      async () => {
+        if (!split) return;
+        await tagEditorActions.openForAlbum({
+          ...identity(SPLIT_ALBUM), expectedTrackCount: splitTracks.length, galleryActions, trackModalActions,
+        });
+        await tagEditorActions.selectAllTracks();
+        await tagEditorActions.setAlbumName(SOURCE_ALBUM);
+        await tagEditorActions.applyAndWaitForSavedFiles();
+        await trackModalActions.closeIfOpen();
+      },
+      async () => {
+        if (!taskId) return;
+        await coverLookupActions.openDrawer();
+        await coverLookupActions.clearTask(SOURCE_ALBUM);
+        await coverLookupActions.closeDrawer();
+      },
+    ], 'FTC-TAGS-053 and its Ремиксы restore failed.');
   }
 });

@@ -50,7 +50,7 @@ def test_album_grouping_steps_aside_at_its_cooperative_yields(monkeypatch):
     from music_app.services import library
 
     paused = []
-    monkeypatch.setattr(foreground_requests, "step_aside", lambda: paused.append(True))
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: paused.append(True) or 0.0)
     interval = library._COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL
     for processed in range(1, 2 * interval + 1):
         library._cooperative_album_build_yield(processed, enabled=True)

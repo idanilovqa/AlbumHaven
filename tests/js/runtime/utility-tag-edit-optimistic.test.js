@@ -814,8 +814,37 @@ test('compilation split preserves an explicitly edited destination album artist'
   assert.equal(destination.key, 'curated ensemble::solo collection');
   assert.equal(destination.tracks[0].artist, 'Solo Voice');
   assert.equal(destination.tracks[0].album_artist, 'Curated Ensemble');
-  // Editing credit fields invalidates the previous server-rendered credit row.
-  assert.equal(destination.track_rows.length, 0);
+  // Editing credit fields replaces the server's credit row with one built from the edited track.
+  assert.deepEqual(JSON.parse(JSON.stringify(destination.track_rows)), [
+    { path: trackPath, title: 'Signal', secondary_artist: 'Solo Voice' },
+  ]);
+});
+
+// TRACK-ARTIST-FEATURED (owner, 11-29, Dark Moor2): a track artist edited away from the album artist shows on its
+// row at Save, and one edited back to the album artist no longer does.
+test('a track artist edit shows on its own row at Save', () => {
+  const context = loadHelpers();
+  const firstPath = 'C:/Music/Dark Moor/Shadowland/01 Shadowland.mp3';
+  const secondPath = 'C:/Music/Dark Moor/Shadowland/02 Hand of Doom.mp3';
+  const album = {
+    key: 'dark moor::shadowland::2026', name: 'Shadowland', album_artist: 'Dark Moor', year: 2026,
+    tracks: [
+      { path: firstPath, album: 'Shadowland', artist: 'Dark Moor', album_artist: 'Dark Moor', title: 'Shadowland', track_number: 1 },
+      { path: secondPath, album: 'Shadowland', artist: 'Guest', album_artist: 'Dark Moor', title: 'Hand of Doom', track_number: 2 },
+    ],
+    track_rows: [
+      { path: firstPath, title: 'Shadowland', secondary_artist: null },
+      { path: secondPath, title: 'Hand of Doom', secondary_artist: 'Guest' },
+    ],
+  };
+  const [edited] = context.buildOptimisticUpdatedAlbumsFromEdits(album, {
+    [firstPath]: { artist: 'Dark Moor2' },
+    [secondPath]: { artist: 'Dark Moor' },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(edited.track_rows)), [
+    { path: firstPath, title: 'Shadowland', secondary_artist: 'Dark Moor2' },
+    { path: secondPath, title: 'Hand of Doom', secondary_artist: null },
+  ]);
 });
 
 test('optimistic album split normalizes legacy album rating into each preference', () => {

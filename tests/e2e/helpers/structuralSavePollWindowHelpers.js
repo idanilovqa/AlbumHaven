@@ -136,6 +136,13 @@ export function holdSaveBeforeMediaWrite(options = {}) {
   });
 }
 
+// The lock a scan's or startup build's publication takes while it writes: held, a running scan stays running.
+export function holdInventoryPublication(options = {}) {
+  return holdStructuralSavePersistence({
+    ...options, lockSql: "SELECT pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'));",
+  });
+}
+
 // The fold decision reads the separate releases; nothing else that draws a card waits for them.
 export function holdFoldDecision(options = {}) {
   return holdStructuralSavePersistence({

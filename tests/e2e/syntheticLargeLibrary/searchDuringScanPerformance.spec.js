@@ -36,7 +36,9 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       const measurement = await measureInteractionToPaint(
         page,
         () => searchToolbarActions.search(QUERY, { recordSubmissionBoundary() { submittedAt = Date.now(); } }),
-        () => galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM, { timeout: 120000, expectedQuery: QUERY }),
+        // What the user sees: the album card shows under its artist. A request-quiet wait would also count the
+        // scan's own gallery refreshes, which do not hide the result.
+        () => galleryActions.waitForFirstAlbumVisibleUnderHeading(ARTIST, { album: ALBUM, timeout: 120000 }),
       );
       measurements[key] = { ...measurement, submittedMs: Date.now() - submittedAt };
     };

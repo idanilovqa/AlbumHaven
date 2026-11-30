@@ -2318,8 +2318,16 @@ export class GalleryActions {
 
   async expectAlbumAbsentFromSettledGallery(expected) {
     const deadline = Date.now() + 30000;
+    // Read-only diagnostics: the settle conditions of the last read, named in the error if the poll times out.
+    let lastSettleEvidence = null;
+    try {
     await expect.poll(async () => {
       const snapshot = await this.galleryPage.readAlbumTargetState(expected, { fullProjection: true });
+      lastSettleEvidence = Object.fromEntries([
+        'busy', 'activeLoader', 'pendingViewTransition', 'startupHydrating', 'canonicalApplied',
+        'inputQuery', 'expectedQuery', 'locationQuery', 'canonicalInventoryComplete', 'canonicalScopeComplete',
+        'canonicalMatch', 'attachedMatch',
+      ].map((key) => [key, snapshot[key]]));
       const settled = !snapshot.busy && !snapshot.activeLoader && !snapshot.pendingViewTransition
         && !snapshot.startupHydrating && snapshot.canonicalApplied
         && snapshot.inputQuery === snapshot.expectedQuery
@@ -2351,6 +2359,11 @@ export class GalleryActions {
         attachedMatch: snapshot.attachedMatch,
       };
     }, { timeout: 30000 }).toEqual({ settled: true, canonicalMatch: false, attachedMatch: false });
+    } catch (error) {
+      error.message = `${error.message}
+Last settle evidence: ${JSON.stringify(lastSettleEvidence)}`;
+      throw error;
+    }
   }
 
   async openOwnedAlbumOrLooseTracksInTagEditor({ artist, album, year, searchToolbarActions,

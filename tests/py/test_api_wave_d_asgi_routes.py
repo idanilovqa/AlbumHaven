@@ -5155,6 +5155,7 @@ def test_asgi_cover_lookup_save_remote_saves_prior_generation_choice_on_the_reus
     assert payload["task"]["selected_candidate_id"] == "candidate-a"
     assert len(queued_calls) == 1
     assert queued_calls[0]["args"][4]["url"] == "https://images.example/a.jpg"
+    assert queued_calls[0]["kwargs"]["notification_action_taken"] is True, "a completed search's choice reads Art chosen"
 
 
 def test_asgi_cover_lookup_save_remote_recovers_task_from_snapshot_generation(

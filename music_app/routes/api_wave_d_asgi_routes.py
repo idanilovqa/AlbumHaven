@@ -2547,6 +2547,9 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
                     ({"ok": False, "error": "Saved cover candidate generation was not found"}, 404)
                 )
             task_id, task_payload = owner_task_id, owner_payload
+            # The retained prefix comes from the task's earlier run, which had finished: a choice from a completed
+            # lookup reads Art chosen, as it did before the task was reused.
+            notification_action_taken = True
     if (selected_match and client_surface == "tv"
             and not is_provider_lookup_match(selected_match)):
         return _json_response(({"ok": False, "error": "Only provider cover candidates can be selected on TV."}, 403))

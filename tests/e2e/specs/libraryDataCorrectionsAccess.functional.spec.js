@@ -38,7 +38,8 @@ test('FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Correct
   }
 
   await stepLogger.step("The owner's choice is unchanged", async () => {
-    await page.reload();
+    // Enrolling left the owner's page in Users & access.
+    await galleryActions.goto('/');
     await galleryActions.waitForGalleryReady();
     await settingsModalAppBarActions.openSettings();
     await librarySettingsActions.open();

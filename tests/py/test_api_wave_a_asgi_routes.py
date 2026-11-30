@@ -4340,6 +4340,17 @@ def test_problematic_files_origin_media_write_answers_with_its_album_entry(monke
     assert failed["ok"] is True
     assert "updated_problematic_album" not in failed
 
+    # One track leaving the album (its Album cleared): the entry is the album its other files still make up.
+    entries["saved"] = {"key": "artist::album::year::1999", "problem_reasons": ["Incomplete track order"]}
+    read_paths.clear()
+    leaving, staying = sorted(track_paths)
+    one_left = {**origin, "album": {"track_paths": sorted(track_paths)}, "updates": {leaving: {"album": ""}}}
+    assert answer(one_left, completed)["updated_problematic_album"] == entries["saved"]
+    # Every file edited: the entry follows the edited files.
+    every_file = {**origin, "album": {"track_paths": sorted(track_paths)}}
+    answer(every_file, completed)
+    assert read_paths == [{staying}, track_paths]
+
 
 def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds(monkeypatch):
     """Owner (2026-11-29, "Fold immediately"): FTC-TAGS-039's saved copy folds at once on completion."""

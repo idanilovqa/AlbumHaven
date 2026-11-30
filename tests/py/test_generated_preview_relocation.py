@@ -754,7 +754,8 @@ def _album_preview(tmp_path, content):
     return cache, source, root, root / "v1" / "cover_variants" / "ab" / "abcdef.webp"
 
 
-def test_a_normal_move_counts_the_cache_folder_it_emptied_as_cleaned_up(tmp_path):
+def test_a_normal_move_does_not_count_the_cache_folder_it_simply_emptied(tmp_path):
+    """FTC-PREVIEW-STORAGE-001: "cleaned up" counts what the cleanup had to clean, not folders the move emptied."""
     preview = _png_bytes()
     cache, source, root, target = _album_preview(tmp_path, preview)
     repository = _CustomMoveOfOnePreview([item(source, target, preview)], source=source, root=root)
@@ -764,7 +765,7 @@ def test_a_normal_move_counts_the_cache_folder_it_emptied_as_cleaned_up(tmp_path
 
     assert target.read_bytes() == preview
     assert not cache.exists(), "the move removed the folder it emptied"
-    assert worker.cleanup_summary == {"cleaned_count": 1, "kept_count": 0, "left_count": 0}
+    assert worker.cleanup_summary == {"cleaned_count": 0, "kept_count": 0, "left_count": 0}
 
 
 def test_a_retried_move_counts_the_cache_folder_it_emptied_as_cleaned_up(tmp_path):

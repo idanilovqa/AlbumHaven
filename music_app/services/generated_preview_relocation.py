@@ -52,9 +52,11 @@ class GeneratedPreviewRelocationWorker:
         self._cleanup_checked_at_start = False
         self._next_cleanup_at = 0.0
         self._discovered_operation_id: str | None = None
-        # The album cache folders this move emptied and removed as their last preview moved, so the cleanup that
-        # follows counts them as cleaned up too (they are gone by the time it looks).
+        # The album cache folders this move emptied and removed as their last preview moved, and the folders an
+        # earlier cleanup of the move had to keep or leave. A folder a cleanup could not clean that a later pass
+        # of the move (a Retry) emptied counts as cleaned up; a folder the move simply emptied does not.
         self._move_removed_folders: tuple[str, set[str]] = ("", set())
+        self._uncleaned_folders: tuple[str, set[str]] = ("", set())
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -258,10 +260,17 @@ class GeneratedPreviewRelocationWorker:
             ) if directory is not None
         ]
         removed_operation, removed_folders = self._move_removed_folders
+        uncleaned_operation, uncleaned_folders = self._uncleaned_folders
         summary = clean_album_preview_folders(
             directories, Path(root), operation_id=operation_id, stop_requested=self._stop_requested.is_set,
-            removed_by_move=removed_folders if removed_operation == operation_id else set(),
+            removed_by_move=(
+                removed_folders & uncleaned_folders
+                if removed_operation == operation_id and uncleaned_operation == operation_id else set()
+            ),
         )
+        self._uncleaned_folders = (operation_id, {
+            os.path.normcase(folder) for folder in (*summary["kept"], *summary["left"])
+        })
         self.cleanup_summary = {
             "cleaned_count": summary["cleaned"],
             "kept_count": len(summary["kept"]),
@@ -455,7 +464,7 @@ def clean_album_preview_folders(
     deleted."""
     summary: dict[str, object] = {"cleaned": 0, "kept": [], "left": []}
     seen: set[str] = set()
-    # Folders the move removed as it emptied them (normcased) were cleaned up by this move as well.
+    # Folders an earlier pass could not clean that the move has since emptied and removed (normcased).
     removed = set(removed_by_move)
     for directory in cache_directories:
         if stop_requested is not None and stop_requested():

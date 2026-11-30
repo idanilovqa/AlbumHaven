@@ -2413,6 +2413,9 @@ async function pollStatus() {
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
     const problematicIndexSettled = knownProblematicIndexBusy
       && normalizedStatus.problematic_index_in_progress !== true;
+    if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
+      refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
+    }
     if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }

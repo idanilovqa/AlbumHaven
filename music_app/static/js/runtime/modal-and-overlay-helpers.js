@@ -550,6 +550,23 @@ async function refreshLooseTrackProblemFlags(paths) {
   return changed;
 }
 
+// A save queues the Problematic Files index pass for its albums, so the read right after it can still see the
+// old index; the edited loose rows are read again once a status poll reports the index idle.
+const looseProblemFlagsAwaitingIndex = new Set();
+
+function refreshLooseTrackProblemFlagsAfterSave(paths) {
+  (paths || []).forEach((path) => { if (String(path || '')) looseProblemFlagsAwaitingIndex.add(String(path)); });
+  return refreshLooseTrackProblemFlags(paths);
+}
+
+function refreshLooseTrackProblemFlagsOnIndexIdle(status) {
+  if (!looseProblemFlagsAwaitingIndex.size || status?.problematic_index_in_progress === true) return false;
+  const paths = Array.from(looseProblemFlagsAwaitingIndex);
+  looseProblemFlagsAwaitingIndex.clear();
+  void refreshLooseTrackProblemFlags(paths).catch(() => {});
+  return true;
+}
+
 function rerenderOpenLibraryNonAlbumModal() {
   const overlay = getNonAlbumModalElements().overlay;
   if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {

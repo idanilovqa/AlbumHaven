@@ -3583,3 +3583,31 @@ test('a loose row a save made problematic carries its Problematic Files flag rea
   assert.equal(await context.refreshLooseTrackProblemFlags([path]), false, 'an unchanged flag repaints nothing');
   assert.equal(reopened.length, 1);
 });
+
+test('the edited loose rows are read again once the Problematic Files index is idle after the save', async () => {
+  const { context } = loadHelper();
+  const path = '/music/rarity/queued/02 - Rename Track 2.mp3';
+  let indexed = false;
+  let reads = 0;
+  context.URL = URL;
+  context.state.view = { selected_artist: 'E2E Rarity Artist', non_album_tracks: [{ path, title: 'Rename Track 2' }] };
+  context.state.ui = { nonAlbumLibraryWide: false };
+  context.getNonAlbumModalElements = () => ({ overlay: { hidden: true } });
+  context.fetch = async () => {
+    reads += 1;
+    return { ok: true, status: 200, json: async () => ({ non_album_tracks: [{ path, is_problematic: indexed }] }) };
+  };
+
+  await context.refreshLooseTrackProblemFlagsAfterSave([path]);
+  assert.equal(Boolean(context.state.view.non_album_tracks[0].is_problematic), false, 'the index pass has not run yet');
+  assert.equal(context.refreshLooseTrackProblemFlagsOnIndexIdle({ problematic_index_in_progress: true }), false);
+  assert.equal(reads, 1, 'nothing is read while the index pass runs');
+
+  indexed = true;
+  assert.equal(context.refreshLooseTrackProblemFlagsOnIndexIdle({ problematic_index_in_progress: false }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.equal(context.state.view.non_album_tracks[0].is_problematic, true);
+  assert.equal(context.refreshLooseTrackProblemFlagsOnIndexIdle({ problematic_index_in_progress: false }), false, 'read once');
+});

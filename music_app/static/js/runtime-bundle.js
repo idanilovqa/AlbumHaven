@@ -16647,6 +16647,23 @@ async function refreshLooseTrackProblemFlags(paths) {
   return changed;
 }
 
+// A save queues the Problematic Files index pass for its albums, so the read right after it can still see the
+// old index; the edited loose rows are read again once a status poll reports the index idle.
+const looseProblemFlagsAwaitingIndex = new Set();
+
+function refreshLooseTrackProblemFlagsAfterSave(paths) {
+  (paths || []).forEach((path) => { if (String(path || '')) looseProblemFlagsAwaitingIndex.add(String(path)); });
+  return refreshLooseTrackProblemFlags(paths);
+}
+
+function refreshLooseTrackProblemFlagsOnIndexIdle(status) {
+  if (!looseProblemFlagsAwaitingIndex.size || status?.problematic_index_in_progress === true) return false;
+  const paths = Array.from(looseProblemFlagsAwaitingIndex);
+  looseProblemFlagsAwaitingIndex.clear();
+  void refreshLooseTrackProblemFlags(paths).catch(() => {});
+  return true;
+}
+
 function rerenderOpenLibraryNonAlbumModal() {
   const overlay = getNonAlbumModalElements().overlay;
   if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {
@@ -23675,6 +23692,9 @@ async function pollStatus() {
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
     const problematicIndexSettled = knownProblematicIndexBusy
       && normalizedStatus.problematic_index_in_progress !== true;
+    if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
+      refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
+    }
     if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
@@ -36525,8 +36545,8 @@ function installCommittedTagValues(album, committedValues) {
     && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
   ));
   if (!changesLooseMembership || !state.view) return;
-  if (typeof refreshLooseTrackProblemFlags === 'function') {
-    void refreshLooseTrackProblemFlags(Object.keys(committedValues)).catch(() => {});
+  if (typeof refreshLooseTrackProblemFlagsAfterSave === 'function') {
+    void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
   }
   delete state.view.library_non_album_search_probe_scope;
   delete state.view.library_non_album_tracks_hydrated_scope;

@@ -2440,8 +2440,8 @@ function installCommittedTagValues(album, committedValues) {
     && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
   ));
   if (!changesLooseMembership || !state.view) return;
-  if (typeof refreshLooseTrackProblemFlags === 'function') {
-    void refreshLooseTrackProblemFlags(Object.keys(committedValues)).catch(() => {});
+  if (typeof refreshLooseTrackProblemFlagsAfterSave === 'function') {
+    void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
   }
   delete state.view.library_non_album_search_probe_scope;
   delete state.view.library_non_album_tracks_hydrated_scope;

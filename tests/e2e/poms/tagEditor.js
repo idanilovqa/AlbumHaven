@@ -72,6 +72,14 @@ export function inspectRepairAlert(alert, options) {
   return presentations;
 }
 
+// Relative luminance of a computed colour: rgb()/rgba() in 0-255 or color(srgb ...) in 0-1 (color-mix results).
+function relativeLuminance(color) {
+  const values = (String(color).match(/[\d.]+/gu) || []).map(Number);
+  const channels = /^color\(srgb/u.test(String(color)) ? values.slice(0, 3) : values.slice(0, 3).map(value => value / 255);
+  const [r, g, b] = channels.map(channel => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+  return (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+}
+
 export class TagEditor extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
@@ -347,15 +355,13 @@ export class TagEditor extends BasePage {
   // UI-LOAD-FOLDER-LINK (owner, 11-14): the folder link's type, colour, underline and box beside the path and the
   // editor's title, read in one evaluation.
   async readFolderLinkPresentation() {
+    const { color, pathColor, ...presentation } = await this.readFolderLinkStyles();
+    return { ...presentation, luminance: relativeLuminance(color), pathLuminance: relativeLuminance(pathColor) };
+  }
+
+  async readFolderLinkStyles() {
     // parity-check: allow-read-only-measurement-evaluate -- read the rendered folder link, path and title styles
     return this.folderLoadButton.evaluate((link, selectors) => {
-      const luminance = (color) => {
-        const [r, g, b] = (color.match(/[\d.]+/gu) || []).slice(0, 3).map(Number).map((value) => {
-          const channel = value / 255;
-          return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-        });
-        return (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
-      };
       const style = getComputedStyle(link);
       const path = document.querySelector(selectors.path);
       const title = document.querySelector(selectors.title);
@@ -364,8 +370,8 @@ export class TagEditor extends BasePage {
         fontSize: parseFloat(style.fontSize),
         titleFontSize: parseFloat(getComputedStyle(title).fontSize),
         pathFontSize: parseFloat(getComputedStyle(path).fontSize),
-        luminance: luminance(style.color),
-        pathLuminance: luminance(getComputedStyle(path).color),
+        color: style.color,
+        pathColor: getComputedStyle(path).color,
         underline: style.textDecorationLine,
         background: style.backgroundColor,
         box: { x: box.x, y: box.y, width: box.width, height: box.height },

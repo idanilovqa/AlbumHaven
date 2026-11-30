@@ -9317,3 +9317,50 @@ def test_live_artist_loose_read_shows_a_track_that_became_loose_before_the_drain
     payload = repository.build_selected_artist_payload(
         query_params=QueryParams("surface=albums&artist=Fresh Loose&include_non_album=1"), library_state={})
     assert [track.get("title") for track in payload["non_album_tracks"]] == [loose["title"]]
+
+
+@pytest.mark.parametrize("track_artists", [
+    ("Odric Vale", "Senna Hollis", "Odric Vale"),
+    ("Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"),
+])
+@pytest.mark.parametrize("publication", ["full-scan", "watcher"])
+def test_live_joint_album_artist_credit_never_becomes_an_artist(watcher_repair_inventory, track_artists, publication):
+    # ID-009 (owner, 2026-11-29): an "A / B" album credit never appears as a third artist.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = watcher_repair_inventory
+    entries = [
+        {**fixture.entry(f"Cases/Shared/Joint Credit/0{index}.flac", artist=artist, album="Joint Credit"),
+         "album_artist": "Odric Vale / Senna Hollis", "track_number": index}
+        for index, artist in enumerate(track_artists, start=1)
+    ]
+    # As in one shared folder of unrelated releases: another artist's album beside it.
+    neighbour = {**fixture.entry("Cases/Shared/Neighbour Record/01.flac", artist="Tamsin Oakhurst", album="Neighbour Record"),
+                 "album_artist": "Tamsin Oakhurst"}
+    entries.append(neighbour)
+    if publication == "full-scan":
+        fixture.seed(*entries)
+    else:
+        fixture.seed(fixture.entry("Owner/Baseline/01.flac", album="Baseline"))
+        _live_reconcile(fixture, {entry["path"]: entry for entry in entries},
+                        *dict.fromkeys(Path(entry["path"]).parent for entry in entries))
+    _finish_live_reconciliation(fixture.config)
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        artists = {row["name"] for row in connection.execute("select name from library.local_artists").fetchall()}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        composite_entries = connection.execute("""select section, entry_key from library.local_relation_projection_entries
+            where %s = any(artist_names)""", ("Odric Vale / Senna Hollis",)).fetchall()
+    assert [dict(row) for row in composite_entries] == []
+    expected = {"Odric Vale", "Senna Hollis", "Tamsin Oakhurst"} | ({"Owner"} if publication == "watcher" else set())
+    assert artists == expected
+    repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    assert {item["artist"] for item in repository.build_root_sidebar_payload()["artists_sidebar"]} == expected
+    searched = repository.build_search_payload(query_params={"q": "Joint Credit", "surface": "albums"})
+    searched_artists = {item["artist"] for item in searched["artists_sidebar"]}
+    assert {"Odric Vale", "Senna Hollis"} <= searched_artists and "Odric Vale / Senna Hollis" not in searched_artists
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album_key = connection.execute("select album_key from library.local_albums where title = 'Joint Credit'").fetchone()["album_key"]
+    detail = repository.build_album_detail_payload(album_key)
+    # Every track names its own artist, whoever owns the album.
+    assert [row["secondary_artist"] for row in detail["track_rows"]] == list(track_artists)

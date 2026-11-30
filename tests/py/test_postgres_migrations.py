@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-123:] == [
+    assert migration_names[-124:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -601,7 +601,18 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0311_index_album_cover_min_edge.sql",
         "0312_retire_library_relation_views_copy.sql",
         "0313_index_remote_cover_previews_by_age.sql",
+        "0317_keep_problematic_track_paths_index_without_pending_list.sql",
     ]
+
+
+def test_problematic_track_paths_index_migration_only_drops_its_pending_list():
+    """Loose Tracks looks up each path through 0310's GIN index; a pending list made every lookup scan it."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0317_keep_problematic_track_paths_index_without_pending_list.sql")
+                          .read_text(encoding="utf-8")).strip()
+    assert sql == (
+        "alter index library.problematic_index_items_track_paths_idx set (fastupdate = off); "
+        "select gin_clean_pending_list('library.problematic_index_items_track_paths_idx'::regclass);"
+    )
 
 
 def test_remote_cover_preview_age_migration_adds_only_the_updated_at_index():

@@ -4203,6 +4203,34 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once and after waiting",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:clipboard-paste-reopen"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:clipboard-paste-reopen"
+    ],
+    "expectedContracts": [
+      "clipboard-paste-reopen-paints-final-cards",
+      "repeat-paste-reveals-existing-card",
+      "other-art-kept-after-paste",
+      "other-art-choice-lists-only-in-local"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:clipboard-paste-reopen",
+      "filesystemCopy": "media/cases/clipboard-paste-reopen"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.lastfm-auto-timezone.config.js",
     "project": "lastfm-auto-timezone",
     "test": "tests/e2e/specs/lastfmAutoTimezone.spec.js",

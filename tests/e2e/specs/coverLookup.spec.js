@@ -784,6 +784,140 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
 
 });
 
+// Owner (UI-2, COVER-PASTE-DUPLICATE, COVER-PASTE-SCROLL-TO-MATCH, COV-003, COVER-OTHER-ART-NO-DOUBLE), approved for
+// release PR #159 on 2026-11-29: the real clipboard paste flow on an album whose current cover bytes also exist
+// as Art/CD.JPG, so the replaced cover needs no extra backup card.
+test('FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once and after waiting', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.setTimeout(360_000);
+  const lookup = coverLookupActions.coverLookup;
+  const fixtureCover = findFixtureCoverBySubtitle(Object.values(MANUAL_PROVIDER_COVER).join(' - '));
+  expect(fixtureCover).not.toBeNull();
+  let before = [];
+  let otherArtBefore = [];
+  let pastedBytes = '';
+  let pendingNames = [];
+  let saveResponse = null;
+
+  await stepLogger.step('Open Cover Look Up and note the LOCAL and Other art pictures', async () => {
+    await galleryActions.goto(COVER_LOOKUP_FILTERED_URL);
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET)).toEqual(COVER_LOOKUP_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    before = await coverLookupActions.readLocalSectionCoverCandidates();
+    otherArtBefore = await coverLookupActions.readOtherArtCoverCandidates();
+    expect(before.filter(card => card.name === 'cover.jpg')).toHaveLength(1);
+    expect(otherArtBefore.length).toBeGreaterThan(0);
+  });
+
+  await stepLogger.step('Paste through the browser clipboard twice: one PASTED card, revealed and glowing', async () => {
+    await coverLookupActions.pasteComposerImageFromProvider(fixtureCover.assetId);
+    await expect(lookup.pendingAttachmentByName('image.png')).toBeVisible();
+    await lookup.manualExtractButton.click();
+    const staged = lookup.stagedCoverCards;
+    await expect(staged).toHaveCount(1);
+    pastedBytes = (await coverLookupActions.readDisplayedImageEvidence(
+      lookup.localCoverImageWithin(staged.first()),
+      'pasted picture',
+    )).sha256;
+    await coverLookupActions.pasteComposerImageFromProvider(fixtureCover.assetId);
+    await lookup.manualExtractButton.click();
+    await expect(lookup.pendingAttachments).toHaveCount(0);
+    await expect(staged).toHaveCount(1);
+    await expect(lookup.localSectionCoverCards).toHaveCount(before.length);
+    await coverLookupActions.expectExistingCardRevealedAndSuggested(staged.first());
+  });
+
+  await stepLogger.step('Save the pasted picture and reopen at once, before the write lands', async () => {
+    await coverLookupActions.selectOnlyCover(lookup.stagedCoverCards.first());
+    await setPastedCoverSaveHeld(test.info(), true);
+    saveResponse = page.waitForResponse(response => (
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/utilities/cover-lookup/pasted-image-save'
+    ));
+    await lookup.saveRemoteButton.click();
+    await expect(lookup.modal).toBeHidden();
+    const frames = await lookup.startLocalCoverOrderObservation();
+    await trackModalActions.openCoverLookup();
+    await expect(lookup.modal).toBeVisible();
+    const pending = await coverLookupActions.readLocalSectionCoverCandidates();
+    const samples = await lookup.finishLocalCoverOrderObservation(frames);
+    pendingNames = pending.map(card => card.name);
+    // The old cover.jpg bytes stay listed once, as Art/CD.JPG: no cover-existing card and no extra card.
+    expect(pendingNames.slice().sort()).toEqual(before.map(card => card.name).sort());
+    expect(pendingNames.filter(name => /^cover-existing-/i.test(name))).toEqual([]);
+    const pasted = pending.filter(card => card.name === 'cover.jpg');
+    expect(pasted).toHaveLength(1);
+    expect(pasted[0].isActive).toBe(true);
+    expect(pasted[0].image.sha256).toBe(pastedBytes);
+    expect(pending.filter(card => card.image.sha256 === pastedBytes)).toHaveLength(1);
+    await expect(lookup.stagedCoverCards).toHaveCount(0);
+    coverLookupActions.expectLocalFramesShowOnly(samples, pendingNames, 'reopen before the save lands', 'cover.jpg');
+    await coverLookupActions.closeModal();
+  });
+
+  await stepLogger.step('After the save lands, a reopen at once and one after waiting show the same cards', async () => {
+    await setPastedCoverSaveHeld(test.info(), false);
+    const saved = await (await saveResponse).json();
+    expect(saved.ok).toBe(true);
+    const savedCoverPath = await coverPathForReference(saved.selected_cover_ref);
+    for (const [label, waitMs] of [['reopen after the save', 0], ['reopen after waiting', 5000]]) {
+      if (waitMs) await page.waitForTimeout(waitMs);
+      const frames = await lookup.startLocalCoverOrderObservation();
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalResultsReady();
+      const settled = await coverLookupActions.readLocalSectionCoverCandidates();
+      coverLookupActions.expectLocalFramesShowOnly(
+        await lookup.finishLocalCoverOrderObservation(frames), pendingNames, label, 'cover.jpg',
+      );
+      expect(settled.map(card => card.name), label).toEqual(pendingNames);
+      const savedCard = settled.find(card => card.name === 'cover.jpg');
+      expect(savedCard.sourcePath).toBe(savedCoverPath);
+      expect(savedCard.isActive).toBe(true);
+      await coverLookupActions.readDisplayedImageEvidence(
+        lookup.localCoverImageWithin(lookup.activeLocalCoverCard),
+        `${label}: saved cover`,
+        { expectedCoverPath: savedCoverPath, expectedCoverRevision: saved.cover_revision },
+      );
+      // COV-003: every Other art picture listed before the paste is still listed.
+      const otherArt = (await coverLookupActions.readOtherArtCoverCandidates()).map(card => card.sourcePath);
+      for (const earlier of otherArtBefore) expect(otherArt, label).toContain(earlier.sourcePath);
+      await coverLookupActions.closeModal();
+    }
+  });
+
+  await stepLogger.step('An Other art picture chosen as the cover reopens only in LOCAL', async () => {
+    const chosen = otherArtBefore[0];
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    await coverLookupActions.selectLocalCoverBySourcePathAndSave(chosen.sourcePath);
+    const frames = await lookup.startLocalCoverOrderObservation();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    const local = await coverLookupActions.readLocalSectionCoverCandidates();
+    const otherArt = await coverLookupActions.readOtherArtCoverCandidates();
+    const samples = await lookup.finishLocalCoverOrderObservation(frames);
+    const active = local.find(card => card.isActive);
+    expect(active?.image.sha256).toBe(chosen.image.sha256);
+    expect(otherArt.filter(card => card.image.sha256 === chosen.image.sha256 || card.sourcePath === active.sourcePath),
+      'the chosen picture is not also listed under Other art').toEqual([]);
+    expect(samples.length).toBeGreaterThan(0);
+    for (const sample of samples) {
+      expect(sample.names, JSON.stringify(sample)).toEqual(local.map(card => card.name));
+      expect(sample.otherArtNames, JSON.stringify(sample)).toEqual(otherArt.map(card => card.name));
+    }
+    await coverLookupActions.closeModal();
+    await trackModalActions.close();
+  });
+});
+
 test('FTC-COVERS-022 cover gallery loading starts before the task list responds', { tag: '@area:cover-providers' }, async ({
   coverLookupActions,
   galleryActions,

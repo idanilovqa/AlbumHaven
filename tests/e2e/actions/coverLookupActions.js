@@ -593,15 +593,15 @@ export class CoverLookupActions {
     };
   }
 
-  // Every painted LOCAL frame shows exactly these names in this order, the last one alone selected, no loading
+  // Every painted LOCAL frame shows exactly these names in this order, the saved one alone selected, no loading
   // placeholder, and none of them (nor a temporary picture) under Other art. Frames come from
   // CoverLookup.startLocalCoverOrderObservation, which also records empty and loading frames.
-  expectLocalFramesShowOnly(samples, names, label) {
+  expectLocalFramesShowOnly(samples, names, label, activeName = names.at(-1)) {
     expect(samples.length, `${label}: painted frames`).toBeGreaterThan(0);
     for (const sample of samples) {
       const detail = `${label}: ${JSON.stringify(sample)}`;
       expect(sample.names, `${detail}: the final names in the final order`).toEqual(names);
-      expect(sample.activeIndexes, `${detail}: only the saved cover is selected`).toEqual([names.length - 1]);
+      expect(sample.activeIndexes, `${detail}: only the saved cover is selected`).toEqual([names.indexOf(activeName)]);
       expect(sample.localPlaceholders, `${detail}: no LOCAL loading placeholder`).toBe(0);
       expect(sample.otherArtNames.filter(name => /^(?:unknown|image\.)/i.test(name) || names.includes(name)),
         `${detail}: no LOCAL cover or temporary picture under Other art`).toEqual([]);
@@ -1496,6 +1496,28 @@ export class CoverLookupActions {
       ));
     }
     return candidates;
+  }
+
+  async readOtherArtCoverCandidates() {
+    const candidates = [];
+    const count = await this.coverLookup.otherArtItems.count();
+    for (let index = 0; index < count; index += 1) {
+      candidates.push(await this.readLocalCoverCardEvidence(
+        this.coverLookup.otherArtItems.nth(index),
+        `Other art cover candidate ${index + 1}`,
+      ));
+    }
+    return candidates;
+  }
+
+  // Owner (COVER-PASTE-SCROLL-TO-MATCH): extracting a picture the lookup already lists adds no card; the
+  // lookup scrolls to the existing card and it glows as the suggestion.
+  async expectExistingCardRevealedAndSuggested(card) {
+    await expect(card).toHaveClass(/is-suggested/);
+    await expect.poll(() => this.coverLookup.isCardInsideModalBody(card), {
+      message: 'Expected the matching card to be scrolled into the lookup.',
+    }).toBe(true);
+    await expect(card).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
   }
 
   async readActiveLocalCoverEvidence(options = {}) {

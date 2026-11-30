@@ -555,6 +555,16 @@ export class CoverLookup extends BasePage {
     return card.locator(this.localCoverResolutionWithinCardSelector).first();
   }
 
+  // A card is revealed when it lies wholly inside the modal body's visible scroll box.
+  isCardInsideModalBody(card) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the card and modal body geometry only.
+    return card.evaluate((element, bodySelector) => {
+      const body = document.querySelector(bodySelector)?.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return Boolean(body && box.height > 0 && box.top >= body.top - 0.5 && box.bottom <= body.bottom + 0.5);
+    }, this.modalBodySelector);
+  }
+
   localCoverCardByName(name) {
     return this.localCoverCards.filter({
       has: this.page.getByText(name, { exact: true }),

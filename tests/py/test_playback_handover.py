@@ -1,6 +1,7 @@
 """Play here asks the playing client: who is asked, whose answer counts, and how long the press waits."""
 
 import asyncio
+import time
 
 from music_app.services.playback_handover import GONE, PlaybackHandoverHub
 
@@ -106,6 +107,49 @@ def test_a_holder_that_says_nothing_is_gone_at_the_limit_and_a_late_answer_chang
         hub.register(ACCOUNT, HOLDER, holder.send)
         assert await asyncio.wait_for(ask(hub, timeout=0.05), 1) == GONE
         assert not hub.answer(holder.send, answer(await holder.request_id()))
+
+    asyncio.run(scenario())
+
+
+def holder_word_after_a_busy_loop(hub, holder, request_id, word):
+    """The holder's word reaches the server while its loop is too busy to run, and is read only a few
+    turns after it runs again, as a socket's frame is."""
+    async def read():
+        for _ in range(3):
+            await asyncio.sleep(0)
+        word(request_id)
+
+    asyncio.get_running_loop().call_later(0.01, lambda: asyncio.ensure_future(read()))
+    time.sleep(0.2)
+
+
+# Hosted FTC-PLAYBACK-TAKEOVER-006 under full CPU load: the server's 1.5 s ask returned after 3.1 s; the
+# playing holder counted as gone and the press started from the saved place while it still sounded.
+def test_a_word_that_arrived_while_the_server_was_too_busy_to_read_it_still_counts():
+    async def scenario():
+        hub, holder = PlaybackHandoverHub(), Socket()
+        hub.register(ACCOUNT, HOLDER, holder.send)
+        asking = asyncio.create_task(ask(hub, timeout=0.05))
+        request_id = await holder.request_id()
+
+        def word(asked):
+            assert hub.wanted(holder.send, asked)
+            assert hub.answer(holder.send, answer(asked))
+
+        holder_word_after_a_busy_loop(hub, holder, request_id, word)
+        assert await asyncio.wait_for(asking, 1) == ANSWER
+
+    asyncio.run(scenario())
+
+
+def test_a_paused_holders_word_that_arrived_while_the_server_was_too_busy_still_counts():
+    async def scenario():
+        hub, holder = PlaybackHandoverHub(), Socket()
+        hub.register(ACCOUNT, HOLDER, holder.send, yields=True)
+        asking = asyncio.create_task(hub.yielded(ACCOUNT, LIBRARY, HOLDER, timeout=0.05))
+        request_id = await holder.request_id()
+        holder_word_after_a_busy_loop(hub, holder, request_id, lambda asked: hub.silent(holder.send, asked))
+        assert await asyncio.wait_for(asking, 1) == "silent"
 
     asyncio.run(scenario())
 

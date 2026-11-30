@@ -1944,8 +1944,8 @@ async function run() {
     const resolved = await context.resolveHydratedTrackModalActionAlbum(actionButton);
 
     assert.strictEqual(resolved, hydratedAlbum);
-    // Only the open's own background request for track rows; the action adds none.
-    assert.deepEqual(context.fetchCalls.map((call) => call.url), ['/album-details?album_key=hydrated-cover-album']);
+    // A copy without its own album id never asks by the shared key alone; the action adds no request either.
+    assert.equal(context.fetchCalls.length, 0);
   }
 
   {
@@ -3491,6 +3491,7 @@ async function run() {
   {
     const fullAlbum = {
       key: 'alpha',
+      album_id: 41,
       name: 'Album Alpha',
       album_artist: 'Artist Alpha',
       tracks: [{ path: 'C:\\Music\\Album Alpha\\01 Track.flac', title: 'Track 1' }],
@@ -3512,7 +3513,7 @@ async function run() {
     assert.equal(opened, true);
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
     await flushMicrotasks();
-    assert.deepEqual(context.fetchCalls.map((call) => call.url), ['/album-details?album_key=alpha']);
+    assert.deepEqual(context.fetchCalls.map((call) => call.url), ['/album-details?album_key=alpha&album_id=41']);
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
     assert.deepEqual(JSON.parse(JSON.stringify(applied)), [trackRows]);
     assert.deepEqual(JSON.parse(JSON.stringify(context.state.modalReleases[context.state.modalReleaseIndex].track_rows)), trackRows);

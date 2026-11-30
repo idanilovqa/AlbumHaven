@@ -880,8 +880,10 @@ function openTrackModal(album, options = {}) {
 function completeTrackModalTrackRows(album) {
   if (Array.isArray(album?.track_rows)) return;
   const albumKey = String(getAlbumRequestKey(album) || '').trim();
-  if (!albumKey) return;
-  loadTrackModalAlbumDetails(albumKey, { albumId: album.album_id || album.id }).then((details) => {
+  // A shared key alone can name several releases: only a copy that carries its own album id asks.
+  const albumId = Number(album?.album_id || album?.id || 0);
+  if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  loadTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
     const els = getTrackModalElements();
     const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
     if (!Array.isArray(details?.track_rows) || els.overlay?.hidden

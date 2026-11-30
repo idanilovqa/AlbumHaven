@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { LIBRARY_WIDE_LOOSE_TRACKS } from '../helpers/looseTracksScenario.js';
 
 const SEARCH_ARTIST = 'Metallica';
 
@@ -59,6 +60,7 @@ test.describe('Loose Tracks navigation on a phone', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
   test('FTC-LOOSE-NAV-003 Loose Tracks opened from the drawer shows the hamburger that reopens the tree', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
     galleryActions,
     navigationPanelActions,
     page,
@@ -72,6 +74,9 @@ test.describe('Loose Tracks navigation on a phone', () => {
       await mobileLayout.openLooseTracksFromDrawer();
       await expect(mobileLayout.pageTitle).toHaveText('Loose Tracks');
       await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'true');
+      // The looseTracks scenario seeds real loose tracks: the page counts and lists exactly them.
+      await expect(mobileLayout.pageSummary).toHaveText(`${LIBRARY_WIDE_LOOSE_TRACKS.titles.length} tracks`);
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE_LOOSE_TRACKS);
     });
     await stepLogger.step('The page header shows the hamburger and no Back', async () => {
       await expect(hamburger).toBeVisible();

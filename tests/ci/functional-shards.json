@@ -753,6 +753,41 @@
               "test": "tests/e2e/specs/mobileTreeModeButtons.functional.spec.js",
               "case": "FTC-MOBILE-TREE-MODE-001 mode buttons switch the tree without loading; choosing an artist loads the gallery once",
               "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "FTC-LOOSE-OWNER-001 Non-album tracks is disabled in every frame without loose tracks and enabled with no dot with them",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "FTC-LOOSE-OWNER-002 library-wide Loose Tracks stays a page on its route with its rows and selected rail button through reload and Back and Forward and an artist round trip",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "FTC-LOOSE-OWNER-003 a loose-only search opens Loose Tracks on its highlighted row during a scan and never shows Nothing found",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "FTC-LOOSE-OWNER-004 only the Problematic Files loose track shows the problem mark whose hover names the reason and which opens that entry",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "FTC-LOOSE-OWNER-005 Loose Tracks redraws as a page through phone and desktop widths while a loose track plays",
+              "area": "gallery-search"
             }
           ]
         }

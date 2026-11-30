@@ -87,6 +87,13 @@ export class SearchToolbarActions {
     }
   }
 
+  // Empties the field and leaves it with Tab, without Enter: leaving an empty field clears the search.
+  async clearSearchByBlur(options = {}) {
+    await this.searchToolbar.input.fill('');
+    await this.searchToolbar.input.press('Tab');
+    await this.waitForQuery('', options);
+  }
+
   async clearSearchWithEnter(options = {}) {
     await this.searchToolbar.input.fill('');
     await expect(this.searchToolbar.recentSearchPopover).toBeHidden({

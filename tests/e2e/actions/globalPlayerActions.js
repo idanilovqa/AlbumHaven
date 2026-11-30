@@ -305,6 +305,11 @@ export class GlobalPlayerActions {
     return { before, after };
   }
 
+  // The player's art returns to where the current track lives (its album, or the Loose Tracks it was played from).
+  async openCurrentTrackSourceFromArt() {
+    await this.globalPlayer.coverButton.click();
+  }
+
   async readDisplayedCurrentTimeSeconds() {
     const value = parseDisplayedPlayerTime(await this.globalPlayer.time.textContent());
     if (!Number.isFinite(value)) {

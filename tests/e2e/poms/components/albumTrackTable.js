@@ -20,6 +20,22 @@ export class AlbumTrackTable {
     this.discHeadingsInsideTables = this.tables.locator('.album-track-table__disc-heading');
   }
 
+  // A row's height and the gap between its title text and its second line (artist • year), when it has one.
+  async readRowGeometry(row) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the settled geometry of one rendered row
+    return row.evaluate((node) => {
+      const rowHeight = node.getBoundingClientRect().height;
+      const title = node.querySelector('.album-track-table__title');
+      const secondary = node.querySelector('.album-track-table__secondary > span');
+      if (!title?.firstChild || !secondary) return { rowHeight, gap: null };
+      const titleText = document.createRange();
+      titleText.selectNodeContents(title.firstChild);
+      const secondaryText = document.createRange();
+      secondaryText.selectNodeContents(secondary);
+      return { rowHeight, gap: secondaryText.getBoundingClientRect().top - titleText.getBoundingClientRect().bottom };
+    });
+  }
+
   async readPlayingSpectra(rowIndex = 0) {
     // parity-check: allow-read-only-measurement-evaluate -- inspect both rendered spectra without changing playback or preferences
     return this.rows.nth(rowIndex).evaluate((row) => ['::before', '::after'].map((pseudo) => {

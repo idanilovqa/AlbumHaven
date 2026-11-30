@@ -1,4 +1,5 @@
 import { BasePage } from './basePage.js';
+import { AlbumTrackTable } from './components/albumTrackTable.js';
 
 function exactNormalizedText(value) {
   const escaped = String(value || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -39,6 +40,12 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumHeaderActions = this.nonAlbumHeader.locator('.album-details-header__action');
     this.nonAlbumHeaderFolderActions = this.nonAlbumHeader.locator('.album-details-header__action-icon--folder');
     this.nonAlbumDialog = this.nonAlbumTracksModal.locator('.non-album-modal-dialog');
+    this.nonAlbumSectionHeadings = this.nonAlbumTracksModal.locator('summary.album-track-table__disc-heading');
+    this.nonAlbumLoadingRows = this.nonAlbumTracksModal.locator('.album-track-table__row--skeleton');
+    this.nonAlbumProblemButtons = this.nonAlbumTracksModal.locator('[data-open-track-problematic="1"]');
+    this.nonAlbumBusyTable = this.nonAlbumTracksModal.locator('.album-track-table[aria-busy="true"]');
+    this.nonAlbumSubtitle = page.locator('#non-album-modal-subtitle');
+    this.nonAlbumAlbumTrackTable = new AlbumTrackTable(this.nonAlbumTracksModal);
     this.nonAlbumTracksEditTagsButton = this.nonAlbumTracksModal.getByRole('button', {
       name: 'Edit tags',
       exact: true,
@@ -73,6 +80,17 @@ export class ArtistPageSettings extends BasePage {
     return '#non-album-modal [data-track-row-path] .album-track-table__title';
   }
 
+  // What the Loose Tracks frame recorder (helpers/looseTracksFrames.js) reads.
+  get looseTracksFrameSelectors() {
+    return {
+      nonAlbumOption: this.nonAlbumTracksButtonSelector,
+      libraryWideButtons: '[data-open-non-album-tracks="1"][data-library-wide="1"]',
+      looseTracksPage: this.nonAlbumTracksModalSelector,
+      loader: '#library-loader',
+      loaderTitle: '#library-loader-title',
+    };
+  }
+
   get countSelector() {
     return '.gallery-options-count';
   }
@@ -99,6 +117,10 @@ export class ArtistPageSettings extends BasePage {
         hasText: new RegExp(`^\\s*${String(trackTitle).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'u'),
       }),
     });
+  }
+
+  nonAlbumTrackSecondaryByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__secondary');
   }
 
   nonAlbumTrackTitleByTitle(trackTitle) {

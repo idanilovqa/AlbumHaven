@@ -740,17 +740,20 @@
     "test": "tests/e2e/specs/artistTreePersistence.spec.js",
     "case": "FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons and Loose Tracks as one side-bar button",
     "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
     "executionWave": 2,
     "databaseScenarios": [
-      "account-layout:artist-tree-side-bar"
+      "account-layout:artist-tree-side-bar",
+      "loose-tracks:seeded-owner-defects"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
       "navigation-tree-header-has-only-fold-control",
       "loose-tracks-single-side-bar-button-under-artist-tree",
-      "side-bar-buttons-draw-their-icons"
+      "side-bar-buttons-draw-their-icons",
+      "loose-tracks-page-lists-seeded-rows"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:artist-tree-side-bar",
@@ -764,16 +767,19 @@
     "test": "tests/e2e/specs/artistTreePersistence.spec.js",
     "case": "FTC-ARTIST-TREE-004 keeps Loose Tracks selected after cold hydration without another navigation action",
     "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
     "executionWave": 2,
     "databaseScenarios": [
-      "account-layout:artist-tree-side-bar"
+      "account-layout:artist-tree-side-bar",
+      "loose-tracks:seeded-owner-defects"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
       "loose-tracks-selection-survives-cold-hydration",
-      "cold-hydration-does-not-trigger-a-second-navigation"
+      "cold-hydration-does-not-trigger-a-second-navigation",
+      "loose-tracks-page-lists-seeded-rows"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:artist-tree-cold-hydration-loose-tracks",
@@ -787,16 +793,19 @@
     "test": "tests/e2e/specs/artistTreePersistence.spec.js",
     "case": "FTC-ARTIST-TREE-005 keeps Artist Tree selected when expanded during cold Loose Tracks hydration",
     "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
     "executionWave": 2,
     "databaseScenarios": [
-      "account-layout:artist-tree-side-bar"
+      "account-layout:artist-tree-side-bar",
+      "loose-tracks:seeded-owner-defects"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-tree-selection-survives-cold-loose-tracks-hydration",
-      "cold-hydration-does-not-trigger-a-second-navigation"
+      "cold-hydration-does-not-trigger-a-second-navigation",
+      "loose-tracks-page-lists-seeded-rows"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:artist-tree-cold-hydration-artist-tree",
@@ -11379,19 +11388,24 @@
     "test": "tests/e2e/specs/looseTracksNavigation.functional.spec.js",
     "case": "FTC-LOOSE-NAV-003 Loose Tracks opened from the drawer shows the hamburger that reopens the tree",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:loose-tracks-navigation"
+      "search:loose-tracks-navigation",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "loose-tracks-drawer-page-shows-hamburger-not-back",
-      "loose-tracks-page-hamburger-reopens-navigation-tree"
+      "loose-tracks-page-hamburger-reopens-navigation-tree",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-nav-drawer-hamburger",
+      "filesystemCopy": "media/cases/loose-nav-drawer-hamburger"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -17047,6 +17061,139 @@
     "expectedContracts": [
       "integrations-section-headings"
     ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-001 Non-album tracks is disabled in every frame without loose tracks and enabled with no dot with them",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "non-album-option-disabled-every-frame-without-loose-tracks",
+      "non-album-option-enabled-without-dot-every-frame-with-loose-tracks",
+      "library-wide-loose-tracks-enabled-every-frame",
+      "disabled-option-click-opens-nothing"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-001",
+      "filesystemCopy": "media/cases/loose-tracks-owner-001"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-002 library-wide Loose Tracks stays a page on its route with its rows and selected rail button through reload and Back and Forward and an artist round trip",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-tracks-route-and-page-not-dialog",
+      "loose-tracks-rows-after-reload",
+      "loose-tracks-back-forward-restore",
+      "loose-tracks-rail-button-drawn-selected",
+      "loose-tracks-section-header-has-no-length",
+      "loose-tracks-row-density-between-album-details-and-50px",
+      "loose-tracks-rows-after-artist-round-trip",
+      "desktop-logo-closes-loose-tracks-and-clears-url"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-002",
+      "filesystemCopy": "media/cases/loose-tracks-owner-002"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-003 a loose-only search opens Loose Tracks on its highlighted row during a scan and never shows Nothing found",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-only-search-opens-highlighted-row-during-scan",
+      "loose-only-search-never-shows-nothing-found",
+      "album-search-opens-no-loose-tracks",
+      "blur-clear-removes-loose-tracks-dots"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-003",
+      "filesystemCopy": "media/cases/loose-tracks-owner-003"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-004 only the Problematic Files loose track shows the problem mark whose hover names the reason and which opens that entry",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "problem-mark-only-on-problematic-files-tracks",
+      "problem-mark-hover-names-real-reason",
+      "problem-mark-opens-its-problematic-files-entry"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-004",
+      "filesystemCopy": "media/cases/loose-tracks-owner-004"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-005 Loose Tracks redraws as a page through phone and desktop widths while a loose track plays",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-tracks-redraws-at-phone-width",
+      "loose-tracks-page-again-at-desktop-width",
+      "playback-continues-through-width-switches",
+      "player-art-reopens-loose-tracks"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-005",
+      "filesystemCopy": "media/cases/loose-tracks-owner-005"
+    },
     "ownerApproval": "approved"
   }
 ]

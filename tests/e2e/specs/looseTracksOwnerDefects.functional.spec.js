@@ -1,0 +1,301 @@
+import { expect, test } from '../support/baseFixtures.js';
+import { AppBarActions } from '../actions/index.js';
+import { AppBar } from '../poms/index.js';
+import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import {
+  INTERVIEW_TRACKS,
+  LIBRARY_WIDE_LOOSE_TRACKS as LIBRARY_WIDE,
+  RARITY_ALBUM,
+  RARITY_ARTIST,
+  RARITY_TRACK,
+  RARITY_YEAR,
+} from '../helpers/looseTracksScenario.js';
+
+// Owner-reported Loose Tracks defects (S6, 2026-11-29) on real loose tracks: the looseTracks fixture scenario
+// (tests/ci/fixture-scenarios.json) marks them before the app starts, as Edit Tags would have. The rarity's
+// sibling stays in its album, so Problematic Files lists the rarity; the Interviews are a whole album.
+const INTERVIEW_TO_PLAY = INTERVIEW_TRACKS[1];
+// An artist with albums and no loose tracks (the owner's Начало Века).
+const NO_LOOSE_ARTIST = 'Mastodon';
+const PROBLEM_TITLE = /^(.+)\. Open this track in Problematic Files$/u;
+
+test.describe('Loose Tracks owner defects on the web', () => {
+  test.use({ viewport: { width: 1440, height: 960 } });
+
+  test('FTC-LOOSE-OWNER-001 Non-album tracks is disabled in every frame without loose tracks and enabled with no dot with them', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
+    galleryActions,
+    navigationPanelActions,
+    stepLogger,
+  }) => {
+    const { artistPageSettings } = artistPageSettingsActions;
+    await stepLogger.step('Fold the Artist Tree so the library-wide Loose Tracks button shows on every page', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await navigationPanelActions.setArtistTreeFolded(true);
+      await expect(navigationPanelActions.navigationPanel.layoutPreferenceSync).toHaveAttribute('data-preferences-sync', 'saved');
+    });
+
+    await stepLogger.step('SMALL-6: without loose tracks the option is disabled from the first frame it shows', async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(NO_LOOSE_ARTIST)}`);
+      const frames = await artistPageSettingsActions.recordLooseTracksFrames(
+        () => artistPageSettingsActions.open(),
+        async () => {
+          await artistPageSettings.waitForNonAlbumTracksHydrated();
+          await expect(artistPageSettings.nonAlbumTracksButton).toHaveAttribute('aria-disabled', 'true');
+        },
+      );
+      const shown = frames.filter((frame) => frame.item);
+      expect(shown.length, 'the option was recorded while the menu was open').toBeGreaterThan(0);
+      expect(shown.filter((frame) => !frame.item.disabled || frame.item.ariaDisabled !== 'true'), JSON.stringify(shown))
+        .toEqual([]);
+      expect(frames.some((frame) => frame.libraryWide.length), 'the library-wide button was recorded').toBe(true);
+      expect(frames.flatMap((frame) => frame.libraryWide).filter((button) => button.disabled), 'SMALL-8').toEqual([]);
+      await expect(artistPageSettings.nonAlbumTracksButton).toHaveCSS('cursor', 'not-allowed');
+      await expect(artistPageSettings.nonAlbumTracksButton).toHaveCSS('opacity', '0.55');
+      await artistPageSettingsActions.expectClickOnDisabledNonAlbumOptionOpensNothing();
+    });
+
+    await stepLogger.step('NON-ALBUM-DDT-STATE: with loose tracks the option is enabled in every frame, with no dot', async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      const frames = await artistPageSettingsActions.recordLooseTracksFrames(
+        () => artistPageSettingsActions.open(),
+        () => artistPageSettings.waitForNonAlbumTracksHydrated(),
+      );
+      const shown = frames.filter((frame) => frame.item);
+      expect(shown.length, 'the option was recorded while the menu was open').toBeGreaterThan(0);
+      expect(shown.filter((frame) => frame.item.disabled || frame.item.ariaDisabled !== 'false' || frame.item.dot),
+        JSON.stringify(shown)).toEqual([]);
+      expect(frames.some((frame) => frame.libraryWide.length), 'the library-wide button was recorded').toBe(true);
+      expect(frames.flatMap((frame) => frame.libraryWide).filter((button) => button.disabled), 'SMALL-8').toEqual([]);
+    });
+
+    await stepLogger.step('The option opens exactly the artist\'s loose track', async () => {
+      await artistPageSettingsActions.openNonAlbumTracksFromOpenMenu(1);
+      expect(await artistPageSettingsActions.readNonAlbumTrackTitles()).toEqual([RARITY_TRACK]);
+      await expect(artistPageSettings.nonAlbumSubtitle).toHaveText('1 track');
+    });
+  });
+
+  test('FTC-LOOSE-OWNER-002 library-wide Loose Tracks stays a page on its route with its rows and selected rail button through reload and Back and Forward and an artist round trip', { tag: '@area:gallery-search' }, async ({
+    appBarActions,
+    artistPageSettingsActions,
+    galleryActions,
+    navigationPanelActions,
+    page,
+    stepLogger,
+    trackModalActions,
+  }) => {
+    const { artistPageSettings } = artistPageSettingsActions;
+    const navigation = navigationPanelActions.navigationPanel;
+    let albumRowHeight = 0;
+    let galleryUrl = '';
+    await stepLogger.step('Measure an Album Details row of the loose track\'s own album', async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      await galleryActions.selectAlbumDetailsByIdentity({ artist: RARITY_ARTIST, album: RARITY_ALBUM, year: RARITY_YEAR });
+      const summary = await trackModalActions.waitForInteractiveSummary();
+      expect(summary.trackRows).toBe(1);
+      albumRowHeight = (await trackModalActions.readTrackRowGeometryAt(0)).rowHeight;
+      await trackModalActions.close();
+      galleryUrl = page.url();
+    });
+
+    await stepLogger.step('Open Loose Tracks from the side bar: a page with every loose track and no section length', async () => {
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await navigationPanelActions.expectLooseTracksRailSelected();
+    });
+
+    await stepLogger.step('BUGFIX-08 / LT-ROW-DENSITY: title then "artist • year", rows between Album Details and 50px', async () => {
+      await expect(artistPageSettings.nonAlbumTrackSecondaryByTitle(RARITY_TRACK))
+        .toHaveText(`${RARITY_ARTIST} • ${RARITY_YEAR}`);
+      const loose = await artistPageSettingsActions.readNonAlbumRowGeometry(RARITY_TRACK);
+      expect(loose.rowHeight, JSON.stringify({ loose, albumRowHeight })).toBeGreaterThan(albumRowHeight);
+      expect(loose.rowHeight, JSON.stringify(loose)).toBeLessThanOrEqual(50);
+      expect(loose.gap, JSON.stringify(loose)).toBeGreaterThanOrEqual(1);
+      expect(loose.gap, JSON.stringify(loose)).toBeLessThanOrEqual(3);
+    });
+
+    await stepLogger.step('LOOSE-TRACKS-RELOAD: a reload on /loose-tracks shows the rows, not loading rows', async () => {
+      await page.reload();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await navigationPanelActions.expectLooseTracksRailSelected();
+    });
+
+    await stepLogger.step('PERF-LOOSE-URL: Back returns to the gallery it left, Forward to the same Loose Tracks', async () => {
+      await page.goBack();
+      await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
+      expect(page.url()).toBe(galleryUrl);
+      await expect(navigation.libraryWideLooseTracksSideBarButton).toHaveAttribute('aria-pressed', 'false');
+      await page.goForward();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await navigationPanelActions.expectLooseTracksRailSelected();
+    });
+
+    await stepLogger.step('NEW-LOOSE-RETURN-01: after an artist from the tree, Loose Tracks shows its rows again', async () => {
+      await navigationPanelActions.selectSidebarArtistByName(NO_LOOSE_ARTIST);
+      await navigationPanelActions.waitForSidebarSelection(NO_LOOSE_ARTIST);
+      await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await navigationPanelActions.expectLooseTracksRailSelected();
+    });
+
+    await stepLogger.step('NEW-LOGO-01: the desktop logo closes Loose Tracks and leaves no artist or query in the URL', async () => {
+      await appBarActions.openLibraryHome();
+      await expect(artistPageSettings.nonAlbumTracksModal).toBeHidden();
+      await expect.poll(() => {
+        const url = new URL(page.url());
+        return { looseTracks: url.pathname === '/loose-tracks', artist: url.searchParams.get('artist'), q: url.searchParams.get('q') };
+      }).toEqual({ looseTracks: false, artist: null, q: null });
+      await expect(navigation.libraryWideLooseTracksSideBarButton).toHaveAttribute('aria-pressed', 'false');
+    });
+  });
+
+  test('FTC-LOOSE-OWNER-003 a loose-only search opens Loose Tracks on its highlighted row during a scan and never shows Nothing found', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
+    freshBrowserSession,
+    galleryActions,
+    navigationPanelActions,
+    searchToolbarActions,
+    stepLogger,
+  }) => {
+    test.setTimeout(420000);
+    const { artistPageSettings } = artistPageSettingsActions;
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await navigationPanelActions.setArtistTreeFolded(true);
+    // Scans start from a second tab, as a background scan would, so this page stays where it is.
+    const other = await freshBrowserSession.create();
+    await other.page.goto('/?surface=albums');
+    const otherAppBar = new AppBarActions(new AppBar(other.page, test.info()));
+
+    await stepLogger.step('SEARCH-DURING-SCAN: the loose track opens highlighted in view, with no Nothing found frame', async () => {
+      await otherAppBar.triggerFullRescanAndWaitForBusy();
+      const frames = await artistPageSettingsActions.recordLooseTracksFrames(
+        () => searchToolbarActions.search(RARITY_TRACK, { submitWithEnter: true }),
+        async () => {
+          await searchToolbarActions.waitForQuery(RARITY_TRACK);
+          await expect(artistPageSettings.nonAlbumTracksModal).toBeVisible();
+          await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).toBeInViewport({ ratio: 1 });
+        },
+      );
+      expect(frames.filter((frame) => frame.nothingFound), 'no frame shows Nothing found').toEqual([]);
+      const row = artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK);
+      await expect(row).toHaveAttribute('data-track-search-match', 'true');
+      await expect(row).toHaveClass(/album-track-table__row--search-match/u);
+      // UI-LT-RAIL-ACTIVE: opened by a search, the side-bar button is selected too.
+      await navigationPanelActions.expectLooseTracksRailSelected();
+      await otherAppBar.waitForIncrementalScanComplete({ timeout: 300000 });
+    });
+
+    await stepLogger.step('An album search opens no Loose Tracks in any frame', async () => {
+      await artistPageSettingsActions.closeNonAlbumTracks();
+      const frames = await artistPageSettingsActions.recordLooseTracksFrames(
+        () => searchToolbarActions.search(RARITY_ALBUM, { submitWithEnter: true }),
+        async () => {
+          await searchToolbarActions.waitForQuery(RARITY_ALBUM);
+          await galleryActions.waitForAlbumVisible(RARITY_ALBUM);
+        },
+      );
+      expect(frames.filter((frame) => frame.looseTracksOpen || frame.nothingFound)).toEqual([]);
+    });
+
+    await stepLogger.step('INT-009 / P2-SEARCH-7: leaving an emptied field clears both search dots', async () => {
+      await searchToolbarActions.search('Rarity', { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery('Rarity');
+      await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
+      await navigationPanelActions.waitForSidebarSelection(RARITY_ARTIST);
+      await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
+      await expect(artistPageSettings.libraryWideNonAlbumTracksButton).toHaveAttribute('data-search-match', 'true');
+      await artistPageSettingsActions.open();
+      await artistPageSettings.waitForNonAlbumTracksHydrated();
+      // NON-ALBUM-DDT-STATE: an artist-scoped option never carries the dot.
+      await expect(artistPageSettings.nonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
+      await searchToolbarActions.clearSearchByBlur();
+      await expect(artistPageSettings.libraryWideNonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
+      await artistPageSettingsActions.open();
+      await expect(artistPageSettings.nonAlbumTracksButton).toHaveAttribute('data-search-match', 'false');
+    });
+  });
+
+  test('FTC-LOOSE-OWNER-004 only the Problematic Files loose track shows the problem mark whose hover names the reason and which opens that entry', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
+    galleryActions,
+    stepLogger,
+    utilityProblematicFilesActions,
+  }) => {
+    const { artistPageSettings } = artistPageSettingsActions;
+    let reasons = '';
+    await stepLogger.step('Only the listed track carries "!", titled with its reasons', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await expect(artistPageSettings.nonAlbumProblemButtons).toHaveCount(1);
+      const problem = artistPageSettings.problemButtonForNonAlbumTrack(RARITY_TRACK);
+      await problem.hover();
+      await expect(problem).toHaveAttribute('title', PROBLEM_TITLE);
+      reasons = (await problem.getAttribute('title')).match(PROBLEM_TITLE)[1];
+    });
+
+    await stepLogger.step('The "!" opens the track\'s own Problematic Files entry with the same reasons', async () => {
+      await artistPageSettingsActions.openProblematicFilesForNonAlbumTrack(RARITY_TRACK);
+      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+      await utilityProblematicFilesActions.expectTrackVisibleInDetail(RARITY_TRACK);
+      const detail = await utilityProblematicFilesActions.readSelectedDetailSummary();
+      expect(detail.title).toBe(RARITY_ALBUM);
+      for (const reason of reasons.split(', ')) {
+        expect(detail.problemReasons.map((text) => text.trim()), JSON.stringify(detail)).toContain(reason);
+      }
+    });
+  });
+
+  test('FTC-LOOSE-OWNER-005 Loose Tracks redraws as a page through phone and desktop widths while a loose track plays', { tag: '@area:gallery-search' }, async ({
+    artistPageSettingsActions,
+    galleryActions,
+    globalPlayerActions,
+    page,
+    stepLogger,
+  }) => {
+    const { artistPageSettings } = artistPageSettingsActions;
+    const mobileLayout = new MobileLayoutPage(page);
+    let playedTo = 0;
+    await stepLogger.step('Play a loose track from library-wide Loose Tracks', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await artistPageSettingsActions.playNonAlbumTrack(INTERVIEW_TO_PLAY);
+      await globalPlayerActions.waitForPlaybackState({ paused: false });
+      playedTo = await globalPlayerActions.waitForDisplayedPlaybackAdvance(0);
+    });
+
+    await stepLogger.step('CHAT-11 / COL-08: at phone width the page redraws with its rows, never a dialog', async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(mobileLayout.pageTitle).toHaveText('Loose Tracks');
+      await expect(mobileLayout.pageSummary).toHaveText(`${LIBRARY_WIDE.titles.length} tracks`);
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).toBeInViewport();
+      await expect(artistPageSettings.nonAlbumDialog).not.toHaveAttribute('aria-modal', 'true');
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: playedTo + 1 });
+    });
+
+    await stepLogger.step('FIX-RESPONSIVE-01: back at desktop width it is the page again, still playing', async () => {
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+      await artistPageSettingsActions.expectLooseTracksIsAPageNotADialog();
+      await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).toBeInViewport();
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: playedTo + 2 });
+    });
+
+    await stepLogger.step('SMALL-18: the player art of a loose track opens Loose Tracks again', async () => {
+      await artistPageSettingsActions.closeNonAlbumTracks();
+      await globalPlayerActions.openCurrentTrackSourceFromArt();
+      await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
+      await globalPlayerActions.pauseToReleasePlaybackClaim();
+    });
+  });
+});

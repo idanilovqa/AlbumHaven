@@ -66,10 +66,12 @@ export class ArtistPageSettingsActions {
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
   }
 
-  // Timed opens split the click from its preparation and its ready wait, so only the click starts the clock.
+  // Timed opens split the click from its preparation and its ready wait, so only the click starts the clock. A
+  // trial click waits out the button's own entrance (the folded panel or the menu still moving) before timing.
   async prepareLibraryWideNonAlbumTracks(options = {}) {
     await this.revealLibraryWideNonAlbumTracksButton();
     await expect(this.artistPageSettings.libraryWideNonAlbumTracksButton).toBeEnabled({ timeout: options.timeout || 10000 });
+    await this.artistPageSettings.libraryWideNonAlbumTracksButton.click({ trial: true });
   }
 
   async clickLibraryWideNonAlbumTracks() {
@@ -79,6 +81,7 @@ export class ArtistPageSettingsActions {
   async prepareArtistNonAlbumTracks(options = {}) {
     await this.open(options);
     await expect(this.artistPageSettings.nonAlbumTracksButton).toBeEnabled({ timeout: options.timeout || 10000 });
+    await this.artistPageSettings.nonAlbumTracksButton.click({ trial: true });
   }
 
   async clickArtistNonAlbumTracks() {

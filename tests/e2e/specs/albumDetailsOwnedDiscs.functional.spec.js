@@ -153,7 +153,6 @@ test('FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own leng
       const lines = await table.readSummaryLineBoxes();
       expect(lines.map((line) => line.text.replace(/: .*$/u, ''))).toEqual(['CD 1 Length', `${NAMED_DISC_LABEL} Length`, 'Total Length']);
       for (const line of lines) expect(line, line.text).toMatchObject({ lineBoxes: 1, overflows: false });
-      await trackModalActions.close();
     } finally {
       // The fixture cleanup reopens the desktop gallery; a phone viewport would open phone Home instead.
       await page.setViewportSize(desktop);

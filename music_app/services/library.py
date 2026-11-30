@@ -8,6 +8,7 @@ import os
 import time
 import unicodedata
 from music_app.models.library import Album, Track
+from music_app.services import foreground_requests
 from music_app.services.move_planner import build_move_availability_payload
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
 from music_app.services.client_surfaces import resolve_client_surface_class
@@ -1837,6 +1838,7 @@ _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL = 250
 
 def _cooperative_album_build_yield(processed: int, *, enabled: bool) -> None:
     if enabled and processed > 0 and processed % _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL == 0:
+        foreground_requests.step_aside()
         time.sleep(0)
 
 

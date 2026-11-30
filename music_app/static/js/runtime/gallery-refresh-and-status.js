@@ -1258,6 +1258,14 @@ async function recoverRootGalleryWindow(
   throw new Error('The previously viewed gallery artists are unavailable. Refresh the gallery to continue.');
 }
 
+// A search refresh asks to keep its auto-picked artist (keep_artist); the answer may no longer pick one (an
+// edit moved the artist's matches away). The address then names the view on screen, not the artist it lost.
+function syncAddressAfterKeptArtistRefresh(apiUrl) {
+  if (!new URL(apiUrl, 'http://localhost').searchParams.has('keep_artist')) return;
+  const addressArtist = String(new URL(getBrowserLocationHref()).searchParams.get('artist') || '').trim();
+  if (addressArtist !== String(state.view?.selected_artist || '').trim()) replaceBrowserViewState(state.view);
+}
+
 async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
@@ -1759,6 +1767,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       );
     }
     if (state.ui.activeViewRequestPush) pushBrowserViewState(state.view);
+    else syncAddressAfterKeptArtistRefresh(apiUrl);
     recordSuccessfulCanonicalFullViewApply(data, requestOptions);
     consumePendingScanCompletionViewRefresh(requestId, data, requestOptions);
     return true;

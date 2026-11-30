@@ -4231,6 +4231,35 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:suggestion-and-opening"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:suggestion-and-opening"
+    ],
+    "expectedContracts": [
+      "new-search-card-first-at-once",
+      "searching-card-opens-within-budget",
+      "suggestion-green-never-selected-until-picked",
+      "lookup-opens-at-top-with-selection-in-view",
+      "album-link-underline-only"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:suggestion-and-opening",
+      "filesystemCopy": "media/cases/suggestion-and-opening"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.lastfm-auto-timezone.config.js",
     "project": "lastfm-auto-timezone",
     "test": "tests/e2e/specs/lastfmAutoTimezone.spec.js",

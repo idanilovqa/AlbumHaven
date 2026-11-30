@@ -401,7 +401,7 @@ test('FTC-COVERS-028 pasted cover revision reconciles album details, gallery, an
     await coverLookupActions.closeModal();
 
     // Owner (UI-029, ART-CHOSEN-AFTER-ACCEPT): "Art chosen" appears only once the save is accepted.
-    const heldStatusFrames = await lookup.finishTaskStatusObservation(taskStatusFrames);
+    const heldStatusFrames = await lookup.finishFrameObservation(taskStatusFrames);
     expect(heldStatusFrames.length).toBeGreaterThan(0);
     expect(heldStatusFrames.filter(status => /Art chosen/.test(status)),
       'no frame between Save and the accepted save says Art chosen').toEqual([]);
@@ -4041,6 +4041,119 @@ test('FTC-COVERS-059 a notification card opens Cover Look Up within the Album De
       await expect(taskCard).toHaveCount(0);
       await coverLookupActions.closeDrawer();
     }
+  }
+});
+
+// Owner (NEW-LOOKUP-CARD, BUGFIX-23, UI-3, COV-004, UI-024, INT-028, UI-032), approved for release PR #159 on
+// 2026-11-29: a new search's card is first at once, a Searching card opens fast, the suggestion stays green and is
+// never shown as selected until the user picks it, and every opening starts at its top with the selection in view.
+test('FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.setTimeout(300_000);
+  const lookup = coverLookupActions.coverLookup;
+  const budget = performanceTimingBudget('cover-lookup.modalVisibleMs');
+  const title = PROGRESSIVE_CANDIDATE_TARGET.album;
+  let suggestedId = '';
+  let suggestionFrames = null;
+
+  await stepLogger.step('Start a lookup whose later providers are still searching', async () => {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(PROGRESSIVE_CANDIDATE_TARGET))
+      .toEqual(PROGRESSIVE_CANDIDATE_TARGET);
+    await trackModalActions.waitForInteractiveSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalReady();
+    const fixtureCover = findFixtureCoverBySubtitle(Object.values(MANUAL_PROVIDER_COVER).join(' - '));
+    expect(fixtureCover).not.toBeNull();
+    await coverLookupActions.setProviderFixtureMode('normal');
+    await coverLookupActions.enterManualUrls(buildFixtureManualUrls(fixtureCover));
+    await coverLookupActions.holdLaterProviderFixture();
+    suggestionFrames = await lookup.startRemoteSuggestionObservation();
+    await coverLookupActions.startSearch();
+    await coverLookupActions.waitForLaterProviderFixtureBlocked();
+    await coverLookupActions.waitForRemoteCandidateCountAtLeast(2);
+    const suggested = lookup.remoteCoverCards.and(lookup.suggestedCoverCards);
+    await expect(suggested).toHaveCount(1);
+    suggestedId = String(await suggested.getAttribute('data-select-remote-cover') || '').trim();
+    expect(suggestedId).not.toBe('');
+    await expect(suggested).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    await expect(lookup.saveRemoteButton).toBeDisabled();
+    await coverLookupActions.closeModal();
+    await trackModalActions.close();
+  });
+
+  await stepLogger.step('The new search card is first in the drawer from its first frame', async () => {
+    const drawerFrames = await lookup.startDrawerOrderObservation();
+    await coverLookupActions.openDrawer();
+    await coverLookupActions.waitForTaskStatus(title, 'Searching');
+    const frames = (await lookup.finishFrameObservation(drawerFrames)).filter(titles => titles.length);
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.filter(titles => titles[0] !== title), JSON.stringify(frames)).toEqual([]);
+  });
+
+  await stepLogger.step('The Searching card opens Cover Look Up within the Album Details budget', async () => {
+    const opening = await measureInteractionToPaint(
+      page,
+      () => coverLookupActions.openTask(title),
+      () => expect(lookup.modalDialog).toBeVisible({ timeout: budget.hardCeiling }),
+    );
+    expect(opening.durationMs, `Searching card opening took ${Math.round(opening.durationMs)} ms`)
+      .toBeLessThanOrEqual(budget.targetMaximum);
+    await coverLookupActions.waitForModalResultsReady();
+    await expect(lookup.remoteCoverCardById(suggestedId)).toHaveClass(/\bis-suggested\b/);
+  });
+
+  await stepLogger.step('Through the rest of the search the suggestion is never shown as selected', async () => {
+    await coverLookupActions.releaseLaterProviderFixture();
+    await coverLookupActions.waitForModalSearchCompleted();
+    const suggested = lookup.remoteCoverCards.and(lookup.suggestedCoverCards);
+    await expect(suggested).toHaveCount(1);
+    await expect(suggested).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    const frames = await lookup.finishFrameObservation(suggestionFrames);
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.filter(frame => frame.active.length || frame.suggested.length > 1), JSON.stringify(frames))
+      .toEqual([]);
+  });
+
+  await stepLogger.step('Picking the suggestion shows both frames; the album link opens its own Album Details', async () => {
+    const suggested = lookup.remoteCoverCards.and(lookup.suggestedCoverCards);
+    await lookup.localCoverActionWithin(suggested).click();
+    await expect(suggested).toHaveClass(/\bis-active\b/);
+    await expect(suggested).toHaveClass(/\bis-suggested\b/);
+    await expect(lookup.localCoverActionWithin(suggested)).toHaveText('Selected');
+    await expect(lookup.saveRemoteButton).toBeEnabled();
+    await lookup.albumDetailsLink.hover();
+    expect(await lookup.readAlbumDetailsLinkStyle()).toEqual({ background: 'rgba(0, 0, 0, 0)', decoration: 'underline' });
+    await lookup.albumDetailsLink.click();
+    await expect(lookup.modal).toBeHidden();
+    await trackModalActions.waitForLoadedSummary();
+    await expect(trackModalActions.trackModal.title).toContainText(title);
+    await trackModalActions.close();
+    await coverLookupActions.closeDrawer();
+  });
+
+  for (const [label, viewport] of [['desktop', null], ['phone', { width: 390, height: 844 }]]) {
+    await stepLogger.step(`On ${label}, Cover Look Up opens at its top with the selected cover in view`, async () => {
+      if (viewport) await page.setViewportSize(viewport);
+      await galleryActions.goto(COVER_LOOKUP_FILTERED_URL);
+      await galleryActions.waitForGalleryReady();
+      expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET)).toEqual(COVER_LOOKUP_TARGET);
+      await trackModalActions.waitForLoadedSummary();
+      const painted = await coverLookupActions.observeOneOpening(() => trackModalActions.openCoverLookup());
+      expect(painted.length).toBeGreaterThan(0);
+      expect(painted.filter(frame => frame.scrollTop !== 0 || frame.activeInView === false), JSON.stringify(painted))
+        .toEqual([]);
+      expect(painted.at(-1).activeInView).toBe(true);
+      await coverLookupActions.closeModal();
+      if (viewport) await trackModalActions.backFromMobilePage();
+      else await trackModalActions.close();
+    });
   }
 });
 

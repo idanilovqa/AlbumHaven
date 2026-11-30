@@ -1110,6 +1110,13 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/coverLookupMatching.spec.js",
               "case": "FTC-COVERS-016 lookup matching rejects larger false Metallica releases before provider autoselection",
               "area": "cover-providers"

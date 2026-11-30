@@ -219,6 +219,25 @@ test('personal Home is distinct from the explicit All Artists route', () => {
   assert.equal(context.shouldShowMobileHome(), false);
 });
 
+test('phone Home renders Top albums and Top Artists disabled with Top tracks selected (NEW-001)', () => {
+  const host = { dataset: {}, innerHTML: '', querySelector: () => null };
+  const context = load('mobile-home.js', {
+    URL, usesMobilePageLayout: () => true, window: { location: { href: 'https://example.test/' } },
+    state: { view: { query: '', selected_artist: '' }, ui: {} }, mountInPageTabs() {},
+    escapeHtml: value => String(value),
+    document: { getElementById: id => (id === 'mobile-home' ? host : null) },
+  });
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'in-page-tabs.js'), 'utf8'), context);
+  context.renderMobileHome();
+  const tab = key => host.innerHTML.match(new RegExp(`<button[^>]*data-in-page-tab="${key}"[^>]*>`))[0];
+  assert.match(tab('tracks'), /aria-selected="true"/);
+  assert.doesNotMatch(tab('tracks'), /disabled/);
+  for (const key of ['albums', 'artists']) {
+    assert.match(tab(key), / disabled aria-disabled="true"/);
+    assert.match(tab(key), /aria-selected="false"/);
+  }
+});
+
 test('mobile player metadata separates artist from track and album without changing desktop copy', () => {
   let mobile = true;
   const context = load('player-loop-playback.js', { usesMobilePageLayout: () => mobile });

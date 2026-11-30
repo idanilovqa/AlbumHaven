@@ -60681,8 +60681,9 @@ function shouldShowMobileHome() {
 function renderMobileHome() {
   const host = document.getElementById('mobile-home');
   if (!host || !shouldShowMobileHome() || host.dataset.homeMounted === 'true') return;
-  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums'], ['artists', 'Top Artists']]
-    .map(([key, label]) => ({ key, label, panelId: `mobile-home-${key}` }));
+  // NEW-001 (owner, 11-04): Top albums and Top Artists stay disabled; only Top tracks is usable.
+  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums', true], ['artists', 'Top Artists', true]]
+    .map(([key, label, disabled = false]) => ({ key, label, disabled, panelId: `mobile-home-${key}` }));
   host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildInPageTabsHtml({ id: 'mobile-home-tabs', label: 'Recent listening', tabs, selectedKey: 'tracks' })
     + tabs.map(tab => `<section class="mobile-home-empty" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-home-tabs-${tab.key}" tabindex="0"${tab.key === 'tracks' ? '' : ' hidden'}><p>Nothing to show yet. Work in progress.</p></section>`).join('') + '</div>';
   mountInPageTabs(host.querySelector('[role="tablist"]'));

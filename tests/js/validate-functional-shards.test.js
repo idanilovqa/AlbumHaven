@@ -18,14 +18,14 @@ const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filt
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
-  ['gallery-search-visual-1', 38],
-  ['gallery-search-visual-2', 61],
+  ['gallery-search-visual-1', 40],
+  ['gallery-search-visual-2', 67],
   ['cover-providers-1', 29],
   ['cover-providers-2', 20],
   ['metadata-mutations', 36],
-  ['playback-utilities-1', 19],
+  ['playback-utilities-1', 21],
   ['playback-utilities-2', 17],
-  ['playback-utilities-3', 14],
+  ['playback-utilities-3', 15],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 234-case assignment', () => {
+test('functional shard contract pins the approved eight-way 245-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 234-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 234);
+  assert.equal(total, 245);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -831,7 +831,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 47);
+  assert.equal(sharedReaderNames.length, 55);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
@@ -912,6 +912,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-011 opens the exact problematic track from album details',
       'FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload',
       'FTC-TAGS-024 completes a verified Album and Exception intent during app restart',
+      'FTC-APPEARANCE-ANCHOR-001 the phone Appearance section picker joins its menu with square corners and no grey or rounded bits',
+      'FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget',
     ].sort(),
   );
   assert.deepEqual(
@@ -921,6 +923,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-001 rolls back failed exclusion creation and reversion',
       'FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload',
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',
+      'FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
@@ -979,14 +982,14 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
-    ['gallery-search-visual-1', { cases: 38, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 61, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-1', { cases: 40, waves: [1, 2] }],
+    ['gallery-search-visual-2', { cases: 67, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 29, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 20, waves: [1, 2] }],
     ['metadata-mutations', { cases: 36, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 19, waves: [1, 2, 3, 4] }],
+    ['playback-utilities-1', { cases: 21, waves: [1, 2, 3, 4] }],
     ['playback-utilities-2', { cases: 17, waves: [1, 2, 5] }],
-    ['playback-utilities-3', { cases: 14, waves: [1, 2] }],
+    ['playback-utilities-3', { cases: 15, waves: [1, 2] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

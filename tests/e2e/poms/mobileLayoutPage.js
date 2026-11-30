@@ -29,6 +29,7 @@ export class MobileLayoutPage {
     this.artistPlaceholderTabs = page.locator('[data-mobile-library-mode]');
     this.galleryCards = page.locator('#artist-groups .album-card');
     this.galleryAlbums = this.galleryCards.locator('[data-open-tracklist]');
+    this.galleryCardTitles = this.galleryCards.locator('.album-title-button');
     this.galleryGrid = this.galleryCards.first().locator('..');
     this.albumIdentity = page.locator('.mobile-album-identity');
     this.albumIdentityCopy = this.albumIdentity.locator('.album-details-header__copy');
@@ -119,6 +120,109 @@ export class MobileLayoutPage {
     this.visibleGallerySummaryCount = page.locator('[data-gallery-bar-instance="gallery"] .gallery-bar__summary-count:visible');
     this.settingsSectionDropdown = page.locator('.ui-dropdown-control > #mobile-settings-section-button');
     this.outletAppearanceDeviceButtons = page.locator('#mobile-page-outlet .appearance-device-selector button');
+    this.galleryArtistInfoTrigger = page.locator('[data-gallery-bar-instance="gallery"] [data-artist-info-trigger]').first();
+    this.artistInfoSheet = page.locator('[data-artist-info-overlay]');
+    this.artistInfoClose = page.locator('.is-mobile-artist-dialog .mobile-artist-info-close');
+    this.artistInfoBackdrop = page.locator('.mobile-artist-info-backdrop');
+    this.accountMenu = page.locator('#account-menu');
+    this.settingsSectionControl = page.locator('.mobile-settings-section-control');
+  }
+
+  homeTab(key) {
+    if (!['tracks', 'albums', 'artists'].includes(key)) throw new TypeError('Unknown Home tab');
+    return this.page.locator(`#mobile-home-tabs-${key}`);
+  }
+
+  homePanelFor(key) {
+    if (!['tracks', 'albums', 'artists'].includes(key)) throw new TypeError('Unknown Home tab');
+    return this.page.locator(`#mobile-home-${key}`);
+  }
+
+  /** Frame-recorder probes for the phone Home tabs (NEW-001). */
+  get homeTabProbes() {
+    const tab = (key) => ({ selector: `#mobile-home-tabs-${key}`, properties: ['disabled'], attributes: ['aria-selected', 'aria-disabled'] });
+    return {
+      home: { selector: '#mobile-home' },
+      tracks: tab('tracks'),
+      albums: tab('albums'),
+      artists: tab('artists'),
+      tracksPanel: { selector: '#mobile-home-tracks' },
+      albumsPanel: { selector: '#mobile-home-albums' },
+      artistsPanel: { selector: '#mobile-home-artists' },
+    };
+  }
+
+  /** Frame-recorder probes for the search results dot, the query badge, the field and the gallery's first card. */
+  get searchStateProbes() {
+    return {
+      home: { selector: '#mobile-home' },
+      libraryButton: { selector: '#mobile-library-button', attributes: ['data-search-results'] },
+      searchButton: { selector: '#mobile-search-button', attributes: ['data-has-query'] },
+      input: { selector: '#search-input', properties: ['value'] },
+      firstCard: { selector: '#artist-groups .album-card .album-title-button', visibleOnly: true, text: true },
+    };
+  }
+
+  /** Frame-recorder probes for the phone Artist information bottom sheet and its backdrop. */
+  get artistInfoSheetProbes() {
+    return {
+      sheet: { selector: '[data-artist-info-overlay]', attributes: ['class'], animations: true, rect: true },
+      backdrop: { selector: '.mobile-artist-info-backdrop', animations: true },
+    };
+  }
+
+  /** Frame-recorder probes for what a backdrop tap must never do to the gallery behind it (SMALL-19). */
+  get backdropTapProbes() {
+    return {
+      albumDetails: { selector: '#track-modal' },
+      artistRail: { selector: '#shell-navigation-rail', attributes: ['aria-hidden'] },
+      accountMenu: { selector: '#account-menu' },
+      gallery: {
+        selector: '#artist-groups',
+        matches: ['#artist-groups .album-card:focus-within', '#artist-groups :focus-visible', '#artist-groups .album-card[aria-current]'],
+      },
+    };
+  }
+
+  /** The caret position inside the phone search field. */
+  async readSearchCaret() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the search field's value and caret
+    return this.searchInput.evaluate((input) => ({
+      value: input.value, start: input.selectionStart, end: input.selectionEnd, focused: document.activeElement === input,
+    }));
+  }
+
+  async collapseSearch() {
+    await this.searchInput.press('Escape');
+    await expect(this.searchButton).toHaveAttribute('aria-expanded', 'false');
+  }
+
+  /** Taps the open search field at the start of its text, where a finger moves the caret into the query. */
+  async tapSearchTextStart() {
+    const box = await this.searchInput.boundingBox();
+    await this.page.touchscreen.tap(box.x + 4, box.y + box.height / 2);
+  }
+
+  /**
+   * A point over a gallery album card that the open surface (`cover`) does not cover, so a tap there lands on
+   * the backdrop in front of that card.
+   */
+  async galleryCardPointBeside(cover) {
+    const coverBox = await cover.boundingBox();
+    // parity-check: allow-read-only-measurement-evaluate -- find a mounted card centre outside the open surface
+    const point = await this.galleryCards.evaluateAll((cards, covered) => {
+      for (const card of cards) {
+        const box = card.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + Math.min(box.height / 2, 60);
+        const insideCover = covered && x >= covered.x && x <= covered.x + covered.width
+          && y >= covered.y && y <= covered.y + covered.height;
+        if (box.width > 0 && y > 0 && y < window.innerHeight - 120 && !insideCover) return { x, y };
+      }
+      return null;
+    }, coverBox);
+    if (!point) throw new Error('No gallery card sits outside the open surface.');
+    return point;
   }
 
   /** Header geometry of the phone Gallery bar and the phone page header, read from the visible nodes. */

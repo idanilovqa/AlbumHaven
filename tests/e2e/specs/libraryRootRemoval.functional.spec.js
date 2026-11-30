@@ -53,21 +53,17 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
       await expect(albumCard.cardByAlbumName(album)).toHaveCount(visible.includes(key) ? 1 : 0, { timeout: 60000 });
     }
   };
-  // Every frame from the fresh gallery through each search settling: the removed root's albums and its
-  // artist are never shown.
-  const expectRemovedNeverShown = async () => {
+  // Every frame from a fresh gallery through the search settling: the removed root's albums and its artist
+  // are never shown. One search per load, as a person opening the app would.
+  const expectRemovedNeverShown = async (query, expectSettled) => {
     await galleryActions.goto('/?surface=albums');
     const recording = await recordNamedElementFrames(page, removedTargets);
     let frames;
     try {
       await galleryActions.waitForGalleryReady();
-      await searchToolbarActions.search(MEMBERSHIP_ARTIST, { submitWithEnter: true });
-      await searchToolbarActions.waitForQuery(MEMBERSHIP_ARTIST);
-      await expectAlbums(['first', 'hoard', 'arrivals']);
-      await searchToolbarActions.search(DEPARTING_ARTIST, { submitWithEnter: true });
-      await searchToolbarActions.waitForQuery(DEPARTING_ARTIST);
-      await expect(albumCard.cardByAlbumName(DEPARTING_ALBUM)).toHaveCount(0);
-      await expect(navigationPanel.sidebarArtistByName(DEPARTING_ARTIST)).toHaveCount(0);
+      await searchToolbarActions.search(query, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(query);
+      await expectSettled();
     } finally {
       frames = await recording.finish();
     }
@@ -147,7 +143,11 @@ test('FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search
     });
 
     await stepLogger.step('No frame of the gallery, search or Artist Tree shows the removed root', async () => {
-      await expectRemovedNeverShown();
+      await expectRemovedNeverShown(MEMBERSHIP_ARTIST, () => expectAlbums(['first', 'hoard', 'arrivals']));
+      await expectRemovedNeverShown(DEPARTING_ARTIST, async () => {
+        await expect(albumCard.cardByAlbumName(DEPARTING_ALBUM)).toHaveCount(0);
+        await expect(navigationPanel.sidebarArtistByName(DEPARTING_ARTIST)).toHaveCount(0);
+      });
     });
 
     await stepLogger.step('Problematic Files no longer lists the removed root, in any frame', async () => {

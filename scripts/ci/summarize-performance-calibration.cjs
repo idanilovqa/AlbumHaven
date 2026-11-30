@@ -204,7 +204,7 @@ function validateSample(sample, targetNames, expectedRepository) {
   if (!result || result.schemaVersion !== 1 || !targetNames.has(result.target)) {
     throw new Error('performance target inventory drift');
   }
-  if (!['success', 'failure'].includes(result.conclusion) || result.blocking !== false) {
+  if (!['success', 'failure'].includes(result.conclusion) || result.blocking !== true) {
     throw new Error(`malformed performance sample ${result.target}`);
   }
   const provenance = validateProvenance(sample.evidence, result.target, sample.sequence, expectedRepository);

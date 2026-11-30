@@ -43118,7 +43118,12 @@ async function saveRemoteCoverFromLookup() {
     ? (state.coverLookup.tasks || []).find((task) => coverLookupCandidateGenerationKey(task?.search_generation || task?.id)
       === coverLookupCandidateGenerationKey(selectionOwnerGeneration))
     : null;
-  const taskId = String(generationOwnerTask?.id || selectionOwnerGeneration || state.coverLookup.modal.taskId || '');
+  // A repeated search reuses the album's task under a new generation (FTC-COVERS-031). When the modal's task
+  // has moved on to another generation, the choice came from that task's earlier run, so it saves on that task.
+  const modalTask = (state.coverLookup.tasks || []).find((task) => String(task?.id || '') === String(state.coverLookup.modal.taskId || ''));
+  const reusedModalTask = !generationOwnerTask && selectionOwnerGeneration && String(modalTask?.search_generation || '').trim()
+    ? modalTask : null;
+  const taskId = String(generationOwnerTask?.id || reusedModalTask?.id || selectionOwnerGeneration || state.coverLookup.modal.taskId || '');
   const snapshotGeneration = selectionOwnerGeneration || String(
     state.coverLookup.modal.candidateSnapshot?.search_generation || '',
   ).trim();

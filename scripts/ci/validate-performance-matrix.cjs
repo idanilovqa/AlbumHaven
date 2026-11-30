@@ -116,9 +116,8 @@ function validateRegistry(errors, contract, runnerModule, testDataMatrix) {
     if (target.fixtureScale !== runnerScale) {
       errors.push(`performance target ${target.name} fixtureScale disagrees with its runner scale preset`);
     }
-    if (target.calibrationState === 'uncalibrated' && target.blocking !== false) {
-      errors.push(`uncalibrated performance target ${target.name} must remain nonblocking`);
-    }
+    // Owner-approved (2026-11-29): every performance target blocks the pipeline on a hard-fail.
+    if (target.blocking !== true) errors.push(`performance target ${target.name} must be blocking`);
   }
   const runnerTargets = runnerModule?.PERFORMANCE_TARGETS || {}; if (JSON.stringify(Object.keys(runnerTargets).filter((name) => names.includes(name))) !== JSON.stringify(names)) errors.push('performance runner registry disagrees with reviewed target contract'); const defaultNames = runnerModule?._private?.listDefaultPerformanceTargets?.().map((target) => target.aliasNames?.[0] || target.specPath) || []; if (JSON.stringify(defaultNames.filter((name) => names.includes(name))) !== JSON.stringify(names)) errors.push('performance runner default group disagrees with reviewed target contract'); const ownedKeys = cases.map(caseKey);
   for (const entry of cases) {

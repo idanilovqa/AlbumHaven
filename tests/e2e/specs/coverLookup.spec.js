@@ -2917,18 +2917,33 @@ test('FTC-COVERS-017 manual lookup progressively retains provider alternatives',
     await coverLookupActions.waitForDiscogsFixtureStarted();
   });
 
-  await stepLogger.step('Override the best partial candidate before later providers finish', async () => {
+  await stepLogger.step('Override the suggested partial candidate before later providers finish', async () => {
+    const { coverLookup } = coverLookupActions;
     await coverLookupActions.waitForRemoteCandidateCountAtLeast(2);
     const partialCandidates = await coverLookupActions.readRemoteCandidateSummaries();
     partialCandidateIds = partialCandidates.map((candidate) => candidate.id);
-    const automaticallySelected = partialCandidates.filter((candidate) => candidate.selected);
-    expect(automaticallySelected).toHaveLength(1);
+    // The unsaved automatic pick is only suggested (green frame), never Selected, until the user picks.
+    expect(partialCandidates.filter((candidate) => candidate.selected)).toEqual([]);
+    const suggestedCards = coverLookup.remoteCoverCards.and(coverLookup.suggestedCoverCards);
+    await expect(suggestedCards).toHaveCount(1);
+    const suggestedCandidateId = String(
+      await suggestedCards.getAttribute('data-select-remote-cover') || '',
+    ).trim();
+    expect(partialCandidateIds).toContain(suggestedCandidateId);
+    const suggestedCard = coverLookup.remoteCoverCardById(suggestedCandidateId);
+    await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
+    await expect(suggestedCard).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    await expect(coverLookup.localCoverActionWithin(suggestedCard)).toHaveText('Select');
+    await expect(coverLookup.saveRemoteButton).toBeDisabled();
     overrideCandidateId = partialCandidates.find(
-      (candidate) => candidate.id !== automaticallySelected[0].id,
+      (candidate) => candidate.id !== suggestedCandidateId,
     )?.id || '';
     expect(overrideCandidateId).not.toBe('');
     await coverLookupActions.selectRemoteCandidateById(overrideCandidateId);
     expect(await coverLookupActions.readSelectedRemoteCandidateId()).toBe(overrideCandidateId);
+    await expect(coverLookup.localCoverActionWithin(coverLookup.remoteCoverCardById(overrideCandidateId)))
+      .toHaveText('Selected');
+    await expect(suggestedCard).not.toHaveClass(/\bis-active\b/);
 
     progressiveObservation = await coverLookupActions.coverLookup
       .startRemoteCandidateContinuityObservation(partialCandidateIds);
@@ -3072,6 +3087,10 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
 }) => {
   let generationATaskId = '';
   let generationBTaskId = '';
+  // A search id is a UUID; the start response and the save request may spell it with or without hyphens.
+  const searchIdentity = (value) => String(value || '').trim().replaceAll('-', '').toLowerCase();
+  let generationASearchId = '';
+  let generationBSearchId = '';
   let generationAChoice = null;
   let generationBCandidate = null;
   let generationBCandidateImage = null;
@@ -3091,6 +3110,8 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     const generationA = await coverLookupActions.startSearch();
     generationATaskId = String(generationA.task?.id || '').trim();
     expect(generationATaskId).not.toBe('');
+    generationASearchId = searchIdentity(generationA.task?.search_generation);
+    expect(generationASearchId).not.toBe('');
     await coverLookupActions.waitForModalSearchCompleted();
     const generationACandidates = await coverLookupActions.readRemoteCandidateSummaries();
     expect(generationACandidates.length).toBeGreaterThan(0);
@@ -3107,7 +3128,12 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     const generationB = await coverLookupActions.startSearch();
     generationBTaskId = String(generationB.task?.id || '').trim();
     expect(generationBTaskId).not.toBe('');
-    expect(generationBTaskId).not.toBe(generationATaskId);
+    // A repeated search reuses the album's finished task (as FTC-COVERS-036 asserts) and starts a new run.
+    expect(generationBTaskId).toBe(generationATaskId);
+    // Each run of the reused task is its own search with its own id.
+    generationBSearchId = searchIdentity(generationB.task?.search_generation);
+    expect(generationBSearchId).not.toBe('');
+    expect(generationBSearchId).not.toBe(generationASearchId);
     await coverLookupActions.waitForCandidateImageFixtureBlocked();
     await coverLookupActions.waitForLaterProviderFixtureBlocked();
   });
@@ -3140,9 +3166,10 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     expect(saved.requestPayload).toMatchObject({
       task_id: generationATaskId,
       candidate_id: generationAChoice.id,
-      snapshot_generation: generationATaskId,
     });
-    expect(saved.requestPayload.task_id).not.toBe(generationBTaskId);
+    expect(searchIdentity(saved.requestPayload.snapshot_generation)).toBe(generationASearchId);
+    expect(searchIdentity(saved.requestPayload.snapshot_generation)).not.toBe(generationBSearchId);
+    expect(saved.requestPayload.candidate_id).not.toBe(generationBCandidate.id);
     expect(await coverPathForReference(saved.payload.optimistic_cover_ref)).toMatch(/[\\/]cover\.jpg$/i);
     await trackModalActions.close();
     await coverLookupActions.openDrawer();
@@ -3164,9 +3191,11 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
   await stepLogger.step('Release B afterward and prove its terminal publication cannot replace persisted A', async () => {
     await coverLookupActions.releaseLaterProviderFixture();
     await coverLookupActions.openDrawer();
-    await coverLookupActions.waitForTaskStatusById(generationBTaskId, /^[1-9]\d* covers? found$/, {
+    // A and B share the reused task's card: after B is released it keeps the saved choice's Art chosen.
+    await coverLookupActions.waitForTaskStatusById(generationBTaskId, 'Art chosen', {
       timeout: 120000,
     });
+    await expect(coverLookupActions.coverLookup.taskCardById(generationBTaskId)).not.toHaveClass(/\bis-running\b/);
     await coverLookupActions.closeDrawer();
 
     await galleryActions.goto();
@@ -3184,6 +3213,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
       label: 'persisted generation-A cover after generation-B completion',
     });
     expect(persisted.sha256).toBe(savedCoverRevision.toUpperCase());
+    expect(persisted.sha256.toLowerCase()).not.toBe(generationBCandidateImage.sha256.toLowerCase());
 
     await trackModalActions.openCoverLookup();
     await coverLookupActions.waitForModalReady();

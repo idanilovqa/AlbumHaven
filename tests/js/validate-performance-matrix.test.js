@@ -149,7 +149,7 @@ test('approved registry keeps 32 independently schedulable targets and 64 cases'
   );
   for (const target of contract.targets) {
     assert.equal(target.workers, 1, target.name);
-    assert.equal(target.blocking, target.name === 'paired-search-calibration', target.name);
+    assert.equal(target.blocking, true, target.name);
   }
 });
 

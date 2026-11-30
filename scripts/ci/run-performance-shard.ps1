@@ -105,7 +105,7 @@ function Write-CiJob([string]$Target, [string]$Conclusion) {
         shard = $ShardName
         fixtureProfile = $FixtureProfile
         fixtureMode = $FixtureMode
-        blocking = $false
+        blocking = $true
         runAttempt = $RunAttempt
         conclusion = $Conclusion
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $targetRoot 'ci-job.json') -Encoding utf8

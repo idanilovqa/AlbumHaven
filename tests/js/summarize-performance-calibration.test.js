@@ -38,7 +38,7 @@ function sampleFor(environment, sequence, value, options = {}) {
   const commitSha = options.commitSha || 'a'.repeat(40);
   const result = {
     schemaVersion: 1, target, conclusion: status === 'passed' ? 'success' : 'failure',
-    blocking: false, fingerprint: currentFingerprint,
+    blocking: true, fingerprint: currentFingerprint,
     attempts: structuredClone(series[0].attempts), series,
   };
   if (environment === 'ci') {

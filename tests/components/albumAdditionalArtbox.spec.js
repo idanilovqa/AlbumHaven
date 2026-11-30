@@ -32,17 +32,34 @@ async function mountCoverColumn(page, { saved = false, links = false } = {}) {
 }
 
 for (const scenario of [{ saved: false, links: false }, { saved: true, links: true }]) {
-  test(`two artboxes stay square inside the cover column (${scenario.saved ? 'saved art with links' : 'new Add art box'})`, async ({ page }) => {
+  test(`two artboxes stay square and the cover column scrolls to reveal the second (${scenario.saved ? 'saved art with links' : 'new Add art box'})`, async ({ page }) => {
     await mountCoverColumn(page, scenario);
-    const column = await page.locator('#track-modal-cover').boundingBox();
+    const coverColumn = page.locator('#track-modal-cover');
+    const column = await coverColumn.boundingBox();
     const shells = page.locator('#track-modal-cover .track-modal-cover-shell');
     await expect(shells).toHaveCount(2);
     const [first, second] = await Promise.all([shells.nth(0).boundingBox(), shells.nth(1).boundingBox()]);
     for (const box of [first, second]) {
       expect(Math.abs(box.width - box.height)).toBeLessThan(2);
-      expect(box.y + box.height).toBeLessThanOrEqual(column.y + column.height + 1);
     }
+    expect(first.y + first.height).toBeLessThanOrEqual(column.y + column.height + 1);
     expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
+    // UI-14 (owner): the second artbox keeps the full single-cover size; the cover column scrolls to it.
+    expect(Math.abs(second.width - first.width)).toBeLessThan(2);
+    const scroll = await coverColumn.evaluate((node) => ({
+      overflowY: getComputedStyle(node).overflowY,
+      maxScrollTop: node.scrollHeight - node.clientHeight,
+    }));
+    expect(scroll.overflowY).toBe('auto');
+    expect(scroll.maxScrollTop).toBeGreaterThan(0);
+    await coverColumn.hover();
+    await page.mouse.wheel(0, scroll.maxScrollTop + 100);
+    await expect.poll(() => coverColumn.evaluate((node) => node.scrollTop)).toBe(scroll.maxScrollTop);
+    const revealed = await shells.nth(1).boundingBox();
+    expect(Math.abs(revealed.width - revealed.height)).toBeLessThan(2);
+    expect(Math.abs(revealed.width - first.width)).toBeLessThan(2);
+    expect(revealed.y).toBeGreaterThanOrEqual(column.y - 1);
+    expect(revealed.y + revealed.height).toBeLessThanOrEqual(column.y + column.height + 1);
     if (scenario.saved) {
       const links = page.locator('.album-details-service-links');
       await expect(links.locator('a')).toHaveText(['Discogs', 'MusicBrainz']);

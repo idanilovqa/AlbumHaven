@@ -1624,8 +1624,8 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
     published = []
     revisions = iter([8, 10] if interleaved else [8, 9])
 
-    def persist_targeted_inventory_mutation(*, root_id, active_file_entries):
-        published.append((root_id, sorted(active_file_entries)))
+    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock):
+        published.append((root_id, sorted(rebase_under_lock({}))))
         return {"inventory_mutation_revision": next(revisions)}
 
     adapter.persist_targeted_inventory_mutation = persist_targeted_inventory_mutation
@@ -1666,6 +1666,22 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
         expected_final_revision,
     )]
     assert library_state["scan_progressive_publication"]["batches"] == 2
+
+
+def test_progressive_batch_keeps_a_tag_edit_saved_after_the_scan_read_the_folder():
+    # FTC-TAGS-061 (owner, INT-018): a batch publishes a folder seconds after reading it. A save in between wrote
+    # newer tags and a later mtime; under the inventory lock the batch keeps the save and publishes the rest.
+    scanned = {
+        "C:/m/A/01.mp3": {"path": "C:/m/A/01.mp3", "album": "Harbor Room", "mtime": 100.0},
+        "C:/m/A/02.mp3": {"path": "C:/m/A/02.mp3", "album": "Harbor Room", "mtime": 100.0},
+    }
+    latest = {
+        "C:/m/A/01.mp3": {"path": "C:/m/A/01.mp3", "album": "Harbor Room Renamed", "mtime": 105.0},
+        "C:/m/A/02.mp3": {"path": "C:/m/A/02.mp3", "album": "Harbor Room", "mtime": 100.0},
+    }
+
+    assert scan_state._without_newer_publications(scanned, latest) == {"C:/m/A/02.mp3": scanned["C:/m/A/02.mp3"]}
+    assert scan_state._without_newer_publications(scanned, {}) == scanned
 
 
 def test_force_scan_repairs_legacy_rating_metadata_before_guarded_seed_publication(

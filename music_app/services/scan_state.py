@@ -210,6 +210,21 @@ def _published_entry_is_newer(published: object, scanned: object) -> bool:
         return False
 
 
+def _without_newer_publications(
+    scanned: Mapping[str, dict[str, object]],
+    latest: Mapping[str, object],
+) -> dict[str, dict[str, object]]:
+    """The scanned entries no other publication rewrote after the scan read them.
+
+    A progressive batch publishes a folder up to seconds after reading it: a tag edit saved in between wrote
+    newer tags (and a later mtime), which the batch's older read must not put back (FTC-TAGS-061).
+    """
+    return {
+        path: entry for path, entry in scanned.items()
+        if not _published_entry_is_newer(latest.get(path), entry)
+    }
+
+
 def _merge_newer_published_inventory(
     adapter,
     publication_state: dict[str, object],
@@ -240,28 +255,10 @@ def _merge_newer_published_inventory(
         for path, entry in dict(publication_state.get("file_cache") or {}).items()
         if path not in removed
     }
-    adopted = {
+    file_cache.update({
         path: entry for path, entry in published.items()
         if _published_entry_is_newer(entry, file_cache.get(path))
-    }
-    # Why each newer publication was or was not adopted, for the republish log line.
-    publication_state["superseded_merge"] = {
-        "published": len(published),
-        "adopted": len(adopted),
-        "kept_scanned": [
-            {
-                "file": str(path).replace("\\", "/").rsplit("/", 1)[-1],
-                "published_mtime": (entry or {}).get("mtime"),
-                "scanned_mtime": (file_cache.get(path) or {}).get("mtime"),
-                "published_album": (entry or {}).get("album"),
-                "scanned_album": (file_cache.get(path) or {}).get("album"),
-            }
-            for path, entry in published.items()
-            if path not in adopted and path in file_cache
-            and (entry or {}).get("album") != (file_cache.get(path) or {}).get("album")
-        ][:5],
-    }
-    file_cache.update(adopted)
+    })
     publication_state["file_cache"] = file_cache
     publication_state["albums"] = build_albums_from_file_cache(
         file_cache, set(separate_release_keys or set()),
@@ -534,7 +531,11 @@ def refresh_library_state(
         if library_state.get(QUEUED_ROOT_CHANGE_KEY):
             # A batch carries no identity: once the roots changed, the queued scan publishes instead.
             return {}
-        return publish_folders(root_id=root_id, active_file_entries=entries)
+        return publish_folders(
+            root_id=root_id,
+            active_file_entries=entries,
+            rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
+        )
 
     progressive_publisher = (
         ProgressiveScanPublisher(
@@ -640,7 +641,6 @@ def refresh_library_state(
                     cfg, logger,
                     "Library scan republishing over newer watcher or tag-edit changes",
                     level="info", attempt=republish_attempt + 1,
-                    merge=publication_state.pop("superseded_merge", None),
                 )
         publication_state.pop("cover_inventory_checked_at", None)
         publication_state.pop("scan_library_roots", None)

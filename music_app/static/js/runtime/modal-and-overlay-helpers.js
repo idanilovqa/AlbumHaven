@@ -442,6 +442,15 @@ function hasHydratedLibraryNonAlbumTracks() {
     && view.library_non_album_tracks_hydrated_scope === getLibraryNonAlbumScopeKey(view);
 }
 
+// A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
+// the gallery must not say "Nothing found" meanwhile (owner, SEARCH-DURING-SCAN 11-29).
+function isLibraryLooseTracksSearchPending(view = state.view || {}) {
+  if (!String(view.query || '').trim()) return false;
+  const scopeKey = getLibraryNonAlbumScopeKey(view);
+  return view.library_non_album_tracks_hydrated_scope !== scopeKey
+    && view.library_non_album_search_probe_scope !== scopeKey;
+}
+
 // While the server still builds Loose Tracks, the rows it stored so far are shown (owner, 2026-11-22).
 function hasPartialLibraryNonAlbumTracks() {
   const view = state.view || {};
@@ -717,6 +726,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     }
     if (searching && !searchMatched) {
       state.view.library_non_album_search_probe_scope = scopeKey;
+      // The search is settled: an empty gallery may now say "Nothing found".
+      if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
       if (!resolveLibrary) {
         if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
         return [];

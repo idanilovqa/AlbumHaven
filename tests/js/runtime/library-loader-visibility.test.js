@@ -1021,3 +1021,19 @@ test('searching loader hides previous gallery until the search settles', () => {
   assert.equal(railAttributes.get('aria-busy'), 'false');
   assert.equal(timers.length, 1, 'a search whose tree needs no re-render still releases it');
 });
+
+test('renderLibraryLoader says Searching, never Nothing found, while a search still looks up its loose tracks', () => {
+  for (const pending of [true, false]) {
+    const { context, title, spinner } = createLoaderRenderFixture();
+    context.looseTracksPending = pending;
+    vm.runInContext(`
+      isLibraryLooseTracksSearchPending = () => looseTracksPending;
+      state.view = { album_count: 0, artists_sidebar: [], primary_artist_groups: [], family_artist_groups: [],
+        artist_groups: [], query: 'Apply Rarity Here', selected_artist: '' };
+      renderLibraryLoader({ scan_in_progress: true, scan_phase: 'indexing' });
+    `, context);
+    // Owner (SEARCH-DURING-SCAN, 11-29): a loose-only match opens Loose Tracks; "Nothing found" waits for the answer.
+    assert.equal(title.textContent, pending ? 'Searching' : 'Nothing found');
+    assert.equal(spinner.hidden, !pending);
+  }
+});

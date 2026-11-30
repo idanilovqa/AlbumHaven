@@ -881,7 +881,10 @@ function renderLibraryLoader(data = {}, options = {}) {
   );
   if (!shouldShow) return;
 
-  if (hasSearch && !pendingViewTransition && !scanPageVisible) {
+  // A search whose loose tracks are still being looked up is still searching: a loose-only match opens Loose Tracks.
+  const looseTracksSearchPending = hasSearch && !pendingViewTransition && !scanPageVisible
+    && typeof isLibraryLooseTracksSearchPending === 'function' && isLibraryLooseTracksSearchPending();
+  if (hasSearch && !pendingViewTransition && !scanPageVisible && !looseTracksSearchPending) {
     spinner.hidden = true;
     title.textContent = 'Nothing found';
     status.textContent = 'No artists, albums, or tracks matched your search.';
@@ -892,7 +895,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     return;
   }
 
-  if (searching) {
+  if (searching || looseTracksSearchPending) {
     spinner.hidden = false;
     title.textContent = 'Searching';
     status.textContent = '';

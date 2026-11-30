@@ -7,7 +7,9 @@
  * - `item`: the artist-scoped "Non-album tracks" option when visible ({ disabled, ariaDisabled, dot }), else null;
  * - `libraryWide`: every visible library-wide Loose Tracks button ({ disabled, dot });
  * - `looseTracksOpen`: the Loose Tracks page is shown;
- * - `nothingFound`: the library loader's "Nothing found" is the topmost thing at its title (what a viewer sees).
+ * - `nothingFound`: the library loader's "Nothing found" is the topmost thing at its title (what a viewer sees);
+ * - `preparationNote`, `subtitle`, `rows`, `emptyState`: the visible Loose Tracks build note, header count, rows
+ *   and empty-state text.
  */
 export async function startLooseTracksFrameRecording(page, selectors) {
   // parity-check: allow-read-only-measurement-evaluate -- a read-only frame and mutation recorder of visible state
@@ -39,6 +41,12 @@ export async function startLooseTracksFrameRecording(page, selectors) {
         })),
         looseTracksOpen: Boolean(overlay && !overlay.hidden && shown(overlay)),
         nothingFound,
+        preparationNote: [...document.querySelectorAll(sel.preparationNote)].filter(shown)
+          .map((node) => node.textContent.trim()).join(' | '),
+        subtitle: shown(document.querySelector(sel.subtitle)) ? document.querySelector(sel.subtitle).textContent.trim() : '',
+        rows: [...document.querySelectorAll(sel.rows)].filter(shown).length,
+        emptyState: [...document.querySelectorAll(sel.emptyState)].filter(shown)
+          .map((node) => node.textContent.trim()).join(' | '),
       });
     };
     const observer = new MutationObserver(() => read('mutation'));

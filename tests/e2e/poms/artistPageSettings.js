@@ -28,6 +28,7 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumTracksTableHost = page.locator('#non-album-modal-table');
     this.nonAlbumTracksHostTrackTable = this.nonAlbumTracksTableHost.locator('.album-track-table');
     this.looseTracksPartialNote = this.nonAlbumTracksTableHost.locator('[data-loose-tracks-partial-note]');
+    this.looseTracksPreparationNote = this.nonAlbumTracksModal.locator('[data-loose-tracks-preparation-note]');
     this.nonAlbumCompactTables = this.nonAlbumTracksModal.getByRole('table');
     this.nonAlbumColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader');
     this.nonAlbumPlayCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="number"] .album-track-table__play');
@@ -88,6 +89,10 @@ export class ArtistPageSettings extends BasePage {
       looseTracksPage: this.nonAlbumTracksModalSelector,
       loader: '#library-loader',
       loaderTitle: '#library-loader-title',
+      preparationNote: '[data-loose-tracks-preparation-note]',
+      subtitle: '#non-album-modal-subtitle',
+      rows: this.nonAlbumTrackRowSelector,
+      emptyState: `${this.nonAlbumTracksModalSelector} .utility-empty-state:not([data-loose-tracks-preparation-note])`,
     };
   }
 
@@ -103,6 +108,13 @@ export class ArtistPageSettings extends BasePage {
     await this.waitForPageCondition(() => (
       typeof state !== 'undefined' && Boolean(state.view)
       && state.view.non_album_tracks_deferred === false
+    ), { timeout: options.timeout || 10000 });
+  }
+
+  // The selected artist's Album Types answer (has it loose tracks?) has arrived; its track list loads only on open.
+  async waitForArtistNonAlbumAvailabilityHydrated(options = {}) {
+    await this.waitForPageCondition(() => (
+      typeof hasHydratedArtistNonAlbumAvailability === 'function' && hasHydratedArtistNonAlbumAvailability()
     ), { timeout: options.timeout || 10000 });
   }
 

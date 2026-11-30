@@ -4,7 +4,8 @@ import { expect, test } from '../support/performanceFixtures.js';
 
 import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
 import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
-import { readFirstStartWork } from '../helpers/postgresProjectionFixture.js';
+import { readFirstStartWork, requireLooseTrackStoreBuildAtNextStart } from '../helpers/postgresProjectionFixture.js';
+import { readPreparationNotePercents, sampleLooseTracksPreparationStatus } from '../helpers/looseTracksPreparation.js';
 import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js';
 
 const CASE_ID = 'FTC-GALLERY-STARTUP-008P';
@@ -144,5 +145,75 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       expectTimingBudget(expect.soft, timings.firstPageReadyMs, FIRST_PAGE_BUDGET, 'Cold first page ready'),
     );
     coldStartLocalReport.recordContractCompletion();
+  });
+
+  // Owner-approved 2026-11-29 (replaces the component-only REBUILD-NOTE check): the real one-time Loose Tracks build
+  // on the large library, never a mocked status.
+  test('FTC-LOOSE-PREP-001P Loose Tracks shows its one-time build progress until the build ends and then its rows', async ({
+    artistPageSettingsActions,
+    galleryActions,
+    managedAppLifecycle,
+    stepLogger,
+  }, testInfo) => {
+    requirePostgresRuntimeEnv('the Loose Tracks build progress check');
+    const { artistPageSettings } = artistPageSettingsActions;
+    let storeBefore = '';
+    await stepLogger.step('Stop the app and leave the Loose Tracks store for the next start to build', async () => {
+      await managedAppLifecycle.stop();
+      try {
+        storeBefore = await requireLooseTrackStoreBuildAtNextStart();
+      } finally {
+        await managedAppLifecycle.restart();
+      }
+    });
+
+    const startedAt = performance.now();
+    const status = sampleLooseTracksPreparationStatus(galleryActions, startedAt);
+    let frames = [];
+    try {
+      await stepLogger.step('Open library-wide Loose Tracks at once and record every frame until the build ends', async () => {
+        await galleryActions.goto('/loose-tracks');
+        frames = await artistPageSettingsActions.recordLooseTracksFrames(async () => {}, async () => {
+          await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible({ timeout: FIRST_START_BUILD_TIMEOUT_MS });
+          await expect(artistPageSettings.looseTracksPreparationNote).toHaveCount(0);
+          await expect.poll(() => status.samples.at(-1)?.percent ?? 'none', {
+            timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [250],
+          }).toBe(null);
+        });
+      });
+    } finally {
+      await status.stop();
+      await testInfo.attach('loose-tracks-build-evidence.json', {
+        body: Buffer.from(JSON.stringify({ storeBefore, status: status.samples, frames }, null, 2)),
+        contentType: 'application/json',
+      });
+    }
+
+    const reported = status.samples.filter((sample) => sample.percent !== null && sample.percent !== undefined);
+    const buildObservedMs = reported.length ? reported.at(-1).atMs - reported[0].atMs : 0;
+    await stepLogger.step('/status reported the build progress and the page showed it, never going back', async () => {
+      expect(reported.length, `/status reported loose_tracks_preparation (store before start: ${storeBefore})`)
+        .toBeGreaterThan(0);
+      const percents = readPreparationNotePercents(frames);
+      expect(percents.length, `The page showed "Preparing Loose Tracks… N%" (build seen for ${buildObservedMs} ms)`)
+        .toBeGreaterThan(0);
+      expect(percents.every(Number.isInteger), JSON.stringify(percents)).toBe(true);
+      expect(percents.filter((percent, index) => index > 0 && percent < percents[index - 1]), 'never decreases')
+        .toEqual([]);
+      expect(reported.filter((sample, index) => index > 0 && sample.percent < reported[index - 1].percent))
+        .toEqual([]);
+    });
+
+    await stepLogger.step('The note goes when the build ends, then the real rows show, with no empty frame', async () => {
+      const lastNote = frames.findLastIndex((frame) => frame.preparationNote);
+      const afterNote = frames.slice(lastNote + 1);
+      expect(afterNote.length, 'frames were recorded after the note went').toBeGreaterThan(0);
+      expect(afterNote.at(-1).rows, 'the real rows show once the build ends').toBeGreaterThan(0);
+      expect(frames.filter((frame) => frame.subtitle === '0 tracks' || frame.nothingFound || frame.emptyState),
+        'no frame shows an empty Loose Tracks or Nothing found').toEqual([]);
+      const final = frames.at(-1);
+      expect(final.preparationNote).toBe('');
+      expect(final.subtitle).toMatch(/^[1-9]\d* tracks?$/u);
+    });
   });
 });

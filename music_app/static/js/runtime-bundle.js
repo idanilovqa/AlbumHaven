@@ -7269,7 +7269,10 @@ function renderLibraryLoader(data = {}, options = {}) {
   );
   if (!shouldShow) return;
 
-  if (hasSearch && !pendingViewTransition && !scanPageVisible) {
+  // A search whose loose tracks are still being looked up is still searching: a loose-only match opens Loose Tracks.
+  const looseTracksSearchPending = hasSearch && !pendingViewTransition && !scanPageVisible
+    && typeof isLibraryLooseTracksSearchPending === 'function' && isLibraryLooseTracksSearchPending();
+  if (hasSearch && !pendingViewTransition && !scanPageVisible && !looseTracksSearchPending) {
     spinner.hidden = true;
     title.textContent = 'Nothing found';
     status.textContent = 'No artists, albums, or tracks matched your search.';
@@ -7280,7 +7283,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     return;
   }
 
-  if (searching) {
+  if (searching || looseTracksSearchPending) {
     spinner.hidden = false;
     title.textContent = 'Searching';
     status.textContent = '';
@@ -16521,6 +16524,15 @@ function hasHydratedLibraryNonAlbumTracks() {
     && view.library_non_album_tracks_hydrated_scope === getLibraryNonAlbumScopeKey(view);
 }
 
+// A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
+// the gallery must not say "Nothing found" meanwhile (owner, SEARCH-DURING-SCAN 11-29).
+function isLibraryLooseTracksSearchPending(view = state.view || {}) {
+  if (!String(view.query || '').trim()) return false;
+  const scopeKey = getLibraryNonAlbumScopeKey(view);
+  return view.library_non_album_tracks_hydrated_scope !== scopeKey
+    && view.library_non_album_search_probe_scope !== scopeKey;
+}
+
 // While the server still builds Loose Tracks, the rows it stored so far are shown (owner, 2026-11-22).
 function hasPartialLibraryNonAlbumTracks() {
   const view = state.view || {};
@@ -16796,6 +16808,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     }
     if (searching && !searchMatched) {
       state.view.library_non_album_search_probe_scope = scopeKey;
+      // The search is settled: an empty gallery may now say "Nothing found".
+      if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
       if (!resolveLibrary) {
         if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
         return [];
@@ -60212,6 +60226,11 @@ function promoteVisibleMobileDialogs() {
     if (kind === 'utilities' && !mobileUtilityTabAllowed(state.utility.activeTab)) {
       setUtilityActiveTab('appearance');
       void loadActiveUtilityTab();
+    }
+    // Loose Tracks keeps its own header (count, library-wide): repainting it presents its page (CHAT-11, 11-16).
+    if (kind === 'non-album' && typeof openNonAlbumModal === 'function') {
+      openNonAlbumModal({ libraryWide: state.ui?.nonAlbumLibraryWide === true, syncNavigation: false });
+      continue;
     }
     const album = kind === 'album' ? getCurrentTrackModalAlbum()
       : kind === 'cover-lookup' ? state.coverLookup.modal.album : null;

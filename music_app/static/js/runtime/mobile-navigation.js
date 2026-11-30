@@ -699,6 +699,11 @@ function promoteVisibleMobileDialogs() {
       setUtilityActiveTab('appearance');
       void loadActiveUtilityTab();
     }
+    // Loose Tracks keeps its own header (count, library-wide): repainting it presents its page (CHAT-11, 11-16).
+    if (kind === 'non-album' && typeof openNonAlbumModal === 'function') {
+      openNonAlbumModal({ libraryWide: state.ui?.nonAlbumLibraryWide === true, syncNavigation: false });
+      continue;
+    }
     const album = kind === 'album' ? getCurrentTrackModalAlbum()
       : kind === 'cover-lookup' ? state.coverLookup.modal.album : null;
     presentMobilePage(mobilePageDescriptor(kind, album));

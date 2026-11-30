@@ -322,6 +322,26 @@ test('breakpoint promotion retains open surfaces and puts an album above Setting
   assert.deepEqual(calls, []);
 });
 
+test('breakpoint promotion repaints an open library-wide Loose Tracks page with its own header', () => {
+  const calls = [];
+  const nodes = Object.fromEntries(['track-modal', 'utility-modal', 'cover-lookup-modal', 'non-album-modal'].map(id => [id, {
+    hidden: id !== 'non-album-modal', classList: { contains: () => false },
+  }]));
+  const context = load('mobile-navigation.js', {
+    window: { innerWidth: 390 },
+    document: { getElementById: id => nodes[id] },
+    state: { ui: { nonAlbumLibraryWide: true }, coverLookup: { modal: {} } },
+  });
+  // A bare descriptor would wipe the count ("19 tracks") and the library-wide header (owner CHAT-11).
+  context.mobilePageDescriptor = kind => ({ kind, subtitle: '' });
+  context.presentMobilePage = descriptor => calls.push(['present', descriptor.kind]);
+  context.openNonAlbumModal = options => calls.push(['open', options]);
+
+  context.promoteVisibleMobileDialogs();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['open', { libraryWide: true, syncNavigation: false }]]);
+});
+
 test('breakpoint promotion leaves a notification Cover Lookup sheet above its drawer', () => {
   const calls = [];
   const nodes = Object.fromEntries(['track-modal', 'utility-modal', 'cover-lookup-modal', 'non-album-modal'].map(id => [id, {

@@ -12,6 +12,7 @@
 - The device copy (Android app and browsers) keeps covers by the server's cover reference, is never shown past the end of the signing-in session, cannot be brought back by a save that finishes after signing out, answers pages before writing the copy, and never breaks a page when storage is full. Copies kept by the previous version are deleted once.
 - `ALBUM_HAVEN_APP_COPY=off` switches the device copy off: pages stop loading it and installed copies delete themselves.
 - Play here no longer clicks or waits: the other tab fades its sound out over a few milliseconds instead of cutting it, and answers as soon as its output is silent, so the song starts here within the time the server takes to pass the answer on, instead of after about 1.5 seconds of silence.
+- In the Android app, a phone whose playback another device or tab has just taken shows "Playing in another tab" at once, instead of a few seconds later.
 
 ## 0.11.54 - 2026-11-29
 

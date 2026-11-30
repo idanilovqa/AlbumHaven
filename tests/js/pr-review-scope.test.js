@@ -406,9 +406,6 @@ test('Android paths cover native and hybrid playback owners, shared fixtures, An
     'music_app/static/js/runtime/player-streaming-engine.js',
     'music_app/static/js/runtime/player-state-persistence-helpers.js',
     'scripts/ci/classify-pr-review-scope.cjs',
-    'music_app/services/playback_claims_postgres.py', 'music_app/services/playback_handover.py',
-    'music_app/routes/playback_control_asgi.py', 'music_app/routes/playback_stream_asgi.py',
-    'tests/e2e/support/phase7AuthApp.py', 'tests/e2e/support/phase7PlaybackFixture.py',
     'tests/e2e/android-handover/phoneWebHandover.spec.js', 'playwright.android-handover.config.js',
     'scripts/ci/android-real-server-e2e.sh', 'scripts/ci/make-test-server-certificate.sh',
     'scripts/ci/check-release-network-security.sh',
@@ -416,7 +413,10 @@ test('Android paths cover native and hybrid playback owners, shared fixtures, An
   for (const filePath of [
     'apps/android-shell/README.md', 'docs/android-update-artifacts.md',
     'music_app/static/js/runtime/utility-renderers-and-actions.js',
-    'music_app/routes/library_asgi.py', 'music_app/services/playback_references.py',
+    // Server changes need no new app build (owner decision): no Android jobs for them.
+    'music_app/services/playback_claims_postgres.py', 'music_app/services/playback_handover.py',
+    'music_app/routes/playback_control_asgi.py', 'music_app/routes/playback_stream_asgi.py',
+    'tests/e2e/support/phase7AuthApp.py', 'tests/e2e/support/phase7PlaybackFixture.py',
     'tests/fixtures/android-attestation/akita-tee-ec.pem', 'apps/android-shell-other/x.kt', '.github/workflows/pr-gates.yml',
     '.github/workflows/android-promote.yml', 'docs/version.py', 'CHANGELOG.md', 'README.md',
   ]) assert.equal(isAndroidPath(filePath), false, filePath);

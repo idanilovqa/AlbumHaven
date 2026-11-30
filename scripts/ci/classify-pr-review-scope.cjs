@@ -68,13 +68,7 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'tests/fixtures/playback-protocol-v1.json',
   'scripts/ci/android-update-e2e.py',
   'tests/py/test_playback_decoder_conformance.py',
-  // The server's playback claims and handover, which the emulator's real-server cases play against,
-  // and those cases' own server, fixture, web side and runner.
-  'music_app/services/playback_claims_postgres.py',
-  'music_app/services/playback_handover.py',
-  'music_app/routes/playback_*.py',
-  'tests/e2e/support/phase7AuthApp.py',
-  'tests/e2e/support/phase7PlaybackFixture.py',
+  // The emulator's real-server cases' own web side and runner.
   'tests/e2e/android-handover/**',
   'playwright.android-handover.config.js',
   'scripts/ci/android-real-server-e2e.sh',

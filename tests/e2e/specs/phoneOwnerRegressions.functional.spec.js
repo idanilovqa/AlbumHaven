@@ -164,10 +164,13 @@ test.describe('phone owner regressions', () => {
       await page.waitForTimeout(1200);
       const frames = await recorder.finish();
       await testInfo.attach('drawer-reveal-frames.json', { body: JSON.stringify(frames, null, 1), contentType: 'application/json' });
-      // Diagnosis (temporary): one line per recorded state of the drawer's scroll boxes and the selected row.
-      for (const { at, source, state } of frames.slice(0, 80)) {
-        console.log(`[drawer-reveal] ${at}ms ${source} rail=${state.rail['aria-hidden']}|${state.rail.class}|tf=${state.rail.transform}|oy=${state.rail.overflowY}|st=${state.rail.scrollTop}/${state.rail.clientHeight}/${state.rail.scrollHeight}|y=${state.rail.rect?.y},x=${state.rail.rect?.x} list=st${state.list.scrollTop}/${state.list.clientHeight}/${state.list.scrollHeight}|oy=${state.list.overflowY} sel=${state.selected.present ? `${state.selected['data-sidebar-artist']}@${state.selected.rect?.y}` : 'none'}`);
-      }
+      // Once the drawer settles, the selected band sits whole inside the tree's visible box.
+      const settled = frames.at(-1).state;
+      expect(settled.rail.transform, 'the drawer finished sliding in').toBe('matrix(1, 0, 0, 1, 0, 0)');
+      expect(settled.selected['data-sidebar-artist']).toBe(band);
+      expect(settled.selected.rect.y, 'band row top inside the tree').toBeGreaterThanOrEqual(settled.list.rect.y);
+      expect(settled.selected.rect.y + settled.selected.rect.height, 'band row bottom inside the tree')
+        .toBeLessThanOrEqual(settled.list.rect.y + settled.list.rect.height);
       await expect(mobileLayout.currentTreeEntries).toHaveAttribute('data-sidebar-artist', band);
       await expect(mobileLayout.currentTreeEntries).toBeInViewport();
     });

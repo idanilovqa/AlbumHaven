@@ -146,10 +146,17 @@ test('FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own leng
   });
 
   await stepLogger.step('UI-13: on a phone each disc length and the total keep the label and number on one line', async () => {
+    const desktop = page.viewportSize();
     await page.setViewportSize(PHONE);
-    await openAlbum(NAMED_DISC_ALBUM);
-    const lines = await table.readSummaryLineBoxes();
-    expect(lines.map((line) => line.text.replace(/: .*$/u, ''))).toEqual(['CD 1 Length', `${NAMED_DISC_LABEL} Length`, 'Total Length']);
-    for (const line of lines) expect(line, line.text).toMatchObject({ lineBoxes: 1, overflows: false });
+    try {
+      await openAlbum(NAMED_DISC_ALBUM);
+      const lines = await table.readSummaryLineBoxes();
+      expect(lines.map((line) => line.text.replace(/: .*$/u, ''))).toEqual(['CD 1 Length', `${NAMED_DISC_LABEL} Length`, 'Total Length']);
+      for (const line of lines) expect(line, line.text).toMatchObject({ lineBoxes: 1, overflows: false });
+      await trackModalActions.close();
+    } finally {
+      // The fixture cleanup reopens the desktop gallery; a phone viewport would open phone Home instead.
+      await page.setViewportSize(desktop);
+    }
   });
 });

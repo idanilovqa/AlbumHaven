@@ -39,6 +39,7 @@
   "edit-tags-api-consecutive.browseConsistentMs": { "local": { "targetMs": 3200, "graceMs": 400, "hardCeilingMs": 3600 }, "ci": { "targetMs": 3200, "graceMs": 400, "hardCeilingMs": 3600 } },
   "edit-tags-api-consecutive.statusProbeMs": { "local": { "targetMs": 800, "graceMs": 200, "hardCeilingMs": 1000 }, "ci": { "targetMs": 800, "graceMs": 200, "hardCeilingMs": 1000 } },
   "edit-tags-api-consecutive.concurrentStatusProbeMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 } },
+  "cold-start.firstPageReadyMs": { "local": { "targetMs": 3000, "graceMs": 400, "hardCeilingMs": 3400 }, "ci": { "targetMs": 3000, "graceMs": 400, "hardCeilingMs": 3400 } },
   "notification-history.drawerOpenMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 } },
   "notification-history.paginationMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 } },
   "notification-history.searchGalleryReadyMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },

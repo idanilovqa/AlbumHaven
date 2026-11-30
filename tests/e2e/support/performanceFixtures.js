@@ -466,6 +466,15 @@ function buildEditTagsApiConsecutiveSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildColdStartSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['First Page Ready', 'firstPageReadyMs', 'Navigation to the first artist open, on the first start after a deploy'],
+    ['Gallery Populated', 'galleryPopulatedMs', 'Navigation to All Artists sections with a decoded cover'],
+    ['First Artist Open', 'firstArtistOpenMs', 'First tree artist click to its gallery'],
+    ['HTML Response', 'htmlResponseMs', 'Document response end'],
+  ]);
+}
+
 function buildAlbumTitleSearchSummaryCards(_checkpoints, metricsPayload) {
   return [{
     label: 'Album Visible',
@@ -1299,6 +1308,18 @@ export const test = base.extend({
         'edit-tags-api-consecutive.statusProbeMs',
         'edit-tags-api-consecutive.concurrentStatusProbeMs',
       ],
+    });
+  },
+
+  coldStartLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'cold-start-local',
+      reportId: 'coldStartLocal',
+      caseId: 'FTC-GALLERY-STARTUP-008P',
+      title: 'Cold First Start After A Deploy Benchmark',
+      intro: 'This synthetic performance report records the first start after a deploy (migrations and the deploy step only): the first page, its populated gallery and the first artist open through the real UI while the start-up builds relationships and gallery scopes once.',
+      buildSummaryCards: buildColdStartSummaryCards,
+      expectedTimingMetricIds: ['cold-start.firstPageReadyMs'],
     });
   },
 

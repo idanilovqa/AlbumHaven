@@ -55,7 +55,7 @@ const PERFORMANCE_SHARDS = Object.freeze({
     targets: [
       'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit', 'cover-lookup',
       'search-browse', 'artist-tree-scroll-navigation', 'notification-history',
-      'edit-tags-split-merge', 'edit-tags-api-consecutive',
+      'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start',
     ],
   },
   'utility-problematic-files': {

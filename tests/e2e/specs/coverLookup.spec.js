@@ -3087,6 +3087,8 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
 }) => {
   let generationATaskId = '';
   let generationBTaskId = '';
+  // A search id is a UUID; the start response and the save request may spell it with or without hyphens.
+  const searchIdentity = (value) => String(value || '').trim().replaceAll('-', '').toLowerCase();
   let generationASearchId = '';
   let generationBSearchId = '';
   let generationAChoice = null;
@@ -3108,7 +3110,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     const generationA = await coverLookupActions.startSearch();
     generationATaskId = String(generationA.task?.id || '').trim();
     expect(generationATaskId).not.toBe('');
-    generationASearchId = String(generationA.task?.search_generation || '').trim();
+    generationASearchId = searchIdentity(generationA.task?.search_generation);
     expect(generationASearchId).not.toBe('');
     await coverLookupActions.waitForModalSearchCompleted();
     const generationACandidates = await coverLookupActions.readRemoteCandidateSummaries();
@@ -3129,7 +3131,7 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     // A repeated search reuses the album's finished task (as FTC-COVERS-036 asserts) and starts a new run.
     expect(generationBTaskId).toBe(generationATaskId);
     // Each run of the reused task is its own search with its own id.
-    generationBSearchId = String(generationB.task?.search_generation || '').trim();
+    generationBSearchId = searchIdentity(generationB.task?.search_generation);
     expect(generationBSearchId).not.toBe('');
     expect(generationBSearchId).not.toBe(generationASearchId);
     await coverLookupActions.waitForCandidateImageFixtureBlocked();
@@ -3164,9 +3166,9 @@ test('FTC-COVERS-031 a prior-generation choice survives a newer active lookup an
     expect(saved.requestPayload).toMatchObject({
       task_id: generationATaskId,
       candidate_id: generationAChoice.id,
-      snapshot_generation: generationASearchId,
     });
-    expect(saved.requestPayload.snapshot_generation).not.toBe(generationBSearchId);
+    expect(searchIdentity(saved.requestPayload.snapshot_generation)).toBe(generationASearchId);
+    expect(searchIdentity(saved.requestPayload.snapshot_generation)).not.toBe(generationBSearchId);
     expect(saved.requestPayload.candidate_id).not.toBe(generationBCandidate.id);
     expect(await coverPathForReference(saved.payload.optimistic_cover_ref)).toMatch(/[\\/]cover\.jpg$/i);
     await trackModalActions.close();

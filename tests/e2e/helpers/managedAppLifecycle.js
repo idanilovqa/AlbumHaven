@@ -230,8 +230,10 @@ export function createManagedAppLifecycle(options = {}) {
       return activeFailureReport;
     },
     stop() { return scheduleRestart('stop'); },
-    restart() {
-      return scheduleRestart('restart');
+    // With `appCopy: 'off'` the app starts as with ALBUM_HAVEN_APP_COPY=off; the next plain
+    // restart starts it as configured again.
+    restart({ appCopy } = {}) {
+      return scheduleRestart('restart', appCopy === undefined ? {} : { appCopy });
     },
     cleanupWatcherFixture(ownedDirectoryName = 'watcher-reconciliation') {
       const normalizedName = String(ownedDirectoryName || '').trim();

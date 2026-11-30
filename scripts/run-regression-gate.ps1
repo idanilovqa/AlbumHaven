@@ -78,6 +78,11 @@ if ($Gate -eq 'focused') {
     if ($focusedCases.Count -eq 0 -and $focusedTargets.Count -eq 0) {
         throw 'The focused gate needs -Cases, -Targets, or both.'
     }
+    # A case naming a pytest node id (tests/py/...) runs in one Python stage on the gate's isolated
+    # databases, with the gates' skip policy; the others are functional cases.
+    $pythonCases = @($focusedCases | Where-Object { $_.StartsWith('tests/py/', [StringComparison]::Ordinal) })
+    $focusedCases = @($focusedCases | Where-Object { -not $_.StartsWith('tests/py/', [StringComparison]::Ordinal) })
+    if ($pythonCases.Count) { $definition.Pytest = @(, $pythonCases) }
     # The trusted copy of this script lists fixtures before the tested ref runs; it reads the tested ref's
     # registry as data from the working directory.
     $dataRoot = if (Test-Path -LiteralPath (Join-Path $repositoryRoot 'tests\ci\performance-targets.json')) {

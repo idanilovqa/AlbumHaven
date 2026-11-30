@@ -489,10 +489,14 @@ class NativePcmEngine(
         sink.flush()
     }
 
+    /** Stops for good: the output and the PCM memory go, so a successor can allocate its own. */
     fun release() {
         try {
             stop("released")
         } finally {
+            currentRing = PcmRing(1)
+            continuityRing = PcmRing(1)
+            retained = FloatArray(0)
             sink.release()
         }
     }

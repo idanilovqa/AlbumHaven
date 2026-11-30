@@ -1,4 +1,4 @@
-function coverLookupFixtureEndpoint(testInfo, pathname) {
+export function coverLookupFixtureEndpoint(testInfo, pathname) {
   // Runner-managed configs (performance targets) expose the fixture only through the environment.
   const providerBaseURL = String(
     testInfo?.config?.metadata?.providerBaseURL || process.env.ALBUM_HAVEN_FAKE_E2E_PROVIDER_BASE_URL || '',
@@ -13,7 +13,7 @@ function coverLookupFixtureEndpoint(testInfo, pathname) {
   return endpoint;
 }
 
-async function readJsonResponse(response, operation) {
+export async function readJsonResponse(response, operation) {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(`${operation} failed with HTTP ${response.status}: ${JSON.stringify(payload)}`);

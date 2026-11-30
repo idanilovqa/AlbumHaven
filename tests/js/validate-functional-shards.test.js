@@ -19,13 +19,13 @@ const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-1', 41],
-  ['gallery-search-visual-2', 68],
+  ['gallery-search-visual-2', 83],
   ['cover-providers-1', 29],
-  ['cover-providers-2', 21],
+  ['cover-providers-2', 24],
   ['metadata-mutations', 36],
-  ['playback-utilities-1', 21],
-  ['playback-utilities-2', 17],
-  ['playback-utilities-3', 15],
+  ['playback-utilities-1', 30],
+  ['playback-utilities-2', 26],
+  ['playback-utilities-3', 21],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 248-case assignment', () => {
+test('functional shard contract pins the approved eight-way 290-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 248-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 248);
+  assert.equal(total, 290);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -831,7 +831,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 55);
+  assert.equal(sharedReaderNames.length, 67);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
@@ -900,20 +900,23 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     invocation.cases.some((ownedCase) => matrixByCase.get(ownedCase.case).setupGroup === setupGroup)
   ));
 
-  assert.deepEqual([...new Set(waves.map((wave) => wave.wave))].sort(), [1, 2, 3, 4, 5]);
+  assert.deepEqual([...new Set(waves.map((wave) => wave.wave))].sort(), [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(
     waveInvocations(1).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
-      'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import',
-      'FTC-SETTINGS-H04 Period includes complete local dates across skipped midnight',
-      'FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved editors',
       'FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover',
+      'FTC-PLAYBACK-TAKEOVER-004 after a playing browser closes without a word, the first press in another browser plays the song and never stops it',
+      'FTC-SETTINGS-H04 Period includes complete local dates across skipped midnight',
+      'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import',
+      'FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved editors',
+      'FTC-TAGS-024 completes a verified Album and Exception intent during app restart',
+      'FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload',
       'FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album',
       'FTC-UTIL-PROBLEMS-011 opens the exact problematic track from album details',
-      'FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload',
-      'FTC-TAGS-024 completes a verified Album and Exception intent during app restart',
       'FTC-APPEARANCE-ANCHOR-001 the phone Appearance section picker joins its menu with square corners and no grey or rounded bits',
       'FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget',
+      'FTC-PLAYBACK-OFFLINE-001 a seek past the received audio offline stays playing silently, resumes by itself when the network returns, and one Play press continues a paused one',
+      'FTC-PLAYER-029 The playing song keeps sounding through a press until the pressed song starts',
     ].sort(),
   );
   assert.deepEqual(
@@ -924,19 +927,33 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload',
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',
       'FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits',
+      'FTC-PLAYBACK-OFFLINE-004 owner round 7 with Wi-Fi off and on: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
+      'FTC-PLAYBACK-OFFLINE-005 owner round 7 with the server answering 530 for a minute after Wi-Fi returns: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
+      'FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
+    'FTC-PLAYBACK-TAKEOVER-005 while another browser really plays, a press on a song shows the playing-elsewhere overlay at once and never starts the song here',
     'FTC-SETTINGS-I01 real folder picking preserves Cancel and validates saved root membership',
+    'FTC-PLAYBACK-NAV-001 play, open another artist in a new page load, and one press on a song plays it at once',
+    'FTC-PLAYBACK-TAKEOVER-003 after a playing tab closes, one press on a song in another browser plays it within seconds',
   ]);
   assert.deepEqual(waveInvocations(5).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
+    'FTC-PLAYER-030 Pressing Play after Pause asks the server and plays the paused song on from its place, on a normal and a 4x slower processor',
+    'FTC-PLAYBACK-OFFLINE-006 offline, seeks forward and back inside the received audio play, seeks past it wait silently at their place, Play is never dimmed or disabled, and the song plays on by itself when the network returns',
     'FTC-PREVIEW-STORAGE-001 / 002 relocates generated previews safely and denies non-owner access',
+    'FTC-PLAYBACK-TITLE-001 pressing another song while one plays never shows the playing song again once the pressed one shows',
   ]);
-  const overflow = matrix.map(row => row.case.startsWith('FTC-SETTINGS-I01 ') ? { ...row, executionWave: 6 } : row);
+  assert.deepEqual(waveInvocations(6).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
+    'FTC-PLAYBACK-OFFLINE-007 with the app server stopped mid-song and started again, the head never goes back, the button stays Pause, Playback unavailable never shows, and the song plays on by itself within 3 s of the server answering',
+    'FTC-PLAYBACK-OFFLINE-008 while the tunnel takes every connection and answers none, a seek past the received audio waits silently at its place on Pause and plays on by itself within 3 s of the server answering, a song pressed in the hang starts with that one press within 3 s of the server answering, and Playback unavailable never shows',
+    "FTC-PLAYBACK-TAKEOVER-001 Play on the playing-elsewhere overlay continues the other device's song here at its place and stops the other device",
+  ]);
+  const overflow = matrix.map(row => row.case.startsWith('FTC-SETTINGS-I01 ') ? { ...row, executionWave: 7 } : row);
   const overflowShard = shards.find((shard) => shard.invocations.some((invocation) => invocation.cases.some(
     ({ case: name }) => name.startsWith('FTC-SETTINGS-I01 '),
   )));
-  assert.throws(() => validator.executionWavesForShard(overflowShard, overflow), /executionWave 1 through 5/);
+  assert.throws(() => validator.executionWavesForShard(overflowShard, overflow), /executionWave 1 through 6/);
   const expiryInvocations = groupInvocations('loop-edit-expiry');
   assert.deepEqual(expiryInvocations.map((invocation) => invocation.cases.length), [1, 1, 1]);
   assert.deepEqual(
@@ -983,13 +1000,13 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
     ['gallery-search-visual-1', { cases: 41, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 68, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 83, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 29, waves: [1, 2, 4] }],
-    ['cover-providers-2', { cases: 21, waves: [1, 2] }],
+    ['cover-providers-2', { cases: 24, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 36, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 21, waves: [1, 2, 3, 4] }],
-    ['playback-utilities-2', { cases: 17, waves: [1, 2, 5] }],
-    ['playback-utilities-3', { cases: 15, waves: [1, 2] }],
+    ['playback-utilities-1', { cases: 30, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-2', { cases: 26, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-3', { cases: 21, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

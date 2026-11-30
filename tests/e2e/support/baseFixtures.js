@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import { expect, test as base } from '@playwright/test';
 import {
@@ -62,6 +63,39 @@ import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
 
 export const PHONE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+
+
+// What a playback ownership case drives and observes on one page.
+function playbackPageActions(page, testInfo) {
+  return {
+    galleryActions: new GalleryActions(new GalleryPage(page, testInfo)),
+    trackModalActions: new TrackModalActions(new TrackModal(page, testInfo)),
+    navigationPanelActions: new NavigationPanelActions(new NavigationPanel(page, testInfo)),
+    globalPlayerActions: new GlobalPlayerActions(new GlobalPlayer(page, testInfo)),
+    settingsModalAppBarActions: new SettingsModalAppBarActions(new SettingsModalAppBar(page, testInfo)),
+    utilityTabBarActions: new UtilityTabBarActions(new UtilityTabBar(page, testInfo)),
+    utilityIntegrationsActions: new UtilityIntegrationsActions(new UtilityIntegrationsTab(page, testInfo)),
+    utilityAppearanceActions: new UtilityAppearanceActions(new UtilityAppearanceTab(page, testInfo)),
+    playbackEvidence: observePlaybackPcmTraffic(page),
+    listenJourney: observeLastfmJourneyRequests(page),
+  };
+}
+
+// The browser and every process it started end at once, as in a crash or a killed task.
+function killProcessTree(pid) {
+  return new Promise((resolve, reject) => {
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch (_error) {
+        process.kill(pid, 'SIGKILL');
+      }
+      resolve();
+      return;
+    }
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], (error) => (error ? reject(error) : resolve()));
+  });
+}
 
 const ANSI = {
   cyan: '\u001b[36m',
@@ -372,12 +406,15 @@ export const test = base.extend({
     initialArtistTreeFolded,
   }, use, testInfo) => {
     const sessions = [];
+    const fixtureBrowser = browser;
     try {
       await use({
-        // `phone` emulates a real phone browser: phone user agent, touch and a phone-sized screen.
-        async create({ userAgent, phone = false } = {}) {
+        // [browser]: a browser the case launched itself (one it can kill); [tabOf]: a session whose browser
+        // context, already guarded, gets another tab. [phone] emulates a real phone browser: phone user agent,
+        // touch and a phone-sized screen.
+        async create({ userAgent, browser = fixtureBrowser, tabOf = null, phone = false } = {}) {
           const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
-          const context = await browser.newContext({
+          const context = tabOf ? tabOf.context : await browser.newContext({
             baseURL: configuredBaseUrl,
             ...(userAgent ? { userAgent } : {}),
             ...(phone ? { userAgent: PHONE_USER_AGENT, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } : {}),
@@ -386,16 +423,19 @@ export const test = base.extend({
               { cookies: [], origins: [] }, configuredBaseUrl, initialArtistTreeFolded,
             ),
           });
-          const restoreInterceptionGuard = installContextRequestInterceptionGuard(context);
+          // The context's guard covers every page it opens; its own session restores it.
+          const restoreInterceptionGuard = tabOf ? () => {} : installContextRequestInterceptionGuard(context);
+          let page = null;
           let productionViewObserver = null;
           try {
-            const page = await context.newPage();
+            page = await context.newPage();
             productionViewObserver = getProductionViewObserver(page);
             await productionViewObserver.initialize();
             const configuredOrigin = configuredBaseUrl ? new URL(configuredBaseUrl).origin : '';
             const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin);
             const session = {
               context,
+              ownsContext: !tabOf,
               page,
               runtimeLogObserver,
               productionViewObserver,
@@ -414,7 +454,7 @@ export const test = base.extend({
               await productionViewObserver?.dispose();
             } finally {
               try { restoreInterceptionGuard(); }
-              finally { await context.close(); }
+              finally { await (tabOf ? page?.close() : context.close()); }
             }
             throw error;
           }
@@ -449,7 +489,7 @@ export const test = base.extend({
             await session.productionViewObserver.dispose();
           } finally {
             try { session.restoreInterceptionGuard(); }
-            finally { await session.context.close(); }
+            finally { await (session.ownsContext ? session.context.close() : session.page.close()); }
           }
         }
       }));
@@ -528,25 +568,51 @@ export const test = base.extend({
   },
   playbackOwnershipSessions: async ({ freshBrowserSession }, use, testInfo) => {
     const sessions = [];
+    const observed = [];
+    const withPlaybackActions = (session) => {
+      const decorated = { ...session, ...playbackPageActions(session.page, testInfo),
+        // Another tab of the same browser: its context, its own page.
+        openTab: async () => withPlaybackActions(await freshBrowserSession.create({ tabOf: session })),
+      };
+      observed.push(decorated);
+      return decorated;
+    };
     try {
       for (let index = 0; index < 2; index += 1) {
-        const session = await freshBrowserSession.create();
-        sessions.push({ ...session,
-          navigationPanelActions: new NavigationPanelActions(new NavigationPanel(session.page, testInfo)),
-          globalPlayerActions: new GlobalPlayerActions(new GlobalPlayer(session.page, testInfo)),
-          settingsModalAppBarActions: new SettingsModalAppBarActions(new SettingsModalAppBar(session.page, testInfo)),
-          utilityTabBarActions: new UtilityTabBarActions(new UtilityTabBar(session.page, testInfo)),
-          utilityIntegrationsActions: new UtilityIntegrationsActions(new UtilityIntegrationsTab(session.page, testInfo)),
-          playbackEvidence: observePlaybackPcmTraffic(session.page),
-          listenJourney: observeLastfmJourneyRequests(session.page),
-        });
+        sessions.push(withPlaybackActions(await freshBrowserSession.create()));
       }
       await use(sessions);
     } finally {
-      for (const session of sessions) {
+      for (const session of observed) {
         session.playbackEvidence.stop();
         await session.listenJourney.stop();
       }
+    }
+  },
+
+  // A browser in a process of its own, signed in as the other sessions are, which a case kills as a crash
+  // does: no page lifecycle event, no beacon, its sockets closed by the operating system.
+  crashablePlaybackSession: async ({ playwright, browserName, channel, launchOptions, headless, freshBrowserSession }, use, testInfo) => {
+    const browserType = playwright[browserName];
+    const server = await browserType.launchServer({ ...launchOptions, channel, headless });
+    let session = null;
+    let crashed = false;
+    try {
+      const browser = await browserType.connect(server.wsEndpoint());
+      const fresh = await freshBrowserSession.create({ browser });
+      session = { ...fresh, ...playbackPageActions(fresh.page, testInfo) };
+      await use({
+        ...session,
+        async crash() {
+          crashed = true;
+          await killProcessTree(server.process().pid);
+        },
+      });
+      if (!crashed) await browser.close();
+    } finally {
+      session?.playbackEvidence.stop();
+      await session?.listenJourney.stop();
+      await server.kill();
     }
   },
 

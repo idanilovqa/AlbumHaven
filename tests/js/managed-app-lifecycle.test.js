@@ -226,6 +226,23 @@ test('restart writes one atomic nonce request and resolves only its ready acknow
   }
 });
 
+test('a restart with the device copy switched off asks for exactly that and waits for ready', async () => {
+  const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
+  const { root, controlDirectory } = createOwnedDirectories();
+  try {
+    const lifecycle = createManagedAppLifecycle({
+      environment: createValidEnvironment(root, controlDirectory), createNonce: () => 'copy-off-restart',
+      pollIntervalMs: 1, timeoutMs: 100,
+      async sleep() {
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(controlDirectory, 'restart-request.json'), 'utf8')),
+          { nonce: 'copy-off-restart', appCopy: 'off' });
+        fs.writeFileSync(path.join(controlDirectory, 'restart-ack.json'), JSON.stringify({ nonce: 'copy-off-restart', status: 'ready' }));
+      },
+    });
+    assert.deepEqual(await lifecycle.restart({ appCopy: 'off' }), { nonce: 'copy-off-restart', status: 'ready' });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 for (const ownedDirectoryName of ['watcher-grouped-feature-credit', 'watcher-artist-collation-curly']) {
   test(`watcher cleanup emits validated ${ownedDirectoryName} identity and waits for ready acknowledgment`, async () => {
     const { createManagedAppLifecycle } = await loadManagedAppLifecycle();

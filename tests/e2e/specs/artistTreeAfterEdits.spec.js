@@ -4,7 +4,7 @@ import { createArtistTreeFixture, removeArtistTreeFixture } from '../helpers/art
 import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
 import { AlbumDetailsFrames } from '../poms/albumDetailsFrames.js';
 import { GalleryRegressions } from '../poms/galleryRegressions.js';
-import { holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
+import { holdInventoryPublication, holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
 import { expectEveryAlbumDetailsFrame, expectShownWithinBudgetAndKept } from '../helpers/editTagsFrameExpectations.js';
 
 let ownedFixture;
@@ -686,5 +686,50 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       // Closing saved nothing: the releases stay separate.
       expect(await releaseTabs()).toEqual([]);
     }
+  });
+
+  // INT-018 / P2-TAGS-1 / SMALL-EDITTAGS-ERROR / EDIT-TAGS-STUCK (owner, 11-01..11-22): an edit made while a real
+  // Full Rescan runs saves with the normal notice, never "still being reconciled", and the finished rescan keeps it.
+  test('FTC-TAGS-061 an Edit Tags save made while a full rescan runs saves with the normal notice and the finished rescan keeps the new album name', { tag: '@area:tag-edit' }, async ({
+    page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
+  }) => {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 8);
+    const band = `Rescan Harbor ${suffix}`;
+    const album = 'Harbor Room';
+    const renamed = 'Harbor Room Renamed';
+    await openLibrary({ managedAppLifecycle, galleryActions, appBarActions },
+      albumTracks(band, album, ['Pier One', 'Pier Two', 'Pier Three']));
+    await openArtist(galleryActions, band);
+    // The publication is held only until the edit is ready, so the real rescan is still running at Save.
+    const publication = await holdInventoryPublication();
+    let notices = [];
+    try {
+      await appBarActions.triggerFullRescanAndWaitForBusy();
+      await galleryActions.openAlbumTagEditorFromContextMenu(album);
+      await tagEditorActions.waitForOpen({ expectedTrackCount: 3 });
+      await tagEditorActions.selectAllTracks();
+      await tagEditorActions.setAlbumName(renamed);
+      const recording = await tagEditorActions.tagEditor.startRepairAlertLifecycleObservation();
+      await publication.release();
+      expect(await appBarActions.readIncrementalScanBusyState(), 'The rescan was still running at Save.').toBe(true);
+      await tagEditorActions.applyAndWaitForSavedFiles();
+      notices = await recording.finish();
+    } finally {
+      await publication.dispose();
+    }
+    expect(notices.filter(({ text, error }) => error || /reconcil|warning|retry/iu.test(text)).map(({ text }) => text),
+      'A notice of the save refused or qualified it.').toEqual([]);
+    await appBarActions.waitForScanAndCoverRefreshIdle();
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await openArtist(galleryActions, band);
+      await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(renamed)).toHaveCount(1);
+      await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(album)).toHaveCount(0);
+    }
+    await galleryActions.openAlbumTagEditorFromContextMenu(renamed);
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 3 });
+    await tagEditorActions.selectAllTracks();
+    expect((await tagEditorActions.readEditableValues(['album'])).album).toBe(renamed);
+    await tagEditorActions.close();
   });
 });

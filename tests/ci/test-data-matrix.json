@@ -15487,6 +15487,60 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-061 an Edit Tags save made while a full rescan runs saves with the normal notice and the finished rescan keeps the new album name",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "edit-during-full-rescan",
+    "databaseScenarios": [
+      "tag-edit:owned-edit-during-full-rescan"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edit-during-full-rescan"
+    ],
+    "expectedContracts": [
+      "save-during-full-rescan-normal-notice",
+      "rescan-keeps-saved-album-name"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edit-during-full-rescan",
+      "filesystemCopy": "media/cases/edit-during-full-rescan"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/libraryDataCorrectionsAccess.functional.spec.js",
+    "case": "FTC-LIBRARY-CORRECTIONS-002 members are never offered Library Data Corrections and cannot read the library settings",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-corrections-member-access",
+    "databaseScenarios": [
+      "accounts:owned-musician-and-admin-members"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "members-not-offered-library-data-corrections",
+      "members-refused-library-settings",
+      "owner-correction-choice-unchanged"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-corrections-member-access"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
     "profile": "functional-core",
     "setupScope": "isolated",

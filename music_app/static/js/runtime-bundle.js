@@ -16711,9 +16711,14 @@ function cancelDeferredNonAlbumRetries() {
 }
 
 function hasHydratedArtistNonAlbumAvailability(view = state.view || {}) {
-  if (!String(view.selected_artist || '').trim()) return false;
-  return view.non_album_track_count_scope
-    === getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(view, { availability: true }));
+  if (!String(view.selected_artist || '').trim() || !view.non_album_track_count_scope) return false;
+  const current = buildArtistNonAlbumRequestUrl(view, { availability: true });
+  if (view.non_album_track_count_scope === getDeferredNonAlbumScopeKey(current)) return true;
+  // The scope names the revision its answer was for; before the page knows the revision, it still answers.
+  if (current.searchParams.has('inventory_revision')) return false;
+  const answered = new URL(view.non_album_track_count_scope, 'http://localhost');
+  answered.searchParams.delete('inventory_revision');
+  return getDeferredNonAlbumScopeKey(answered) === getDeferredNonAlbumScopeKey(current);
 }
 
 async function fetchNonAlbumPayload(url) {
@@ -16741,7 +16746,16 @@ function hydrateArtistNonAlbumAvailability() {
   }
   const request = { key: scopeKey, promise: null };
   request.promise = fetchNonAlbumPayload(url).then((payload) => {
-    if (getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) !== scopeKey) {
+    const currentScopeKey = getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true }));
+    // An ask sent before the page knew the inventory revision is answered for the revision the server
+    // names: when that is the one now known, the answer is current and is not asked again.
+    const answeredUrl = new URL(url.href);
+    const answeredRevision = Number(payload?.inventory_mutation_revision);
+    if (!url.searchParams.has('inventory_revision') && Number.isSafeInteger(answeredRevision)) {
+      answeredUrl.searchParams.set('inventory_revision', String(answeredRevision));
+    }
+    const answeredScopeKey = getDeferredNonAlbumScopeKey(answeredUrl);
+    if (currentScopeKey !== scopeKey && currentScopeKey !== answeredScopeKey) {
       // The scope moved while this answer was on its way (the status poll raised the inventory revision):
       // ask again for the current scope rather than drop the answer with nothing asking again.
       return artistNonAlbumAvailabilityRequest === request
@@ -16755,7 +16769,7 @@ function hydrateArtistNonAlbumAvailability() {
       request.deferred = true;
       return state.view.non_album_track_count;
     }
-    state.view.non_album_track_count_scope = scopeKey;
+    state.view.non_album_track_count_scope = answeredScopeKey;
     // An artist with no loose tracks has none to load: its (empty) list is complete.
     if (state.view.non_album_track_count === 0) {
       state.view.non_album_tracks = [];

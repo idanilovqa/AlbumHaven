@@ -583,6 +583,32 @@ test('confirmed zero artist loose-track availability remains terminal under sear
   assert.equal(requested[0].searchParams.get('q'), null);
 });
 
+test('an availability asked before the inventory revision is known answers for the revision it names (FTC-NON-ALBUM-012)', async () => {
+  const { context } = loadHelper();
+  const requested = [];
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.state.status = {};
+  context.state.view = {
+    selected_artist: 'E2E Rarity Artist', query: '', visible_library_categories: ['main_library'],
+    non_album_tracks: [], non_album_tracks_deferred: true,
+  };
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({ non_album_track_count: 1, inventory_mutation_revision: 0 }) };
+  };
+
+  assert.equal(await context.hydrateArtistNonAlbumAvailability(), 1);
+  assert.equal(requested[0].searchParams.has('inventory_revision'), false);
+  assert.equal(context.hasHydratedArtistNonAlbumAvailability(), true, 'still answered before the revision is known');
+  context.state.status = { inventory_mutation_revision: 0 };
+  assert.equal(context.hasHydratedArtistNonAlbumAvailability(), true, 'the answer was for revision 0');
+  assert.equal(await context.hydrateArtistNonAlbumAvailability(), 1);
+  assert.equal(requested.length, 1, 'one ask for the artist, not a second once the revision arrives');
+  context.state.status = { inventory_mutation_revision: 1 };
+  assert.equal(context.hasHydratedArtistNonAlbumAvailability(), false, 'a newer revision asks again');
+});
+
 test('library loose tracks automatically retry a deferred snapshot and follow inventory revision', async () => {
   const { context } = loadHelper();
   const requested = [];

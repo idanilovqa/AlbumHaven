@@ -1760,6 +1760,22 @@ export class GalleryActions {
     }).toPass({ timeout: 10000 });
   }
 
+  async chooseAlbumContextMenuItem(albumName, label) {
+    await this.openAlbumContextMenu(albumName);
+    await this.galleryPage.albumCard.contextMenuItem(label).click();
+    await expect(this.galleryPage.albumCard.contextMenu).toBeHidden();
+  }
+
+  // INT-007 (owner): the version picker is the shared modal: its X and a click outside it both close it.
+  async closeVersionPickerWith(control) {
+    const { albumCard } = this.galleryPage;
+    await expect(albumCard.versionPickerDialog).toBeVisible();
+    if (control === 'x') await albumCard.versionPickerClose.click();
+    else if (control === 'backdrop') await this.galleryPage.page.mouse.click(4, 4);
+    else throw new Error(`Unknown version picker control: ${control}`);
+    await expect(albumCard.versionPickerDialog).toBeHidden();
+  }
+
   async dismissAlbumContextMenu() {
     await this.galleryPage.page.getByRole('combobox', { name: 'Search music', exact: true }).click();
     await expect(this.galleryPage.albumCard.contextMenu).toBeHidden();

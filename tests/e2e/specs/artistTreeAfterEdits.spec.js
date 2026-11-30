@@ -3,6 +3,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { createArtistTreeFixture, removeArtistTreeFixture } from '../helpers/artistTreeEditFixture.js';
 import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
 import { AlbumDetailsFrames } from '../poms/albumDetailsFrames.js';
+import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
 import { expectEveryAlbumDetailsFrame, expectShownWithinBudgetAndKept } from '../helpers/editTagsFrameExpectations.js';
 
@@ -641,5 +642,42 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
       'Disc A - Extras/01. Harbor Extra One.mp3', 'Disc A - Extras/02. Harbor Extra Two.mp3',
     ]);
     await tagEditorActions.close();
+  });
+
+  // UI-11 / INT-007 / UI-VERSION-ROWS (owner, 11-03..11-09): Separate release updates the gallery in the
+  // background with no Loading page frame; Mark as a version opens the shared modal with no "Choose which"
+  // sentence, which its X and a click outside close without saving.
+  test('FTC-TAGS-060 Separate release updates the gallery without a Loading page frame and the Mark as a version dialog has no Choose which sentence and closes on its X and outside it', { tag: '@area:tag-edit' }, async ({
+    page, managedAppLifecycle, galleryActions, appBarActions,
+  }) => {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 8);
+    const band = `Bushfield ${suffix}`;
+    const original = 'Bush Tide';
+    const version = 'Bush Tide (2005 remaster)';
+    const titles = ['Tide One', 'Tide Two'];
+    await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
+      ...albumTracks(band, original, titles, { year: '2001' }),
+      ...albumTracks(band, version, titles, { year: '2006' }),
+    ]);
+    await openArtist(galleryActions, band);
+    const { albumCard } = galleryActions.galleryPage;
+    await expect(albumCard.cards).toHaveCount(1);
+    const regressions = new GalleryRegressions(page);
+    const loader = await regressions.startLoaderFrameRecording();
+    await galleryActions.chooseAlbumContextMenuItem(original, 'Separate release');
+    await expect(albumCard.cardByAlbumName(version)).toHaveCount(1);
+    await expect(albumCard.cardByAlbumName(original)).toHaveCount(1);
+    const loaderFrames = await regressions.finishLoaderFrameRecording(loader);
+    expect(loaderFrames.length).toBeGreaterThan(5);
+    expect(loaderFrames.filter(Boolean), 'Separating the release showed the Loading page.').toEqual([]);
+
+    for (const control of ['x', 'backdrop']) {
+      await galleryActions.chooseAlbumContextMenuItem(version, 'Mark as a version');
+      await expect(albumCard.versionPickerDialog).not.toContainText(/Choose which/u);
+      await expect(albumCard.versionPickerTargets.filter({ hasText: original })).toHaveCount(1);
+      await galleryActions.closeVersionPickerWith(control);
+      // Closing saved nothing: the two releases keep their own cards.
+      await expect(albumCard.cards).toHaveCount(2);
+    }
   });
 });

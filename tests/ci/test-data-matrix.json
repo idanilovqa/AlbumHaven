@@ -15460,6 +15460,34 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+    "case": "FTC-TAGS-060 Separate release updates the gallery without a Loading page frame and the Mark as a version dialog has no Choose which sentence and closes on its X and outside it",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "separate-release-version-picker",
+    "databaseScenarios": [
+      "tag-edit:owned-separate-release-version-picker"
+    ],
+    "filesystemScenarios": [
+      "media-copy:separate-release-version-picker"
+    ],
+    "expectedContracts": [
+      "separate-release-without-loading-page",
+      "version-picker-shared-modal-closes"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:separate-release-version-picker",
+      "filesystemCopy": "media/cases/separate-release-version-picker"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
     "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
     "profile": "functional-core",
     "setupScope": "isolated",

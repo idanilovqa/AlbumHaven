@@ -8113,3 +8113,14 @@ test('a kept-artist search refresh that no longer picks the artist leaves the ad
   await kept;
   assert.deepEqual(replaced, ['']);
 });
+
+test('a request told to push its chosen view does so when it starts and pushes no second entry', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const chosen = { ...context.state.view, selected_artist: 'Broadcast' };
+
+  const request = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast', true, { pushViewNow: chosen });
+  assert.deepEqual(calls.pushBrowserViewState.map((view) => view.selected_artist), ['Broadcast']);
+  pendingRequests[0].resolveWith({ selected_artist: 'Broadcast', artist_groups: [] });
+  await request;
+  assert.equal(calls.pushBrowserViewState.length, 1);
+});

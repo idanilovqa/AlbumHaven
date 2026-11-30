@@ -3547,3 +3547,32 @@ test('a search that showed albums opens nothing when a save leaves it only loose
   assert.equal(opened.length, 0);
   assert.equal(page.context.state.view.library_non_album_tracks_search_matched, true);
 });
+
+test('a loose row a save made problematic carries its Problematic Files flag read per track (FTC-NON-ALBUM-013)', async () => {
+  const { context } = loadHelper();
+  const path = '/music/rarity/queued/02 - Rename Track 2.mp3';
+  const other = '/music/rarity/queued/05 - Elsewhere.mp3';
+  const asked = [];
+  const reopened = [];
+  context.state.view = {
+    non_album_tracks: [{ path, title: 'Rename Track 2' }, { path: other, title: 'Elsewhere', is_problematic: true }],
+  };
+  context.state.ui = { nonAlbumLibraryWide: false };
+  context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
+  context.openNonAlbumModal = (options) => reopened.push(options);
+  context.loadProblematicAlbumDetailForTrackPath = async (trackPath) => {
+    asked.push(trackPath);
+    return trackPath === path ? { key: 'album', problematic_track_paths: [path] } : null;
+  };
+
+  assert.equal(await context.refreshLooseTrackProblemFlags([path, other, '/not/loose.mp3']), true);
+  assert.deepEqual(asked, [path, other], 'each loose row is read by its own track path');
+  assert.equal(context.state.view.non_album_tracks[0].is_problematic, true);
+  assert.equal(context.state.view.non_album_tracks[1].is_problematic, true, 'no answer keeps the flag it had');
+  assert.equal(reopened.length, 1);
+  assert.equal(reopened[0].libraryWide, false);
+  assert.equal(reopened[0].syncNavigation, false);
+
+  assert.equal(await context.refreshLooseTrackProblemFlags([path]), false, 'an unchanged flag repaints nothing');
+  assert.equal(reopened.length, 1);
+});

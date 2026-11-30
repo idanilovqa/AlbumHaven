@@ -1269,6 +1269,12 @@ function syncAddressAfterKeptArtistRefresh(apiUrl) {
 async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
+  // so a reload before the response keeps the choice; the response then pushes no second entry.
+  if (requestOptions.pushViewNow) {
+    pushBrowserViewState(requestOptions.pushViewNow);
+    push = false;
+  }
   const albumDetailPrewarmSearchGeneration = state.ui?.albumDetailPrewarmSearchSuspended
     ? Number(state.ui.albumDetailPrewarmSearchGeneration || 0)
     : 0;

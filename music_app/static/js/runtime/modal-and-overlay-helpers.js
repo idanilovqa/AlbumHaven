@@ -510,6 +510,40 @@ function libraryNonAlbumWaitExhausted() {
   return Boolean(retry?.exhausted) && retry.scopeKey === getLibraryNonAlbumScopeKey(state.view || {});
 }
 
+// Owner-approved (2026-11-30): a save that moves a track into Loose Tracks can make it problematic (a cleared
+// Album, say), which the row built from the edit cannot know. Each edited loose row reads its current Problematic
+// Files flag per track path, and an open Loose Tracks page shows its "!" slot without a reload.
+async function refreshLooseTrackProblemFlags(paths) {
+  const view = state.view || {};
+  const rowsFor = (path) => [view.non_album_tracks, view.library_non_album_tracks]
+    .flatMap((rows) => (Array.isArray(rows) ? rows : []))
+    .filter((row) => String(row?.path || '') === path);
+  const loosePaths = Array.from(new Set((paths || []).map((path) => String(path || '')).filter(Boolean)))
+    .filter((path) => rowsFor(path).length);
+  if (!loosePaths.length || typeof loadProblematicAlbumDetailForTrackPath !== 'function') return false;
+  const details = await Promise.all(loosePaths.map((path) => loadProblematicAlbumDetailForTrackPath(path)));
+  let changed = false;
+  loosePaths.forEach((path, index) => {
+    const detail = details[index];
+    // No answer (none listed, or the read failed) leaves the row's flag as the server last sent it.
+    if (!detail) return;
+    const problemPaths = Array.isArray(detail?.problematic_track_paths)
+      ? detail.problematic_track_paths
+      : (Array.isArray(detail?.tracks) ? detail.tracks.map((track) => track?.path) : []);
+    const problematic = problemPaths.some((problemPath) => String(problemPath || '') === path);
+    rowsFor(path).forEach((row) => {
+      if (Boolean(row.is_problematic) === problematic) return;
+      row.is_problematic = problematic;
+      changed = true;
+    });
+  });
+  const overlay = getNonAlbumModalElements().overlay;
+  if (changed && overlay && !overlay.hidden) {
+    openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
+  }
+  return changed;
+}
+
 function rerenderOpenLibraryNonAlbumModal() {
   const overlay = getNonAlbumModalElements().overlay;
   if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {

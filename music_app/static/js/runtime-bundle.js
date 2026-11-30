@@ -16607,6 +16607,40 @@ function libraryNonAlbumWaitExhausted() {
   return Boolean(retry?.exhausted) && retry.scopeKey === getLibraryNonAlbumScopeKey(state.view || {});
 }
 
+// Owner-approved (2026-11-30): a save that moves a track into Loose Tracks can make it problematic (a cleared
+// Album, say), which the row built from the edit cannot know. Each edited loose row reads its current Problematic
+// Files flag per track path, and an open Loose Tracks page shows its "!" slot without a reload.
+async function refreshLooseTrackProblemFlags(paths) {
+  const view = state.view || {};
+  const rowsFor = (path) => [view.non_album_tracks, view.library_non_album_tracks]
+    .flatMap((rows) => (Array.isArray(rows) ? rows : []))
+    .filter((row) => String(row?.path || '') === path);
+  const loosePaths = Array.from(new Set((paths || []).map((path) => String(path || '')).filter(Boolean)))
+    .filter((path) => rowsFor(path).length);
+  if (!loosePaths.length || typeof loadProblematicAlbumDetailForTrackPath !== 'function') return false;
+  const details = await Promise.all(loosePaths.map((path) => loadProblematicAlbumDetailForTrackPath(path)));
+  let changed = false;
+  loosePaths.forEach((path, index) => {
+    const detail = details[index];
+    // No answer (none listed, or the read failed) leaves the row's flag as the server last sent it.
+    if (!detail) return;
+    const problemPaths = Array.isArray(detail?.problematic_track_paths)
+      ? detail.problematic_track_paths
+      : (Array.isArray(detail?.tracks) ? detail.tracks.map((track) => track?.path) : []);
+    const problematic = problemPaths.some((problemPath) => String(problemPath || '') === path);
+    rowsFor(path).forEach((row) => {
+      if (Boolean(row.is_problematic) === problematic) return;
+      row.is_problematic = problematic;
+      changed = true;
+    });
+  });
+  const overlay = getNonAlbumModalElements().overlay;
+  if (changed && overlay && !overlay.hidden) {
+    openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
+  }
+  return changed;
+}
+
 function rerenderOpenLibraryNonAlbumModal() {
   const overlay = getNonAlbumModalElements().overlay;
   if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {
@@ -22491,6 +22525,12 @@ function syncAddressAfterKeptArtistRefresh(apiUrl) {
 async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
+  // so a reload before the response keeps the choice; the response then pushes no second entry.
+  if (requestOptions.pushViewNow) {
+    pushBrowserViewState(requestOptions.pushViewNow);
+    push = false;
+  }
   const albumDetailPrewarmSearchGeneration = state.ui?.albumDetailPrewarmSearchSuspended
     ? Number(state.ui.albumDetailPrewarmSearchGeneration || 0)
     : 0;
@@ -36479,6 +36519,9 @@ function installCommittedTagValues(album, committedValues) {
     && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
   ));
   if (!changesLooseMembership || !state.view) return;
+  if (typeof refreshLooseTrackProblemFlags === 'function') {
+    void refreshLooseTrackProblemFlags(Object.keys(committedValues)).catch(() => {});
+  }
   delete state.view.library_non_album_search_probe_scope;
   delete state.view.library_non_album_tracks_hydrated_scope;
   if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
@@ -57709,12 +57752,11 @@ function handleSidebarArtistSelectionClick(event) {
     });
   }
   const resumeCoverLoads = beginSidebarArtistCoverLoadSuspension();
-  // The chosen artist shows as selected now, so the address names it now, as the optimistic path does:
-  // a reload before the response keeps the choice.
-  pushBrowserViewState(nextView);
+  // The chosen artist shows as selected now, so the address names it when the request starts, as the
+  // optimistic path does: a reload before the response keeps the choice.
   Promise.resolve(fetchAndRender(buildApiUrl(nextView, {
     omitSidebar: true,
-  }), false)).then(resumeCoverLoads, () => resumeCoverLoads(true));
+  }), true, { pushViewNow: nextView })).then(resumeCoverLoads, () => resumeCoverLoads(true));
   if (!sidebarSelectionUpdated) {
     renderSidebar();
   }

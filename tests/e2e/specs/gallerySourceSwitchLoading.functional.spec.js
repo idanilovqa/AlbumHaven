@@ -190,7 +190,9 @@ test('FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the f
         // The subheader never disappears, shows another number, or moves.
         expect(recorded.filter(frame => ![before.summary, expected].includes(frame.summary)
           || frame.summaryBox?.x !== before.summaryBox.x || frame.summaryBox?.y !== before.summaryBox.y)
-          .map(({ at, summary, summaryBox }) => ({ at, summary, summaryBox }))).toEqual([]);
+          .map(({ at, summary, summaryBox, contextName, loaderVisible, loaderTitle, galleryVisible, sources }) => ({
+            at, summary, summaryBox, contextName, loaderVisible, loaderTitle, galleryVisible, sources,
+          }))).toEqual([]);
       });
     }
   } finally {

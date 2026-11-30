@@ -732,17 +732,21 @@ def test_two_performer_va_split_respects_physical_compilation_evidence(monkeypat
 
 
 @pytest.mark.parametrize(
-    ("track_artists", "expected_owner_key", "expected_credits"),
+    ("album_artist", "track_artists", "expected_owner_key", "expected_credits"),
     [
         # Equal shares: neither artist owns the release, so each track names its own artist.
-        (("Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"), None,
+        ("Odric Vale / Senna Hollis", ("Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"), None,
          ["Odric Vale", "Senna Hollis", "Odric Vale", "Senna Hollis"]),
-        # One track among the first artist's is a guest on that artist's album.
-        (("Odric Vale", "Senna Hollis", "Odric Vale"), "odric vale", [None, "Senna Hollis", None]),
+        # The artist with more tracks owns the album; only the other artist's track names its artist
+        # (owner, 2026-11-29: "that one track"; SMALL-SOUNDTRACK-ALBUM-ARTIST).
+        ("Odric Vale / Senna Hollis", ("Odric Vale", "Senna Hollis", "Odric Vale"), "odric vale",
+         [None, "Senna Hollis", None]),
+        ("Howard Shore / Billy Boyd", ("Howard Shore", "Howard Shore", "Howard Shore", "Billy Boyd"), "howard shore",
+         [None, None, None, "Billy Boyd"]),
     ],
 )
 def test_joint_album_credit_track_rows_follow_published_ownership(
-    monkeypatch, track_artists, expected_owner_key, expected_credits,
+    monkeypatch, album_artist, track_artists, expected_owner_key, expected_credits,
 ):
     from types import SimpleNamespace
 
@@ -752,7 +756,7 @@ def test_joint_album_credit_track_rows_follow_published_ownership(
     _album, rows = _published_rows(
         monkeypatch,
         album="Joint Credit Shares",
-        album_artist="Odric Vale / Senna Hollis",
+        album_artist=album_artist,
         track_artists=track_artists,
     )
     artist_rows, album_rows, _featured_rows, _track_rows, _track_file_rows = rows
@@ -763,11 +767,10 @@ def test_joint_album_credit_track_rows_follow_published_ownership(
         is_split_album=_album_is_split(metadata),
     )
     tracks = [
-        SimpleNamespace(path=f"C:/Music/{index}.flac", title="Track", artist=artist,
-                        album_artist="Odric Vale / Senna Hollis")
+        SimpleNamespace(path=f"C:/Music/{index}.flac", title="Track", artist=artist, album_artist=album_artist)
         for index, artist in enumerate(track_artists)
     ]
 
     assert album_rows[0]["artist_key"] == expected_owner_key
-    assert {row["artist_key"] for row in artist_rows} == {"odric vale", "senna hollis"}
+    assert {row["artist_key"] for row in artist_rows} == {name.casefold() for name in track_artists}
     assert [row["secondary_artist"] for row in build_track_rows(tracks, album=published_album)] == expected_credits

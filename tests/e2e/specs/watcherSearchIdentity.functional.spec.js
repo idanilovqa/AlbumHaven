@@ -6,13 +6,15 @@ import { featuredOnViolations } from '../helpers/navigationFrameChecks.js';
 // ID-001: a slash inside one band's name.
 const SLASH_BAND = Object.freeze({ artist: 'To/Die/For', album: 'Watcher Slash Identity', year: 2001 });
 // ID-009 (owner, 2026-11-29): two releases credited "Odric Vale / Senna Hollis" whose tracks each name
-// one of them: one in equal shares, one where Odric Vale has more tracks and owns it. The credit is
-// never a third artist, and every track names its own artist.
+// one of them: one in equal shares (no owner: every track names its artist) and one Odric Vale owns
+// with more tracks (only Senna Hollis's track names its artist). The credit is never a third artist.
 const JOINT_MEMBERS = Object.freeze(['Odric Vale', 'Senna Hollis']);
 const JOINT_CREDIT = JOINT_MEMBERS.join(' / ');
 const JOINT_RELEASES = Object.freeze([
-  { album: 'Watcher Joint Even Shares', year: 2003, trackArtists: [...JOINT_MEMBERS, ...JOINT_MEMBERS] },
-  { album: 'Watcher Joint Majority Owner', year: 2004, trackArtists: [JOINT_MEMBERS[0], JOINT_MEMBERS[1], JOINT_MEMBERS[0]] },
+  { album: 'Watcher Joint Even Shares', year: 2003, trackArtists: [...JOINT_MEMBERS, ...JOINT_MEMBERS],
+    credits: [...JOINT_MEMBERS, ...JOINT_MEMBERS] },
+  { album: 'Watcher Joint Majority Owner', year: 2004, trackArtists: [JOINT_MEMBERS[0], JOINT_MEMBERS[1], JOINT_MEMBERS[0]],
+    credits: ['', JOINT_MEMBERS[1], ''] },
 ]);
 // SMALL-SOUNDTRACK-ALBUM-ARTIST, INT-017, INT-003: a score whose third track has a guest singer and
 // whose fourth track has another performer.
@@ -20,6 +22,9 @@ const SCORE = Object.freeze({
   album: 'Halloway Score Collection', year: 2012, composer: 'Corwin Halloway',
   guest: 'Ivo Brightwater', other: 'Lena Marrowfield',
 });
+// SMALL-SOUNDTRACK-ALBUM-ARTIST with a joint tag ("Howard Shore / Billy Boyd"): the composer owns it,
+// and only the guest's track names its artist.
+const JOINT_SCORE = Object.freeze({ album: 'Halloway Joint Tag Score', year: 2013 });
 // ID-016: data without the accent the search uses.
 const UNACCENTED = Object.freeze({ artist: 'Marsegen Trio', query: 'Marségen Trio', album: 'Marsegen Field Notes', year: 2015 });
 // GROUP-WAGNER: two albums in one folder whose name is the only place a word appears.
@@ -109,6 +114,11 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
         trackArtists: [SCORE.composer, SCORE.composer, SCORE.guest, SCORE.other],
       });
       await fixture.createSiblingAlbum({
+        album: JOINT_SCORE.album, year: JOINT_SCORE.year, albumArtist: `${SCORE.composer} / ${SCORE.guest}`,
+        trackTitles: ['Joint Score One', 'Joint Score Two', 'Joint Score Three', 'Joint Score Guest'],
+        trackArtists: [SCORE.composer, SCORE.composer, SCORE.composer, SCORE.guest],
+      });
+      await fixture.createSiblingAlbum({
         album: UNACCENTED.album, year: UNACCENTED.year, albumArtist: UNACCENTED.artist,
         trackTitles: ['Unaccented Signal'], trackArtist: UNACCENTED.artist,
       });
@@ -159,14 +169,14 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       expect(searched.filter(name => ['To', 'Die', 'For'].includes(name))).toEqual([]);
     });
 
-    await stepLogger.step('ID-009: a joint "A / B" credit is never a third artist, and every track names its own artist', async () => {
+    await stepLogger.step('ID-009: a joint "A / B" credit is never a third artist, and only tracks not by the owner name their artist', async () => {
       for (const release of JOINT_RELEASES) {
         await searchFor(release.album);
         const names = await navigationPanelActions.readHydratedSidebarArtistNames();
         expect(names).toEqual(expect.arrayContaining([...JOINT_MEMBERS]));
         expect(names).not.toContain(JOINT_CREDIT);
         await openAlbum(release.album);
-        expect(await readCredits()).toEqual(release.trackArtists);
+        expect(await readCredits()).toEqual(release.credits);
         await trackModalActions.close();
       }
     });
@@ -177,6 +187,14 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       expect(await galleryActions.readAlbumCreditByName(SCORE.album)).toBe(SCORE.composer);
       await openAlbum(SCORE.album);
       expect(await readCredits()).toEqual(['', '', SCORE.guest, SCORE.other]);
+      await trackModalActions.close();
+      // The same score tagged "composer / guest": still the composer's, the guest only on the guest track.
+      await searchFor(JOINT_SCORE.album);
+      await galleryActions.waitForAlbumVisible(JOINT_SCORE.album, { timeout: 60000 });
+      expect(await galleryActions.readAlbumCreditByName(JOINT_SCORE.album)).toBe(SCORE.composer);
+      expect(await navigationPanelActions.readHydratedSidebarArtistNames()).not.toContain(`${SCORE.composer} / ${SCORE.guest}`);
+      await openAlbum(JOINT_SCORE.album);
+      expect(await readCredits()).toEqual(['', '', '', SCORE.guest]);
       await trackModalActions.close();
     });
 

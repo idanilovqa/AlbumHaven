@@ -9362,5 +9362,9 @@ def test_live_joint_album_artist_credit_never_becomes_an_artist(watcher_repair_i
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         album_key = connection.execute("select album_key from library.local_albums where title = 'Joint Credit'").fetchone()["album_key"]
     detail = repository.build_album_detail_payload(album_key)
-    # Every track names its own artist, whoever owns the album.
-    assert [row["secondary_artist"] for row in detail["track_rows"]] == list(track_artists)
+    # With equal shares each track names its own artist; an album the majority artist owns names
+    # only the other artist's track.
+    owner = "Odric Vale" if track_artists.count("Odric Vale") > track_artists.count("Senna Hollis") else None
+    assert [row["secondary_artist"] for row in detail["track_rows"]] == [
+        None if artist == owner else artist for artist in track_artists
+    ]

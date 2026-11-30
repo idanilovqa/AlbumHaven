@@ -267,6 +267,7 @@ class GeneratedPreviewRelocationWorker:
                 removed_folders & uncleaned_folders
                 if removed_operation == operation_id and uncleaned_operation == operation_id else set()
             ),
+            record_moved=self._record_leftover_preview,
         )
         self._uncleaned_folders = (operation_id, {
             os.path.normcase(folder) for folder in (*summary["kept"], *summary["left"])
@@ -285,6 +286,23 @@ class GeneratedPreviewRelocationWorker:
         self._cleanup_pending = (operation_id, root) if summary["left"] else None
         self._next_cleanup_at = time.monotonic() + _CLEANUP_RETRY_SECONDS
 
+
+    def _record_leftover_preview(self, source: Path, target: Path, relative: Path) -> None:
+        """A leftover preview the cleanup moved is inventoried where it now is, so a later move (back to album
+        folders) moves it too instead of leaving it in a folder that is then cleared."""
+        fingerprint = _fingerprint(target)
+        if fingerprint is None:
+            return
+        try:
+            self._repository.record_inventory(
+                current_path=str(target),
+                album_preview_path=str(source),
+                managed_relative_path=relative.as_posix(),
+                byte_count=fingerprint[0],
+                sha256=fingerprint[1],
+            )
+        except Exception:
+            self._logger.exception("A moved leftover preview could not be inventoried: %s", target)
 
     def _record_move_removed_folder(self, operation_id: str, folder: Path) -> None:
         recorded_operation, folders = self._move_removed_folders
@@ -456,6 +474,7 @@ def clean_album_preview_folders(
     operation_id: str,
     stop_requested=None,
     removed_by_move: Iterable[str] = (),
+    record_moved=None,
 ) -> dict[str, object]:
     """Owner (11-09): a move to a custom folder leaves no ``.album-haven`` folders behind in the album folders it
     covered. App previews still there (written after the move passed) move to the custom folder with the move's
@@ -488,8 +507,12 @@ def clean_album_preview_folders(
                 relative = managed_preview_relative_path(file_path)
                 if relative is None:
                     keep = True
-                elif _move_leftover_preview(file_path, target_root / relative, operation_id) == "conflict":
-                    keep = True
+                else:
+                    outcome = _move_leftover_preview(file_path, target_root / relative, operation_id)
+                    if outcome == "conflict":
+                        keep = True
+                    elif outcome == "moved" and record_moved is not None:
+                        record_moved(file_path, target_root / relative, relative)
             remove_empty_album_preview_directories(directory)
             if directory.exists():
                 summary["kept"].append(str(directory))

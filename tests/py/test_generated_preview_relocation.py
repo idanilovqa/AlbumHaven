@@ -75,6 +75,10 @@ class FakeRepository:
     def fail_item_cleanup(self, **result):
         self.cleanup_failures.append(result)
 
+    def record_inventory(self, **row):
+        self.inventoried = [*getattr(self, "inventoried", []), row]
+        return row
+
     def finish_operation(self, operation_id):
         self.finished.append(operation_id)
         self.operation_state = "completed"
@@ -789,3 +793,43 @@ def test_a_retried_move_counts_the_cache_folder_it_emptied_as_cleaned_up(tmp_pat
 
     assert not cache.exists()
     assert worker.cleanup_summary == {"cleaned_count": 1, "kept_count": 0, "left_count": 0}
+
+
+def test_cleanup_reports_each_leftover_preview_it_moved(tmp_path):
+    """FTC-PREVIEW-STORAGE-001: a preview written after the move passed its folder is moved by the cleanup and
+    reported, so it is inventoried and a later move back to album folders brings it back."""
+    cache = _album_cache(tmp_path, "Album")
+    late = cache / "cover_variants" / "ee" / ("e" * 40 + ".webp")
+    late.parent.mkdir(parents=True)
+    late.write_bytes(_png("red"))
+    root = tmp_path / "custom"
+    moved = []
+
+    relocation.clean_album_preview_folders(
+        [cache], root, operation_id="op", record_moved=lambda *args: moved.append(args),
+    )
+
+    relative = Path("v1", "cover_variants", "ee", "e" * 40 + ".webp")
+    assert moved == [(late, root / relative, relative)]
+
+
+def test_the_worker_inventories_a_leftover_preview_its_cleanup_moved(tmp_path):
+    cache = _album_cache(tmp_path, "Album")
+    late = cache / "cover_variants" / "ee" / ("e" * 40 + ".webp")
+    late.parent.mkdir(parents=True)
+    late.write_bytes(_png("red"))
+    root = tmp_path / "custom"
+    repository = _CustomMoveOfOnePreview([], source=late, root=root)
+    worker = GeneratedPreviewRelocationWorker(repository, batch_size=2, sync_grace_seconds=0)
+
+    worker._drain()
+
+    target = root / "v1" / "cover_variants" / "ee" / ("e" * 40 + ".webp")
+    assert target.read_bytes() == _png("red")
+    assert repository.inventoried == [{
+        "current_path": str(target),
+        "album_preview_path": str(late),
+        "managed_relative_path": f"v1/cover_variants/ee/{'e' * 40}.webp",
+        "byte_count": len(_png("red")),
+        "sha256": hashlib.sha256(_png("red")).hexdigest(),
+    }]

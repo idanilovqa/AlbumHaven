@@ -466,6 +466,22 @@ function buildEditTagsApiConsecutiveSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildLooseTracksOpenSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Library-wide Open', 'libraryWideOpenMs', 'Click to the track count and first rows'],
+    ['Library-wide Reopen', 'libraryWideReopenMs', 'Second open after leaving the page'],
+    ['Artist Open', 'artistOpenMs', 'Non-album tracks to every row, desktop'],
+    ['Artist Open On A Phone', 'artistPhoneOpenMs', 'Non-album tracks to every row, 390 px phone'],
+  ]);
+}
+
+function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
+    ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
+  ]);
+}
+
 function buildAlbumTitleSearchSummaryCards(_checkpoints, metricsPayload) {
   return [{
     label: 'Album Visible',
@@ -1298,6 +1314,38 @@ export const test = base.extend({
         'edit-tags-api-consecutive.browseConsistentMs',
         'edit-tags-api-consecutive.statusProbeMs',
         'edit-tags-api-consecutive.concurrentStatusProbeMs',
+      ],
+    });
+  },
+
+  looseTracksOpenLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'loose-tracks-open-local',
+      reportId: 'looseTracksOpenLocal',
+      caseId: 'FTC-LOOSE-PERF-001P',
+      title: 'Loose Tracks Open Benchmark',
+      intro: 'This synthetic performance report records opening library-wide Loose Tracks (first open and reopen) and the Loose Tracks of one artist on desktop and a phone, over 924 loose tracks seeded before start, with the longest browser main-thread task of each open.',
+      buildSummaryCards: buildLooseTracksOpenSummaryCards,
+      expectedTimingMetricIds: [
+        'loose-tracks-open.libraryWideOpenMs',
+        'loose-tracks-open.libraryWideReopenMs',
+        'loose-tracks-open.artistOpenMs',
+        'loose-tracks-open.artistPhoneOpenMs',
+      ],
+    });
+  },
+
+  searchDuringScanLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'search-during-scan-local',
+      reportId: 'searchDuringScanLocal',
+      caseId: 'FTC-SEARCH-SCAN-001P',
+      title: 'Search During Full Rescan Benchmark',
+      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search.',
+      buildSummaryCards: buildSearchDuringScanSummaryCards,
+      expectedTimingMetricIds: [
+        'search-during-scan.idleSearchMs',
+        'search-during-scan.scanSearchMs',
       ],
     });
   },

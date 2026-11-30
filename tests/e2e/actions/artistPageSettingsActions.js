@@ -66,6 +66,37 @@ export class ArtistPageSettingsActions {
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
   }
 
+  // Timed opens split the click from its preparation and its ready wait, so only the click starts the clock.
+  async prepareLibraryWideNonAlbumTracks(options = {}) {
+    await this.revealLibraryWideNonAlbumTracksButton();
+    await expect(this.artistPageSettings.libraryWideNonAlbumTracksButton).toBeEnabled({ timeout: options.timeout || 10000 });
+  }
+
+  async clickLibraryWideNonAlbumTracks() {
+    await this.artistPageSettings.libraryWideNonAlbumTracksButton.click({ noWaitAfter: true });
+  }
+
+  async prepareArtistNonAlbumTracks(options = {}) {
+    await this.open(options);
+    await expect(this.artistPageSettings.nonAlbumTracksButton).toBeEnabled({ timeout: options.timeout || 10000 });
+  }
+
+  async clickArtistNonAlbumTracks() {
+    await this.artistPageSettings.nonAlbumTracksButton.click({ noWaitAfter: true });
+  }
+
+  // Ready: the page shows its track count and its first row in view; an artist's page shows every row.
+  async waitForNonAlbumTracksShown({ trackCount, everyRow = false, timeout = 120000 } = {}) {
+    await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
+    await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(`${trackCount} tracks`, { timeout });
+    await expect(this.artistPageSettings.nonAlbumTrackRows.first()).toBeInViewport({ timeout });
+    if (everyRow) await expect(this.artistPageSettings.nonAlbumTrackRows).toHaveCount(trackCount, { timeout });
+  }
+
+  async readNonAlbumTracksSubtitle() {
+    return String(await this.artistPageSettings.nonAlbumTracksSubtitle.textContent() || '').trim();
+  }
+
   async expectCollapsibleNonAlbumSection(title, trackTitles, options = {}) {
     const timeout = options.timeout || 10000;
     const section = this.artistPageSettings.nonAlbumSectionByTitle(title);

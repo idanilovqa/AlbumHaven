@@ -18,6 +18,7 @@ export class ArtistPageSettings extends BasePage {
       '[data-open-non-album-tracks="1"][data-library-wide="1"]:visible',
     );
     this.nonAlbumTracksModal = page.locator(this.nonAlbumTracksModalSelector);
+    this.nonAlbumTracksSubtitle = page.locator('#non-album-modal-subtitle');
     this.nonAlbumTrackRows = page.locator(this.nonAlbumTrackRowSelector);
     this.nonAlbumTrackTitles = page.locator(this.nonAlbumTrackTitleSelector);
     this.nonAlbumTrackSections = this.nonAlbumTracksModal.locator('.album-track-table__disc');

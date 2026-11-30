@@ -146,6 +146,16 @@ export class AppBarActions {
     return /(?:^|\s)is-busy(?:\s|$)/u.test(String(await this.appBar.scanIndicator.getAttribute('class') || ''));
   }
 
+  // Read-only: until the running scan has finished its start-up (loading its cache, then walking the roots).
+  async waitForScanPastPhase(phase, options = {}) {
+    await expect.poll(async () => {
+      const response = await authenticatedPageGet(this.appBar.page, '/status');
+      if (!response.ok()) throw new Error(`Status request failed with HTTP ${response.status()}.`);
+      const status = await response.json();
+      return status.scan_in_progress && status.scan_phase === phase;
+    }, { timeout: options.timeout || 120000, intervals: [500, 1000] }).toBe(false);
+  }
+
   async waitForIncrementalScanComplete(options = {}) {
     const timeout = options.timeout || 120000;
     let lastStatus = null;

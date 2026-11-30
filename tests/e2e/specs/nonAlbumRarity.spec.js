@@ -343,10 +343,10 @@ test('FTC-NON-ALBUM-012 renders exception groups as the approved compact track t
 
   try {
     await stepLogger.step('Assign the two supported exception groups to generated tracks', async () => {
-      await galleryActions.goto('/?surface=albums');
+      // Owner rule (2026-11-29): the exceptions below clear the tracks' Album tags, so a search for the album
+      // name would no longer match them; the album is opened from its artist's page instead.
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
       await galleryActions.waitForGalleryReady();
-      await searchToolbarActions.search(RARITY_ALBUM, { submitWithEnter: true });
-      await searchToolbarActions.waitForQuery(RARITY_ALBUM);
       await galleryActions.waitForAlbumVisibleUnderHeading(RARITY_ARTIST, RARITY_ALBUM);
       await galleryActions.selectAlbumDetailsByIdentity({
         artist: RARITY_ARTIST,
@@ -380,8 +380,7 @@ test('FTC-NON-ALBUM-012 renders exception groups as the approved compact track t
     });
 
     await stepLogger.step('Inspect the widened grouped compact table and row content', async () => {
-      await searchToolbarActions.clearSearch({ submitWithEnter: true });
-      await searchToolbarActions.waitForQuery('');
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
       await galleryActions.waitForGalleryReady();
       if (await navigationPanelActions.readActiveSidebarArtistName() !== RARITY_ARTIST) {
         await navigationPanelActions.selectSidebarArtistByName(RARITY_ARTIST);
@@ -514,10 +513,10 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
 
   try {
     await stepLogger.step('Require a name before assigning the whole folder to a Custom Collection', async () => {
-      await galleryActions.goto('/?surface=albums');
+      // Owner rule (2026-11-29): the exceptions below clear the tracks' Album tags, so a search for the album
+      // name would no longer match them; the album is opened from its artist's page instead.
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
       await galleryActions.waitForGalleryReady();
-      await searchToolbarActions.search(RARITY_ALBUM, { submitWithEnter: true });
-      await searchToolbarActions.waitForQuery(RARITY_ALBUM);
       await galleryActions.waitForAlbumVisibleUnderHeading(RARITY_ARTIST, RARITY_ALBUM);
       await galleryActions.selectAlbumDetailsByIdentity({
         artist: RARITY_ARTIST,
@@ -542,8 +541,7 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
     });
 
     await stepLogger.step('Hide the source album and expose the collection from another artist through the app bar', async () => {
-      await searchToolbarActions.clearSearch({ submitWithEnter: true });
-      await searchToolbarActions.waitForQuery('');
+      await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       await galleryActions.expectAlbumAbsentFromSettledGallery({
         artist: RARITY_ARTIST,
@@ -623,11 +621,9 @@ test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problem
   navigationPanelActions,
   scanPageActions,
   searchToolbarActions,
-  settingsModalAppBarActions,
   stepLogger,
   tagEditorActions,
   trackModalActions,
-  utilityProblematicFilesActions,
 }) => {
   let rarityConverted = false;
   let fixtureRestored = false;
@@ -657,27 +653,23 @@ test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problem
       rarityConverted = true;
     });
 
-    await stepLogger.step('Rename the non-album track through its Problematic Files edit scope', async () => {
-      await settingsModalAppBarActions.openSettings();
-      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
-      await utilityProblematicFilesActions.revealListItemByIdentity({ title: RARITY_ALBUM, meta: `${RARITY_ARTIST} · ${RARITY_YEAR}` });
-      const problematicItems = await utilityProblematicFilesActions.readVisibleListItems();
-      const rarityAlbumIndex = problematicItems.findIndex((item) => (
-        item.meta === `${RARITY_ARTIST} · ${RARITY_YEAR}` && item.title === RARITY_ALBUM
-      ));
-      expect(rarityAlbumIndex).toBeGreaterThanOrEqual(0);
-      await utilityProblematicFilesActions.selectListItemByIndex(rarityAlbumIndex);
-      await utilityProblematicFilesActions.expectTrackVisibleInDetail(RARITY_TRACK_TITLE);
-      await utilityProblematicFilesActions.openTagEditor();
-      await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
+    // Owner rule (2026-11-29): the rarity made the track loose (blank Album), so it is no longer part of the
+    // album's Problematic Files entry; the closest valid scope is Loose Tracks, where post-rarity tracks live.
+    await stepLogger.step('Rename the post-rarity loose track through Loose Tracks', async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      await artistPageSettingsActions.openNonAlbumTracks(1);
+      await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
+      await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
       await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
+      await tagEditorActions.expectAlbumName('');
       expect((await tagEditorActions.readSummary()).exceptionType).toBe('Non-album rarity');
       // A non-empty Album makes the track that album's: the rename asks first and removes the exception.
       await tagEditorActions.setAlbumName(PROBLEMATIC_FILES_RENAME_ALBUM, { exceptionRule: 'confirm' });
       // Acknowledge the normal two-second notice before navigating away.
       await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'current-view' });
+      await artistPageSettingsActions.closeNonAlbumTracks();
       const previousLibraryState = await tagEditorActions.tagEditor.readLibraryReturnState();
-      await settingsModalAppBarActions.closeSettings({ timeout: 10000 });
       await appBarActions.openStatusMenu();
       await scanPageActions.openStatusPageFromMenu();
       await scanPageActions.clickBack();
@@ -1152,7 +1144,10 @@ test('FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-
     ));
     expect(looseProblemIndex).toBeGreaterThanOrEqual(0);
     await utilityProblematicFilesActions.selectListItemByIndex(looseProblemIndex);
-    await utilityProblematicFilesActions.expectTrackVisibleInDetail(RARITY_TRACK_TITLE);
+    // Owner rule (2026-11-29): the rarity track is loose (blank Album), so the album's entry lists its sibling only.
+    await utilityProblematicFilesActions.expectTrackVisibleInDetail(SIBLING_TRACK_TITLE);
+    expect((await utilityProblematicFilesActions.readDetectedTrackRows()).map((track) => track.filename))
+      .toEqual([SIBLING_TRACK_FILENAME]);
     await settingsModalAppBarActions.closeSettings();
     await searchToolbarActions.clearSearch({ submitWithEnter: true });
     await searchToolbarActions.waitForQuery('');

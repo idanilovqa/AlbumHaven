@@ -559,9 +559,11 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
         `Custom Collection — ${collectionName}`,
         [RARITY_TRACK_TITLE, SIBLING_TRACK_TITLE],
       );
+      // Owner rule (2026-11-29): the collection's tracks left their album (blank Album tags), so they are not
+      // album problems; a loose track's Problematic Files slot exists only when it is problematic.
       await expect(
         artistPageSettingsActions.artistPageSettings.problemButtonForNonAlbumTrack(RARITY_TRACK_TITLE),
-      ).toBeVisible();
+      ).toHaveCount(0);
     });
 
     await stepLogger.step('Preserve the app-owned collection metadata after reload', async () => {
@@ -615,11 +617,9 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
 });
 
 test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problematic Files', { tag: '@area:album-details' }, async ({
-  appBarActions,
   artistPageSettingsActions,
   galleryActions,
   navigationPanelActions,
-  scanPageActions,
   searchToolbarActions,
   stepLogger,
   tagEditorActions,
@@ -666,16 +666,9 @@ test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problem
       expect((await tagEditorActions.readSummary()).exceptionType).toBe('Non-album rarity');
       // A non-empty Album makes the track that album's: the rename asks first and removes the exception.
       await tagEditorActions.setAlbumName(PROBLEMATIC_FILES_RENAME_ALBUM, { exceptionRule: 'confirm' });
-      // Acknowledge the normal two-second notice before navigating away.
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'current-view' });
-      await artistPageSettingsActions.closeNonAlbumTracks();
-      const previousLibraryState = await tagEditorActions.tagEditor.readLibraryReturnState();
-      await appBarActions.openStatusMenu();
-      await scanPageActions.openStatusPageFromMenu();
-      await scanPageActions.clickBack();
-      await scanPageActions.waitForDedicatedPageHidden({ timeout: 10000 });
-      await expect.poll(() => tagEditorActions.tagEditor.readLibraryReturnState(), { timeout: 10000 })
-        .toEqual(previousLibraryState);
+      // Saved from Loose Tracks, the notice is delivered through Status like this spec's other Loose Tracks
+      // saves; that delivery also returns to the same library state.
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
     });
 
     // The renamed track belongs to its new album (owner rule), so it is read from that album, not Loose Tracks.
@@ -1161,15 +1154,11 @@ test('FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-
     expect(await artistPageSettingsActions.readNonAlbumTrackTitles()).toEqual([
       RARITY_TRACK_TITLE,
     ]);
-    await artistPageSettingsActions.openProblematicFilesForNonAlbumTrack(RARITY_TRACK_TITLE);
-    await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
-    await utilityProblematicFilesActions.expectTrackVisibleInDetail(RARITY_TRACK_TITLE);
-    await utilityProblematicFilesActions.openTagEditor();
-    await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
-    await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
-    expect((await tagEditorActions.readSummary()).exceptionType).toBe('Non-album rarity');
-    await tagEditorActions.close();
-    await settingsModalAppBarActions.closeSettings({ timeout: 10000 });
+    // Owner rule (2026-11-29): the rarity track left its album (blank Album tag), so it is no album problem and
+    // its Loose Tracks row has no Problematic Files slot.
+    await expect(
+      artistPageSettingsActions.artistPageSettings.problemButtonForNonAlbumTrack(RARITY_TRACK_TITLE),
+    ).toHaveCount(0);
     await artistPageSettingsActions.expectNonAlbumTracksOpen(1);
     await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
     await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });

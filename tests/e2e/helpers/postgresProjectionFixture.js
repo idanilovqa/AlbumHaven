@@ -131,17 +131,3 @@ export async function readFirstStartWork(options = {}) {
   return { relationStates, galleryHeaders };
 }
 
-// Call only while the managed app is stopped. A deploy that changes the Loose Tracks builder (as 0300 did) leaves
-// the store for the next start to build once; an absent store (the deploy state) is built at that start anyway.
-// Returns what the next start will find: no store, or an outdated one.
-const LOOSE_TRACK_STORE_BUILD_AT_NEXT_START_SQL = `
-with outdated as (
-  update library.non_album_track_store_state set builder_version = 2, status = 'ready' returning 1
-)
-select (select count(*) from outdated);
-`;
-
-export async function requireLooseTrackStoreBuildAtNextStart(options = {}) {
-  const outdated = Number.parseInt(await runIsolatedSetupStatement(LOOSE_TRACK_STORE_BUILD_AT_NEXT_START_SQL, options), 10);
-  return outdated > 0 ? 'outdated' : 'missing';
-}

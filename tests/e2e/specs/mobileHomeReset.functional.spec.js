@@ -8,6 +8,63 @@ const PROBLEMATIC_ALBUMS = ['Comfortably Numb Sidebar Fixture 01', 'Comfortably 
 // pollers, and the Sources totals prefetch's bounded startup retry. Everything else after Home is Home's own.
 const isLibraryBackgroundRequest = ({ path, url }) => path === '/status' || path === '/playback/state'
   || url === '/home-data?source_totals=1';
+
+// DIAGNOSTIC ONLY (throwaway branch): live listener registrations by target, type and caller.
+const LISTENER_TRACKER = () => {
+  const live = new Map();
+  const proto = EventTarget.prototype;
+  const add = proto.addEventListener;
+  const remove = proto.removeEventListener;
+  const ids = new WeakMap();
+  let next = 0;
+  const idOf = (value) => {
+    if (!value || (typeof value !== 'object' && typeof value !== 'function')) return String(value);
+    if (!ids.has(value)) ids.set(value, ++next);
+    return ids.get(value);
+  };
+  const capture = options => Boolean(typeof options === 'boolean' ? options : options?.capture);
+  const label = (target) => {
+    if (target === window) return 'window';
+    if (target === document) return 'document';
+    if (target?.nodeType === 1) return `${target.tagName.toLowerCase()}${target.id ? `#${target.id}` : ''}${target.classList?.[0] ? `.${target.classList[0]}` : ''}`;
+    return target?.constructor?.name || 'unknown';
+  };
+  proto.addEventListener = function (type, listener, options) {
+    if (listener && !(typeof options === 'object' && options?.once)) {
+      const key = `${idOf(this)}|${type}|${idOf(listener)}|${capture(options)}`;
+      if (!live.has(key)) {
+        const stack = String(new Error().stack || '').split('\n').slice(2, 5).map(line => line.trim()).join(' <- ');
+        live.set(key, { ref: new WeakRef(this), name: label(this), type, stack });
+        options?.signal?.addEventListener?.('abort', () => live.delete(key));
+      }
+    }
+    return add.call(this, type, listener, options);
+  };
+  proto.removeEventListener = function (type, listener, options) {
+    live.delete(`${idOf(this)}|${type}|${idOf(listener)}|${capture(options)}`);
+    return remove.call(this, type, listener, options);
+  };
+  window.__diagListeners = (mark = false) => {
+    const groups = {};
+    const marked = {};
+    let total = 0;
+    for (const [key, { ref, name, type, stack }] of live) {
+      const target = ref.deref();
+      if (!target) { live.delete(key); continue; }
+      total += 1;
+      const connected = target?.nodeType ? (target.isConnected ? 'attached' : 'DETACHED') : 'object';
+      const group = `${name} [${connected}] ${type} :: ${stack}`;
+      groups[group] = (groups[group] || 0) + 1;
+      if (mark && connected === 'DETACHED' && !(group in marked)) {
+        const markerName = `DiagLeak${Object.keys(marked).length}`;
+        const Marker = { [markerName]: class {} }[markerName];
+        target.__diagLeak = new Marker();
+        marked[group] = markerName;
+      }
+    }
+    return { total, groups, marked };
+  };
+};
 const HOME_SETTLE_MS = 3000;
 // Main-thread task time from the Home tap until Home settles: target plus grace is the hard ceiling.
 const HOME_MAIN_THREAD = { targetMs: 1000, graceMs: 400 };
@@ -104,6 +161,8 @@ test.describe('mobile Home reset', () => {
   }) => {
     const mobileLayout = new MobileLayoutPage(page);
     const cycles = [];
+    const diag = [];
+    await page.addInitScript(LISTENER_TRACKER);
 
     for (const [cycle, title] of PROBLEMATIC_ALBUMS.entries()) {
       await stepLogger.step(`Cycle ${cycle + 1}: open ${title} Album Details from Problematic Files`, async () => {
@@ -139,6 +198,72 @@ test.describe('mobile Home reset', () => {
         console.log(`[FTC-MOBILE-HOME-003] cycle ${cycle + 1} Home main thread ${work.mainThreadMs} ms (${verdict}); nodes ${work.nodes}; listeners ${work.listeners}`);
         expect(verdict, `Home main-thread task time ${work.mainThreadMs} ms`).not.toBe('hard-fail');
         cycles.push(work);
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Performance.enable');
+        await cdp.send('HeapProfiler.enable');
+        await cdp.send('HeapProfiler.collectGarbage');
+        await cdp.send('HeapProfiler.collectGarbage');
+        const metrics = Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({ name, value }) => [name, value]));
+        await cdp.detach();
+        const tracked = await page.evaluate(() => window.__diagListeners());
+        diag.push(tracked);
+        console.log(`[DIAG-HOME-003] cycle ${cycle + 1} after GC: nodes ${metrics.Nodes}; listeners ${metrics.JSEventListeners}; documents ${metrics.Documents}; tracked live registrations ${tracked.total}`);
+        if (cycle === 1) {
+          const [a, b] = diag;
+          for (const key of new Set([...Object.keys(a.groups), ...Object.keys(b.groups)])) {
+            const delta = (b.groups[key] || 0) - (a.groups[key] || 0);
+            if (delta !== 0) console.log(`[DIAG-HOME-003] delta ${delta > 0 ? '+' : ''}${delta} (now ${b.groups[key] || 0}) ${key}`);
+          }
+          const detached = Object.entries(b.groups).filter(([key]) => key.includes('DETACHED'));
+          for (const [key, count] of detached) console.log(`[DIAG-HOME-003] detached ${count} ${key}`);
+          const { marked } = await page.evaluate(() => window.__diagListeners(true));
+          for (const [group, markerName] of Object.entries(marked)) console.log(`[DIAG-HOME-003] marker ${markerName} = ${group}`);
+          const snap = await page.context().newCDPSession(page);
+          const chunks = [];
+          snap.on('HeapProfiler.addHeapSnapshotChunk', ({ chunk }) => chunks.push(chunk));
+          await snap.send('HeapProfiler.enable');
+          await snap.send('HeapProfiler.collectGarbage');
+          await snap.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false });
+          await snap.detach();
+          const heap = JSON.parse(chunks.join(''));
+          const { node_fields: nf, edge_fields: ef, node_types: [nodeTypes], edge_types: [edgeTypes] } = heap.snapshot.meta;
+          const NF = nf.length; const EF = ef.length;
+          const nName = nf.indexOf('name'); const nEdges = nf.indexOf('edge_count'); const nType = nf.indexOf('type');
+          const eType = ef.indexOf('type'); const eName = ef.indexOf('name_or_index'); const eTo = ef.indexOf('to_node');
+          const { nodes, edges, strings } = heap;
+          const count = nodes.length / NF;
+          const firstEdge = new Uint32Array(count + 1);
+          for (let i = 0; i < count; i += 1) firstEdge[i + 1] = firstEdge[i] + nodes[i * NF + nEdges] * EF;
+          const parent = new Int32Array(count).fill(-1);
+          const parentEdge = new Int32Array(count).fill(-1);
+          parent[0] = 0;
+          const queue = [0];
+          for (let q = 0; q < queue.length; q += 1) {
+            const node = queue[q];
+            for (let e = firstEdge[node]; e < firstEdge[node + 1]; e += EF) {
+              const kind = edgeTypes[edges[e + eType]];
+              if (kind === 'weak' || kind === 'shortcut') continue;
+              const to = edges[e + eTo] / NF;
+              if (parent[to] !== -1) continue;
+              parent[to] = node; parentEdge[to] = e; queue.push(to);
+            }
+          }
+          const nodeLabel = i => `${nodeTypes[nodes[i * NF + nType]]}:${String(strings[nodes[i * NF + nName]]).slice(0, 80)}`;
+          const edgeLabel = (e) => {
+            const kind = edgeTypes[edges[e + eType]];
+            const raw = edges[e + eName];
+            return `${kind}:${kind === 'element' || kind === 'hidden' ? raw : String(strings[raw]).slice(0, 60)}`;
+          };
+          for (const markerName of Object.values(marked)) {
+            let found = -1;
+            for (let i = 0; i < count; i += 1) if (strings[nodes[i * NF + nName]] === markerName && nodeTypes[nodes[i * NF + nType]] === 'object') { found = i; break; }
+            if (found === -1) { console.log(`[DIAG-HOME-003] retainers ${markerName}: marker not in snapshot`); continue; }
+            if (parent[found] === -1) { console.log(`[DIAG-HOME-003] retainers ${markerName}: unreachable from roots`); continue; }
+            const path = [];
+            for (let i = found; i !== 0 && path.length < 40; i = parent[i]) path.push(`${nodeLabel(i)} <=[${edgeLabel(parentEdge[i])}]`);
+            console.log(`[DIAG-HOME-003] retainers ${markerName}:\n    ${path.join('\n    ')}`);
+          }
+        }
       });
     }
 

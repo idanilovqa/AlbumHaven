@@ -256,8 +256,9 @@ def _merge_newer_published_inventory(
                 "published_album": (entry or {}).get("album"),
                 "scanned_album": (file_cache.get(path) or {}).get("album"),
             }
-            for path, entry in list(published.items())[:20]
+            for path, entry in published.items()
             if path not in adopted and path in file_cache
+            and (entry or {}).get("album") != (file_cache.get(path) or {}).get("album")
         ][:5],
     }
     file_cache.update(adopted)

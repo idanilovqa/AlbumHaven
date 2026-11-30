@@ -163,6 +163,14 @@ export class TagEditor extends BasePage {
     this.repairAlertDismiss = this.repairAlert.getByRole('button', { name: 'Dismiss repair alert', exact: true });
   }
 
+  // Owner-approved (2026-11-29): the library state a saved notification returns to is the one after the save's
+  // post-save view request has finished; the app shows "Saved" before that refresh lands (owner, 2026-11-19).
+  async waitForPostSaveViewRequestFinished({ timeout }) {
+    await this.waitForPageCondition(() => (
+      typeof state !== 'undefined' && Boolean(state.view) && !state.ui?.activeViewRequestController
+    ), { timeout });
+  }
+
   async readLibraryReturnState() {
     // parity-check: allow-read-only-measurement-evaluate -- compare the canonical library view and real scroll before and after native Status navigation
     return this.page.evaluate(() => {

@@ -76,11 +76,11 @@ export class TagEditorActions {
     await expect(this.tagEditor.trackButtons.first()).toBeVisible();
     const trackCount = await this.tagEditor.trackButtons.count();
     await this.selectAllTracks();
-    await this.setException('Non-album rarity');
+    // Owner rule (2026-11-29): the rarity asks first and clears the tracks' Album tags; they become loose.
+    await this.setException('Non-album rarity', { albumRule: 'confirm' });
     await this.applyAndWaitForSavedFiles({
       savedNotificationDelivery: 'status-page',
       beforeSavedNotification: () => trackModalActions.close(),
-      expectNonAlbumRarityWarning: true,
     });
     await galleryActions.expectAlbumAbsentFromSettledGallery({ artist, album, query: '' });
     return trackCount;

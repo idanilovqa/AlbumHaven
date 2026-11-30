@@ -1,12 +1,12 @@
 import { expect, test } from '../support/baseFixtures.js';
 import {
   enrollListenerMember,
-  expectTrackPlays,
   installPathVisibilityFixture,
   openLooseTracks,
   playLooseTrack,
   readDuplicateFolders,
   readLooseTrackPath,
+  startTrack,
   uninstallPathVisibilityFixture,
 } from '../actions/pathVisibilityActions.js';
 import { LOOSE_INTERVIEW_SECTION } from '../helpers/pathVisibilityFixture.js';
@@ -90,7 +90,11 @@ test('FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tr
     await expect(artistPageSettings.nonAlbumSectionByTitle(LOOSE_INTERVIEW_SECTION)).toHaveCount(1);
     await expect(artistPageSettings.nonAlbumPathColumnHeaders).toHaveCount(0);
     await expect(artistPageSettings.nonAlbumPathCells).toHaveCount(0);
-    await expectTrackPlays(member, () => playLooseTrack(member.artistPageSettingsActions, fixture.looseTitle));
+    const { mark, track } = await startTrack(member, () => playLooseTrack(member.artistPageSettingsActions, fixture.looseTitle));
+    const evidence = await member.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path });
+    expect(evidence.nonZeroSamples, `${track.title} produced audio`).toBeGreaterThan(0);
+    expect(evidence.renderedFrameDelta, `${track.title} rendered audio frames`).toBeGreaterThan(0);
+    await member.globalPlayerActions.pauseIfPlaying();
     await member.artistPageSettingsActions.closeNonAlbumTracks();
   });
   await stepLogger.step('Album Details shows the album without duplicate folders or Files tabs and plays it', async () => {
@@ -101,7 +105,11 @@ test('FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tr
     await expect(trackModal.duplicateSourceTabs).toHaveCount(0);
     await expect(trackModal.duplicateFolderButtons).toHaveCount(0);
     await expect(trackModal.folderButton).toBeHidden();
-    await expectTrackPlays(member, () => member.trackModalActions.playTrackAt(0));
+    const { mark, track } = await startTrack(member, () => member.trackModalActions.playTrackAt(0));
+    const evidence = await member.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path });
+    expect(evidence.nonZeroSamples, `${track.title} produced audio`).toBeGreaterThan(0);
+    expect(evidence.renderedFrameDelta, `${track.title} rendered audio frames`).toBeGreaterThan(0);
+    await member.globalPlayerActions.pauseIfPlaying();
     await member.trackModalActions.close();
   });
   await stepLogger.step('Settings offers no Problematic Files', async () => {

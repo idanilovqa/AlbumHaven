@@ -118,16 +118,12 @@ export async function playLooseTrack(artistPageSettingsActions, trackTitle) {
   return track;
 }
 
-/** Plays a track and proves real audio reached the speakers for it. */
-export async function expectTrackPlays({ playbackEvidence, globalPlayerActions }, play) {
+/** Starts a track from `play` and waits until the player names it; the spec proves its audio from `mark`. */
+export async function startTrack({ playbackEvidence, globalPlayerActions }, play) {
   const mark = await playbackEvidence.playbackMark();
   const track = await play();
   await globalPlayerActions.waitForCurrentTrack({ path: track.path, trackTitle: track.title });
-  const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path });
-  expect(evidence.nonZeroSamples, `${track.title} produced audio`).toBeGreaterThan(0);
-  expect(evidence.renderedFrameDelta, `${track.title} rendered audio frames`).toBeGreaterThan(0);
-  await globalPlayerActions.pauseIfPlaying();
-  return track;
+  return { mark, track };
 }
 
 export async function readDuplicateFolders(trackModalActions) {

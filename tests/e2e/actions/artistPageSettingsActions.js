@@ -58,6 +58,16 @@ export class ArtistPageSettingsActions {
     }
   }
 
+  // Owner-approved (2026-11-30): during a search the unfolded Artist Tree may push the library-wide Loose
+  // Tracks button out of view, so the user folds the tree and brings the button into view first.
+  async foldArtistTreeAndRevealLibraryWideNonAlbumTracks(options = {}) {
+    const timeout = options.timeout || 10000;
+    const foldTree = this.artistPageSettings.page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
+    await expect(foldTree).toBeVisible({ timeout });
+    await foldTree.click();
+    await this.artistPageSettings.libraryWideNonAlbumTracksButton.scrollIntoViewIfNeeded({ timeout });
+  }
+
   async openLibraryWideNonAlbumTracks(options = {}) {
     const timeout = options.timeout || 10000;
     await this.revealLibraryWideNonAlbumTracksButton();
@@ -149,8 +159,10 @@ export class ArtistPageSettingsActions {
       await expect(row).toHaveCount(1);
       await row.hover();
       await expect(row.getByRole('button', { name: 'Play track', exact: true })).toHaveCSS('opacity', '1');
-      // Rows read "Artist / Title": the artist is the title's prefix.
-      await expect(this.artistPageSettings.nonAlbumTrackTitleByTitle(track.title)).toHaveAttribute('data-title-prefix', `${track.artist} / `);
+      // Owner-approved (2026-11-30): rows lead with the title; the artist is on the row's second line.
+      const escapedArtist = track.artist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      await expect(this.artistPageSettings.nonAlbumTrackSecondLineByTitle(track.title))
+        .toHaveText(new RegExp(`^${escapedArtist}(?: • .+)?$`, 'u'));
       await expect(this.artistPageSettings.nonAlbumTrackPathByTitle(track.title)).toContainText(track.pathSuffix);
       await expect(this.artistPageSettings.nonAlbumTrackNumberByTitle(track.title)).toHaveText(String(track.number));
     }

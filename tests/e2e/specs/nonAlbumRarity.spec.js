@@ -581,6 +581,7 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
       await artistPageSettingsActions.closeNonAlbumTracks();
       await searchToolbarActions.search(RARITY_TRACK_TITLE, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(RARITY_TRACK_TITLE);
+      await artistPageSettingsActions.foldArtistTreeAndRevealLibraryWideNonAlbumTracks();
       const button = artistPageSettingsActions.artistPageSettings.libraryWideNonAlbumTracksButton;
       await expect(button).toBeVisible();
       await expect(button).toBeEnabled();

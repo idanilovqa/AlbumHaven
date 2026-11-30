@@ -106,6 +106,11 @@ export class ArtistPageSettings extends BasePage {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__title');
   }
 
+  // The row's quieter second line: the track's artist, and its year when known.
+  nonAlbumTrackSecondLineByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__secondary');
+  }
+
   nonAlbumTrackPathByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-cdt-column="path"]');
   }

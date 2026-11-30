@@ -1286,12 +1286,13 @@ class PostgresScanCacheAdapter:
         source_album_name = str(next(iter(previous_entries.values())).get("album") or "").strip()
         # Membership is kept only on sibling evidence: every entry sharing an
         # edited track's album container, the edited tracks' own entries updated.
-        # The caller's loaded inventory serves when given; otherwise the store does.
+        # The caller's loaded inventory serves when it holds them; otherwise the store does
+        # (a runtime that defers scan-cache hydration holds no entries, FTC-NON-ALBUM-013).
         sibling_entries = (
             blank_album_evidence(set(normalized_paths))
             if blank_album_evidence is not None
-            else self.load_file_entries(set(normalized_paths), include_siblings=True)
-        )
+            else {}
+        ) or self.load_file_entries(set(normalized_paths), include_siblings=True)
         evidence = {**sibling_entries, **updated_file_entries}
         retained_memberships = {
             path: infer_blank_album_membership(

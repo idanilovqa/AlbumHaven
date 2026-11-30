@@ -121,8 +121,8 @@ test('INT-036: credits that arrive after the rows render join those same rows in
   const longCredit = `feat. ${'Featured guest artist and orchestra with a very long complete credit '.repeat(3).trim()}`;
   await page.evaluate(() => {
     document.getElementById('table-host').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
-      { path: 'one.flac', title: 'Credit One', duration: '3:42', creditPending: true },
-      { path: 'two.flac', title: 'Credit Two', duration: '2:10', creditPending: true },
+      { path: 'one.flac', title: 'Credit One', duration: '3:42' },
+      { path: 'two.flac', title: 'Credit Two', duration: '2:10' },
       { path: 'three.flac', title: 'Plain Three', duration: '2:10' },
     ] }] });
     document.querySelectorAll('[data-track-row-path]').forEach((row, index) => { row.dataset.renderedRow = String(index); });

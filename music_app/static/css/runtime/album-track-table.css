@@ -89,9 +89,14 @@
   contain-intrinsic-block-size: auto 28px;
   overflow-clip-margin: 6px;
 }
-.album-track-table__disc--collapsible .album-track-table__row--secondary {
-  contain-intrinsic-block-size: auto max(28px, calc(1.2em + .805rem));
+/* INT-036: in compact tables a credit line shares the Play button's 28px block instead of growing the row,
+   so a credit that arrives with Album Details moves no row. Title and credit stay centred on the row. */
+.album-track-table:not([data-density='default']) .album-track-table__row--secondary [data-cdt-column="title"] {
+  display: flex;
+  align-items: center;
+  max-block-size: 28px;
 }
+.album-track-table:not([data-density='default']) .album-track-table__row--secondary .album-track-table__title { flex: 1 1 auto; min-width: 0; }
 /* Hover looks need a device that can hover: a tap leaves :hover on the row, and a touch screen never clears it. */
 @media (hover: hover) {
   .album-track-table .compact-data-table-row:hover,

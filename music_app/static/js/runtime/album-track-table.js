@@ -8,7 +8,7 @@ function disposeAlbumTrackCreditMotion(root) {
 function syncAlbumTrackCreditMotion(root) {
   disposeAlbumTrackCreditMotion(root);
   if (!root?.querySelectorAll || typeof ResizeObserver !== 'function') return;
-  const rows = Array.from(root.querySelectorAll('.album-track-table__secondary:not([data-credit-pending])'));
+  const rows = Array.from(root.querySelectorAll('.album-track-table__secondary'));
   if (!rows.length) return;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let frame = 0;
@@ -84,11 +84,9 @@ function buildAlbumTrackCreditHtml(credit) {
   return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
 }
 
-// Holds a credit line's exact height until Album Details says whether the row has a credit.
-const ALBUM_TRACK_PENDING_CREDIT_HTML = '<span class="album-track-table__secondary" data-credit-pending="true" aria-hidden="true"><span>&nbsp;</span></span>';
-
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
-// written into the rendered rows, so every row keeps its element, order and place.
+// written into the rendered rows, so every row keeps its element, order and place (a compact row's
+// credit shares its Play button's height; album-track-table.css).
 function applyAlbumTrackRows(root, trackRows) {
   if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
   const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
@@ -96,17 +94,11 @@ function applyAlbumTrackRows(root, trackRows) {
   for (const row of root.querySelectorAll('[data-track-row-path]')) {
     const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
     const title = row.querySelector('.album-track-table__title');
-    if (!trackRow || !title) continue;
-    const pending = title.querySelector('.album-track-table__secondary[data-credit-pending]');
-    if (title.querySelector('.album-track-table__secondary') && !pending) continue;
+    if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
     const displayTitle = String(trackRow.title || '').trim();
     if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
     const credit = String(trackRow.secondary_artist || '').trim();
-    pending?.remove();
-    if (!credit) {
-      row.classList.remove('album-track-table__row--secondary');
-      continue;
-    }
+    if (!credit) continue;
     title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
     row.classList.add('album-track-table__row--secondary');
     credited = true;
@@ -125,10 +117,10 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  if (secondary || track.creditPending) classes.push('album-track-table__row--secondary');
+  if (secondary) classes.push('album-track-table__row--secondary');
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${secondary ? buildAlbumTrackCreditHtml(secondary) : (track.creditPending ? ALBUM_TRACK_PENDING_CREDIT_HTML : '')}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.

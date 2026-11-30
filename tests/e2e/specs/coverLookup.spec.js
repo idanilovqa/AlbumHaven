@@ -37,6 +37,7 @@ const {
 } = COVER_LOOKUP_TEST_TARGETS;
 
 const COVER_LOOKUP_FILTERED_URL = `/albums?q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&artist=${encodeURIComponent(COVER_LOOKUP_TARGET.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
+const MANUAL_PROVIDER_COVER_URL = `/albums?q=${encodeURIComponent(MANUAL_PROVIDER_COVER.artist.toLowerCase())}&artist=${encodeURIComponent(MANUAL_PROVIDER_COVER.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
 const SPLIT_FIXTURE = Object.freeze({
   artist: 'ДДТ',
   album: 'Студийные записи',
@@ -82,7 +83,7 @@ test('FTC-COVERS-032 current 1200px cover clears stale poor-quality alert', { ta
   });
 
   await stepLogger.step('Album Details never shows the poor-art alert for the current 1200px cover', async () => {
-    await galleryActions.goto();
+    await galleryActions.goto(MANUAL_PROVIDER_COVER_URL);
     await galleryActions.waitForGalleryReady();
     const frames = await modal.startArtQualityAlertObservation();
     const opened = await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(MANUAL_PROVIDER_COVER);

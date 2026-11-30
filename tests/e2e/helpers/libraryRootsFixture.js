@@ -1,8 +1,5 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
 
 import {
   generatePlayableMp3Source,
@@ -10,19 +7,9 @@ import {
   materializeTaggedTrack,
 } from './libraryFilesystemWatcherFixture.js';
 
-const require = createRequire(import.meta.url);
-const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
-const execFileAsync = promisify(execFile);
-
 // Library roots chosen in Settings live as direct children of the app's folder-picker base. Each
 // case owns uniquely named children of that base and removes exactly those.
 const OWNED_PREFIX = 'Roots E2E ';
-
-const WRITE_COVER_SCRIPT = `
-import sys
-from PIL import Image
-Image.new("RGB", (600, 600), sys.argv[2]).save(sys.argv[1], format="JPEG")
-`;
 
 function assertOwnedRoot(pickerBase, folderName) {
   if (!folderName.startsWith(OWNED_PREFIX) || /[\\/]/u.test(folderName)) {
@@ -59,9 +46,9 @@ export function createLibraryRootsFixture(pickerBase) {
 
     /**
      * Write a tagged album into `directory` (a folder inside an owned root). A null year writes an
-     * empty year tag. `cover` writes a folder cover.jpg in that colour.
+     * empty year tag.
      */
-    async album({ directory, artist, album, year, titles, cover = null }) {
+    async album({ directory, artist, album, year, titles }) {
       const source = await playableSource();
       await materializeTaggedAlbum({
         stagingParent: sourceRoot,
@@ -76,23 +63,9 @@ export function createLibraryRootsFixture(pickerBase) {
               },
             });
           }
-          if (cover) {
-            await execFileAsync(resolvePlaywrightPython(process.env), [
-              '-c', WRITE_COVER_SCRIPT, path.join(staged, 'cover.jpg'), cover,
-            ], { windowsHide: true });
-          }
         },
       });
       return directory;
-    },
-
-    /** Files directly or recursively inside `directory`, relative and sorted, for on-disk checks. */
-    listFiles(directory) {
-      if (!fs.existsSync(directory)) return [];
-      return fs.readdirSync(directory, { recursive: true, withFileTypes: true })
-        .filter((entry) => entry.isFile())
-        .map((entry) => path.relative(directory, path.join(entry.parentPath ?? entry.path, entry.name)))
-        .sort();
     },
 
     cleanup() {

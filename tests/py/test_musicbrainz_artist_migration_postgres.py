@@ -101,8 +101,8 @@ def test_delivery_1_migration_is_next_and_lexically_ordered():
     start = names.index(MIGRATION_NAME)
     assert names[start:start + 5] == [MIGRATION_NAME, DISCOGS_MIGRATION_NAME, RECHECK_MIGRATION_NAME,
                                       MATCHER_VERSION_MIGRATION_NAME, ALBUM_EVIDENCE_MIGRATION_NAME]
-    # 0112 is the ported Problematic Files path projection, also a reserved number.
-    assert names[names.index(MIGRATION_NAME) - 1].startswith("0112_")
+    # 0125 (the local cover inventory) is the highest migration numbered below Delivery 1's block.
+    assert names[names.index(MIGRATION_NAME) - 1].startswith("0125_")
 
 
 def test_migration_creates_only_the_required_artist_foundation_and_display_projection():

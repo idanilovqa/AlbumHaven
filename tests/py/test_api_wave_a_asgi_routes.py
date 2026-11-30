@@ -755,6 +755,7 @@ def test_asgi_library_settings_post_persists_settings_and_starts_refresh(app, as
             "library.settings.manage": True,
             "library.filesystem.browse": True,
             "library.paths.read": True,
+            "library.files.edit_tags": True,
         },
         "settings": saved_settings,
     }

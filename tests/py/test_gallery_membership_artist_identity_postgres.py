@@ -72,9 +72,12 @@ def _patch_arguments(connection, library_id, album_key, artist_sort):
         order by headers.scope_key limit 1""", (library_id, album_key)).fetchone()
     assert header is not None, 'the seeded album must have gallery membership'
     scope_key, source_generation, builder_version, view_state, generation = header
+    # Real rows build artist_sort from the payload's artist_sort_name; since 0186 a patch whose payload is
+    # unchanged is a no-op, so the payload carries the new sort too.
     rows = [{
         'artist_id': row[0], 'album_key': row[1], 'artist_sort': artist_sort,
-        'artist_display': row[2], 'album_year': row[3], 'album_sort': row[4], 'payload': row[5],
+        'artist_display': row[2], 'album_year': row[3], 'album_sort': row[4],
+        'payload': {**row[5], 'artist_sort_name': artist_sort[0]},
     } for row in connection.execute("""select artist_id, album_key, artist_display, album_year, album_sort, payload
         from library.gallery_membership_entries
         where library_id=%s and scope_key=%s and album_key=%s order by artist_id""",

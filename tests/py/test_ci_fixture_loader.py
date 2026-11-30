@@ -2392,7 +2392,7 @@ def test_bootstrap_contract_keeps_pgpass_scoped_and_exports_passwordless_urls(tm
     ).casefold()
     exports = contract["githubEnvExports"]
     assert exports["PGPASSFILE"] == str(pgpass_path)
-    assert all("@localhost/album_haven_ci_run_123_attempt_2_python_windows" in value for key, value in exports.items() if key.endswith("DATABASE_URL"))
+    assert all("@localhost:5432/album_haven_ci_run_123_attempt_2_python_windows" in value for key, value in exports.items() if key.endswith("DATABASE_URL"))
     assert not any(
         ":" in value.split("://", 1)[1].split("@", 1)[0]
         for key, value in exports.items()

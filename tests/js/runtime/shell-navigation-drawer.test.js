@@ -494,3 +494,21 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   context.openArtistsDrawer();
   assert.equal(renders, 1);
 }
+
+// An app-bar control (the logo's Home) closes the open phone drawer and still runs its own action.
+{
+  const { context, drawerRail } = loadHelper({ isMobile: true });
+  drawerRail.contains = () => false;
+  let prevented = false;
+  let stopped = false;
+  context.openArtistsDrawer();
+  const handled = context.handleArtistsDrawerClick({
+    target: { closest: selector => (selector === '.app-bar a, .app-bar button' ? {} : null) },
+    preventDefault() { prevented = true; },
+    stopImmediatePropagation() { stopped = true; },
+  });
+  assert.equal(handled, false);
+  assert.equal(prevented, false);
+  assert.equal(stopped, false);
+  assert.equal(context.state.ui.artistsDrawerOpen, false);
+}

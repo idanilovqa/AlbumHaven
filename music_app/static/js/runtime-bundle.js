@@ -13451,6 +13451,12 @@ function handleArtistsDrawerClick(event) {
   if (rail?.contains?.(event.target) || button?.contains?.(event.target)) {
     return false;
   }
+  // The app bar stays visible above the drawer: its controls (the logo's Home, Search, Settings) close the
+  // drawer and still do their own job. Only a tap on the dimmed background is consumed (SMALL-19).
+  if (event.target.closest('.app-bar a, .app-bar button')) {
+    closeArtistsDrawer({ restoreFocus: false });
+    return false;
+  }
 
   event.preventDefault();
   event.stopImmediatePropagation?.();

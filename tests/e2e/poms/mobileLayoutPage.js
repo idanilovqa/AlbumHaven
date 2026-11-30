@@ -70,7 +70,6 @@ export class MobileLayoutPage {
     this.collectionsTree = page.locator('#sidebar-collections');
     this.galleryTracklistOpeners = page.locator('#artist-groups [data-open-tracklist]');
     this.looseTracksTab = page.locator(this.looseTracksTabSelector);
-    this.nextTrackButton = page.locator('[data-compact-player-next]:visible').first();
     this.currentTreeEntries = this.artistTreeEntries.and(page.locator('[aria-current="true"]'));
     this.galleryContextMetadata = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-metadata]');
     this.nonAlbumPage = page.locator('#non-album-modal');

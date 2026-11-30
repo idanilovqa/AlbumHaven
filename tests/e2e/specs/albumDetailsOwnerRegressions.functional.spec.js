@@ -94,8 +94,10 @@ test.describe('phone played track row', () => {
       second = await trackModalActions.readTrackAt(1);
     });
 
-    await stepLogger.step('PHONE-PLAYED-ROW-TINT: after playback moves to the next track the tapped row is left untinted', async () => {
-      await mobileLayout.nextTrackButton.tap();
+    await stepLogger.step('PHONE-PLAYED-ROW-TINT: after the tapped track ends and the next plays, the tapped row is left untinted', async () => {
+      // The phone player has no Next control: play the tapped track to its end, as the owner reported.
+      const { duration } = await globalPlayerActions.waitForFullTrackTiming();
+      await globalPlayerActions.seekToSeconds(Math.max(0, duration - 1));
       await globalPlayerActions.waitForCurrentTrack({ path: second.path, trackTitle: second.title });
       await expect(table.rows.nth(1)).toHaveClass(/album-track-table__row--playing/u);
       await expect(table.rows.nth(0)).not.toHaveClass(/album-track-table__row--(current|playing)/u);

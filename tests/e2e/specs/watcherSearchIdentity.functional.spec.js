@@ -5,7 +5,7 @@ import { featuredOnViolations } from '../helpers/navigationFrameChecks.js';
 
 // ID-001: a slash inside one band's name.
 const SLASH_BAND = Object.freeze({ artist: 'To/Die/For', album: 'Watcher Slash Identity', year: 2001 });
-// ID-009: a release credited to two artists on every track.
+// ID-009: a release credited to two artists whose tracks each name one of them.
 const JOINT = Object.freeze({
   album: 'Watcher Joint Every Track', year: 2003, members: Object.freeze(['Odric Vale', 'Senna Hollis']),
 });
@@ -83,7 +83,8 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       await fixture.createSiblingAlbum({
         album: JOINT.album, year: JOINT.year, albumArtist: JOINT_CREDIT,
         trackTitles: ['Joint First Signal', 'Joint Second Signal', 'Joint Third Signal'],
-        trackArtists: [JOINT_CREDIT, JOINT_CREDIT, JOINT_CREDIT],
+        // As in the owner's library: each track tag names one of the two artists the album credits.
+        trackArtists: [JOINT.members[0], JOINT.members[1], JOINT.members[0]],
       });
       await fixture.createSiblingAlbum({
         album: SCORE.album, year: SCORE.year, albumArtist: SCORE.composer,
@@ -129,7 +130,7 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       expect(searched.filter(name => ['To', 'Die', 'For'].includes(name))).toEqual([]);
     });
 
-    await stepLogger.step('ID-009: both artists of a joint credit are separate artists and no track names only one', async () => {
+    await stepLogger.step('ID-009: both artists of a joint credit are separate artists and every track shows both', async () => {
       await searchFor(JOINT.album);
       const names = await navigationPanelActions.readHydratedSidebarArtistNames();
       expect(names).toEqual(expect.arrayContaining([...JOINT.members]));
@@ -137,8 +138,8 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
       await openAlbum(JOINT.album);
       const credits = await readCredits();
       expect(credits).toHaveLength(3);
-      // A row repeats no credit the album already gives both artists, or names them both.
-      expect(credits.filter(credit => credit && !JOINT.members.every(member => credit.includes(member)))).toEqual([]);
+      // Every track carries both artists, never one of them alone.
+      expect(credits.filter(credit => !JOINT.members.every(member => credit.includes(member)))).toEqual([]);
       await trackModalActions.close();
     });
 

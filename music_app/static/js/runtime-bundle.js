@@ -38322,6 +38322,8 @@ function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true 
     state.coverLookup.modal.localInventoryLoaded = gallery.local_inventory_complete !== false;
   }
   if ('remote_cover' in gallery) state.coverLookup.modal.remoteCover = gallery.remote_cover || null;
+  // B10/UI-2: when the saved cover is a linked remote one, no local file stays selected from an earlier listing.
+  if (gallery.remote_cover && !state.coverLookup.modal.artboxSlot) state.coverLookup.modal.activeLocalSelectionRef = '';
   const task = gallery.task && typeof gallery.task === 'object' ? gallery.task : null;
   const candidateSnapshot = normalizeCoverLookupCandidateSnapshot(gallery.candidate_snapshot);
   state.coverLookup.modal.candidateSnapshot = candidateSnapshot;
@@ -41586,6 +41588,23 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
   return previousGallery;
 }
 
+// A linked-only remote save writes no file: the next opening shows that cover as the selected REMOTE card at once,
+// with no LOCAL file selected, instead of the gallery from before the save.
+function cacheOptimisticLinkedRemoteCoverGallery(album, remoteCover) {
+  const previousGallery = cachedCoverLookupGalleryPayload(album);
+  if (!previousGallery || !remoteCover || typeof remoteCover !== 'object') return null;
+  const unselected = (covers) => (Array.isArray(covers) ? covers : []).map((cover) => ({ ...cover, is_active: false }));
+  cacheCoverLookupGalleryPayload(album, {
+    ...previousGallery,
+    active_cover_ref: '',
+    selected_source_cover_ref: '',
+    remote_cover: remoteCover,
+    local_covers: unselected(previousGallery.local_covers),
+    other_art: unselected(previousGallery.other_art),
+  });
+  return previousGallery;
+}
+
 function restoreCoverLookupGalleryAfterRemoteSaveFailure(album, pendingRemoteSave, taskId) {
   const currentGallery = cachedCoverLookupGalleryPayload(album);
   const currentSelectionPath = String(
@@ -43150,12 +43169,9 @@ async function saveRemoteCoverFromLookup() {
     const acceptedTaskId = String(data.task?.id || taskId || '').trim();
     let previousGallery = null;
     if (acceptedTaskId && selectedMatch) {
-      previousGallery = cacheOptimisticRemoteCoverGallery(
-        album,
-        selectedMatch,
-        optimisticCoverRef,
-        acceptedTaskId,
-      );
+      previousGallery = optimisticCoverRef
+        ? cacheOptimisticRemoteCoverGallery(album, selectedMatch, optimisticCoverRef, acceptedTaskId)
+        : cacheOptimisticLinkedRemoteCoverGallery(album, data.optimistic_remote_cover);
       const acceptedTask = data.task && typeof data.task === 'object' ? data.task : null;
       if (acceptedTask) {
         const optimisticPreviewUrl = String(

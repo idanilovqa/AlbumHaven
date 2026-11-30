@@ -42,6 +42,7 @@ from music_app.services.cover_state import (
     apply_authoritative_local_cover_fallback,
     find_albums_by_track_paths as find_albums_by_track_paths_in_state,
     resolve_authoritative_album_track_paths,
+    saved_remote_cover_payload,
     serialize_cover_candidate_snapshot,
     serialize_cover_gallery_payload,
 )
@@ -2625,6 +2626,16 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             "optimistic_remote_album_url": str(selected_match.get("album_url") or ""),
             "optimistic_remote_width": int(selected_match.get("width") or 0),
             "optimistic_remote_height": int(selected_match.get("height") or 0),
+            # A linked-only cover writes no file: Cover Look Up reopens with this as its REMOTE card at once.
+            "optimistic_remote_cover": saved_remote_cover_payload({
+                "remote_cover_url": selected_match.get("url"),
+                "remote_cover_thumbnail_url": selected_match.get("thumbnail_url"),
+                "remote_cover_source": selected_match.get("source"),
+                "remote_cover_source_label": selected_match.get("source_label"),
+                "remote_cover_album_url": selected_match.get("album_url"),
+                "remote_cover_width": selected_match.get("width"),
+                "remote_cover_height": selected_match.get("height"),
+            }) if bool(selected_match.get("display_only")) else None,
             "task": response_task_payload,
         }
     )

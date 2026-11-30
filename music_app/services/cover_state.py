@@ -57,6 +57,26 @@ def _selected_local_cover_source_for_track_paths(
     return None
 
 
+def saved_remote_cover_payload(entry: Mapping[str, object]) -> dict[str, object] | None:
+    """The Cover Look Up REMOTE card for a linked remote cover, from its persisted remote_cover_* fields."""
+    remote_url = str(entry.get("remote_cover_url") or "").strip()
+    if not remote_url:
+        return None
+    width = int(entry.get("remote_cover_width") or 0)
+    height = int(entry.get("remote_cover_height") or 0)
+    return {
+        "id": f"saved-remote:{hashlib.sha1(remote_url.encode('utf-8', 'ignore')).hexdigest()}",
+        "url": remote_url,
+        "thumbnail_url": str(entry.get("remote_cover_thumbnail_url") or remote_url),
+        "source": str(entry.get("remote_cover_source") or ""),
+        "source_label": str(entry.get("remote_cover_source_label") or ""),
+        "album_url": str(entry.get("remote_cover_album_url") or ""),
+        "width": width,
+        "height": height,
+        "resolution": f"{width}x{height}" if width > 0 and height > 0 else "Unknown",
+    }
+
+
 def active_remote_cover_for_track_paths(
     file_cache: dict[str, object] | None,
     track_paths: set[str],
@@ -64,24 +84,8 @@ def active_remote_cover_for_track_paths(
     normalized_cache = file_cache if isinstance(file_cache, dict) else {}
     for track_path in track_paths:
         entry = normalized_cache.get(track_path)
-        if not isinstance(entry, dict):
-            continue
-        remote_url = str(entry.get("remote_cover_url") or "").strip()
-        if not remote_url:
-            continue
-        width = int(entry.get("remote_cover_width") or 0)
-        height = int(entry.get("remote_cover_height") or 0)
-        return {
-            "id": f"saved-remote:{hashlib.sha1(remote_url.encode('utf-8', 'ignore')).hexdigest()}",
-            "url": remote_url,
-            "thumbnail_url": str(entry.get("remote_cover_thumbnail_url") or remote_url),
-            "source": str(entry.get("remote_cover_source") or ""),
-            "source_label": str(entry.get("remote_cover_source_label") or ""),
-            "album_url": str(entry.get("remote_cover_album_url") or ""),
-            "width": width,
-            "height": height,
-            "resolution": f"{width}x{height}" if width > 0 and height > 0 else "Unknown",
-        }
+        if isinstance(entry, dict) and (payload := saved_remote_cover_payload(entry)):
+            return payload
     return None
 
 

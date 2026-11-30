@@ -8055,6 +8055,67 @@ require('node:test')('failed accepted remote save restores the previously cached
   );
 });
 
+require('node:test')('a linked-only remote save reopens with its REMOTE card selected and no LOCAL file selected', async () => {
+  const album = { key: 'fleet-foxes', tracks: [{ path: 'N:/Music/Fleet Foxes/01.flac' }] };
+  const remoteCover = {
+    id: 'saved-remote:abc',
+    url: 'https://images.example/spotify.jpg',
+    thumbnail_url: 'https://images.example/spotify-thumb.jpg',
+    source: 'spotify',
+    width: 640,
+    height: 640,
+    resolution: '640x640',
+  };
+  const context = loadHelper({
+    deepCloneJson: value => JSON.parse(JSON.stringify(value)),
+    getAlbumPathSignature: () => 'fleet-foxes',
+    getAlbumRequestKey: value => String(value?.key || ''),
+    showToast: () => {},
+  });
+  context.cacheCoverLookupGalleryPayload(album, {
+    ok: true,
+    local_inventory_complete: true,
+    active_cover_ref: 'N:/Music/Fleet Foxes/cover.jpg',
+    selected_source_cover_ref: 'N:/Music/Fleet Foxes/cover.jpg',
+    local_covers: [{ candidate_cover_ref: 'N:/Music/Fleet Foxes/cover.jpg', is_active: true }],
+    other_art: [],
+  });
+  context.state.coverLookup.tasks = [{ id: 'fleet-save', status: 'completed' }];
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.modal = {
+    album,
+    taskId: 'fleet-save',
+    selectedRemoteId: 'spotify-1',
+    possibleMatches: [{ id: 'spotify-1', url: remoteCover.url, source: 'spotify', display_only: true }],
+  };
+  context.closeCoverLookupModal = () => {};
+  context.syncCoverLookupAlbumReferences = () => {};
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  context.ensureCoverLookupPolling = () => {};
+  context.renderCoverLookupDrawer = () => {};
+  context.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      optimistic_cover_ref: '',
+      optimistic_remote_cover: remoteCover,
+      task: { id: 'fleet-save', status: 'running', save_generation: 'linked-save' },
+    }),
+  });
+
+  await context.saveRemoteCoverFromLookup();
+
+  const cached = JSON.parse(JSON.stringify(context.cachedCoverLookupGalleryPayload(album)));
+  assert.deepEqual(cached.remote_cover, remoteCover);
+  assert.equal(cached.selected_source_cover_ref, '');
+  assert.deepEqual(cached.local_covers.map(cover => cover.is_active), [false]);
+
+  // A LOCAL selection read from an earlier listing never outlives the saved linked remote cover.
+  context.state.coverLookup.modal = { album, activeLocalSelectionRef: 'N:/Music/Fleet Foxes/cover.jpg', localCovers: [] };
+  context.applyCoverLookupGalleryPayload({ ...cached, local_covers: [{ ...cached.local_covers[0] }] });
+  assert.equal(context.state.coverLookup.modal.activeLocalSelectionRef, '');
+});
+
 require('node:test')('an unowned remote save cannot mutate the cached LOCAL gallery', () => {
   const album = { key: 'fleet-foxes' };
   const originalGallery = {

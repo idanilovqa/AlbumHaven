@@ -215,7 +215,9 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       this.libraryButton.boundingBox(), this.mainGalleryBar.boundingBox(),
     ]);
     expect(counts.x).toBeGreaterThanOrEqual(hamburger.x + hamburger.width);
-    expect(counts.y).toBeGreaterThanOrEqual(name.y + name.height);
+    // Owner-approved 2026-11-29: the count line is pulled 4 px up into the title's line box (MOBILE-SETTINGS-HEADER 2),
+    // so its box starts up to 2 px above the title box's bottom.
+    expect(counts.y).toBeGreaterThanOrEqual(name.y + name.height - 2);
     expect(counts.y - name.y - name.height).toBeLessThanOrEqual(4);
     expect(controls.x + controls.width).toBeCloseTo(bar.x + bar.width, 0);
     // parity-check: allow-read-only-measurement-evaluate -- count text must fit without splitting numbers from their labels.
@@ -239,7 +241,9 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       this.albumThumbnail.boundingBox(), this.pageTitle.boundingBox(), this.pageSummary.boundingBox(),
     ]);
     expect(image.y).toBeCloseTo(title.y, 0);
-    expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height);
+    // Owner-approved 2026-11-29: the count line is pulled 4 px up into the title's line box (MOBILE-SETTINGS-HEADER 2),
+    // so its box starts up to 2 px above the title box's bottom.
+    expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height - 2);
     expect(summary.y + summary.height).toBeLessThanOrEqual(image.y + image.height);
   }
   async expectSearchCollapsed(query) {

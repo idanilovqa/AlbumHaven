@@ -61,7 +61,7 @@ export class MobilePolishPage extends MobileLayoutPage {
     await expect(this.adminDrawer).not.toBeVisible();
   }
 
-  async readSharedHeaderGeometry(bar, surfaceSelector, leadingSelector) {
+  async readSharedHeaderGeometry(bar, surfaceSelector, leadingSelector, backSelector = null) {
     await expect(bar).toBeVisible();
     await expect(bar.locator(leadingSelector)).toBeVisible();
     // parity-check: allow-read-only-measurement-evaluate -- compare the same rendered GalleryBar slots across routes.
@@ -72,6 +72,7 @@ export class MobilePolishPage extends MobileLayoutPage {
       const summary = node.querySelector('.gallery-bar__summary');
       const leading = node.querySelector(selectors.leading);
       const actions = node.querySelector(':scope > .gallery-bar__actions');
+      const back = selectors.back ? node.querySelector(selectors.back) : null;
       const [barBox, surfaceBox, titleBox, summaryBox, leadingBox, actionsBox] =
         [node, surfaceNode, title, summary, leading, actions].map(box);
       const titleStyle = getComputedStyle(title), summaryStyle = getComputedStyle(summary);
@@ -84,23 +85,30 @@ export class MobilePolishPage extends MobileLayoutPage {
         leadingTop: leadingBox.top - barBox.top,
         leadingLeft: leadingBox.left - barBox.left,
         actionsTop: actionsBox.top - barBox.top,
+        backLeft: back ? box(back).left - barBox.left : null,
         titleFontSize: titleStyle.fontSize,
         titleLineHeight: titleStyle.lineHeight,
         titleWeight: titleStyle.fontWeight,
         summaryFontSize: summaryStyle.fontSize,
         summaryLineHeight: summaryStyle.lineHeight,
       };
-    }, { surface: surfaceSelector, leading: leadingSelector });
+    }, { surface: surfaceSelector, leading: leadingSelector, back: backSelector });
   }
 
   async readGalleryHeaderGeometry() {
     return this.readSharedHeaderGeometry(this.mainGalleryBar, '.shell-main-surface', '#mobile-library-button');
   }
 
-  async expectSharedHeaderGeometry(reference, bar, surfaceSelector, leadingSelector) {
-    const actual = await this.readSharedHeaderGeometry(bar, surfaceSelector, leadingSelector);
+  async expectSharedHeaderGeometry(reference, bar, surfaceSelector, leadingSelector, backSelector = null) {
+    const actual = await this.readSharedHeaderGeometry(bar, surfaceSelector, leadingSelector, backSelector);
+    // Owner-approved 2026-11-29 (hamburger, then Back, then title): a page with Back puts Back where the Gallery
+    // title starts and moves the title and its summary one slot right (the Admin title at 92 px beside Gallery's 46).
+    const slot = reference.titleLeft - reference.leadingLeft;
+    const shift = backSelector ? slot : 0;
+    if (backSelector) expect(actual.backLeft, 'backLeft').toBeCloseTo(reference.titleLeft, 0);
     for (const key of ['surfaceTop', 'titleTop', 'titleLeft', 'summaryTop', 'summaryLeft', 'leadingTop', 'leadingLeft', 'actionsTop']) {
-      expect(actual[key], key).toBeCloseTo(reference[key], 0);
+      const expected = ['titleLeft', 'summaryLeft'].includes(key) ? reference[key] + shift : reference[key];
+      expect(actual[key], key).toBeCloseTo(expected, 0);
     }
     for (const key of ['titleFontSize', 'titleLineHeight', 'titleWeight', 'summaryFontSize', 'summaryLineHeight']) {
       expect(actual[key], key).toBe(reference[key]);
@@ -108,7 +116,7 @@ export class MobilePolishPage extends MobileLayoutPage {
   }
 
   async expectAdminHeaderMatches(reference) {
-    await this.expectSharedHeaderGeometry(reference, this.accountBar, '.settings-outlet', '.page-gallery-bar__back');
+    await this.expectSharedHeaderGeometry(reference, this.accountBar, '.settings-outlet', '[data-settings-nav-toggle]', '.page-gallery-bar__back');
   }
 
   async expectGalleryHeaderMatches(reference) {

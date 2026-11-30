@@ -145,12 +145,13 @@ test('owner Settings drawer exposes real sections; subsections include Library a
   }
   await app.selectUtility('integrations');
   await app.selectSubsection('library');
-  await expect(app.subsectionButton).toContainText('Library');
+  // Owner-approved 2026-11-29: the section picker is the shared dropdown input, so its label is its value.
+  await expect(app.subsectionButton).toHaveValue('Library');
   await snapshot('27-library-settings');
   await app.selectSubsection('lastfm');
   const integration = new UtilityIntegrationsTab(page);
   await expect(integration.lastfmUsername).toBeVisible();
-  await expect(app.subsectionButton).toHaveText('Scrobbling');
+  await expect(app.subsectionButton).toHaveValue('Scrobbling');
   await snapshot('28-scrobbling-settings');
 });
 

@@ -14,7 +14,8 @@ export class MobileLayoutPage {
     this.homeLink = page.locator('[data-library-home="1"]');
     this.artistTreeEntries = page.locator('#sidebar-list [data-sidebar-artist]');
     this.galleryContextName = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
-    this.artistHeading = page.locator('#shell-navigation-rail h2:visible');
+    // Owner-approved 2026-11-29: on a phone the drawer's pressed Artists mode button carries the "Artists" label (146e0d988).
+    this.artistHeading = page.locator('#shell-navigation-rail :is(h2, .mobile-artists-mode-button[aria-pressed="true"]):visible');
     this.homeCards = this.home.locator('.album-card');
     this.homeAlbums = this.home.locator('[data-open-tracklist]');
     this.homeTabs = this.home.getByRole('tablist', { name: 'Recent listening' });

@@ -123,8 +123,9 @@ export class ArtistPageSettingsActions {
     );
     await expect(this.artistPageSettings.nonAlbumTrackSections).toHaveCount(sections.length);
     await expect(this.artistPageSettings.nonAlbumCompactTables).toHaveCount(sections.length);
+    // Owner-approved (2026-11-29): each exception group's table has its own header row.
     await expect(this.artistPageSettings.nonAlbumColumnHeaders).toHaveText(
-      ['#', 'Track', 'File path', 'Length'],
+      sections.flatMap(() => ['#', 'Track', 'File path', 'Length']),
     );
     await expect(this.artistPageSettings.nonAlbumTrackTable).toHaveCount(1);
     await expect(this.artistPageSettings.nonAlbumTrackTotal).toHaveCount(1);

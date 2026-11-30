@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -46,7 +47,7 @@ from music_app.services.library_inventory_postgres import local_inventory_identi
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
 from music_app.services.metadata import normalize_exception_value
 from music_app.services.music_identity_matching import same_artist_credit_spelling
-from music_app.services.non_album_view_payloads import infer_blank_album_membership
+from music_app.services.non_album_view_payloads import _album_container, infer_blank_album_membership
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.edit_tag_timings import persistence_stage
 from music_app.services.relation_projection_postgres import (
@@ -3336,13 +3337,28 @@ def _structural_file_entry_delta(
 def _file_cache_with_inferred_blank_album_memberships(
     file_cache: dict[str, dict[str, object]],
 ) -> dict[str, dict[str, object]]:
-    """Project inferred membership while preserving raw blank file metadata."""
-    entries = [entry for entry in file_cache.values() if isinstance(entry, dict)]
+    """Project inferred membership while preserving raw blank file metadata.
+
+    Only the album containers that hold a blank-Album track are weighed, each
+    against its own entries: the evidence `infer_blank_album_membership` reads."""
+    blank_containers = {
+        _album_container(entry.get("path"))
+        for entry in file_cache.values()
+        if isinstance(entry, dict) and not str(entry.get("album") or "").strip()
+    } - {None}
+    if not blank_containers:
+        return file_cache
+    entries_by_container: dict[object, list[dict[str, object]]] = defaultdict(list)
+    for entry in file_cache.values():
+        if isinstance(entry, dict) and (container := _album_container(entry.get("path"))) in blank_containers:
+            entries_by_container[container].append(entry)
     projected = dict(file_cache)
     for cache_key, entry in file_cache.items():
         if not isinstance(entry, dict) or str(entry.get("album") or "").strip():
             continue
-        inferred_album = infer_blank_album_membership(entry, entries)
+        inferred_album = infer_blank_album_membership(
+            entry, entries_by_container.get(_album_container(entry.get("path")), ()),
+        )
         if inferred_album:
             projected[cache_key] = {**entry, "album": inferred_album}
     return projected
@@ -4435,7 +4451,25 @@ def _inventory_rows_from_albums(
 ]:
     from music_app.services.album_local_membership import rejected_local_album_paths
 
-    rejected_paths = rejected_local_album_paths(file_cache.values())
+    # A blank-Album track its album holds by sibling inference
+    # (_file_cache_with_inferred_blank_album_memberships) is that album's member, never "Missing album":
+    # otherwise a rescan labels it and browse drops it from the album (FTC-NON-ALBUM-013).
+    held_album_names = {
+        str(track.path): track.album
+        for album in albums for track in getattr(album, "tracks", None) or []
+        if getattr(track, "album", None)
+    }
+
+    def membership_entry(key: str, entry: dict[str, object]) -> dict[str, object]:
+        held_album_name = (
+            None if str(entry.get("album") or "").strip()
+            else held_album_names.get(str(Path(str(entry.get("path") or key))))
+        )
+        return {**entry, "album": held_album_name} if held_album_name else entry
+
+    rejected_paths = rejected_local_album_paths(
+        membership_entry(key, entry) for key, entry in file_cache.items() if isinstance(entry, dict)
+    )
     file_cache = {key: {**entry, "local_album_membership_problem": rejected_paths.get(str(entry.get("path") or key))}
                   for key, entry in file_cache.items() if isinstance(entry, dict)}
     file_entries_by_path = _file_entries_by_path(file_cache)

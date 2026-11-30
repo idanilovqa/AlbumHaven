@@ -9,8 +9,10 @@ from music_app.services.non_album_view_payloads import (
     build_non_album_track_list,
     infer_blank_album_membership,
 )
+from music_app.services.library import build_albums_from_file_cache
 from music_app.services.scan_cache_persistence import (
     _file_cache_with_inferred_blank_album_memberships,
+    _inventory_rows_from_albums,
 )
 
 
@@ -52,6 +54,43 @@ def test_blank_album_membership_requires_numbered_sibling_consensus_adjacent_num
     for path, track_number in ((next(path for path in entries if path.endswith("01 - Ashes in the Snow.flac")), 8), (next(path for path in entries if path.endswith("03 - Silent Flight.flac")), 9)):
         entries[path]["track_number"] = track_number
     assert infer_blank_album_membership(entries[target_path], entries.values()) is None
+
+
+def test_rescan_publication_keeps_an_inferred_blank_album_track_in_its_album():
+    """FTC-NON-ALBUM-013: a rescan republishes the 18-track album with its blank-Album 18th track."""
+    folder = r"C:\Music\E2E Rarity Artist\Queued Album Rename Fixture"
+    blank_path = folder + r"\02 - Rename Track 2.mp3"
+    scanned = {
+        path: {
+            "path": path, "album": "" if path == blank_path else "Queued Album Rename Fixture",
+            "artist": "E2E Rarity Artist", "album_artist": "E2E Rarity Artist",
+            "title": f"Rename Track {number}", "track_number": number, "disc_number": 1, "year": 2020,
+            "mtime": 1.0, "size": 1, "duration_seconds": 180,
+        }
+        for number in range(1, 19)
+        for path in (folder + rf"\{number:02d} - Rename Track {number}.mp3",)
+    }
+    unrelated_blank = r"C:\Music\Elsewhere\loose.mp3"
+    scanned[unrelated_blank] = {"path": unrelated_blank, "album": "", "artist": "Other", "title": "Loose", "track_number": 2,
+                                "mtime": 1.0, "size": 1, "duration_seconds": 180,
+                                "album_artist": "", "disc_number": 1}
+
+    albums = build_albums_from_file_cache(_file_cache_with_inferred_blank_album_memberships(scanned), set())
+    _, album_rows, _, track_rows, track_file_rows = _inventory_rows_from_albums(scanned, albums)
+
+    album_key = "e2e rarity artist::queued album rename fixture"
+    assert [row["album_key"] for row in album_rows] == [album_key]
+    album_track_keys = {row["track_key"] for row in track_rows if row["album_key"] == album_key}
+    assert len(album_track_keys) == 18
+    assert blank_path in album_track_keys
+
+    def file_entry(path):
+        metadata = next(row["metadata"] for row in track_file_rows if row["private_path"] == path)
+        return getattr(metadata, "obj", metadata)["scan_cache"]["file_entry"]
+
+    assert file_entry(blank_path)["album"] == "", "the raw blank Album tag is kept"
+    assert not file_entry(blank_path).get("local_album_membership_problem"), "an inferred member is never Missing album"
+    assert file_entry(unrelated_blank).get("local_album_membership_problem") == "Missing album"
 
 
 def test_blank_album_membership_rejects_one_sibling_conflicting_album_or_missing_folder_signal():

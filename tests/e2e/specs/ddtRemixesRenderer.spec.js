@@ -517,7 +517,7 @@ test('FTC-TAGS-053 a split and merge round trip opens the release chooser after 
 
     for (const round of [1, 2]) {
       await stepLogger.step(`Round ${round}: split five tracks into ${SPLIT_ALBUM}; before the write the notification opens only the chooser`, async () => {
-        await saveHeld({ album: SOURCE_ALBUM, trackCount: TRACKS.length, filenames: MOVE_ORDER, newName: SPLIT_ALBUM }, async () => {
+        await saveHeld({ album: SOURCE_ALBUM, trackCount: TRACKS.length, filenames: splitTracks.map((track) => track.filename), newName: SPLIT_ALBUM }, async () => {
           split = true;
           await coverLookupActions.openDrawer();
           const surfaces = await coverLookupActions.openTaskByIdRecordingSurfaces(taskId, 'chooser');

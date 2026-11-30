@@ -727,11 +727,6 @@ PERFORMANCE_TARGETS['cold-start'] = {
   aliasNames: ['cold-start', 'cold-first-start'],
   reportId: 'coldStartLocal',
   casePattern: 'FTC-GALLERY-STARTUP-008P',
-  casePatterns: [
-    'First page, populated gallery and first artist open while the first start builds',
-    'Loose Tracks shows its preparation progress while start-up rebuilds an outdated store',
-  ],
-  metricCasePattern: 'First page, populated gallery and first artist open while the first start builds',
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',

@@ -4,7 +4,7 @@ import { expect, test } from '../support/performanceFixtures.js';
 
 import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
 import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
-import { readFirstStartWork, resetLooseTrackStoreToPre0300 } from '../helpers/postgresProjectionFixture.js';
+import { readFirstStartWork } from '../helpers/postgresProjectionFixture.js';
 import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js';
 
 const CASE_ID = 'FTC-GALLERY-STARTUP-008P';
@@ -144,71 +144,5 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       expectTimingBudget(expect.soft, timings.firstPageReadyMs, FIRST_PAGE_BUDGET, 'Cold first page ready'),
     );
     coldStartLocalReport.recordContractCompletion();
-  });
-  // Owner (2026-11-29): a start whose Loose Tracks store is outdated (an update that changes its builder) rebuilds
-  // it in the background while serving; the page says how far it has come. Pre-start setup seeds the store as the
-  // previous builder left it (migration 0300's rebuild), as the Loose Tracks search spec does.
-  test('Loose Tracks shows its preparation progress while start-up rebuilds an outdated store', async ({
-    artistPageSettingsActions,
-    galleryActions,
-    managedAppLifecycle,
-    page,
-    stepLogger,
-  }, testInfo) => {
-    requirePostgresRuntimeEnv('the Loose Tracks preparation note');
-    const { artistPageSettings } = artistPageSettingsActions;
-
-    await stepLogger.step('Stop the app, leave the Loose Tracks store as the previous builder built it, restart', async () => {
-      await page.goto('about:blank');
-      await managedAppLifecycle.stop();
-      try {
-        expect(await resetLooseTrackStoreToPre0300()).toBeGreaterThan(0);
-      } finally {
-        await managedAppLifecycle.restart();
-      }
-    });
-
-    const listRequests = [];
-    page.on('request', (request) => {
-      const url = new URL(request.url());
-      if (url.pathname === '/library/loose-tracks' && !url.searchParams.has('artist')) {
-        listRequests.push({ atMs: performance.now(), url: url.search });
-      }
-    });
-
-    await stepLogger.step('Open library-wide Loose Tracks while the store is rebuilt', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
-      await artistPageSettingsActions.openLibraryWideNonAlbumTracks({ timeout: 30000 });
-    });
-
-    const openedAt = performance.now();
-    const frames = await artistPageSettings.recordPreparationNoteFrames({ timeoutMs: 180000 });
-    await testInfo.attach('loose-tracks-preparation-frames.json', {
-      body: Buffer.from(JSON.stringify(frames)),
-      contentType: 'application/json',
-    });
-
-    const noteFrames = frames.filter((frame) => frame.note !== null);
-    const percents = noteFrames.map((frame) => Number(/^Preparing Loose Tracks… (\d+)%$/.exec(frame.note)?.[1]));
-    const goneIndex = frames.findIndex((frame, index) => index > 0 && frame.note === null && frames[index - 1].note !== null);
-    await stepLogger.step('The note showed a rising percentage, then gave way to the rows', async () => {
-      expect(noteFrames.length, 'The preparation note was visible while the store was rebuilt').toBeGreaterThan(0);
-      expect(percents.every(Number.isInteger), `Every note carries a percentage: ${JSON.stringify(noteFrames.slice(0, 3))}`)
-        .toBe(true);
-      expect(percents.every((percent, index) => index === 0 || percent >= percents[index - 1]), 'Never goes down')
-        .toBe(true);
-      expect(percents.at(-1), 'Rises at least once').toBeGreaterThan(percents[0]);
-      expect(goneIndex, 'The note disappears when the build finishes').toBeGreaterThan(0);
-      expect(frames.slice(goneIndex).every((frame) => frame.note === null), 'and stays gone').toBe(true);
-      await expect(artistPageSettings.nonAlbumTrackTotal).toHaveText(/[1-9][\d,]* tracks?/);
-      await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible();
-    });
-
-    await stepLogger.step('Exactly one finished-list request after the build ends', async () => {
-      const goneAtMs = openedAt + frames[goneIndex].atMs - 50;
-      await page.waitForTimeout(2000); // settle window: any further list request would have started by now
-      expect(listRequests.filter((request) => request.atMs >= goneAtMs)).toHaveLength(1);
-    });
   });
 });

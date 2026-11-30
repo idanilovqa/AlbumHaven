@@ -309,6 +309,31 @@ test('IAR-006: a page answered by a redirect (signed out) deletes the copy', asy
   assert.deepEqual(accountCaches(caches), []);
 });
 
+test('the library at /albums is an app page: kept, saved and answered from the copy', async () => {
+  const { calls, worker, handle } = setup();
+
+  assert.equal(worker.route(navigation('/albums?artist=Broadcast')), 'page');
+  assert.deepEqual(await worker.message({ type: 'save', url: `${ORIGIN}/albums?artist=Broadcast` }), { stored: true });
+  const response = await handle(navigation('/albums?artist=Broadcast'));
+
+  assert.deepEqual(calls.map(request => `${new URL(request.url).pathname}${new URL(request.url).search}`), [
+    '/albums?artist=Broadcast', '/',
+  ]);
+  assert.match(await response.text(), /content="cache" data-account="acct-a"/);
+});
+
+test('the library\'s old address is left to the server\'s redirect and never deletes the copy', async () => {
+  const { caches, worker, handle } = setup();
+  await handle(navigation('/'));
+
+  for (const legacy of ['/?surface=albums', '/?surface=Albums&artist=Mono']) {
+    assert.equal(worker.route(navigation(legacy)), null, legacy);
+    assert.deepEqual(await worker.message({ type: 'save', url: `${ORIGIN}${legacy}` }), { stored: true }, legacy);
+  }
+
+  assert.deepEqual(accountCaches(caches), [`${CACHE_PREFIX}acct-a`]);
+});
+
 test('IAR-009: admin, account and other pages are never routed through the copy', () => {
   const { worker } = setup();
   for (const request of [

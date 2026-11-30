@@ -112,7 +112,10 @@
 
   const noStore = response => /(?:^|,)\s*no-store\b/i.test(response.headers.get('Cache-Control') || '');
   const immutable = response => /\bimmutable\b/i.test(response.headers.get('Cache-Control') || '');
-  const isAppPage = url => url.pathname === '/';
+  // Home and the library (/albums). The library's old address, /?surface=albums, is not a page: the
+  // server redirects it to /albums, which a copy request reads as signed out.
+  const isAppPage = url => url.pathname === '/albums'
+    || (url.pathname === '/' && url.searchParams.get('surface')?.trim().toLowerCase() !== 'albums');
   const pageKey = url => `${url.pathname}${url.search}`;
   const quietly = promise => promise.catch(() => {});
   const STYLE_URL = /url\(\s*(['"]?)(\/static\/[^'")\s]+)\1\s*\)/g;

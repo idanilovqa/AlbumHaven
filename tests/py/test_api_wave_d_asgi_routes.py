@@ -5081,6 +5081,82 @@ def test_asgi_cover_lookup_save_remote_uses_requested_snapshot_candidate_when_ta
     assert queued_calls[0]["args"][4]["url"] == "https://images.example/saved.jpg"
 
 
+def test_asgi_cover_lookup_save_remote_saves_prior_generation_choice_on_the_reused_task(app, monkeypatch):
+    """FTC-COVERS-031: after a repeated search reuses the album's task, generation A's choice still saves."""
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    app.library_state["file_cache"][str(track_path)] = {"path": str(track_path)}
+    queued_calls: list[dict[str, object]] = []
+    reset_cover_lookup_runtime_state()
+    generation_a = "0f8d2a1e-3b4c-4d5e-8f90-a1b2c3d4e5f6"
+    generation_b = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+    choice_a = {"id": "candidate-a", "art_kind": "cover", "url": "https://images.example/a.jpg", "source": "apple"}
+    candidate_b = {"id": "candidate-b", "art_kind": "cover", "url": "https://images.example/b.jpg", "source": "apple"}
+    task_id, _ = cover_lookup_tasks.create_cover_lookup_task(_album_payload(track_path), {str(track_path)})
+    # The reused task runs generation B and retains generation A's card as its retained prefix.
+    cover_lookup_tasks.update_cover_lookup_task(
+        task_id,
+        status="running",
+        search_generation=generation_b,
+        possible_matches=[choice_a, candidate_b],
+        retained_candidate_count=1,
+    )
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return 41
+
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
+            return {
+                "album_id": album_id,
+                "search_generation": generation_b,
+                "search_kind": "manual",
+                "status": "running",
+                "candidates": [choice_a, candidate_b],
+            }
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeRepository)
+    monkeypatch.setattr(
+        asgi_routes,
+        "queue_cover_lookup_save_remote_task",
+        lambda *args, **kwargs: queued_calls.append({"args": args, "kwargs": kwargs}),
+    )
+    asgi_app = _make_wave_d_app(app)
+
+    def save(candidate_id):
+        return _run_asgi_request(
+            asgi_app,
+            "POST",
+            "/utilities/cover-lookup/save-remote",
+            json_body={
+                "album": {**_album_payload(track_path), "album_id": 41},
+                # The client names generation A, the generation the user chose from, not the reused task.
+                "task_id": generation_a,
+                "snapshot_generation": generation_a,
+                "candidate_id": candidate_id,
+            },
+        )
+
+    status, _headers, body = save("candidate-b")
+    assert status == 404, "a card generation A never showed does not save under generation A"
+    assert queued_calls == []
+
+    status, _headers, body = save("candidate-a")
+    assert status == 200
+    payload = _decode_json(body)
+    assert payload["task"]["id"] == task_id
+    assert payload["task"]["selected_candidate_id"] == "candidate-a"
+    assert len(queued_calls) == 1
+    assert queued_calls[0]["args"][4]["url"] == "https://images.example/a.jpg"
+
+
 def test_asgi_cover_lookup_save_remote_recovers_task_from_snapshot_generation(
     app,
     monkeypatch,

@@ -62,6 +62,7 @@ from music_app.services.cover_lookup_tasks import (
     cancel_cover_lookup_task_payload,
     count_cover_lookup_task_notifications,
     cover_lookup_result,
+    cover_lookup_task_id_for_generation,
     read_cover_lookup_task,
     create_cover_lookup_task,
     is_terminal_cover_lookup_task,
@@ -2494,19 +2495,17 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             return _json_response(
                 ({"ok": False, "error": "Saved cover candidates are unavailable"}, 503)
             )
-        if (
-            not isinstance(candidate_snapshot, Mapping)
-            or not _same_cover_lookup_generation(
-                candidate_snapshot.get("search_generation"),
-                snapshot_generation,
-            )
-        ):
+        if not isinstance(candidate_snapshot, Mapping):
             return _json_response(
                 ({"ok": False, "error": "Saved cover candidate generation was not found"}, 404)
             )
+        newer_generation = not _same_cover_lookup_generation(
+            candidate_snapshot.get("search_generation"),
+            snapshot_generation,
+        )
         snapshot_candidates = candidate_snapshot.get("candidates")
         notification_action_taken = is_terminal_cover_lookup_task(candidate_snapshot)
-        selected_match = next(
+        selected_match = None if newer_generation else next(
             (
                 dict(item)
                 for item in snapshot_candidates
@@ -2515,6 +2514,39 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             ),
             None,
         ) if isinstance(snapshot_candidates, list) else None
+        if newer_generation:
+            # FTC-COVERS-031: a repeated search reuses the album's task, and its newer generation retains the
+            # earlier generation's cards as the task's retained prefix. A choice from the earlier generation saves
+            # on that task when the task still retains it; a candidate id alone never crosses generations.
+            owner_task_id = cover_lookup_task_id_for_generation(
+                str(candidate_snapshot.get("search_generation") or "")
+            )
+            owner_payload = (
+                await run_in_threadpool(read_cover_lookup_task, owner_task_id, config=config)
+                if owner_task_id else {}
+            )
+            if owner_payload and _task_matches_album_context(
+                owner_payload,
+                track_paths=album_context.track_paths,
+                album_id=album_id,
+                album_key=str((album or {}).get("key") or (album or {}).get("album_ref") or ""),
+            ):
+                owner_matches = owner_payload.get("possible_matches")
+                retained_count = owner_payload.get("retained_candidate_count")
+                retained = (
+                    owner_matches[:retained_count]
+                    if isinstance(owner_matches, list) and isinstance(retained_count, int) else []
+                )
+                selected_match = next(
+                    (dict(item) for item in retained
+                     if isinstance(item, Mapping) and str(item.get("id") or "") == candidate_id),
+                    None,
+                )
+            if selected_match is None:
+                return _json_response(
+                    ({"ok": False, "error": "Saved cover candidate generation was not found"}, 404)
+                )
+            task_id, task_payload = owner_task_id, owner_payload
     if (selected_match and client_surface == "tv"
             and not is_provider_lookup_match(selected_match)):
         return _json_response(({"ok": False, "error": "Only provider cover candidates can be selected on TV."}, 403))

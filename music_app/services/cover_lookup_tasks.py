@@ -104,6 +104,18 @@ def cover_lookup_result(task_id: str) -> dict[str, object]:
         return {key: value for key, value in payload.items() if key != "cancel_event"}
 
 
+def cover_lookup_task_id_for_generation(search_generation: str) -> str:
+    """The live task now running or holding ``search_generation`` (a reused task changes generation per run)."""
+    generation = str(search_generation or "").strip()
+    if not generation:
+        return ""
+    with _COVER_LOOKUP_TASKS_LOCK:
+        return next((
+            str(task_id) for task_id, payload in _COVER_LOOKUP_TASKS.items()
+            if str(payload.get("search_generation") or "").strip() == generation
+        ), "")
+
+
 def _sanitize_cover_lookup_value(value: object) -> object:
     if isinstance(value, dict):
         sanitized: dict[str, object] = {}

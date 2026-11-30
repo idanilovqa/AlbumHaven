@@ -18,8 +18,8 @@ for (const palette of ['black', 'parchment-pine']) {
     expect(long.controlsBelow || long.nameWraps, "the long name needs the buttons' room").toBe(true);
     await snapshot(`91-compact-long-gallery-header-${palette}`);
     // A name that fits keeps the buttons at the top of the header.
-    await header.browseArtist('Northlight');
-    await expect(header.galleryContextName).toHaveText('Northlight');
+    await header.browseArtist('Echo Harbor');
+    await expect(header.galleryContextName).toHaveText('Echo Harbor');
     expect(await header.expectCompactGalleryRows(), 'a short name keeps the buttons on the title line')
       .toEqual({ controlsBelow: false, nameWraps: false });
   });

@@ -7,7 +7,9 @@ import {
 } from '../helpers/index.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
 
-// The released «Ремиксы» MP3s are real files, so the album stays in the library through a full rescan.
+// The released «Ремиксы» MP3s are real files, so the album stays in the library through a full rescan. That
+// rescan marks the fixture's logical-only files missing for several minutes; the shard restores the database
+// after this target, so the case ends with the scan still running.
 const QUERY = 'Ремиксы';
 const ARTIST = 'ДДТ';
 const ALBUM = 'Ремиксы';
@@ -58,10 +60,6 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       await timedSearch('scanSearchMs');
       // The comparison only means something if the scan was still running when the result showed.
       expect(await appBarActions.isScanIndicatorBusy(), 'the full rescan was still running at the result').toBe(true);
-    });
-
-    await stepLogger.step('Let the rescan finish', async () => {
-      await appBarActions.waitForScanAndCoverRefreshIdle({ timeout: 600000 });
     });
 
     for (const [key, measurement] of Object.entries(measurements)) {

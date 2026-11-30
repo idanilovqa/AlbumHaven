@@ -8,8 +8,9 @@ import {
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 
-// Seeded before start by the looseTracksLargeLibrary fixture scenario (tests/ci/fixture-scenarios.json).
-const LIBRARY_LOOSE_TRACKS = 924;
+// The release's 2 loose tracks plus the 924 the looseTracksLargeLibrary fixture scenario seeds before start
+// (tests/ci/fixture-scenarios.json).
+const LIBRARY_LOOSE_TRACKS = 926;
 const ARTIST = 'Synthetic Scale Artist 0020';
 const ARTIST_LOOSE_TRACKS = 154;
 // The main-thread freeze guard the synthetic-large interaction targets share.

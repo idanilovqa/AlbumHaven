@@ -123,12 +123,12 @@ test('FTC-LIBROOTS-004 / 004A / 004B / 005 Move to Hoard and Move to Library mov
       expect(libraryMove.confirmation.message).toBe(`Move "${LIBRARY_ALBUM}" to Main Library as "2020 - ${LIBRARY_ALBUM}"?`);
       expect(libraryMove.status).toBe(200);
       await expect(trackModal.toastWithText('Album moved to Main Library.')).toBeVisible();
-      await expect(albumCard.cardByAlbumName(LIBRARY_ALBUM)).toHaveAttribute('data-library-sources', 'main_library');
+      await expect(albumCard.cardByAlbumName(LIBRARY_ALBUM)).toHaveAttribute('data-library-sources', 'main');
       await expect(albumCard.sourceBadgeByAlbumName(LIBRARY_ALBUM, 'new_arrivals')).toHaveCount(0);
       const secondMove = await libraryRootsActions.moveFromContextMenu(SECOND_LIBRARY_ALBUM, 'Move to Library');
       expect(secondMove.confirmation.message).toBe(`Move "${SECOND_LIBRARY_ALBUM}" to Main Library as "2021 - ${SECOND_LIBRARY_ALBUM}"?`);
       expect(secondMove.status).toBe(200);
-      await expect(albumCard.cardByAlbumName(SECOND_LIBRARY_ALBUM)).toHaveAttribute('data-library-sources', 'main_library');
+      await expect(albumCard.cardByAlbumName(SECOND_LIBRARY_ALBUM)).toHaveAttribute('data-library-sources', 'main');
       expect(fs.readdirSync(roots.main)).toEqual([MOVE_ARTIST]);
       expect(fs.readdirSync(path.join(roots.main, MOVE_ARTIST)).sort())
         .toEqual([`2020 - ${LIBRARY_ALBUM}`, `2021 - ${SECOND_LIBRARY_ALBUM}`]);
@@ -141,7 +141,7 @@ test('FTC-LIBROOTS-004 / 004A / 004B / 005 Move to Hoard and Move to Library mov
       await openArtist();
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveAttribute('data-library-sources', 'hoard');
       for (const album of [LIBRARY_ALBUM, SECOND_LIBRARY_ALBUM]) {
-        await expect(albumCard.cardByAlbumName(album)).toHaveAttribute('data-library-sources', 'main_library');
+        await expect(albumCard.cardByAlbumName(album)).toHaveAttribute('data-library-sources', 'main');
       }
       await expect(albumCard.cardByAlbumName(HOARD_ALBUM)).toHaveCount(1);
       await galleryActions.clickAlbumDetailsByAlbumName(SECOND_LIBRARY_ALBUM);

@@ -304,6 +304,7 @@ def test_asgi_wave_a_routes_register_natively(asgi_app):
         "/versions/mark",
         "/versions/unmark",
         "/utilities/move-album",
+        "/utilities/move-availability",
         "/utilities/save-task/{task_id}",
         "/utilities/repair-album",
         "/utilities/edit-tags",
@@ -6212,3 +6213,34 @@ def test_status_request_refuses_a_missing_or_oversized_id_list(monkeypatch, body
     status, _, _body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags/requests/status", json_body=body)
     assert status == 400
     assert _SaveJournal.batches == []
+
+
+def test_asgi_move_availability_plans_one_published_album(app, asgi_app, monkeypatch):
+    # Gallery payloads omit move availability (it probes folders); the album's context menu asks
+    # the server to plan it for that one album.
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+
+    album = _album(key="arrival", album_artist="Arrival Artist", artists=["Arrival Artist"])
+    asgi_app.state.library_state = {**app.library_state, "albums": [album]}
+    planned = []
+
+    def fake_plan(candidate, config):
+        planned.append((candidate, config))
+        return {"can_move": True, "available_actions": ["move_to_hoard"], "actions": {}}
+
+    monkeypatch.setattr(asgi_routes, "build_move_availability_payload", fake_plan)
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/utilities/move-availability?album_key=arrival")
+    assert status == 200, body
+    assert _decode_json(body) == {
+        "ok": True,
+        "move_availability": {"can_move": True, "available_actions": ["move_to_hoard"], "actions": {}},
+    }
+    assert planned == [(album, asgi_app.state.config)]
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/utilities/move-availability?album_key=unknown")
+    assert status == 404
+    assert _decode_json(body) == {"ok": False, "error": "Album could not be found"}
+
+    status, _headers, _body = _run_asgi_request(asgi_app, "GET", "/utilities/move-availability")
+    assert status == 400

@@ -16162,6 +16162,49 @@ function showAlbumCardContextMenu(x, y, album) {
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
+  if (!moveActions.length && albumMayOfferMoves(album)) void appendServerPlannedMoveItems(menu, album, x, y);
+  else menu.dataset.moveAvailability = 'ready';
+}
+
+// Gallery payloads leave out move availability: planning a move probes the library folders, so the
+// server plans it for one New Arrivals album when its menu opens.
+function albumMayOfferMoves(album) {
+  if (!album?.key || album.inventory_status === 'missing') return false;
+  if (window.AlbumHavenCapabilities?.allows?.('library.files.move') !== true) return false;
+  return getAlbumCardSourceCategories(album).includes('new_arrivals');
+}
+
+async function appendServerPlannedMoveItems(menu, album, x, y) {
+  const albumKey = String(album.key);
+  menu.dataset.moveAvailability = 'loading';
+  let availability = null;
+  try {
+    for (let attempt = 0; attempt < 20 && !availability; attempt += 1) {
+      const response = await fetch(`/utilities/move-availability?album_key=${encodeURIComponent(albumKey)}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (response.status === 503) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) break;
+      availability = data.move_availability;
+    }
+  } catch (error) {
+    console.error('[AlbumHaven][Gallery] Failed to read move availability.', error);
+  }
+  if (menu.hidden || menu.dataset.albumKey !== getAlbumIdentity(album)) return;
+  const plannedAlbum = { ...album, move_availability: availability };
+  menu.albumContext = plannedAlbum;
+  const items = getAvailableAlbumMoveActions(plannedAlbum).map((item) => (
+    `<button type="button" class="album-card-context-menu-item" data-album-card-action="${escapeHtml(item.action)}">${escapeHtml(getAlbumMoveActionLabel(item))}</button>`
+  )).join('');
+  if (items) {
+    menu.querySelector('[data-album-card-action="edit-tags"]')?.insertAdjacentHTML('afterend', items);
+    placePointerMenu(menu, x, y);
+  }
+  menu.dataset.moveAvailability = 'ready';
 }
 
 // allowed_actions is projected per request, so albums rebuilt in the browser after a tag

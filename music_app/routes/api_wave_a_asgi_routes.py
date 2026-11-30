@@ -76,6 +76,7 @@ from music_app.services.metadata import build_text_repairs_for_entry, normalize_
 from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
+from music_app.services.move_planner import build_move_availability_payload
 from music_app.services.problem_exclusions import (
     create_problem_exclusions,
     revert_problem_exclusion,
@@ -1781,6 +1782,9 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
     action = str(payload.get("action") or "").strip()
     if not action:
         return _json_response(_invalid_payload_response("No move action was provided"))
+    pending = library_hydration_pending_response(_library_state(request), _app_config(request), _asgi_logger(request))
+    if pending is not None:
+        return pending
 
     album_key = str(payload.get("album_key") or "").strip()
     requested_track_paths = None
@@ -1808,6 +1812,27 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
         )
     except AlbumMoveError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, exc.status_code))
+
+
+@router.get("/utilities/move-availability")
+async def utilities_move_availability(request: Request) -> JSONResponse:
+    album_key = str(request.query_params.get("album_key") or "").strip()
+    if not album_key:
+        return _json_response(_invalid_payload_response("No album was provided"))
+    return await run_in_threadpool(_utilities_move_availability_response, request, album_key)
+
+
+def _utilities_move_availability_response(request: Request, album_key: str) -> JSONResponse:
+    """Where one album could move; planning probes its library folders, so gallery payloads omit it."""
+    library_state = _library_state(request)
+    config = _app_config(request)
+    pending = library_hydration_pending_response(library_state, config, _asgi_logger(request))
+    if pending is not None:
+        return pending
+    album = library_album_index(library_state).album(album_key)
+    if album is None:
+        return _json_response(({"ok": False, "error": "Album could not be found"}, 404))
+    return JSONResponse({"ok": True, "move_availability": build_move_availability_payload(album, config)})
 
 
 @router.get("/utilities/save-task/{task_id}")

@@ -156,7 +156,7 @@ test('FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and
       await expectAlbums(albumCard, ['Main Library', 'Hoard', 'New Arrivals']);
       await expect(albumCard.cardByAlbumName(SOURCES_ALBUMS['New Arrivals'])).toHaveAttribute('data-library-sources', 'new_arrivals');
       await expect(albumCard.cardByAlbumName(SOURCES_ALBUMS.Hoard)).toHaveAttribute('data-library-sources', 'hoard');
-      await expect(albumCard.cardByAlbumName(SOURCES_ALBUMS['Main Library'])).toHaveAttribute('data-library-sources', 'main_library');
+      await expect(albumCard.cardByAlbumName(SOURCES_ALBUMS['Main Library'])).toHaveAttribute('data-library-sources', 'main');
     });
 
     await stepLogger.step('Turning Hoard off, then New Arrivals off, hides exactly their albums and writes the address bar', async () => {

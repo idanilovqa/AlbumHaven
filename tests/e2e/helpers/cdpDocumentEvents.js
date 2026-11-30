@@ -9,6 +9,7 @@ export class CDPDocumentEvents extends EventEmitter {
     this.knownLoaders = new Set();
     this.loaderId = null;
     this.frameId = null;
+    this.navigationRequestId = null;
     this.closed = false;
     this.observationError = null;
     this.closeListener = () => { void this.close().catch(error => { this.observationError = error; }); };
@@ -23,6 +24,7 @@ export class CDPDocumentEvents extends EventEmitter {
       if (frame.parentId) return;
       this.frameId = frame.id;
       if (frame.loaderId === this.loaderId) return;
+      this.navigationRequestId = null;
       this.loaderId = frame.loaderId;
       this.knownLoaders.add(frame.loaderId);
       this.emit('documentcommitted');
@@ -37,8 +39,14 @@ export class CDPDocumentEvents extends EventEmitter {
       record.response = event.response;
       this.queue(record, 'response', this.responseFor(record));
     });
-    this.session.on('Network.loadingFinished', event => this.finish(event.requestId, null));
-    this.session.on('Network.loadingFailed', event => this.finish(event.requestId, event.errorText || 'Network request failed'));
+    this.session.on('Network.loadingFinished', event => {
+      this.settleNavigation(event.requestId);
+      this.finish(event.requestId, null);
+    });
+    this.session.on('Network.loadingFailed', event => {
+      this.settleNavigation(event.requestId);
+      this.finish(event.requestId, event.errorText || 'Network request failed');
+    });
     this.page.once('close', this.closeListener);
     await this.session.send('Page.enable');
     await this.session.send('Network.enable');
@@ -51,6 +59,12 @@ export class CDPDocumentEvents extends EventEmitter {
   }
   requestStarted(event) {
     if (event.frameId !== this.frameId) return;
+    // A main-frame navigation replaces the current document once it commits; its loader id is its request id.
+    if (event.type === 'Document' && event.requestId === event.loaderId) {
+      this.navigationRequestId = event.requestId;
+      this.emit('documentrequested');
+      return;
+    }
     const previous = this.records.get(event.requestId);
     if (previous && event.redirectResponse) {
       previous.response = event.redirectResponse;
@@ -74,6 +88,12 @@ export class CDPDocumentEvents extends EventEmitter {
     this.records.set(event.requestId, record);
     record.events.push(['request', record.request]);
     if (record.loaderId === this.loaderId) this.dispatch(record);
+  }
+  // A navigation request that ends without committing (204, download, cancel) leaves the document in place.
+  settleNavigation(id) {
+    if (id !== this.navigationRequestId) return;
+    this.navigationRequestId = null;
+    this.emit('documentabandoned');
   }
   dispatch(record) {
     record.dispatched = true;

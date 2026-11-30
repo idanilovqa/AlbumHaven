@@ -340,6 +340,7 @@ export class ProductionViewObserver {
     this.bootstrapPresenceEligible = false;
     this.sourceTotalsReadsByRevision = new Map();
     this.sourceTotalsViolation = null;
+    this.supersededReadSequence = 0;
 
     this.documentGeneration = 0;
     const resetDocumentObservation = () => {
@@ -366,10 +367,23 @@ export class ProductionViewObserver {
       this.latestCompletedSaveTaskPayload = null;
       this.completedCanonicalMutationPayloads = [];
       this.pendingPayloadReads.clear();
+      this.navigationPending = false;
       this.sourceTotalsReadsByRevision.clear();
       this.stateRevision += 1;
     };
     events.on('documentcommitted', resetDocumentObservation);
+    // Until the requested document commits, the current page may lose in-flight reads to it.
+    this.navigationPending = false;
+    events.on('documentrequested', () => { this.navigationPending = true; });
+    events.on('documentabandoned', () => {
+      this.navigationPending = false;
+      for (const [key, detail] of this.pendingPayloadReads) {
+        if (detail.supersededError === undefined) continue;
+        this.pendingPayloadReads.delete(key);
+        this.sourceTotalsViolation ||= `A source-totals response could not be read: ${detail.supersededError}`;
+      }
+      this.stateRevision += 1;
+    });
     events.on('request', (request) => {
       if (isSaveTaskRequest(request)) {
         this.bootstrapPresenceEligible = false;
@@ -534,7 +548,15 @@ export class ProductionViewObserver {
           .catch((error) => {
             // A reload drops the replaced page's bodies; only the current page's reads count.
             if (detail.documentGeneration !== this.documentGeneration) return;
-            this.sourceTotalsViolation ||= `A source-totals response could not be read: ${error?.message || error}`;
+            const message = error?.message || error;
+            // A navigation already requested aborts the page's in-flight reads before it commits. The read is
+            // superseded by the replacement document's own totals only if that document commits.
+            if (this.navigationPending) {
+              this.pendingPayloadReads.set(`source-totals-superseded:${++this.supersededReadSequence}`,
+                { url: detail.url, supersededError: String(message) });
+              return;
+            }
+            this.sourceTotalsViolation ||= `A source-totals response could not be read: ${message}`;
           })
           .finally(() => { this.stateRevision += 1; });
         return;

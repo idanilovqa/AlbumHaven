@@ -17177,7 +17177,8 @@
       "watcher:targeted-create-search-identities"
     ],
     "filesystemScenarios": [
-      "media-copy:watcher-search-identities"
+      "media-copy:watcher-search-identities",
+      "media-copy:watcher-symbol-title-own-folder"
     ],
     "expectedContracts": [
       "watcher-production-revision",

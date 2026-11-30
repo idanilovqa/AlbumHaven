@@ -84,6 +84,9 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
     return credits;
   };
   let fixture;
+  // INT-019: the album titled with the symbol sits in a folder of its own, so the approved folder-family
+  // heuristic (a search lists the artists sharing the found artist's folder) cannot pull its artist in.
+  let symbolFixture;
   let originalFailure;
   try {
     await stepLogger.step('Add the identity albums to a watched folder', async () => {
@@ -128,12 +131,21 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
         trackTitles: ['Quill First', 'Quill Second', 'Echo First', 'Echo Second'],
         trackAlbums: [SHARED_FOLDER.first, SHARED_FOLDER.first, SHARED_FOLDER.second, SHARED_FOLDER.second],
       });
-      for (const target of [INFINITY.literal, INFINITY.symbol]) {
-        await fixture.createSiblingAlbum({
-          album: target.album, folderName: target.artist, year: target.year,
-          albumArtist: target.artist, trackArtist: target.artist, trackTitles: ['Lantern Signal'],
-        });
-      }
+      await fixture.createSiblingAlbum({
+        album: INFINITY.literal.album, folderName: INFINITY.literal.artist, year: INFINITY.literal.year,
+        albumArtist: INFINITY.literal.artist, trackArtist: INFINITY.literal.artist, trackTitles: ['Lantern Signal'],
+      });
+      symbolFixture = await createWatchedAlbumFixture({
+        artist: INFINITY.symbol.artist,
+        trackArtist: INFINITY.symbol.artist,
+        albumArtist: INFINITY.symbol.artist,
+        album: INFINITY.symbol.album,
+        year: INFINITY.symbol.year,
+        trackTitles: ['Lantern Signal'],
+        ownedDirectoryName: 'watcher-artist-collation-curly',
+        context,
+        managedAppLifecycle,
+      });
       for (const release of SAME_TITLE.releases) {
         await fixture.createSiblingAlbum({
           album: SAME_TITLE.album, folderName: `${SAME_TITLE.album} (${release.year})`, year: release.year,
@@ -264,6 +276,13 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
   } catch (error) {
     originalFailure = error;
   } finally {
+    if (symbolFixture) {
+      try {
+        await symbolFixture.cleanup({ context, managedAppLifecycle, originalFailure: fixture ? undefined : originalFailure });
+      } catch (cleanupFailure) {
+        originalFailure ||= cleanupFailure;
+      }
+    }
     if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
     else if (originalFailure) throw originalFailure;
   }

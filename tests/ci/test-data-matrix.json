@@ -17560,17 +17560,22 @@
     "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
     "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "problematic-files:file-rating-mismatch-tracks"
+      "watcher:file-rating-retagged-after-import"
     ],
     "filesystemScenarios": [
-      "media:album-rating-contract"
+      "media-copy:problematic-files-owner-defects/PF Rating Mismatch Artist"
     ],
     "expectedContracts": [
       "rating-mismatch-per-track-values"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:problematic-files-owner-defects/PF Rating Mismatch Artist",
+      "filesystemCopy": "media/cases/problematic-files-owner-defects/PF Rating Mismatch Artist"
+    },
     "ownerApproval": "approved"
   },
   {

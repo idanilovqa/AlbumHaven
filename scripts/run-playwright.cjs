@@ -1595,8 +1595,23 @@ async function cleanupManagedWatcherFixture(childEnv, options = {}) {
     '-m', 'tests.e2e.support.watcherFixture', '--owned-root', ownedRoot,
   ], { cwd: repoRoot, env: childEnv, timeout: ISOLATED_LIBRARY_CLEANUP_TIMEOUT_MS });
   if (result.error || result.signal || result.status !== 0) {
+    console.error(`[watcher-inventory-cleanup] ${JSON.stringify(watcherCleanupFailureKind(result))}`);
     throw new Error('Runner-owned watcher inventory cleanup failed; evidence retained.');
   }
+}
+
+// The cleanup module's last stderr line names the failure's kind; its messages can carry fixture paths.
+function watcherCleanupFailureKind(result) {
+  const lastLine = String(result.stderr || '').trim().split(/\r?\n/u).pop() || '';
+  let reported = {};
+  try { reported = JSON.parse(lastLine); } catch (_error) { /* not the module's own report */ }
+  return {
+    status: Number.isInteger(result.status) ? result.status : null,
+    signal: result.signal ? String(result.signal) : null,
+    spawnError: result.error?.code ? String(result.error.code) : null,
+    error: /^\w{1,64}$/u.test(String(reported?.error || '')) ? reported.error : null,
+    sqlstate: /^\w{5}$/u.test(String(reported?.sqlstate || '')) ? reported.sqlstate : null,
+  };
 }
 
 function createManagedIsolatedAppRestartController(options = {}) {

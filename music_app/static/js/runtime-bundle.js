@@ -26798,19 +26798,6 @@ function getProblematicAlbumDisplayValue(album, field, showConverted) {
   return '';
 }
 
-function getProblematicTrackDisplayTitle(album, row, showConverted) {
-  const convertedTrack = (Array.isArray(album?.tracks) ? album.tracks : [])
-    .find((track) => String(track.path || '') === String(row?.path || ''));
-  if (row?.field === 'title') {
-    return showConverted
-      ? (row.repaired || convertedTrack?.title || row.track_title || '')
-      : (row.original || row.track_title || convertedTrack?.title || '');
-  }
-  return showConverted
-    ? (convertedTrack?.title || row?.track_title || '')
-    : (row?.track_title || convertedTrack?.title || '');
-}
-
 function formatRepairFieldLabel(field) {
   const value = String(field || '');
   if (value === 'album_disc_marker') return 'Album + disc number';
@@ -28602,6 +28589,11 @@ function buildDetectedProblemsHtml(album) {
     .forEach(row => rows.push({ ...row, folderNeighbor: true }));
   // Problem filters narrow the list only; an open entry always shows every problem it has (owner, 2026-11-24).
   const coverReasons = new Set(['Missing cover art', 'Poor art quality']);
+  // The tag display toggle switches every repaired value: original mode shows each value as the file holds it,
+  // converted mode the repaired value beside it, "original → converted" (owner, 2026-12-01).
+  const showConverted = !album?.has_encoding_repairs || state.utility.showRepairedDisplay;
+  const repairFor = (path, field) => (Array.isArray(album?.repair_preview_rows) ? album.repair_preview_rows : [])
+    .find(repair => repair?.path === path && repair?.field === field) || null;
   const albumRows = Array.isArray(album?.album_problem_rows) ? album.album_problem_rows
     : (album.problem_reasons || []).map(reason => ({ reason, row_key: '' }));
   const albumProblems = albumRows.map(item => {
@@ -28618,7 +28610,7 @@ function buildDetectedProblemsHtml(album) {
   const tableRows = rows.map((row, rowIndex) => {
     const track = row.folderNeighbor
       ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
-      : (album.tracks || []).find(item => item.path === row.path) || {};
+      : displayedRepairedTrack(album, row.path, showConverted);
     const reasons = (row.reasons || []).filter(reason => !coverReasons.has(reason));
     const suggestions = row.folderNeighbor ? [] : proposals.filter(proposal => proposal.path === row.path);
     const neighborSuggestions = row.folderNeighbor && Array.isArray(row.suggested_edits) ? row.suggested_edits : [];
@@ -28641,7 +28633,9 @@ function buildDetectedProblemsHtml(album) {
           });
         }).join('')}</span>`,
         suggested: suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
-          severity: 'info', message: formatProblemSuggestionLabel(proposal), interactive: true,
+          severity: 'info', message: formatProblemSuggestionLabel(proposal, {
+            original: !showConverted && Boolean(repairFor(proposal.path, proposal.field)),
+          }), interactive: true,
           pressed: Boolean(state.utility.proposalSelections?.[proposal.id]),
           disabled: !album.allowed_actions?.['library.files.edit_tags'] || Boolean(state.utility.proposalApplyBusy),
           className: 'utility-problem-suggestion', attributes: { 'data-problem-suggestion-id': proposal.id, 'data-label-intent': 'proposal' },
@@ -28649,7 +28643,10 @@ function buildDetectedProblemsHtml(album) {
           ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
             severity: 'info', message: formatProblemSuggestionLabel(proposal),
           })).join('')}</span>`
-          : buildProblemCurrentValuesHtml(row.current_values),
+          : buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
+            const repair = repairFor(row.path, item?.field);
+            return repair && showConverted ? { ...item, value: `${repair.original} → ${repair.repaired}` } : item;
+          })),
       },
     };
   }).filter(Boolean);
@@ -28863,6 +28860,15 @@ function findVisibleAlbumByTrackPath(trackPath) {
 
 // Tagged tracks read "NN. Title"; without title and number tags the file name
 // (which normally carries the number) identifies the track instead.
+// The track as the detail shows it: its title as the file holds it in original mode, repaired in converted mode.
+function displayedRepairedTrack(album, path, showConverted) {
+  const track = (album?.tracks || []).find(item => item.path === path) || {};
+  const titleRepair = (Array.isArray(album?.repair_preview_rows) ? album.repair_preview_rows : [])
+    .find(repair => repair?.path === path && repair?.field === 'title');
+  if (!titleRepair) return track;
+  return { ...track, title: showConverted ? (titleRepair.repaired || track.title) : titleRepair.original };
+}
+
 function formatProblematicTrackLabel(track = {}, row = {}) {
   const title = String(track.title || '').trim();
   const number = Number.parseInt(track.track_number ?? row.track_number, 10);
@@ -32561,10 +32567,11 @@ function getDraggableProblemSuggestions() {
     .filter(Boolean);
 }
 
-function formatProblemSuggestionLabel(proposal) {
+// options.original: the value only as the file holds it (the tag display toggle's original mode).
+function formatProblemSuggestionLabel(proposal, { original: originalOnly = false } = {}) {
   const label = { album: 'Album', album_artist: 'Album artist', artist: 'Artist', title: 'Title', year: 'Year', track_number: 'Track', disc_number: 'Disc', album_disc_marker: 'Album / disc', album_edition: 'Album / edition' }[proposal.field] || proposal.field;
   const original = proposal.original === null || proposal.original === undefined || proposal.original === '' ? 'missing' : String(proposal.original);
-  return `${label}: ${original} → ${String(proposal.corrected ?? '')}`;
+  return originalOnly ? `${label}: ${original}` : `${label}: ${original} → ${String(proposal.corrected ?? '')}`;
 }
 
 function syncProblemSuggestionSelection() {

@@ -12711,6 +12711,46 @@ def test_problematic_loose_page_selects_groups_in_final_problematic_order(monkey
     assert {row["loose_track_artist"] for row in rows} == {"Alpha Artist"}
 
 
+def test_problematic_loose_card_names_no_placeholder_artist_or_album(monkeypatch):
+    """FTC-UTIL-PROBLEMS-020: an untagged loose file's card names its folder only, never "Unknown Artist"."""
+    from music_app.services import library_browse_postgres as browse
+
+    repository = browse.PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture",
+    })
+    candidates = [
+        {
+            "album_id": None,
+            "root_id": "main",
+            "membership_group_id": f"mainLoose/{folder}",
+            "membership_group_folder": f"Loose/{folder}",
+            "private_path": f"Loose/{folder}/01.flac",
+            "file_entry": {**entry, "local_album_membership_problem": "Missing album"},
+        }
+        for folder, entry in (
+            ("Untagged", {"artist": "Unknown Artist", "album_artist": "", "album": "Unknown Album"}),
+            ("Artist Only", {"artist": "Loose Artist", "album": ""}),
+        )
+    ]
+    monkeypatch.setattr(
+        repository._inventory_repository,
+        "load_membership_problem_group_headers",
+        lambda **_options: [
+            {"group_id": f"mainLoose/{folder}", "root_id": "main", "folder_path": f"Loose/{folder}",
+             "album_artist": None, "year": None}
+            for folder in ("Artist Only", "Untagged")
+        ],
+    )
+    monkeypatch.setattr(repository._inventory_repository, "load_non_album_candidates", lambda **_options: candidates)
+
+    rows = repository._load_problematic_loose_file_rows(connection=_NoLooseRulesConnection(), limit=None)
+
+    assert {row["loose_track_folder_path"]: (row["loose_track_artist"], row["loose_track_album"]) for row in rows} == {
+        "Loose/Untagged": (None, None),
+        "Loose/Artist Only": ("Loose Artist", None),
+    }
+
+
 def test_problematic_loose_page_hydrates_every_row_in_selected_group(monkeypatch):
     from music_app.services import library_browse_postgres as browse
 

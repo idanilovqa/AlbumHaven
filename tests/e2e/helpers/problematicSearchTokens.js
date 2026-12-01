@@ -2,6 +2,8 @@
 // can check without knowing the generated library in advance.
 
 const WORD = /[\p{L}\p{N}]{4,}/gu;
+// A few rows: all of them fit on one screen of the list, so a partial answer would be seen.
+const OFF_PAGE_MAX_ROWS = 10;
 
 function wordsOf(item) {
   return new Set(`${item.title} ${item.meta}`.toLocaleLowerCase().match(WORD) || []);
@@ -24,13 +26,39 @@ export function rowsShowingWord(items, word) {
   return items.filter((item) => `${item.title} ${item.meta}`.toLocaleLowerCase().includes(needle));
 }
 
-// offPage: a word only rows beyond the first page show, a few of them, as late in the list as possible.
+// What a user types to find rows by what they show: whole words of one line (its title or its artist line), the
+// last one possibly typed only in part ("album 68" while typing "Album 680"). Four characters at least.
+function typedPhrases(items) {
+  const phrases = new Set();
+  for (const item of items) {
+    for (const line of [item.title, item.meta]) {
+      const words = String(line || '').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+      words.forEach((_, start) => {
+        for (let end = start; end < words.length; end += 1) {
+          const lead = words.slice(start, end).join(' ');
+          for (let typed = 1; typed <= words[end].length; typed += 1) {
+            const phrase = `${lead}${lead ? ' ' : ''}${words[end].slice(0, typed)}`;
+            if (phrase.length >= 4) phrases.add(phrase);
+          }
+        }
+      });
+    }
+  }
+  return phrases;
+}
+
+// offPage: what a user types to find only rows beyond the first page, a few of them (no more than a screenful),
+// as late in the list as possible. A library whose single words each name one row or many (generated
+// "Album 680"-style names) still has one: a partly typed number names its few neighbours.
 // manyPages: the word most rows show, more than one page of them.
 export function chooseProblematicSearchWords(items, { pageSize }) {
   const positions = indexWords(items);
-  const offPage = [...positions.entries()]
-    .filter(([, at]) => at.length >= 2 && at.length <= 8 && Math.min(...at) >= pageSize)
-    .sort(([, left], [, right]) => Math.min(...right) - Math.min(...left))[0]?.[0] || '';
+  const texts = items.map((item) => `${item.title} ${item.meta}`.toLocaleLowerCase());
+  const offPage = [...typedPhrases(items)]
+    .map((phrase) => [phrase, texts.flatMap((text, index) => (text.includes(phrase) ? [index] : []))])
+    .filter(([, at]) => at.length >= 2 && at.length <= OFF_PAGE_MAX_ROWS && at[0] >= pageSize)
+    .sort(([leftPhrase, left], [rightPhrase, right]) => (
+      right[0] - left[0] || right.length - left.length || leftPhrase.localeCompare(rightPhrase)))[0]?.[0] || '';
   const manyPages = [...positions.entries()]
     .filter(([, at]) => at.length > pageSize)
     .sort(([, left], [, right]) => right.length - left.length)[0]?.[0] || '';

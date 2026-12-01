@@ -913,7 +913,6 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload',
       'FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album',
       'FTC-UTIL-PROBLEMS-011 opens the exact problematic track from album details',
-      'FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating',
       'FTC-UTIL-PROBLEMS-021 a search shows why each entry matched and the detail controls match Album Details',
       'FTC-UTIL-PROBLEMS-022 the phone Problematic Files list scrolls by touch past its first screen',
       'FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1',

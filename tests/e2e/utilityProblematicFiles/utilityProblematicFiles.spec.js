@@ -543,7 +543,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       inventory = await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 });
       expect(inventory).toHaveLength(LIBRARY_ROWS);
       words = chooseProblematicSearchWords(inventory, { pageSize: PAGE_SIZE });
-      expect(words.offPage, 'a word only rows beyond the first page show').not.toBe('');
+      expect(words.offPage, 'a search only rows beyond the first page show').not.toBe('');
       expect(words.manyPages, 'a word more than one page of rows show').not.toBe('');
       expect(rowsShowingWord(inventory, NOTHING_WORD)).toEqual([]);
       await settingsModalAppBarActions.closeSettings();

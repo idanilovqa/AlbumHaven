@@ -365,3 +365,36 @@ def test_a_failed_backfill_parks_for_its_builder_version_until_an_explicit_retry
 def test_the_library_status_shows_a_parked_problematic_files_backfill():
     source = (Path(__file__).resolve().parents[2] / "music_app/routes/api_read_asgi_routes.py").read_text(encoding="utf-8")
     assert 'payload["problematic_index_parked"] = problematic_index.parked_backfill(repository)' in source
+
+
+def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists(monkeypatch):
+    """FTC-UTIL-PROBLEMS-020: a Loose Tracks "!" names that track's own reasons, as Album Details does; an album
+    item, or a track the group records nothing for, keeps the item's reasons. Pages never send the per-track map."""
+    import json
+    from contextlib import contextmanager
+
+    loose = {"key": "loose::untagged", "track_paths": ["U/01.mp3", "U/02.mp3"],
+             "problem_reasons": ["Missing year", "Missing artist and album"],
+             "track_problem_reasons": {"U/01.mp3": ["Missing artist and album", "Ignored meanwhile"]}}
+    album = {"key": "a::b", "track_paths": ["A/01.mp3"], "problem_reasons": ["Missing cover art"]}
+
+    class Browse:
+        def execute(self, sql, params=None):
+            return SimpleNamespace(fetchall=lambda: [{"item": json.dumps(loose)}, {"item": json.dumps(album)}])
+
+    @contextmanager
+    def browse_lease():
+        yield Browse()
+
+    repository = SimpleNamespace(_browse_connection_context=browse_lease)
+    monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_with_pending_ignores", lambda _r, _c, items: items)
+
+    assert problematic_index.listed_track_problems(repository, ["U/01.mp3", "U/02.mp3", "A/01.mp3"]) == {
+        "U/01.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing artist and album"]},
+        "U/02.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing year", "Missing artist and album"]},
+        "A/01.mp3": {"key": "a::b", "problem_reasons": ["Missing cover art"]},
+    }
+    page, _reasons = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),
+                                             with_reason_types=False)
+    assert all("track_problem_reasons" not in item for item in page)

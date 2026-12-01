@@ -14376,10 +14376,10 @@
       "proof": "static"
     },
     {
-      "id": "py:services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh.<locals>.refresh",
-      "action": "Run background _schedule_gallery_projection_refresh.<locals>.refresh",
+      "id": "py:services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh.<locals>.build",
+      "action": "Run background _schedule_gallery_projection_refresh.<locals>.build",
       "entrypoints": [
-        "py:music_app/services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh.<locals>.refresh:background:executor"
+        "py:music_app/services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh.<locals>.build:background:executor"
       ],
       "owners": [
         "music_app/services/gallery_projection_postgres.py",

@@ -581,7 +581,7 @@ def test_live_gallery_refresh_builds_no_scope_for_a_search_or_browse_read_while_
         )
         return counts
 
-    interaction = "py:services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh.<locals>.refresh"
+    interaction = "py:services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh.<locals>.build"
     entry = _checked_in_entries()[interaction]
     measure_scale_pair(
         interaction_id=interaction,

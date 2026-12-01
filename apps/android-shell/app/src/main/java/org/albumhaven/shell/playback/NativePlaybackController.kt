@@ -17,6 +17,7 @@ import org.albumhaven.playback.engine.TrackCache
 
 import org.albumhaven.playback.decode.AudioCodec
 import org.albumhaven.playback.decode.EncodedDecoders
+import androidx.annotation.VisibleForTesting
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -145,6 +146,8 @@ data class NativePlaybackSnapshot(
     val items: List<QueueItem> = emptyList(),
     /** The current item's own sample rate once Android knows it; loop points are counted in it. */
     val sampleRate: Int? = null,
+    /** Set while play waits for the server, or once that wait gave up; the media card says so. */
+    val offline: OfflinePhase? = null,
 )
 
 /** Who asked for a change: the web document, or Android's own media controls, focus and routes. */
@@ -221,6 +224,8 @@ class NativePlaybackController(
     private val replayApi: ListenReplayApi = ListenReplayApi { ListenEffectResult.Unreachable },
     /** The origin this controller plays for, whose last `listenOwner` stamps and selects kept listens. */
     listenOrigin: String = "",
+    /** Varies each retry's wait while the server cannot be reached (see [OfflineRetry]); a value in [0, 1). */
+    private val random: () -> Double = Math::random,
 ) {
     private val decoders: EncodedDecoders? = decoders?.invoke { task -> post(task) }
 
@@ -232,6 +237,10 @@ class NativePlaybackController(
 
     private val tasks = LinkedBlockingQueue<Runnable>()
     private val timing = StartTiming(startTimings)
+
+    /** Work queued since the last [runOnce], which wakes the playback thread at once; for tests that run it themselves. */
+    @VisibleForTesting
+    internal val hasQueuedWork: Boolean get() = tasks.isNotEmpty()
 
     @Volatile private var running = false
 
@@ -250,7 +259,7 @@ class NativePlaybackController(
     @Volatile var snapshot = NativePlaybackSnapshot(clientId, NativePlaybackState.IDLE, 0, null, 0, 0)
         private set
 
-    private val claims = PlaybackClaimOwner(claimApi, clientId, io, ::post, clock, ::onClaimEvent) {
+    private val claims = PlaybackClaimOwner(claimApi, clientId, io, ::post, clock, ::onClaimEvent, random) {
         // Where the song is, so another device can take it over there.
         queue.getOrNull(index)?.durationMs?.takeIf { it > 0 }?.let { ClaimPosition(positionMs().coerceIn(0, it), it) }
     }
@@ -308,9 +317,22 @@ class NativePlaybackController(
     private var transportOpen = false
     private var lastCloseCode: Int? = null
 
-    /** Failed reconnects in a row while the received audio plays on, and when the next one is due. */
+    /** Failed connects in a row while the server cannot be reached, and when the next one is due. */
     private var reconnectAttempts = 0
     private var reconnectAtMs: Long? = null
+
+    /**
+     * Play is wanted but nothing more can sound until the server answers, or that wait gave up (owner
+     * answers, 2026-11-30): silent at the held place, retrying until [waitUntilMs].
+     */
+    private var offline: OfflinePhase? = null
+    private var waitUntilMs: Long? = null
+
+    /** Silent after an outage: nothing sounds again until the server confirms the claim (owner answer 5). */
+    private var confirmBeforeSound = false
+
+    /** Whether anything sounded since the last Play: a wait that follows sound may last longer. */
+    private var heardSincePlay = false
     private var lastPositionEventMs = 0L
 
     /** Set once the engine drained the queue; [ended] waits until the output has played it. */
@@ -408,6 +430,16 @@ class NativePlaybackController(
     fun interrupt() = post(CommandSource.SYSTEM) { if (!startGate.holdsFocus()) pauseNow() }
 
     /**
+     * Android reports a usable network: playback that waits for the server, or plays on from received
+     * audio without it, connects now and starts its backoff over (a player that gave up stays paused),
+     * and listens kept on the device are replayed without waiting for their backoff.
+     */
+    fun networkAvailable() = post {
+        if (wantPlay && (offline != null || engine?.takeIf { loaded }?.detached == true)) retryNow()
+        replaying()?.retryNow()
+    }
+
+    /**
      * Focus came back: the start the gate held for it plays. If a pause, stop or loss dropped it,
      * a player already stopped reported nothing new, so the gate hears of the stop now.
      */
@@ -438,9 +470,6 @@ class NativePlaybackController(
 
     /** `GET /playback/state` named the account and library listens now belong to. */
     fun listenOwnerSeen(owner: String) = post { replay?.ownerSeen(owner) }
-
-    /** Android has a network again: kept listens are replayed without waiting for their backoff. */
-    fun networkAvailable() = post { replaying()?.retryNow() }
 
     fun start() {
         if (running) return
@@ -507,6 +536,7 @@ class NativePlaybackController(
             maybeAnswerHandover()
             maybeAnswerYield()
             maybeReconnect()
+            maybeGiveUp()
             maybeRecoverStalledStart()
             // A stream may buffer while the claim is requested; only the claim's holder, or a start the server
             // could not be asked about, is heard. A fade that can no longer be heard ends at once: the claim
@@ -520,6 +550,7 @@ class NativePlaybackController(
                 renewOnceHeard = false
                 claims.publishNow()
             }
+            if (written > 0) soundedAgain()
             if (wasPausing && !pausing()) pauseSettled()
             if (timing.awaitingAudible) sink?.let { timing.heard(clock(), it.heardFrames()) }
             maybeFinishDrainedQueue()
@@ -536,12 +567,14 @@ class NativePlaybackController(
         if (retired) return Long.MAX_VALUE
         // A fading pause is polled closely, so the output pauses soon after its fade reaches silence.
         if (loaded && pausing()) return PAUSE_POLL_MS
-        if (loaded && mayBeHeard()) return RENDER_WAIT_MS
+        // Waiting for the server, nothing renders: it wakes only for its deadlines, as a paused player does.
+        if (loaded && mayBeHeard() && offline == null) return RENDER_WAIT_MS
         val next = listOfNotNull(
             claims.nextDeadlineMs(),
             handoverAnswer?.atMs,
             pendingYield?.atMs,
             reconnectAtMs,
+            waitUntilMs,
             shutdownDeadlineMs,
             warmUntilMs?.let { minOf(it, lastWarmMs + KEEP_WARM_MS) },
             replaying()?.nextDeadlineMs(),
@@ -698,10 +731,14 @@ class NativePlaybackController(
         wantPlay = true
         releasePending = false
         startRetried = false
+        heardSincePlay = false
         // A replaced or resumed item reports loading, so its first frame is a fresh `playing`.
         setState(NativePlaybackState.LOADING)
-        ensureTransport()
+        // Play is a reason to try the server again now, from the start of the backoff.
+        retryNow()
         if (transportOpen) timing.socketOpen(clock(), reused = true)
+        // Paused on received audio after a socket opened: the server confirms the claim before the rest is fetched.
+        engine?.takeIf { loaded && transportOpen && it.detached }?.let(::reconnected)
         // The stream fills its cushion while the claim is requested; nothing plays before it is granted.
         if (transportOpen && !loaded) startEngineAt(index, heldPositionMs)
         val requestRevision = revision
@@ -714,6 +751,7 @@ class NativePlaybackController(
             when (outcome) {
                 ClaimOutcome.GRANTED -> {
                     timing.mark(StartTiming.Stage.CLAIM, clock())
+                    confirmBeforeSound = false
                     startWhenReady()
                 }
                 ClaimOutcome.BLOCKED -> {
@@ -739,7 +777,7 @@ class NativePlaybackController(
      * Playback is heard only while it holds the claim, or when the server could not be asked: no network is no
      * reason to wait. A play fills its buffer while it asks.
      */
-    private fun mayBeHeard(): Boolean = claims.maySound()
+    private fun mayBeHeard(): Boolean = claims.maySound() && !confirmBeforeSound
 
     /**
      * Starts or resumes once the socket is ready, or the stream plays on without one, and the claim
@@ -846,6 +884,12 @@ class NativePlaybackController(
                 timing.written(clock())
                 setState(NativePlaybackState.PLAYING)
             }
+            // Out of received audio with no socket: it waits silently instead of rendering silence. Handled in
+            // the render pass that ran out, so a stream resumed after it is never paused by a late task.
+            is PcmEngineEvent.AwaitingSocket -> {
+                if (measuring) itemUnderruns += 1
+                if (loaded && wantPlay) waitForServer()
+            }
             is PcmEngineEvent.Buffering ->
                 if (wantPlay) setState(if (event.active) NativePlaybackState.BUFFERING else NativePlaybackState.PLAYING)
             is PcmEngineEvent.Boundary -> when (event.kind) {
@@ -950,25 +994,19 @@ class NativePlaybackController(
         loaded = false
         heldPositionMs = position
         val closeCode = lastCloseCode
-        val socketClosed = event.code == "socket-closed"
-        // A paused player keeps its place, to the frame its stopped engine names; the next play reconnects.
-        if (socketClosed && !wantPlay) {
+        // A lost socket under a stream that cannot play on keeps its place, to the frame its stopped engine
+        // names: paused, the next play reconnects; playing, it waits for the server and restarts there.
+        if (event.code == "socket-closed" && (!wantPlay || closeCode !in REFUSED_CLOSE_CODES)) {
             val stopped = engine
             val item = queue.getOrNull(index)
             heldFrame = if (stopped != null && item != null) HeldFrame(item.playbackRef, preferredRate, stopped.timelineFrame) else null
+            if (wantPlay) waitForServer()
             return
         }
         // A failed decoder's codec is no longer offered, so the stream reopens as server PCM where it stopped.
         if (event.code == "decoder-failed" && wantPlay && !recoveryAttempted) {
             recoveryAttempted = true
             startEngineAt(index, position)
-            return
-        }
-        val recoverable = socketClosed && closeCode !in REFUSED_CLOSE_CODES && !recoveryAttempted
-        if (recoverable) {
-            recoveryAttempted = true
-            setState(NativePlaybackState.BUFFERING)
-            ensureTransport()
             return
         }
         wantPlay = false
@@ -982,7 +1020,8 @@ class NativePlaybackController(
         }
     }
 
-    private fun pauseNow(silenceAtOnce: Boolean = false) {
+    /** [gaveUp] marks a pause the wait for the server ended in, which the media card names. */
+    private fun pauseNow(silenceAtOnce: Boolean = false, gaveUp: Boolean = false) {
         if (state == NativePlaybackState.IDLE || state == NativePlaybackState.ENDED) return
         measureListening()
         engine?.takeIf { loaded }?.pause(immediate = silenceAtOnce || !mayBeHeard())
@@ -997,8 +1036,9 @@ class NativePlaybackController(
         // Paused, it gives the claim back once its listen writes drain: another device may start, and its own
         // next Play asks the server. A press elsewhere before then asks this one, which yields once silent.
         renewOnceHeard = false
+        reconnectAtMs = null
         retireClaim()
-        setState(NativePlaybackState.PAUSED)
+        setState(NativePlaybackState.PAUSED, if (gaveUp) OfflinePhase.GAVE_UP else null)
     }
 
     /** [keepPosition] holds the heard position, so the queue a shutdown leaves resumes there. */
@@ -1065,6 +1105,8 @@ class NativePlaybackController(
             }
         }
         if (state == NativePlaybackState.ENDED) setState(NativePlaybackState.PAUSED)
+        // A seek while waiting needs the server anyway: it asks now.
+        if (offline == OfflinePhase.WAITING) retryNow()
         claims.publishNow()
         emit { NativePlaybackEvent.Position(it) }
     }
@@ -1309,13 +1351,37 @@ class NativePlaybackController(
 
     private fun transportOpened() {
         transportOpen = true
-        reconnectAttempts = 0
         reconnectAtMs = null
         timing.socketOpen(clock(), reused = false)
-        // A stream that played on through the lost socket hands over to one opened here.
-        if (loaded && engine?.resume() == true) return
+        val current = engine?.takeIf { loaded }
+        if (wantPlay && (offline != null || current?.detached == true)) return reconnected(current)
+        reconnectAttempts = 0
+        // A paused stream that kept its received audio through the lost socket hands over to one opened here.
+        if (current?.resume() == true) return
         if (!wantPlay) return
         if (loaded) startWhenReady() else startEngineAt(index, heldPositionMs)
+    }
+
+    /**
+     * Back on a socket after an outage. The server confirms the claim before anything more is fetched or
+     * heard (owner answers 5 and 6, 2026-11-30): a stream still playing on from received audio keeps
+     * playing meanwhile, and one that waits silently fades up only once it is confirmed. Refused, the
+     * claim is lost and the player pauses silently.
+     */
+    private fun reconnected(current: NativePcmEngine?) {
+        // A stream that cannot play on reopens at its held frame now, and is heard only once confirmed.
+        if (current == null) startEngineAt(index, heldPositionMs)
+        val epoch = transportEpoch
+        val requestRevision = revision
+        val requestIndex = index
+        claims.confirm { outcome ->
+            if (!wantPlay || epoch != transportEpoch || revision != requestRevision || index != requestIndex) return@confirm
+            if (outcome != ClaimOutcome.GRANTED) return@confirm pauseNow(silenceAtOnce = true)
+            reconnectAttempts = 0
+            confirmBeforeSound = false
+            engine?.takeIf { loaded }?.resume()
+            startWhenReady()
+        }
     }
 
     private fun transportClosed(code: Int) {
@@ -1335,19 +1401,61 @@ class NativePlaybackController(
             }
             engine?.onTransportClosed(code)
         } else if (wantPlay && state != NativePlaybackState.PLAYING) {
+            // No network is no error: a start, or a stream waiting to reopen, waits and retries.
+            if (code !in REFUSED_CLOSE_CODES) return waitForServer()
             wantPlay = false
             retireClaim()
             setState(NativePlaybackState.ERROR)
-            if (code in REFUSED_CLOSE_CODES) {
-                emit { NativePlaybackEvent.Error(it, "authentication_required", "Sign in again to play.") }
-            } else {
-                emit { NativePlaybackEvent.Error(it, "connection_failed", "Playback could not connect.") }
-            }
+            emit { NativePlaybackEvent.Error(it, "authentication_required", "Sign in again to play.") }
         }
     }
 
+    /**
+     * Nothing more can sound until the server answers: the output pauses where the sound stopped, without
+     * a flush, and it retries on the backoff. It gives up after [OfflineRetry.WAIT_LIMIT_MS] once something
+     * was heard since Play, otherwise after [OfflineRetry.FRESH_WAIT_LIMIT_MS] (owner answer 4).
+     */
+    private fun waitForServer() {
+        if (offline != OfflinePhase.WAITING) {
+            waitUntilMs = clock() + if (heardSincePlay) OfflineRetry.WAIT_LIMIT_MS else OfflineRetry.FRESH_WAIT_LIMIT_MS
+        }
+        startWaitSinceMs = null
+        engine?.takeIf { loaded }?.pause(immediate = true)
+        setState(NativePlaybackState.BUFFERING, OfflinePhase.WAITING)
+        confirmBeforeSound = true
+        if (transport == null && reconnectAtMs == null) scheduleReconnect()
+    }
+
+    /**
+     * Audio was written: once the server confirmed the claim after a wait, it plays again and the wait and
+     * its notice end. The pass that ran out of received audio wrote its last frames before the wait began.
+     */
+    private fun soundedAgain() {
+        heardSincePlay = true
+        if (offline == null || confirmBeforeSound) return
+        reconnectAttempts = 0
+        if (firstFrameHeard) setState(NativePlaybackState.PLAYING)
+    }
+
+    /** The wait ran out: paused where it stopped, the received audio kept, the claim given back, nothing left to wake for. */
+    private fun maybeGiveUp() {
+        val until = waitUntilMs ?: return
+        if (clock() < until) return
+        closeTransport()
+        warmUntilMs = null
+        pauseNow(silenceAtOnce = true, gaveUp = true)
+    }
+
+    /** Asks the server again now, from the start of the backoff. */
+    private fun retryNow() {
+        if (transport != null) return
+        reconnectAttempts = 0
+        reconnectAtMs = null
+        scheduleReconnect()
+    }
+
     private fun scheduleReconnect() {
-        val delay = RECONNECT_DELAYS_MS[minOf(reconnectAttempts, RECONNECT_DELAYS_MS.lastIndex)]
+        val delay = OfflineRetry.socketDelayMs(reconnectAttempts, random)
         reconnectAttempts += 1
         if (delay == 0L) ensureTransport() else reconnectAtMs = clock() + delay
     }
@@ -1356,7 +1464,7 @@ class NativePlaybackController(
         val at = reconnectAtMs ?: return
         if (clock() < at) return
         reconnectAtMs = null
-        if (loaded && wantPlay) ensureTransport()
+        if (wantPlay) ensureTransport()
     }
 
     private fun closeTransport() {
@@ -1553,10 +1661,20 @@ class NativePlaybackController(
         emit { NativePlaybackEvent.Ownership(it, ownership) }
     }
 
-    private fun setState(next: NativePlaybackState) {
+    /**
+     * [phase] is the wait for the server the state belongs to: buffering keeps the current one, and
+     * any other state ends a wait unless it names how.
+     */
+    private fun setState(next: NativePlaybackState, phase: OfflinePhase? = offline.takeIf { next == NativePlaybackState.BUFFERING }) {
         // A start not heard yet ends as whatever stopped it: a pause, a stop, an error or the end.
         if (!next.wanted) timing.finish(next.wire, clock())
-        if (state == next) {
+        if (phase != OfflinePhase.WAITING) {
+            waitUntilMs = null
+            confirmBeforeSound = false
+        }
+        val phaseChanged = phase != offline
+        offline = phase
+        if (state == next && !phaseChanged) {
             refreshSnapshot()
             return
         }
@@ -1592,6 +1710,7 @@ class NativePlaybackController(
         durationMs = queue.getOrNull(index)?.durationMs ?: 0,
         items = queue,
         sampleRate = currentSampleRate(),
+        offline = offline,
     ).also { snapshot = it }
 
     /** The current item's rate: its output's once it was heard, or the rate the server named for it. */
@@ -1642,9 +1761,6 @@ class NativePlaybackController(
         const val START_STALL_MS = 15_000L
         /** How long a shutdown keeps the claim for the listen writes still in flight. */
         const val SHUTDOWN_CHECKPOINT_MS = 3_000L
-        /** Waits before each reconnect while the network stays down: at once, then longer, up to 5 seconds. */
-        private val RECONNECT_DELAYS_MS = longArrayOf(0, 500, 1_000, 2_000, 4_000, 5_000)
-
         private val REFUSED_CLOSE_CODES = setOf(
             PcmCloseCodes.UNAUTHENTICATED,
             PcmCloseCodes.FORBIDDEN,

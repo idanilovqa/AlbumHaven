@@ -246,6 +246,35 @@ export class NavigationPanel extends BasePage {
     return this.sidebarArtistByName(artistName).locator('.artist-name-label');
   }
 
+  // CHAT-07: how a tree row's name is laid out: its line count, whether it is cut short with an
+  // ellipsis, and whether the ink of its glyphs (a descender such as "g") stays inside the label's
+  // clipping box. The ink extent comes from the label's own font, placed on the label's baseline.
+  async readSidebarArtistLabelLayout(artistName) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the rendered label's line boxes, overflow and glyph ink extent
+    return this.sidebarArtistLabelByName(artistName).evaluate((label) => {
+      const style = getComputedStyle(label);
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const lineTops = new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top)));
+      // A detached measuring canvas set to the label's font; nothing on the page changes.
+      const context = Object.assign(document.createElement('canvas').getContext('2d'), { font: style.font });
+      const metrics = context.measureText(label.textContent);
+      const box = label.getBoundingClientRect();
+      const contentTop = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+      const fontHeight = metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent;
+      const baseline = contentTop + (parseFloat(style.lineHeight) - fontHeight) / 2 + metrics.fontBoundingBoxAscent;
+      const clipTop = box.top + parseFloat(style.borderTopWidth);
+      const clipBottom = box.bottom - parseFloat(style.borderBottomWidth);
+      return {
+        lines: lineTops.size,
+        truncated: label.scrollWidth > label.clientWidth,
+        textOverflow: style.textOverflow,
+        inkInsideLabel: baseline - metrics.actualBoundingBoxAscent >= clipTop - 0.5
+          && baseline + metrics.actualBoundingBoxDescent <= clipBottom + 0.5,
+      };
+    });
+  }
+
   sidebarArtistLabelsByText(artistName) {
     return this.page.locator(
       `${this.sidebarArtistSelector} .artist-name-label`,

@@ -80,12 +80,23 @@ function createLoaderRenderFixture() {
     'library-loader-phase-guide': phaseGuide,
     'albums-scroll': scroll,
   };
+  const galleryBar = {
+    attributes: new Set(),
+    toggleAttribute(name, force) {
+      if (force) this.attributes.add(name);
+      else this.attributes.delete(name);
+    },
+  };
   context.document = {
     getElementById(id) {
       return elements[id] || null;
     },
+    querySelector(selector) {
+      return selector === '[data-gallery-bar-instance="gallery"]' ? galleryBar : null;
+    },
   };
   return {
+    galleryBar,
     context,
     elements,
     loader,
@@ -1021,3 +1032,22 @@ test('searching loader hides previous gallery until the search settles', () => {
   assert.equal(railAttributes.get('aria-busy'), 'false');
   assert.equal(timers.length, 1, 'a search whose tree needs no re-render still releases it');
 });
+
+// SMALL-12: a source switch that has to load its albums keeps the Gallery header and its new count.
+for (const keepGalleryBar of [true, false]) {
+  test(`a loading view transition ${keepGalleryBar ? 'keeps' : 'hides'} the Gallery header when the request ${keepGalleryBar ? 'asks to keep it' : 'does not'}`, () => {
+    const { context, galleryBar, loader } = createLoaderRenderFixture();
+    vm.runInContext(`
+      state.ui.pendingViewTransition = true;
+      state.ui.pendingViewTransitionKeepsGalleryBar = ${keepGalleryBar};
+      renderLibraryLoader({ transition_in_progress: true });
+    `, context);
+    assert.equal(loader.hidden, false);
+    assert.equal(galleryBar.attributes.has('data-kept-over-library-loader'), keepGalleryBar);
+    vm.runInContext(`
+      state.ui.pendingViewTransition = false;
+      renderLibraryLoader({ transition_in_progress: false });
+    `, context);
+    assert.equal(galleryBar.attributes.has('data-kept-over-library-loader'), false);
+  });
+}

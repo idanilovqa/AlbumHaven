@@ -13,8 +13,8 @@ const EXPECTED_CONFIGS = Object.freeze([
   'playwright.non-album-rescan.config.js',
 ]);
 const EXPECTED_SHARDS = Object.freeze([
-  ['gallery-search-visual-1', 38],
-  ['gallery-search-visual-2', 61],
+  ['gallery-search-visual-1', 44],
+  ['gallery-search-visual-2', 64],
   ['cover-providers-1', 30],
   ['cover-providers-2', 21],
   ['metadata-mutations', 36],
@@ -210,7 +210,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 256) errors.push(`functional contract owns ${owned.length} cases; expected 256`);
+  if (owned.length !== 265) errors.push(`functional contract owns ${owned.length} cases; expected 265`);
   return errors;
 }
 

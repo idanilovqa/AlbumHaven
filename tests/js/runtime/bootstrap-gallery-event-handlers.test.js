@@ -6300,6 +6300,7 @@ for (const [loadedSource, expectsLoader] of [['new_arrivals', false], ['main_lib
     const options = calls.fetchAndRender.at(-1).runtimeOptions;
     assert.equal(options.showViewTransition, expectsLoader);
     assert.equal(options.transitionDetail, 'Loading the selected sources...');
+    assert.equal(options.keepGalleryBar, true);
   });
 }
 

@@ -436,6 +436,13 @@ def _album_facts(
     return tuple(facts)
 
 
+def _is_shared_display_credit(album: PostgresRelationAlbumFact) -> bool:
+    """ID-009 (owner): an album credited "A / B" to its own artists A and B is shown under A and B.
+    Its display credit is never an artist of its own: no tree row, alias or family member."""
+    return (not _is_va_name(album.album_artist) and album.album_artist not in album.artists
+            and len(set(album.artists)) >= 2)
+
+
 def _build_alias_views(
     albums: tuple[PostgresRelationAlbumFact, ...],
     *,
@@ -454,7 +461,10 @@ def _build_alias_views(
     }
     for album_index, album in enumerate(albums):
         _yield_periodically(cooperate, album_index)
-        candidates = list(dict.fromkeys((album.album_artist, *album.artists)))
+        candidates = list(dict.fromkeys((
+            *(() if _is_shared_display_credit(album) else (album.album_artist,)),
+            *album.artists,
+        )))
         containers = {
             (location.library_root_id, location.relative_parts[:2])
             for location in album.locations
@@ -605,6 +615,8 @@ def _build_family_views(
     for album_index, album in enumerate(albums):
         _yield_periodically(cooperate, album_index)
         if album.family_excluded or _is_va_name(album.album_artist):
+            continue
+        if album.is_compilation and _is_shared_display_credit(album):
             continue
         family_source_artists = (
             (album.album_artist,)

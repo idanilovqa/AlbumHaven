@@ -51,7 +51,7 @@ async function expectOwnerGalleryWithEveryPart({ galleryActions, navigationPanel
 test(
   'FTC-SEARCH-NAV-036 a title-only search selects the artist owning every matching compilation',
   { tag: '@area:gallery-search' },
-  async ({ galleryActions, navigationPanelActions, searchToolbarActions, stepLogger }) => {
+  async ({ galleryActions, navigationPanelActions, searchToolbarActions, settingsModalAppBarActions, stepLogger }) => {
     test.setTimeout(300000);
     const query = ownedFixture.saga;
     const session = { galleryActions, navigationPanelActions, searchToolbarActions };
@@ -66,6 +66,16 @@ test(
     await stepLogger.step('Open the same search as a pasted q-only URL', async () => {
       await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(query)}`);
       await expectOwnerGalleryWithEveryPart(session, query);
+    });
+
+    // REC-010: Settings opened while the pasted search is still loading must not drop the owner.
+    await stepLogger.step('Open Settings before the pasted search finishes loading, then close it', async () => {
+      await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(query)}`);
+      await settingsModalAppBarActions.openSettings();
+      await settingsModalAppBarActions.closeSettings();
+      await expectOwnerGalleryWithEveryPart(session, query);
+      const selected = await navigationPanelActions.readActiveSidebarArtistName();
+      expect(ownedFixture.trackArtists).not.toContain(selected);
     });
   },
 );

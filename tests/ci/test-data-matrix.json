@@ -3648,7 +3648,8 @@
     ],
     "expectedContracts": [
       "title-only-search-selects-album-owner",
-      "q-only-url-matches-visible-search"
+      "q-only-url-matches-visible-search",
+      "settings-during-startup-keeps-owner"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:compilation-title-search",
@@ -17691,6 +17692,236 @@
       "databaseIdentity": "case:split-albums-switch",
       "filesystemCopy": "settings-root-picker-fixture/Split albums switch"
     },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+    "case": "FTC-SEARCH-NAV-050 an emptied search applies only on a click outside and restores the full tree with the artist kept",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "search:clear-on-click-outside"
+    ],
+    "filesystemScenarios": [
+      "media:neal-morse-family",
+      "media:one-family-search"
+    ],
+    "expectedContracts": [
+      "empty-unsearched-submit-sends-nothing",
+      "emptied-field-applies-nothing-before-blur",
+      "click-outside-restores-complete-tree",
+      "selected-artist-kept-in-view",
+      "no-partial-tree-frame",
+      "selected-gallery-not-reloaded"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+    "case": "FTC-SEARCH-NAV-051 a typed search a search link and a reload show the same alphabetical tree and albums and the reload paints once",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "search:shared-word-typed-linked-reloaded"
+    ],
+    "filesystemScenarios": [
+      "media:shared-word-artists"
+    ],
+    "expectedContracts": [
+      "gallery-header-visible-while-typing",
+      "search-tree-keeps-library-order",
+      "best-match-selected-in-view",
+      "search-link-equals-typed-search",
+      "reload-equals-search-link",
+      "reload-paints-gallery-once"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+    "case": "FTC-GALLERY-NAV-050 Home after a search with no match resets the tree gallery family panel and search and stays put",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "gallery:home-after-no-match-search"
+    ],
+    "filesystemScenarios": [
+      "media:artist-family-search"
+    ],
+    "expectedContracts": [
+      "no-match-search-says-nothing-found-and-stops",
+      "home-selects-all-artists-at-top",
+      "home-scrolls-gallery-to-top",
+      "home-closes-artist-family",
+      "home-clears-search",
+      "home-gallery-stays-put"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+    "case": "FTC-GALLERY-NAV-051 context menus opened just above the player open above it",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "gallery:pointer-menus-at-player-edge"
+    ],
+    "filesystemScenarios": [
+      "media:root-gallery"
+    ],
+    "expectedContracts": [
+      "album-card-menu-above-player",
+      "artist-tree-menu-above-player"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-050 a Problematic Files search with no match says Nothing found and stops",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "problematic-files:no-match-search"
+    ],
+    "filesystemScenarios": [
+      "media:problematic-files-first-page"
+    ],
+    "expectedContracts": [
+      "no-match-search-says-nothing-found",
+      "never-loading-more-results",
+      "no-request-after-answer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
+    "case": "FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits soundtrack guests accents and folder names apart",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:targeted-create-search-identities"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-search-identities",
+      "media-copy:watcher-symbol-title-own-folder"
+    ],
+    "expectedContracts": [
+      "watcher-production-revision",
+      "slash-band-one-identity",
+      "joint-credit-members-separate",
+      "joint-credit-never-a-third-artist",
+      "joint-credit-tracks-name-own-artist",
+      "soundtrack-credited-to-composer",
+      "guest-search-excludes-co-performers",
+      "track-artist-match-highlights-track",
+      "accent-insensitive-search",
+      "folder-name-not-searchable",
+      "folder-mates-separate-albums",
+      "infinity-matches-literal-text",
+      "same-title-years-separate-without-versions",
+      "long-tree-name-one-line-truncated-unclipped"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-search-identities",
+      "filesystemCopy": "media/cases/watcher-search-identities"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
+    "case": "FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in release order and an old search clears after a restart",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:targeted-create-featured-release-order"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-featured-release-order"
+    ],
+    "expectedContracts": [
+      "watcher-production-revision",
+      "featured-on-correct-first-frame",
+      "featured-on-one-heading",
+      "featured-on-release-order",
+      "stale-search-clears-after-restart"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-featured-release-order",
+      "filesystemCopy": "media/cases/watcher-featured-release-order"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+    "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "gallery-source-switch-counts",
+    "databaseScenarios": [
+      "settings:owned-new-arrivals-root"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-new-arrivals-album"
+    ],
+    "expectedContracts": [
+      "source-switch-exact-count-first-frame",
+      "source-switch-subheader-never-disappears",
+      "source-switch-subheader-never-moves"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-source-switch-counts",
+      "filesystemCopy": "settings-root-picker-fixture/New Arrivals source switch"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
+    "case": "FTC-SEARCH-NAV-054 a dropped connection keeps the selected artist its mounted gallery and its position",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "search:selected-artist-connection-drop"
+    ],
+    "filesystemScenarios": [
+      "media:neal-morse-family"
+    ],
+    "expectedContracts": [
+      "selection-kept-through-reconnect",
+      "mounted-cards-kept-through-reconnect",
+      "scroll-kept-through-reconnect"
+    ],
     "ownerApproval": "approved"
   }
 ]

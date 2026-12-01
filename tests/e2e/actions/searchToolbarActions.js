@@ -96,6 +96,38 @@ export class SearchToolbarActions {
     await this.waitForQuery('', options);
   }
 
+  // Empties the field without submitting, then keeps focus in it for `holdMs` so a pending
+  // apply would have had time to happen.
+  async emptySearchFieldAndHold(holdMs = 1000) {
+    await this.searchToolbar.input.fill('');
+    await expect(this.searchToolbar.input).toHaveValue('');
+    await this.searchToolbar.page.waitForTimeout(holdMs);
+    await expect(this.searchToolbar.input).toBeFocused();
+  }
+
+  async clickOutsideSearch() {
+    await this.searchToolbar.outsideSearchTarget.click();
+    await expect(this.searchToolbar.input).not.toBeFocused();
+  }
+
+  async submitEmptySearch() {
+    await this.searchToolbar.input.click();
+    await expect(this.searchToolbar.input).toHaveValue('');
+    await this.searchToolbar.input.press('Enter');
+  }
+
+  // Types a query one key at a time without submitting it.
+  async typeDraftQuery(query, options = {}) {
+    await this.searchToolbar.input.click();
+    await this.searchToolbar.input.fill('');
+    await this.searchToolbar.input.pressSequentially(String(query || ''), { delay: options.delay ?? 120 });
+    await expect(this.searchToolbar.input).toHaveValue(String(query || ''));
+  }
+
+  async submitDraftWithEnter() {
+    await this.searchToolbar.input.press('Enter');
+  }
+
   async enterLiteralSpace(options = {}) {
     await this.searchToolbar.input.fill('');
     await this.searchToolbar.input.press('Space');

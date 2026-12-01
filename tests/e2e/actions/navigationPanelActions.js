@@ -279,6 +279,10 @@ export class NavigationPanelActions {
     return String(await activeLink.getAttribute('data-sidebar-artist') || '').trim();
   }
 
+  async readSidebarArtistLabelLayout(artistName) {
+    return this.navigationPanel.readSidebarArtistLabelLayout(artistName);
+  }
+
   async readSidebarArtistNameCount(artistName) {
     return this.navigationPanel.sidebarArtistByName(artistName).count();
   }

@@ -56,6 +56,26 @@ def test_shared_album_still_reconciles_spelling_variant_with_the_same_number():
     assert result["alias_to_canonical"][owner] == result["alias_to_canonical"][guest]
 
 
+@pytest.mark.parametrize("owner", [None, "Odric Vale"])
+def test_shared_album_display_credit_is_never_an_artist(owner):
+    # ID-009 (owner, 2026-11-29): an "A / B" credit for an album of A and B is never a third artist,
+    # whether the album has no owner (equal shares) or belongs to A with B as a guest.
+    credit = "Odric Vale / Senna Hollis"
+    rows = [
+        {**_row(album_id=1, artist=owner or "", member=member, compilation=owner is None,
+                featured_kind="owner" if owner is None else None,
+                relative_path=rf"Cases\Shared\Joint\0{index}.flac",
+                private_path=rf"C:\Music\Cases\Shared\Joint\0{index}.flac"),
+         "album_artist": credit, **({} if owner else {"owner_artist_id": None, "owner_artist_name": None})}
+        for index, member in enumerate(("Odric Vale", "Senna Hollis"), start=1)
+    ]
+    result = _build(rows)
+    names = {entry["artist"] for entry in result["artists_sidebar"]}
+    assert names == {"Odric Vale", "Senna Hollis"}
+    assert credit not in result["alias_to_canonical"]
+    assert all(credit not in members for members in result["family_to_artists"].values())
+
+
 def _row(
     *,
     album_id: int,

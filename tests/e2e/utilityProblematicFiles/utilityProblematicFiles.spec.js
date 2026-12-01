@@ -556,11 +556,19 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await settingsModalAppBarActions.openSettings();
         await utilityProblematicFilesActions.waitForReady({ timeout: 120000, requirePopulated: true });
-        // Artist rows page on their own (artists=true); the album list asks for its first page only.
+        // Artist rows page on their own (artists=true). The album list asks for its first page once; the pages it
+        // reads ahead of the user follow that page's cursor, only as far as the list's own read-ahead extent
+        // (the first page that passes it is the last), and never the complete list.
         const albumPages = requests.stop().summary.filter((url) => !url.searchParams.has('artists'));
-        expect(albumPages.map((url) => url.searchParams.get('limit')), 'one first page, never the complete list')
-          .toEqual([String(PAGE_SIZE)]);
-        expect(albumPages[0].searchParams.has('cursor')).toBe(false);
+        const readAheadExtent = await tab.readListReadAheadExtent();
+        expect(albumPages.map((url) => url.searchParams.get('limit')), 'pages only, never the complete list')
+          .toEqual(albumPages.map(() => String(PAGE_SIZE)));
+        expect(albumPages.map((url) => url.searchParams.has('cursor')), 'one first page, then cursor pages')
+          .toEqual(albumPages.map((_url, index) => index > 0));
+        expect(albumPages.length - 1, 'read-ahead pages stop at the read-ahead extent')
+          .toBeLessThanOrEqual(Math.floor(readAheadExtent / PAGE_SIZE));
+        expect(albumPages.length * PAGE_SIZE, 'the rows asked for on open stay below the whole list')
+          .toBeLessThan(LIBRARY_ROWS);
       });
 
       let offPageResults = [];
@@ -663,6 +671,17 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('Two filters ticked while pages load answer each click by the next frame and hold through a search', async () => {
         const [first, second] = ['Missing year', 'Missing track number'];
+        // TEMPORARY G11 diagnostic: every filtered page's answer.
+        const filterAnswers = [];
+        const onFilterAnswer = async (response) => {
+          const url = new URL(response.url());
+          if (url.pathname !== '/utilities/problematic-files' || !url.searchParams.has('reason')) return;
+          const body = await response.json().catch(() => ({}));
+          filterAnswers.push({ cursor: Boolean(url.searchParams.get('cursor')), q: url.searchParams.get('q') || '',
+            count: (body.items || []).length, has_more: body.has_more, next: Boolean(body.next_cursor),
+            restarted: body.cursor_restarted, last: (body.items || []).at(-1)?.key || '' });
+        };
+        page.on('response', onFilterAnswer);
         const frames = await startProblematicFrameRecorder(tab);
         await utilityProblematicFilesActions.clickProblemFilterOption(first);
         await utilityProblematicFilesActions.clickProblemFilterOption(second);
@@ -678,8 +697,17 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         }
         expect(framesWhere(recorded, (frame) => frame.listEmpty.includes(nothingFound)),
           'a filter never shows an empty list while pages load').toEqual([]);
-        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))
-          .map((item) => item.key);
+        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }).catch(async (error) => {
+          // parity-check: allow-read-only-measurement-evaluate -- TEMPORARY G11 diagnostic of the client paging state
+          const client = await page.evaluate(() => ({ settled: state.utility.problematicServerSearchSettledQuery,
+            pending: state.utility.problematicServerSearchPendingQuery, hasMore: state.utility.problematicServerSearchHasMore,
+            next: Boolean(state.utility.problematicServerSearchNextCursor), items: (state.utility.problematicServerSearchItems || []).length,
+            loading: Boolean(state.utility.problematicServerSearchLoadPromise), listHasMore: state.utility.problematicHasMore,
+            shown: getFilteredProblematicAlbums().length, key: problematicServerQuery().key }));
+          console.log(`[G11-diagnostic] ${JSON.stringify({ client, filterAnswers })}`);
+          throw error;
+        })).map((item) => item.key);
+        page.off('response', onFilterAnswer);
         const filteredSet = new Set(filtered);
         const word = chooseWordAcrossSubset(inventory, filtered);
         expect(word, 'a word rows inside and outside the filters show').not.toBe('');

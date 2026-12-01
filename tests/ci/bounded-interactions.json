@@ -13630,7 +13630,7 @@
     },
     {
       "id": "py:services/cover_reference_boundary.py#CoverReferenceBoundary.__call__",
-      "action": "Rewrite cover paths to references and add track references in each JSON/HTML response, and cover references to paths in each JSON request body, one batched store call each",
+      "action": "Rewrite cover paths to references and add track references in each JSON/HTML response (for an actor who may not read paths, library paths leave only as track references), and cover and member track references to paths in each query string and JSON request body, one batched store call each",
       "entrypoints": [
         "py:music_app/services/cover_reference_boundary.py#CoverReferenceBoundary.__call__:middleware:MIDDLEWARE asgi"
       ],
@@ -13654,38 +13654,6 @@
       ],
       "owners": [
         "music_app/services/cover_reference_boundary.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/track_path_references.py#TrackPathReferenceBoundary.__call__",
-      "action": "For an actor who may not read paths, rewrite library paths to track references in each JSON/HTML response; resolve references in each query string, JSON body and WebSocket text frame (no database work)",
-      "entrypoints": [
-        "py:music_app/services/track_path_references.py#TrackPathReferenceBoundary.__call__:middleware:MIDDLEWARE asgi"
-      ],
-      "owners": [
-        "music_app/services/track_path_references.py"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-08"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/track_path_references.py#publish_track_references",
-      "action": "Replace every library path in one response body with its track reference, in memory (called per response by the boundary, not a background job)",
-      "entrypoints": [
-        "py:music_app/services/track_path_references.py#publish_track_references:publisher:name"
-      ],
-      "owners": [
-        "music_app/services/track_path_references.py"
       ],
       "rules": [
         "BI-07",
@@ -17887,7 +17855,7 @@
     },
     {
       "id": "py:services/cover_reference_boundary.py#publish_track_references",
-      "action": "Add the track reference after every track path in one response body with a single batched store call (called per response by the boundary, not a background job)",
+      "action": "Add the track reference after every track path in one response body with a single batched store call, or for an actor who may not read paths put it in each library path's place (called per response by the boundary, not a background job)",
       "entrypoints": [
         "py:music_app/services/cover_reference_boundary.py#publish_track_references:publisher:name"
       ],

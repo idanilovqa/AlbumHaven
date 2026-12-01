@@ -9,6 +9,11 @@ actor's library leaves as null (or an unavailable URL), never as itself.
 
 Each track `path` that names a track file of the actor's library also leaves with its `track_id`
 (`publish_track_references`), which the routes that play or open a track accept instead of the path.
+
+Anyone who may not read library paths receives none (COL-07): every JSON string that is a library path
+leaves as its track's member reference, or as "" when it names no track file of the actor's library
+(`withhold_library_paths`). Member references in a query string or JSON body reach the routes as the
+paths they name (`resolve_member_track_references`); the playback socket resolves its own controls.
 """
 
 from __future__ import annotations
@@ -18,13 +23,15 @@ from html import escape, unescape
 import json
 import logging
 import re
-from urllib.parse import unquote
+from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlencode
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from music_app.services.cover_references import CANDIDATE, COVER, REFERENCE_PATTERN, cover_library_id
 from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.track_references import MEMBER_TRACK_PREFIX, member_track_reference, member_track_value
 
 # Server field -> (client field, reference kind). Lookup candidates are the only `candidate`s.
 OUTBOUND_FIELDS: Mapping[str, tuple[str, str]] = {
@@ -67,6 +74,14 @@ NameCovers = Callable[[int, Mapping[str, str]], Mapping[str, str]]
 ResolveCovers = Callable[[int, set[str]], Mapping[str, str]]
 # `(library_id, paths) -> {path: reference}` for those that are track files of the library.
 NameTracks = Callable[[int, set[str]], Mapping[str, str]]
+# `(library_id, references) -> {reference: path}` for those of the library.
+ResolveTracks = Callable[[int, set[str]], Mapping[str, str]]
+
+_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+_WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/]|\\\\")
+# A Windows drive or UNC path as JSON spells it (backslashes escaped).
+_WINDOWS_PATH_MARKER = re.compile(r'[A-Za-z]:(?:\\\\|/)|\\\\\\\\')
+_PATH_VALUE_BEFORE = re.compile(r'"path"\s*:\s*$')
 
 
 def carries_cover_paths(text: str) -> bool:
@@ -150,6 +165,98 @@ def publish_track_references(text: str, library_id: int | None, name_tracks: Nam
     return "".join(pieces) + text[start:]
 
 
+def _is_library_path(value: str, posix_roots: tuple[str, ...]) -> bool:
+    if len(value) < 4:
+        return False
+    if _WINDOWS_PATH.match(value):
+        return True
+    return value.startswith("/") and any(
+        value == root or value.startswith(root.rstrip("/") + "/") for root in posix_roots)
+
+
+def withhold_library_paths(text: str, library_id: int | None, name_tracks: NameTracks, posix_roots: tuple[str, ...]) -> str:
+    """For an actor who may not read paths: `text` with every JSON string that is a library path (a Windows
+    drive or UNC path, or one under a POSIX library root) replaced by its track's member reference, or by ""
+    when it names no track file of the actor's library, and each such `path` followed by its `track_id`.
+    One naming call per text; a store that cannot answer withholds every path."""
+    if _WINDOWS_PATH_MARKER.search(text) is None and not any(f'"{root}' in text for root in posix_roots):
+        return text
+    found = []
+    for match in _JSON_STRING.finditer(text):
+        literal = match.group(0)
+        if "/" not in literal and "\\" not in literal:
+            continue
+        try:
+            value = json.loads(literal)
+        except ValueError:
+            continue
+        if isinstance(value, str) and _is_library_path(value, posix_roots):
+            found.append((match, value))
+    if not found:
+        return text
+    references: Mapping[str, str] = {}
+    if library_id is not None:
+        try:
+            references = name_tracks(library_id, {value for _match, value in found})
+        except Exception as error:
+            _LOGGER.warning("track references: naming failed (%s); every path is withheld", type(error).__name__)
+    pieces, start = [], 0
+    for match, path in found:
+        reference = references.get(path)
+        pieces += [text[start:match.start()], json.dumps(member_track_value(reference, path) if reference else "")]
+        if reference and _PATH_VALUE_BEFORE.search(text[max(0, match.start() - 16):match.start()]):
+            pieces.append(f', "track_id": {json.dumps(reference)}')
+        start = match.end()
+    return "".join(pieces) + text[start:]
+
+
+def resolve_member_track_references(text: str, library_id: int | None, resolve_tracks: ResolveTracks) -> str:
+    """A JSON text with every member track reference replaced by the path it names in the actor's library;
+    an unknown or foreign one stays as it was, so the route answers not found."""
+    if MEMBER_TRACK_PREFIX not in text or library_id is None:
+        return text
+    found = []
+    for match in _JSON_STRING.finditer(text):
+        if MEMBER_TRACK_PREFIX not in match.group(0):
+            continue
+        try:
+            reference = member_track_reference(json.loads(match.group(0)))
+        except ValueError:
+            continue
+        if reference:
+            found.append((match, reference))
+    paths = _resolved_tracks(library_id, {reference for _match, reference in found}, resolve_tracks)
+    if not paths:
+        return text
+    pieces, start = [], 0
+    for match, reference in found:
+        if reference in paths:
+            pieces += [text[start:match.start()], json.dumps(paths[reference])]
+            start = match.end()
+    return "".join(pieces) + text[start:]
+
+
+def resolve_member_track_query(query: bytes, library_id: int | None, resolve_tracks: ResolveTracks) -> bytes:
+    """A query string with every member track reference replaced by the path it names, as above."""
+    if MEMBER_TRACK_PREFIX.encode() not in query or library_id is None:
+        return query
+    pairs = parse_qsl(query.decode("latin-1"), keep_blank_values=True)
+    paths = _resolved_tracks(library_id, {ref for _key, value in pairs if (ref := member_track_reference(value))}, resolve_tracks)
+    if not paths:
+        return query
+    return urlencode([(key, paths.get(member_track_reference(value) or "", value)) for key, value in pairs]).encode("latin-1")
+
+
+def _resolved_tracks(library_id: int, references: set[str], resolve_tracks: ResolveTracks) -> Mapping[str, str]:
+    if not references:
+        return {}
+    try:
+        return resolve_tracks(library_id, references)
+    except Exception as error:
+        _LOGGER.warning("track references: lookup failed (%s); answered not found", type(error).__name__)
+        return {}
+
+
 def resolve_cover_references(text: str, library_id: int | None, resolve_covers: ResolveCovers) -> str:
     """A JSON request body with every cover reference replaced by its path (or null)."""
     matches = list(_INBOUND_JSON.finditer(text))
@@ -166,8 +273,16 @@ def resolve_cover_references(text: str, library_id: int | None, resolve_covers: 
     return _INBOUND_JSON.sub(json_field, text)
 
 
-def _with_references(text: str, library_id: int | None, name_covers: NameCovers, name_tracks: NameTracks) -> str:
-    return publish_track_references(publish_cover_references(text, library_id, name_covers), library_id, name_tracks)
+def _with_references(
+    text: str, library_id: int | None, name_covers: NameCovers, name_tracks: NameTracks,
+    withheld_under: tuple[str, ...] | None,
+) -> str:
+    """Covers named, then tracks: beside their paths for a path reader, else in their place
+    (`withheld_under` holds the POSIX library roots of an actor who may not read paths)."""
+    text = publish_cover_references(text, library_id, name_covers)
+    if withheld_under is None:
+        return publish_track_references(text, library_id, name_tracks)
+    return withhold_library_paths(text, library_id, name_tracks, withheld_under)
 
 
 _REWRITTEN_CONTENT_TYPES = ("application/json", "text/html")
@@ -184,6 +299,31 @@ def _with_length(headers: list[tuple[bytes, bytes]], length: int) -> list[tuple[
     ]
 
 
+def _may_carry_library_paths(text: str) -> bool:
+    return '"/' in text or _WINDOWS_PATH_MARKER.search(text) is not None
+
+
+def _reads_paths(request: Request) -> bool:
+    """Whether the request's (resolved) actor may read library paths; any failure reads none."""
+    # Imported here: app_copy imports this module, and loading `config` early fixes MUSIC_DIR too soon.
+    from music_app.services.policy_asgi import allowed_actions_for_request
+
+    try:
+        return bool(allowed_actions_for_request(request, ("library.paths.read",)).as_payload().get("library.paths.read"))
+    except Exception:
+        return False
+
+
+def _posix_roots(config) -> tuple[str, ...]:
+    from music_app.services.library_roots import configured_library_root_paths_snapshot
+
+    try:
+        roots = configured_library_root_paths_snapshot(config)
+    except Exception:
+        return ()
+    return tuple(str(Path(root)).replace("\\", "/") for root in roots if str(root).startswith("/"))
+
+
 class CoverReferenceBoundary:
     """Pure ASGI middleware over every HTTP response; installed inside the private route boundary."""
 
@@ -198,15 +338,23 @@ class CoverReferenceBoundary:
         store = getattr(scope["app"].state, "cover_reference_store", None)
         track_store = getattr(scope["app"].state, "track_reference_store", None)
 
-        async def library_id() -> int | None:
+        async def actor():
             # The private boundary normally resolved the actor already; the lookup is cached.
-            actor = state.get("current_actor")
-            if actor is None:
+            if state.get("current_actor") is None:
                 try:
-                    actor = await current_actor_from_request(Request(scope))
+                    await current_actor_from_request(Request(scope))
                 except Exception:
                     return None
-            return cover_library_id(actor)
+            return state.get("current_actor")
+
+        async def library_id() -> int | None:
+            return cover_library_id(await actor())
+
+        async def withheld_under() -> tuple[str, ...] | None:
+            """None for a path reader; else the POSIX library roots its responses withhold paths under."""
+            if await actor() is not None and _reads_paths(Request(scope)):
+                return None
+            return _posix_roots(scope["app"].state.config)
 
         def name_covers(library, wanted):
             return store.references_for(library, wanted) if store is not None else {}
@@ -217,6 +365,13 @@ class CoverReferenceBoundary:
         def name_tracks(library, paths):
             return track_store.references_for(library, paths) if track_store is not None else {}
 
+        def resolve_tracks(library, references):
+            return track_store.paths_for(library, references) if track_store is not None else {}
+
+        query = scope.get("query_string") or b""
+        if MEMBER_TRACK_PREFIX.encode() in query:
+            resolved_query = await run_in_threadpool(resolve_member_track_query, query, await library_id(), resolve_tracks)
+            scope = {**scope, "query_string": resolved_query}
         headers = list(scope.get("headers") or [])
         if scope["method"] in _BODY_METHODS and "application/json" in _header(headers, b"content-type").lower():
             request_chunks = []
@@ -229,10 +384,12 @@ class CoverReferenceBoundary:
                     break
             body = b"".join(request_chunks)
             text = body.decode("utf-8", errors="surrogateescape")
+            rewritten = text
             if carries_cover_references(text):
                 rewritten = await run_in_threadpool(resolve_cover_references, text, await library_id(), resolve_covers)
-            else:
-                rewritten = text
+            if MEMBER_TRACK_PREFIX in rewritten:
+                rewritten = await run_in_threadpool(
+                    resolve_member_track_references, rewritten, await library_id(), resolve_tracks)
             if rewritten is not text:
                 body = rewritten.encode("utf-8", errors="surrogateescape")
                 scope = {**scope, "headers": _with_length(headers, len(body))}
@@ -269,8 +426,10 @@ class CoverReferenceBoundary:
             body = b"".join(chunks)
             text = body.decode("utf-8", errors="surrogateescape")
             headers = list(start.get("headers") or [])
-            if carries_cover_paths(text) or carries_track_paths(text):
-                published = await run_in_threadpool(_with_references, text, await library_id(), name_covers, name_tracks)
+            withheld = await withheld_under() if _may_carry_library_paths(text) else None
+            if withheld is not None or carries_cover_paths(text) or carries_track_paths(text):
+                published = await run_in_threadpool(
+                    _with_references, text, await library_id(), name_covers, name_tracks, withheld)
                 body = published.encode("utf-8", errors="surrogateescape")
                 headers = _with_length(headers, len(body))
             await send({**start, "headers": headers})

@@ -1,5 +1,6 @@
 // Read-only evidence that a library path reached a browser: every same-origin response body and WebSocket text
-// frame the page receives is recorded and scanned. Nothing here changes a request or the page.
+// frame the page receives is recorded and scanned. Nothing here changes a request or what the page does; the page
+// only keeps a copy of each blob: URL's text for the recorder.
 
 // The application's own definition of path fields and path values (music_app/services/app_copy.py).
 const PATH_FIELDS = new Set([
@@ -83,7 +84,22 @@ export function findPathExposures(text, contentType, markers) {
  * Records every same-origin response body and WebSocket text frame the page receives until `stop`.
  * `carrying(text)` names the scanned bodies that held `text`, so a scenario can prove what it read was scanned.
  */
-export function observePathExposure(page, { origin, markers }) {
+const BLOB_TEXTS = '__albumHavenPathExposureBlobTexts';
+
+/** In the page: keeps the text of every blob: URL it makes, for the recorder only. */
+function keepBlobTexts(key) {
+  const texts = new Map();
+  Object.defineProperty(window, key, { value: texts });
+  const create = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = (object) => {
+    const url = create(object);
+    if (object instanceof Blob) texts.set(url, object.text());
+    return url;
+  };
+}
+
+export async function observePathExposure(page, { origin, markers }) {
+  await page.addInitScript(keepBlobTexts, BLOB_TEXTS);
   const pending = [];
   const received = [];
   const bodies = new Map();
@@ -100,7 +116,15 @@ export function observePathExposure(page, { origin, markers }) {
     received.push(entry);
     if (response.status() >= 300 && response.status() < 400) return;
     if (!TEXT_TYPE.test(contentType)) return;
-    pending.push(response.body().then(
+    // A blob: URL keeps its page's origin, and Playwright cannot read its body (the player revokes its silence
+    // relay worker's URL as soon as the worker starts): its text is the copy the page kept when it made the blob.
+    const body = response.url().startsWith('blob:')
+      ? page.evaluate(([key, url]) => window[key]?.get(url), [BLOB_TEXTS, response.url()]).then((text) => {
+        if (typeof text !== 'string') throw new Error('the page kept no text for this blob');
+        return Buffer.from(text, 'utf8');
+      })
+      : response.body();
+    pending.push(body.then(
       (body) => {
         const text = body.toString('utf8');
         bodies.set(entry, text);

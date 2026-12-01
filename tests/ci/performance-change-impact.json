@@ -173,7 +173,7 @@
     {
       "paths": [
         "music_app/services/runtime_asset_versions.py",
-          "music_app/services/compressed_static_files.py",
+        "music_app/services/compressed_static_files.py",
         "music_app/services/local_cover_inventory.py",
         "music_app/services/cover_state.py",
         "music_app/services/cover_workflow.py",
@@ -188,12 +188,24 @@
       ]
     },
     {
-      "paths": ["music_app/services/app_copy.py", "music_app/static/js/app-copy.js", "music_app/static/js/app-copy-worker.js"],
-      "targets": ["app-open-all-artists", "artist-tree-scroll-navigation"]
+      "paths": [
+        "music_app/services/app_copy.py",
+        "music_app/static/js/app-copy.js",
+        "music_app/static/js/app-copy-worker.js"
+      ],
+      "targets": [
+        "app-open-all-artists",
+        "artist-tree-scroll-navigation"
+      ]
     },
     {
-      "paths": ["music_app/services/client_layout_preferences.py"],
-      "targets": ["app-open-all-artists", "artist-tree-scroll-navigation"]
+      "paths": [
+        "music_app/services/client_layout_preferences.py"
+      ],
+      "targets": [
+        "app-open-all-artists",
+        "artist-tree-scroll-navigation"
+      ]
     },
     {
       "paths": [
@@ -295,10 +307,14 @@
         "music_app/static/js/audio-worklets/gapless-playback-processor.js",
         "music_app/static/js/runtime/player-streaming-engine.js"
       ],
-      "targets": ["gapless-playback"]
+      "targets": [
+        "gapless-playback"
+      ]
     },
     {
-      "paths": ["music_app/static/js/runtime/track-modal-lightbox-helpers.js"],
+      "paths": [
+        "music_app/static/js/runtime/track-modal-lightbox-helpers.js"
+      ],
       "targets": [
         "selected-artist",
         "all-artists",
@@ -477,7 +493,9 @@
         "music_app/services/edit_state.py",
         "music_app/services/edit_workflows.py"
       ],
-      "targets": ["edit-tags-post-edit"]
+      "targets": [
+        "edit-tags-post-edit"
+      ]
     },
     {
       "paths": [
@@ -495,7 +513,10 @@
         "tests/e2e/syntheticLargeLibrary/editTagsSplitMergePerformance.spec.js",
         "tests/e2e/syntheticLargeLibrary/editTagsApiConsecutivePerformance.spec.js"
       ],
-      "targets": ["edit-tags-split-merge", "edit-tags-api-consecutive"]
+      "targets": [
+        "edit-tags-split-merge",
+        "edit-tags-api-consecutive"
+      ]
     },
     {
       "paths": [
@@ -510,7 +531,13 @@
         "migrations/postgres/0311_index_album_cover_min_edge.sql",
         "tests/e2e/helpers/postgresProjectionFixture.js"
       ],
-      "targets": ["selected-artist", "cover-lookup", "artist-family", "search-all-artists", "search-browse"]
+      "targets": [
+        "selected-artist",
+        "cover-lookup",
+        "artist-family",
+        "search-all-artists",
+        "search-browse"
+      ]
     },
     {
       "paths": [
@@ -518,7 +545,19 @@
         "music_app/services/postgres_first_requests.py",
         "music_app/services/foreground_requests.py"
       ],
-      "targets": ["all-artists", "selected-artist", "root-album-browse", "app-open-all-artists", "artist-tree-scroll-navigation", "artist-family", "search-all-artists", "search-browse", "utility-problematic-files", "problematic-files-focused", "cover-lookup"]
+      "targets": [
+        "all-artists",
+        "selected-artist",
+        "root-album-browse",
+        "app-open-all-artists",
+        "artist-tree-scroll-navigation",
+        "artist-family",
+        "search-all-artists",
+        "search-browse",
+        "utility-problematic-files",
+        "problematic-files-focused",
+        "cover-lookup"
+      ]
     },
     {
       "paths": [
@@ -536,7 +575,9 @@
         "tests/e2e/helpers/postgresProjectionFixture.js",
         "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js"
       ],
-      "targets": ["cold-start"]
+      "targets": [
+        "cold-start"
+      ]
     },
     {
       "paths": [
@@ -566,7 +607,9 @@
         "tests/ci/fixture-scenarios.json",
         "tests/e2e/syntheticLargeLibrary/looseTracksOpenPerformance.spec.js"
       ],
-      "targets": ["loose-tracks-open"]
+      "targets": [
+        "loose-tracks-open"
+      ]
     },
     {
       "paths": [
@@ -579,7 +622,9 @@
         "music_app/static/js/runtime/gallery-refresh-and-status.js",
         "tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js"
       ],
-      "targets": ["search-during-scan"]
+      "targets": [
+        "search-during-scan"
+      ]
     }
   ]
 }

@@ -464,6 +464,9 @@ def _private_resource(request: Request, route_path: str) -> ResourceScope | None
         private_path = str(request.query_params.get("path") or "").strip()
         if private_path:
             return ResourceScope("media", _privacy_reference(private_path, request))
+        track_reference = str(request.query_params.get("track") or "").strip()
+        if track_reference and route_path == "/playback/waveform":
+            return ResourceScope("media", _privacy_reference(track_reference, request))
     if route_path == "/cover/{reference}":
         return ResourceScope("cover", _safe_reference(request.url.path.rsplit("/", 1)[-1], request))
     if route_path == "/loops/media/{loop_id}":

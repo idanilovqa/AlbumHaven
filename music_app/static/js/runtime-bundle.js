@@ -45371,9 +45371,9 @@ async function openCoverLookupModal(album, options = {}) {
   // tracks now belong to two or more albums (the summary's possible_split) stays invisible until the gallery
   // answers, so a split goes straight to the release chooser without a flash of the lookup; that wait has no
   // timeout, because showing the lookup and then removing it is the flash. A split known here never opens it.
+  // A gallery cached before the split (an earlier opening) does not show the album is still one (FTC-COVERS-046).
   const awaitIdentity = Boolean(requestedTaskId)
     && matchingTask?.possible_split === true
-    && !cachedGallery
     && album.identity_resolution !== 'album_split_choice';
   els.overlay.toggleAttribute?.('data-awaiting-identity', awaitIdentity);
   const openSession = coverLookupModalSession;

@@ -14648,11 +14648,11 @@ function sendAndroidBridgeCommand(name, payload = {}) {
   });
 }
 
+// A page that paints is alive, also while it waits on a slow server ("Loading selection"): its
+// requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable), so
+// only a document that cannot paint needs the shell to replace it.
 function foregroundDocumentHealthy() {
-  const loader = document.getElementById?.('library-loader');
-  const loadingSelection = loader && !loader.hidden
-    && document.getElementById?.('library-loader-title')?.textContent === 'Loading selection';
-  return document.visibilityState !== 'hidden' && !loadingSelection;
+  return document.visibilityState !== 'hidden';
 }
 
 // The native shell replaces a foregrounded document only when it cannot paint and report healthy.

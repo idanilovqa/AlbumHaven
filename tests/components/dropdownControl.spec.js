@@ -194,8 +194,12 @@ test('the Edit Tags exception dropdown opens and closes in the frame after the p
   for (const sheet of appStylesheets()) {
     await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static', sheet) });
   }
+  // The page's own state owner (core-state-and-helpers.js), as the Edit Tags selection reads state.tagEditor.
   await page.addScriptTag({ content: `
-    var state = { view: { non_album_tracks: [] } };
+    window.appBootstrap = { getInitialView: () => ({ query: '', selected_artist: '', non_album_tracks: [] }) };
+  ` });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/core-state-and-helpers.js') });
+  await page.addScriptTag({ content: `
     function escapeHtml(value) { return String(value ?? ''); }
     function getTagEditorElements() { return { form: document.getElementById('tag-editor-form') }; }
   ` });

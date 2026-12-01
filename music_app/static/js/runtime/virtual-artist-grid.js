@@ -2265,6 +2265,22 @@ class VirtualArtistGrid {
       if (!(image instanceof HTMLImageElement)) return;
       const productionUrl = String(image.getAttribute('data-gallery-cover-src') || '').trim();
       if (!productionUrl || image.getAttribute('data-gallery-cover-loading') === '1') return;
+      const startupDisplayUrl = typeof takeStartupDecodedGalleryCover === 'function'
+        ? takeStartupDecodedGalleryCover(productionUrl)
+        : '';
+      if (startupDisplayUrl) {
+        // The startup preview already decoded this cover: show it now, and still store it for later visits.
+        image.removeAttribute('data-gallery-cover-src');
+        image.loading = 'eager';
+        image.setAttribute('src', startupDisplayUrl);
+        if (typeof galleryCoverLoadScheduler !== 'undefined') {
+          galleryCoverLoadScheduler.enqueue(productionUrl, {
+            generation: this._coverLoadGeneration,
+            priority: 'background',
+          });
+        }
+        return;
+      }
       image.setAttribute('data-gallery-cover-loading', '1');
       image.removeAttribute('data-gallery-cover-src');
       if (typeof galleryCoverLoadScheduler !== 'undefined') {
@@ -2279,6 +2295,9 @@ class VirtualArtistGrid {
         image.setAttribute('src', productionUrl);
       }
     });
+    if (rootEl === this.containerEl && typeof releaseStartupDecodedGalleryCovers === 'function') {
+      releaseStartupDecodedGalleryCovers();
+    }
   }
 
   scheduleSelectedFamilyCoverPrefetch() {

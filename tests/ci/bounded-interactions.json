@@ -3650,6 +3650,21 @@
       "rollback": "Test-only contract; startup hydration is unchanged. Reverting returns this entry to an unproven hot path, which the guard rejects."
     },
     {
+      "id": "js:runtime/gallery-refresh-and-status.js#holdRootGalleryContinuationUntilIdle",
+      "action": "Release the startup page's first root-gallery continuation once the browser is idle after the initial render",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#holdRootGalleryContinuationUntilIdle:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/gallery-refresh-and-status.js#fetchAndRender",
       "action": "Navigate Home, to an artist with repeated presses, to a queued search, and to a pending search",
       "entrypoints": [
@@ -13604,6 +13619,22 @@
       ],
       "owners": [
         "music_app/services/foreground_requests.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/compressed_static_files.py#StaticAssetFastPath.__call__",
+      "action": "Answer a public /static/ read before the per-request application middleware, keeping the runtime-asset Cache-Control policy",
+      "entrypoints": [
+        "py:music_app/services/compressed_static_files.py#StaticAssetFastPath.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/compressed_static_files.py"
       ],
       "rules": [
         "BI-03",

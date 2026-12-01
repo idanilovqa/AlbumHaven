@@ -396,6 +396,8 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
         CompressedStaticFiles,
+        StaticAssetFastPath,
+        runtime_asset_cache_control,
         static_gzip_cache,
     )
     from music_app.services.library_watch_health import (
@@ -452,20 +454,6 @@ def _configure_asgi_app(app, runtime) -> None:
     # Added before the private boundary so it runs inside it, where the actor is resolved.
     app.add_middleware(CoverReferenceBoundary)
     install_private_route_boundary(app)
-    immutable_nested_javascript_paths = {
-        "/static/js/audio-worklets/gapless-playback-processor.js",
-        "/static/js/runtime/alert-components.js",
-    }
-
-    def is_versioned_live_asset(path: str) -> bool:
-        if path == "/static/app.js" or path.startswith("/static/css/"):
-            return True
-        if path in immutable_nested_javascript_paths:
-            return True
-        if not path.startswith("/static/js/"):
-            return False
-        return "/" not in path.removeprefix("/static/js/")
-
     @app.middleware("http")
     async def require_runtime_javascript_revalidation(request, call_next):
         if (
@@ -485,22 +473,15 @@ def _configure_asgi_app(app, runtime) -> None:
             }:
                 local_cover_inventory.note_foreground_activity()
         response = await call_next(request)
-        path = request.url.path
-        if (
-            path == "/static/app.js"
-            or path.startswith("/static/js/")
-            or path.startswith("/static/css/")
-        ):
-            runtime_asset_version = app.state.runtime_asset_version
-            if (
-                response.status_code == 200
-                and is_versioned_live_asset(path)
-                and runtime_asset_version != "missing"
-                and request.query_params.multi_items() == [("v", runtime_asset_version)]
-            ):
-                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-            else:
-                response.headers["Cache-Control"] = "no-store, max-age=0"
+        # Reads of /static/ are answered by StaticAssetFastPath before this middleware.
+        cache_control = runtime_asset_cache_control(
+            request.url.path,
+            response.status_code,
+            request.scope.get("query_string", b""),
+            app.state.runtime_asset_version,
+        )
+        if cache_control:
+            response.headers["Cache-Control"] = cache_control
         # Outside the private boundary, so the actor it resolved is known here.
         mark_app_copy_data(request, response)
         if (
@@ -514,9 +495,16 @@ def _configure_asgi_app(app, runtime) -> None:
 
     # Outside every middleware that changes a body, so it compresses the final JSON body.
     app.add_middleware(JsonGzipMiddleware)
+    static_files = CompressedStaticFiles(directory=str(static_dir))
+    # Public asset reads skip the per-request middleware above; the mount still names the route.
+    app.add_middleware(
+        StaticAssetFastPath,
+        static_app=static_files,
+        runtime_asset_version=lambda: app.state.runtime_asset_version,
+    )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
-    app.mount("/static", CompressedStaticFiles(directory=str(static_dir)), name="static")
+    app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)
     app.include_router(account_asgi_router)

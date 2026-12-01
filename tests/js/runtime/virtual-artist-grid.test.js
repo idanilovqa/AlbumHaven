@@ -6224,6 +6224,39 @@ test('gallery cover activation schedules visible images before overscan images',
   );
 });
 
+test('gallery cover activation shows a cover the startup preview decoded and still stores it', () => {
+  const { context } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const decoded = new Map([['/cover/preview', 'http://127.0.0.1/cover/preview']]);
+  const released = [];
+  context.takeStartupDecodedGalleryCover = (url) => {
+    const displayUrl = decoded.get(url) || '';
+    decoded.delete(url);
+    return displayUrl;
+  };
+  context.releaseStartupDecodedGalleryCovers = () => released.push(true);
+  const image = (id) => {
+    const element = new context.HTMLImageElement();
+    element.setAttribute('data-gallery-cover-src', `/cover/${id}`);
+    element.setAttribute('data-gallery-cover-priority', 'visible');
+    return element;
+  };
+  const preview = image('preview');
+  const other = image('other');
+
+  virtualGrid.activateGalleryCoverImages({ querySelectorAll: () => [preview, other] });
+
+  assert.equal(preview.getAttribute('src'), 'http://127.0.0.1/cover/preview');
+  assert.equal(preview.getAttribute('data-gallery-cover-src') || null, null);
+  assert.equal(preview.getAttribute('data-gallery-cover-loading') || null, null);
+  assert.equal(other.getAttribute('data-gallery-cover-loading'), '1');
+  assert.deepEqual(
+    context.galleryCoverSchedulerEnqueues.map(({ productionUrl, priority, image: target }) => [productionUrl, priority, Boolean(target)]),
+    [['/cover/preview', 'background', false], ['/cover/other', 'visible', true]],
+  );
+  assert.deepEqual(released, [], 'only the gallery root releases the preview covers');
+});
+
 test('artist blocks place owned albums before a counted Featured On subsection', () => {
     const { context } = createRuntimeContext();
     const virtualGrid = vm.runInContext('virtualGrid', context);

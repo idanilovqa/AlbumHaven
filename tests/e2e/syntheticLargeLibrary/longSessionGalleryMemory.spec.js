@@ -7,6 +7,7 @@ import {
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
 
+// Owner-approved (2026-12-01, "slightly increase"): 1000 ms target, 400 ms grace, 1400 ms ceiling.
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
   'gallery-artwork-diversity.firstVisibleDecodedMs',
 );
@@ -39,6 +40,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
   const traffic = { pending: 0, started: 0, finished: 0, failed: 0, galleryPages: 0 };
   let firstVisibleDecodedTiming = null;
   let firstVisibleDecodedError = null;
+  let firstVisibleDecodedPhases = null;
   let slowestWindowRecoveryTiming = null;
   let origin = null;
   const onRequest = request => {
@@ -236,6 +238,25 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       performance.now() - firstVisibleDecodedStartedAt,
       FIRST_VISIBLE_DECODED_BUDGET,
     );
+    // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own navigation and resource timings
+    firstVisibleDecodedPhases = await page.evaluate(() => {
+      const nav = performance.getEntriesByType('navigation')[0];
+      const at = (value) => Math.round(Number(value) || 0);
+      const resources = performance.getEntriesByType('resource');
+      const lastEnd = (filter) => at(Math.max(0, ...resources.filter(filter).map((entry) => entry.responseEnd)));
+      const bundle = resources.find((entry) => entry.name.includes('/static/js/runtime-bundle.js'));
+      const covers = resources.filter((entry) => new URL(entry.name).pathname.startsWith('/cover/'));
+      return {
+        responseStart: at(nav?.responseStart), responseEnd: at(nav?.responseEnd),
+        domInteractive: at(nav?.domInteractive), domContentLoaded: at(nav?.domContentLoadedEventEnd),
+        staticRequests: resources.filter((entry) => new URL(entry.name).pathname.startsWith('/static/')).length,
+        lastStylesheetEnd: lastEnd((entry) => entry.initiatorType === 'link' && entry.name.includes('.css')),
+        bundleEnd: at(bundle?.responseEnd),
+        firstCoverRequest: at(Math.min(...covers.map((entry) => entry.startTime))),
+        now: at(performance.now()),
+      };
+    });
+    console.log(`First visible decoded artwork phases: ${JSON.stringify(firstVisibleDecodedPhases)}`);
     if (firstVisibleDecodedError) {
       expectTimingBudgetOutcome(
         expect,
@@ -317,7 +338,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
           firstVisibleCoverReadinessGated: true, windowRecoveryBudgetGated: true,
           memoryBoundsGated: true, forcedGarbageCollection: false,
           soakMode: SOAK_MODE, traversalSteps: TRAVERSAL_STEPS, traversalCycles: TRAVERSAL_CYCLES,
-          firstVisibleDecodedTiming, slowestWindowRecoveryTiming, coverRecoveryTimings,
+          firstVisibleDecodedTiming, firstVisibleDecodedPhases, slowestWindowRecoveryTiming, coverRecoveryTimings,
           unavailableMetrics: ['renderer-private-bytes: no reliable page PID mapping',
             'decoded-image-bytes', 'detached-DOM-node-count', 'observer-count'],
           cardCoverageScope: 'cumulative visible section-key plus card-key occurrences, including no-art; repeat visits count once; distinct album keys and retained occurrences are separate telemetry',

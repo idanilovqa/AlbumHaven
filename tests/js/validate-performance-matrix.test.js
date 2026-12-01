@@ -342,6 +342,26 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(job, /album-haven-app\/test-results\/playwright-artifacts/);
 });
 
+test('a focused heavy-gates run derives the artwork-diversity fixture with the same pinned generator', () => {
+  const heavyGates = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  const gateRunner = fs.readFileSync(path.join(repoRoot, 'scripts', 'run-regression-gate.ps1'), 'utf8');
+  assert.match(heavyGates, /repository:\s*idanilovqa\/album-haven-test-data/);
+  assert.match(heavyGates, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
+  assert.match(heavyGates, /ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=/);
+  assert.match(gateRunner, new RegExp(`\\$generatorCommit\\s*=\\s*'${ARTWORK_GENERATOR_COMMIT}'`));
+  for (const [parameter, value] of [
+    ['GeneratorCheckout', '\\$generatorCheckout'],
+    ['ExpectedFixtureRelease', `'${FIXTURE_RELEASE.replaceAll('.', '\\.')}'`],
+    ['BaseManifestSha256', `'${FIXTURE_MANIFEST_SHA256}'`],
+    ['GeneratorCommit', '\\$generatorCommit'],
+    ['VariantCount', '512'],
+    ['SourceMaxEdge', '960'],
+  ]) {
+    assert.match(gateRunner, new RegExp(`${parameter}\\s*=\\s*${value}`));
+  }
+  assert.match(gateRunner, /-PerformanceContract local `\s*\r?\n\s*@derivedFixture/);
+});
+
 test('each target retains individual result, diagnostics, and foundation artifacts', () => {
   const job = performanceJobSource();
   for (let slot = 1; slot <= 19; slot += 1) {

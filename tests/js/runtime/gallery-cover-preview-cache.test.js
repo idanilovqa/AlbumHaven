@@ -49,7 +49,7 @@ test('distinct cover writes do not enumerate the entire persistent cache per ent
 const helperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-cover-preview-cache.js');
 const helperSource = fs.readFileSync(helperPath, 'utf8');
 
-function createContext() {
+function createContext({ document = undefined, location = undefined } = {}) {
   const warnings = [];
   class FakeImageElement {
     constructor() { this.attributes = {}; this.src = ''; }
@@ -92,9 +92,12 @@ function createContext() {
       return true;
     },
     console: { warn(...args) { warnings.push(args); } },
+    document,
+    location,
     globalThis: null,
   };
   context.globalThis = context;
+  if (typeof document === 'function') context.document = document(context);
   vm.createContext(context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   context.GalleryCoverPreviewCache = vm.runInContext('GalleryCoverPreviewCache', context);
@@ -102,6 +105,8 @@ function createContext() {
   context.commitGalleryCoverImageRequest = vm.runInContext('commitGalleryCoverImageRequest', context);
   context.loadGalleryCoverPreviewImage = vm.runInContext('loadGalleryCoverPreviewImage', context);
   context.galleryCoverPreviewCache = vm.runInContext('galleryCoverPreviewCache', context);
+  context.takeStartupDecodedGalleryCover = vm.runInContext('takeStartupDecodedGalleryCover', context);
+  context.releaseStartupDecodedGalleryCovers = vm.runInContext('releaseStartupDecodedGalleryCovers', context);
   return { context, warnings };
 }
 
@@ -1781,4 +1786,30 @@ test('a saved cover shows its new version and never the stale one', async () => 
   const stale = await reopened.resolve(before);
   assert.equal(stale.displayUrl, 'blob:unexpected-again');
   assert.equal(fetched.at(-1), before);
+});
+
+test('startup preview covers that already decoded are offered once to the gallery card that replaces them', () => {
+  let selector = '';
+  const origin = 'http://127.0.0.1:4173';
+  const { context } = createContext({
+    document: ({ HTMLImageElement }) => ({
+      querySelectorAll(value) {
+        selector = value;
+        return [
+          ['/cover/decoded?size=480&v=1', true, 480],
+          ['/cover/loading?size=480&v=1', false, 0],
+          ['/static/images/placeholder.png', true, 64],
+        ].map(([src, complete, naturalWidth]) => Object.assign(new HTMLImageElement(), {
+          complete, naturalWidth, currentSrc: `${origin}${src}`, attributes: { src },
+        }));
+      },
+    }),
+    location: { origin, href: `${origin}/` },
+  });
+
+  assert.equal(selector, '[data-startup-preview-card] .cover img[src]');
+  assert.equal(context.takeStartupDecodedGalleryCover('/cover/loading?size=480&v=1'), '');
+  assert.equal(context.takeStartupDecodedGalleryCover('/static/images/placeholder.png'), '');
+  assert.equal(context.takeStartupDecodedGalleryCover('/cover/decoded?size=480&v=1'), `${origin}/cover/decoded?size=480&v=1`);
+  assert.equal(context.takeStartupDecodedGalleryCover('/cover/decoded?size=480&v=1'), '', 'each preview cover is taken once');
 });

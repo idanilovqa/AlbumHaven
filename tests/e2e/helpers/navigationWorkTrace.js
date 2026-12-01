@@ -19,11 +19,15 @@ export async function observeNavigationWork(page) {
       page.off('request', onRequest);
       try {
         const after = await readMetrics();
+        // Nodes and listeners left behind, not garbage Chrome has yet to collect (owner-approved
+        // 2026-11-30): collected after the task time is read, so the collection is not counted.
+        await session.send('HeapProfiler.collectGarbage');
+        const retained = await readMetrics();
         return {
           requests: [...requests],
           mainThreadMs: Math.round((after.TaskDuration - before.TaskDuration) * 1000),
-          nodes: after.Nodes,
-          listeners: after.JSEventListeners,
+          nodes: retained.Nodes,
+          listeners: retained.JSEventListeners,
         };
       } finally {
         await session.detach();

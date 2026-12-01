@@ -449,11 +449,12 @@ def test_status_and_every_nonpublic_path_require_authentication():
     assert resolver.calls == [None, None]
 
 
+@pytest.mark.parametrize("path", ["/", "/albums", "/loose-tracks"])
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
-def test_anonymous_root_redirects_to_login(method):
+def test_anonymous_app_shell_redirects_to_login(method, path):
     app, resolver = _app(CurrentActor.anonymous())
 
-    status, body, headers = _request(app, "/", method=method, include_headers=True)
+    status, body, headers = _request(app, path, method=method, include_headers=True)
 
     assert status == 303
     assert body == b""

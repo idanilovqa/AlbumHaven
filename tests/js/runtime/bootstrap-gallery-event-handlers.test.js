@@ -1014,6 +1014,42 @@ test('two fingers moved together pan the zoomed picture, and a pinch is never ta
   assert.equal(context.state.lightbox.zoom, 2);
 });
 
+test('a picture dragged far while zoomed drifts back as the wheel zooms out and is centred at fit, never off screen', () => {
+  const { context, image, onScreen } = createPinchLightbox();
+  const mouse = (clientX, clientY, deltaY = 0) => ({
+    target: { closest: (selector) => (selector === '#image-lightbox-image' || selector === '#image-lightbox' ? image : null) },
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX, clientY, deltaY, preventDefault() {},
+  });
+  for (let step = 0; step < 10; step += 1) context.handleGalleryBootstrapWheel(mouse(280, 140, -120));
+  const zoomedIn = context.state.lightbox.zoom;
+  assert.ok(zoomedIn >= 3, `zoomed in to ${zoomedIn}`);
+
+  // Dragged almost off the screen to the left and up.
+  context.handleGalleryBootstrapPointerDown(mouse(280, 140));
+  context.handleGalleryBootstrapPointerMove(mouse(-3000, -2000));
+  context.handleGalleryBootstrapPointerUp(mouse(-3000, -2000));
+
+  /** The picture still covers the frame it fills at fit (100..300 x 50..150), so it is on screen. */
+  const assertCoversFrame = (when) => {
+    const topLeft = onScreen(100, 50);
+    const bottomRight = onScreen(300, 150);
+    assert.ok(topLeft.x <= 100.001 && topLeft.y <= 50.001 && bottomRight.x >= 299.999 && bottomRight.y >= 149.999,
+      `${when}: the picture spans ${JSON.stringify({ topLeft, bottomRight })}`);
+  };
+  assertCoversFrame('after the drag');
+  let previousOffset = Math.hypot(context.state.lightbox.panX, context.state.lightbox.panY);
+  while (context.state.lightbox.zoom > 1) {
+    context.handleGalleryBootstrapWheel(mouse(150, 100, 120));
+    assertCoversFrame(`zoomed out to ${context.state.lightbox.zoom}`);
+    const offset = Math.hypot(context.state.lightbox.panX, context.state.lightbox.panY);
+    assert.ok(offset <= previousOffset + 0.001, `the picture drifts back as it zooms out: ${previousOffset} -> ${offset}`);
+    previousOffset = offset;
+  }
+  const centre = onScreen(200, 100);
+  assert.deepEqual([context.state.lightbox.panX, context.state.lightbox.panY, centre.x, centre.y], [0, 0, 200, 100],
+    'at fit the picture is centred where it opened');
+});
+
 test('the open picture view keeps the page itself from zooming under a pinch', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'modals.css'), 'utf8');
   assert.match(css, /\.image-lightbox\s*\{[^}]*touch-action:\s*none/);

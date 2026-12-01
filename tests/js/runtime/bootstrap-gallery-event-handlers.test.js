@@ -6617,6 +6617,77 @@ test('request capture: history steps request the restored view once, Home throug
   });
 });
 
+// The gallery with every source loaded: its own source totals answer /home-data?source_totals=1.
+const SOURCE_TOTAL_SCOPES = [
+  '', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+  'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals',
+];
+function sourcesGallery(albums) {
+  const categories = ['main_library', 'new_arrivals', 'hoard'];
+  const groups = [{
+    artist: 'Broadcast',
+    albums: Array.from({ length: albums }, (_, index) => ({ key: `broadcast-${index}`, library_root_category: categories[index % 3] })),
+  }];
+  const respond = url => (new URL(url, 'http://localhost').searchParams.get('source_totals') === '1'
+    ? { inventory_mutation_revision: 0,
+      source_totals_by_scope: Object.fromEntries(SOURCE_TOTAL_SCOPES.map(key => [key, { artist_count: 1, album_count: albums }])) }
+    : { ...JSON.parse(JSON.stringify(ROOT_GALLERY)), artist_groups: groups });
+  const handlers = freshlyLoadedGallery('http://localhost/', {
+    ...ROOT_GALLERY, artist_groups: groups, visible_library_categories: categories, loaded_library_categories: categories,
+    inventory_mutation_revision: 0,
+  }, respond);
+  const { context } = handlers;
+  vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
+  context.state.gallery.mainState = context.createGalleryMainState({});
+  Object.assign(context, { persistCurrentGalleryDisplayPreferences() {}, renderArtistGroups() {} });
+  const pushed = [];
+  context.window.history = {
+    state: null,
+    pushState(_state, _title, href) { pushed.push(href); context.window.location.href = href; },
+  };
+  return { ...handlers, pushed };
+}
+
+test('request capture: a Sources toggle writes the address and reloads its sources once; controls set to the shown view send nothing', async () => {
+  const id = 'js:runtime/gallery-main-interactions.js#transitionGalleryMain';
+  await measureInteractionContract(id, {
+    // A Sources toggle always changes the selection, so the gallery controls that can name the view
+    // already shown are the view picker and Split albums: picked again from a fresh page they load nothing.
+    async alreadyShown(albums) {
+      const { context, capture, pushed } = sourcesGallery(albums);
+      const { view, splitAlbums } = context.state.gallery.mainState;
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        context.transitionGalleryMain({ type: 'set-view', view });
+        context.transitionGalleryMain({ type: 'set-split-albums', mode: splitAlbums });
+      }
+      await settleGallery();
+      assert.deepEqual(pushed, [], 'the shown view keeps its address');
+      return { requests: capture.urls() };
+    },
+    setup: albums => sourcesGallery(albums),
+    async act({ context, capture, pushed }) {
+      const before = capture.requests.length;
+      const pushedBefore = pushed.length;
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      assert.deepEqual(pushed.slice(pushedBefore).map(href => new URL(href).searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
+      const urls = capture.urls().slice(before);
+      const sourceLoads = urls.map(url => new URL(url, 'http://localhost')).filter(url => url.pathname === '/view-data');
+      assert.deepEqual(sourceLoads.map(url => url.searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
+      return { requests: urls };
+    },
+  });
+});
+
 test('Back from a search shows the address it reaches without the search at once, before its view loads', async () => {
   const { context } = freshlyLoadedGallery('http://localhost/?q=neal+morse', { ...ROOT_GALLERY, query: 'neal morse' });
   const input = context.document.getElementById('search-input');

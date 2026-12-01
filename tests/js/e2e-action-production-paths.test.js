@@ -1447,7 +1447,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
     resolution: '.cover-lookup-art-resolution',
     source: '.cover-lookup-art-source',
   };
-  const card = ({ id, imageSrc, name, resolution, selected, source }) => {
+  const card = ({ id, imageSrc, name, resolution, selected, source, suggested }) => {
     const descendants = new Map([
       [selectors.image, { getAttribute: (attribute) => (attribute === 'src' ? imageSrc : null) }],
       [selectors.name, { textContent: name }],
@@ -1455,7 +1455,9 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       [selectors.source, { textContent: source }],
     ]);
     return {
-      classList: { contains: (className) => className === 'is-active' && selected },
+      classList: {
+        contains: (className) => (className === 'is-active' && selected) || (className === 'is-suggested' && suggested),
+      },
       getAttribute: (attribute) => (attribute === 'data-select-remote-cover' ? id : null),
       querySelector: (selector) => descendants.get(selector) || null,
     };
@@ -1468,6 +1470,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '2937x6819',
       selected: true,
       source: 'Manual URL',
+      suggested: false,
     }),
     card({
       id: 'coverartarchive:release-017:booklet',
@@ -1476,6 +1479,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '1200x1200',
       selected: false,
       source: 'Cover Art Archive',
+      suggested: true,
     }),
   ];
   let evaluateAllCalls = 0;
@@ -1509,6 +1513,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '2937x6819',
       selected: true,
       source: 'Manual URL',
+      suggested: false,
     },
     {
       id: 'coverartarchive:release-017:booklet',
@@ -1517,6 +1522,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '1200x1200',
       selected: false,
       source: 'Cover Art Archive',
+      suggested: true,
     },
   ]);
   assert.equal(evaluateAllCalls, 1, 'The action must capture one browser-side candidate snapshot.');

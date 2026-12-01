@@ -3514,7 +3514,7 @@
     },
     {
       "id": "js:runtime/gallery-main-interactions.js#transitionGalleryMain",
-      "action": "fetchAndRender requests installed by transitionGalleryMain",
+      "action": "Hide and show a source, each repeated; from a fresh page, pick the gallery view and Split albums mode already shown",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-main-interactions.js#transitionGalleryMain:request:fetchAndRender"
       ],
@@ -3526,14 +3526,30 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/home-data",
           "/view-data"
         ],
         "forbidden": []
-      }
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 1000
+      },
+      "budgets": {
+        "requests": 3
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/bootstrap-gallery-event-handlers.test.js",
+      "testIdentity": "request capture: a Sources toggle writes the address and reloads its sources once; controls set to the shown view send nothing",
+      "performanceTargets": [],
+      "rollback": "Test-only request-capture contract; gallery transitions are unchanged. Reverting returns the entry to a static proof, which the guard rejects for a navigation entrypoint.",
+      "alreadyShown": true
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#browseScannedLibrarySnapshot",

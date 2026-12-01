@@ -16280,6 +16280,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/coverLookupSelectionDuringUpdate.spec.js",
+    "case": "a progress block or a new provider group ahead of the shown cards keeps their nodes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "leading-insert-keeps-shown-card-nodes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/anchorJoinGeometry.spec.js",
     "case": "Album Types trigger and panel form one outline at 1440 px",
     "profile": null,
@@ -17654,36 +17669,6 @@
       "filter-click-no-list-request",
       "search-paging-beyond-first-page",
       "per-type-actionable-detail"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/albumAdditionalArtbox.spec.js",
-    "case": "two artboxes stay square inside the cover column (new Add art box)",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "two-artboxes-stay-square-inside-the-cover-column-new-add-art-box"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/albumAdditionalArtbox.spec.js",
-    "case": "two artboxes stay square inside the cover column (saved art with links)",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "two-artboxes-stay-square-inside-the-cover-column-saved-art-with-links"
     ],
     "ownerApproval": "approved"
   },

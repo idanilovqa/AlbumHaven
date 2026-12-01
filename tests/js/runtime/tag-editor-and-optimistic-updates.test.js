@@ -330,6 +330,14 @@ test('re-rendering an unchanged album keeps its header (and Close) in place', ()
   assert.match(html, /Stable Album/);
 });
 
+test("buildPlayerTrackPayload carries the server's track reference into trackId, and none when it gave none", () => {
+  const context = loadHelper([]);
+
+  assert.equal(context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac', track_id: 'TrackReference00000001' }).trackId,
+    'TrackReference00000001');
+  assert.equal('trackId' in context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac' }), false);
+});
+
 test('buildPlayerTrackPayload carries numeric duration_seconds into durationSeconds', () => {
   const context = loadHelper([]);
 

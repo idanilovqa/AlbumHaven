@@ -324,6 +324,13 @@ would invalidate ledger history. Dropping the table discards only transient
 ownership leases, not listen-history rows, but must not occur while any running
 application depends on durable ownership.
 
+Migration `0203_create_track_references.sql` adds `library.track_references`: one
+random 22-character reference per track file of a library, so pages, the player
+and the streaming socket can name a track without its file path. The runtime
+role may only read and insert. `0204_backfill_track_references.sql` names every
+track file of the inventory once and writes nothing else; it is idempotent.
+Both are additive; older application versions leave the table unused.
+
 Migration `0106_create_android_artifact_access.sql` adds two additive tables for
 attested Android update downloads. `app.android_artifact_challenges` holds only the
 SHA-256 of each single-use, two-minute attestation or request nonce, bound to the

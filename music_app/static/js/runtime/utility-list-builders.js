@@ -851,9 +851,11 @@ async function openPlayerTrackAlbum(track, modalOptions = {}) {
   }
   const path = String(track?.path || '');
   if (!path) return false;
+  const trackId = String(track?.trackId || '');
+  const query = trackId ? `track=${encodeURIComponent(trackId)}` : `track_path=${encodeURIComponent(path)}`;
   let message = "The playing album couldn't be opened. Try again.";
   try {
-    const response = await fetchRetryingPendingProjection(`/album-details?track_path=${encodeURIComponent(path)}`, {
+    const response = await fetchRetryingPendingProjection(`/album-details?${query}`, {
       headers: { Accept: 'application/json' },
     });
     const payload = await response.json().catch(() => null);

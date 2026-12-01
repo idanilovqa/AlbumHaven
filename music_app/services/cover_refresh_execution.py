@@ -28,6 +28,7 @@ from music_app.services.cover_workflow import (
 )
 from music_app.services.covers import find_cover_image, images_are_visually_similar
 from music_app.services import cover_refresh_provider
+from music_app.services.cover_refresh_runtime import record_cover_change
 from music_app.services.cover_provider_candidates import (
     CoverCandidate,
     cover_candidate_to_lookup_match,
@@ -1280,6 +1281,8 @@ def _run_cover_jobs(
 
     with cache_lock:
         if owns_progress():
+            if changed:
+                record_cover_change(library_state)
             library_state["covers_current_folder"] = ""
             library_state["covers_in_progress"] = False
     result = {

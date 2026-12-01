@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import subprocess
 import time
-from typing import Any, Coroutine
+from typing import Any, Callable, Coroutine
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
@@ -45,6 +45,8 @@ from music_app.services.playback_pcm import (
     read_native_sample_rate,
 )
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
+from music_app.services.cover_references import REFERENCE_PATTERN, cover_library_id
+from music_app.services.track_references import track_path_for_actor
 from music_app.services.waveform_peaks import (
     WAVEFORM_ANALYZER_VERSION,
     WaveformPeaksBusyError,
@@ -144,6 +146,7 @@ def _resolve_waveform_media_path(config: dict[str, object], raw_path: str) -> Pa
 async def playback_waveform(
     request: Request,
     path: str = "",
+    track: str = "",
     loop_id: str = "",
     cachedOnly: str = "",
     bins: int = 280,
@@ -154,12 +157,22 @@ async def playback_waveform(
     if bins not in {280, 720}:
         return JSONResponse({"error": "Unsupported waveform sample count"}, status_code=400)
     requested_path = str(path or "").strip()
+    requested_track = str(track or "").strip()
     requested_loop_id = str(loop_id or "").strip()
-    if requested_path and requested_loop_id:
+    if sum(map(bool, (requested_path, requested_track, requested_loop_id))) > 1:
         return JSONResponse(
-            {"error": "Provide either path or loop_id, not both"},
+            {"error": "Provide one of path, track or loop_id"},
             status_code=400,
         )
+    if requested_track:
+        requested_path = await asyncio.to_thread(
+            track_path_for_actor,
+            getattr(request.app.state, "track_reference_store", None),
+            getattr(request.state, "current_actor", None),
+            requested_track,
+        ) or ""
+        if not requested_path:
+            return JSONResponse({"error": "Media file not found"}, status_code=404)
     loop_scope = await saved_loop_scope(request) if requested_loop_id else None
     resolved_path = (
         await asyncio.to_thread(
@@ -1005,23 +1018,16 @@ class _PlaybackPcmConnection:
         request_id = _bounded_integer(
             control.get("requestId"), minimum=1, maximum=_MAX_PROTOCOL_INTEGER
         )
-        raw_path = control.get("path")
-        if (
-            request_id is None
-            or not isinstance(raw_path, str)
-            or len(raw_path) > MAX_TRACK_PATH_CHARACTERS
-        ):
+        media_path = self._control_media_path(control)
+        if request_id is None or media_path is None:
             await self.reject(CLOSE_INVALID_CONTROL)
             return False
-        resolved_path = (
-            await run_playback_io(
-                playback_timing.timed_work("resolve", _resolve_socket_media_path),
-                self._websocket.app.state.config,
-                raw_path,
-            )
-            if raw_path
-            else None
-        )
+
+        def resolve() -> Path | None:
+            raw_path = media_path()
+            return _resolve_socket_media_path(self._websocket.app.state.config, raw_path) if raw_path else None
+
+        resolved_path = await run_playback_io(playback_timing.timed_work("resolve", resolve))
         if resolved_path is None:
             await self.reject(CLOSE_MEDIA_NOT_FOUND)
             return False
@@ -1112,6 +1118,21 @@ class _PlaybackPcmConnection:
             if not ticket.abandoned:
                 await self._send_answer_unlocked(event, waiting_since)
 
+    def _control_media_path(self, control: dict[str, Any]) -> Callable[[], str | None] | None:
+        """How to find the library path a control names, by `path` or by opaque `track` reference;
+        None for a malformed one. The returned call may read the database: run it off the loop."""
+        reference = control.get("track")
+        if "track" in control:
+            if "path" in control or not isinstance(reference, str) or not REFERENCE_PATTERN.fullmatch(reference):
+                return None
+            store = getattr(self._websocket.app.state, "track_reference_store", None)
+            actor = getattr(self._websocket.state, "current_actor", None)
+            return lambda: track_path_for_actor(store, actor, reference)
+        raw_path = control.get("path")
+        if not isinstance(raw_path, str) or len(raw_path) > MAX_TRACK_PATH_CHARACTERS:
+            return None
+        return lambda: raw_path
+
     def _resolve_while_authorizing(
         self, control: dict[str, Any]
     ) -> asyncio.Future[Path | None] | None:
@@ -1121,24 +1142,19 @@ class _PlaybackPcmConnection:
         slower one instead of both. The socket was authorized when it connected, nothing is sent
         before the refresh passes, and the scan only fills the frame-map cache the open reads.
         """
-        raw_path = control.get("path")
-        if (
-            not isinstance(raw_path, str)
-            or not raw_path
-            or len(raw_path) > MAX_TRACK_PATH_CHARACTERS
-        ):
+        media_path = self._control_media_path(control)
+        if media_path is None:
             return None
         config = self._websocket.app.state.config
         codecs = control.get("codecs")
-        scan_mp3 = (
-            raw_path.lower().endswith(".mp3") and isinstance(codecs, list) and "mp3" in codecs
-        )
+        mp3_allowed = isinstance(codecs, list) and "mp3" in codecs
 
         timing = playback_timing.CONTROL.get()
 
         def resolve() -> Path | None:
-            resolved = _resolve_socket_media_path(config, raw_path)
-            if resolved is not None and scan_mp3:
+            raw_path = media_path()
+            resolved = _resolve_socket_media_path(config, raw_path) if raw_path else None
+            if resolved is not None and mp3_allowed and raw_path.lower().endswith(".mp3"):
                 scan = mp3_stream_map if timing is None else timing.timed("mp3_scan", mp3_stream_map)
                 with suppress(Exception):  # The open scans again and reports its own failure.
                     scan(resolved)
@@ -1156,6 +1172,8 @@ class _PlaybackPcmConnection:
         if self._closed:
             return False
         resolution = self._resolve_while_authorizing(control)
+        # A reference is resolved for the library the socket's actor had; the refresh may change it.
+        resolved_for = cover_library_id(getattr(self._websocket.state, "current_actor", None))
         if not await self._authorize_media_read():
             return False
         generation = _bounded_integer(
@@ -1199,7 +1217,7 @@ class _PlaybackPcmConnection:
             return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
 
         timing = _OpenTiming(generation, stream_id, role, received_at)
-        if "path" in control and "playbackRef" in control:
+        if sum(key in control for key in ("path", "track", "playbackRef")) > 1:
             return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
         if "playbackRef" in control:
             try:
@@ -1210,11 +1228,14 @@ class _PlaybackPcmConnection:
                 return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         else:
             raw_path = control.get("path")
-            if not isinstance(raw_path, str) or not raw_path:
-                return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
-            if len(raw_path) > MAX_TRACK_PATH_CHARACTERS:
+            malformed_track = "track" in control and resolution is None
+            if malformed_track or (isinstance(raw_path, str) and len(raw_path) > MAX_TRACK_PATH_CHARACTERS):
                 return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
+            if resolution is None:
+                return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
             resolved_path = await resolution
+            if "track" in control and cover_library_id(self._websocket.state.current_actor) != resolved_for:
+                return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         if resolved_path is None:
             return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         timing.resolved_at = time.monotonic()

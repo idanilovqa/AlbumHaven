@@ -1406,6 +1406,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
   const playbackStart = playTrackFromPayload({
     src,
     path: trackPath,
+    trackId: btn.getAttribute('data-track-id') || '',
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

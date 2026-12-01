@@ -510,6 +510,8 @@ def test_cover_worker_future_preserves_failure_and_owned_progress(cover_worker_r
             covers_last_error=str(failure), covers_in_progress=False,
             covers_outcome="failed", covers_current_folder="",
             covers_finished_monotonic=finished,
+            # The failed run may have changed covers, so open pages refresh.
+            covers_change_revision=1,
         )
     assert current[0] == expected, "a stale worker must not alter any newer progress field"
 

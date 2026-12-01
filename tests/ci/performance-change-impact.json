@@ -124,7 +124,10 @@
     "migrations/postgres/0311_index_album_cover_min_edge.sql",
     "music_app/services/relation_reconciliation.py",
     "music_app/services/missing_album_auto_removal.py",
-    "migrations/postgres/0314_index_auto_removal_touch_lookups.sql"
+    "migrations/postgres/0314_index_auto_removal_touch_lookups.sql",
+    "music_app/services/track_references.py",
+    "migrations/postgres/0203_create_track_references.sql",
+    "migrations/postgres/0204_backfill_track_references.sql"
   ],
   "rules": [
     {
@@ -452,6 +455,9 @@
         "music_app/services/cover_references.py",
         "migrations/postgres/0200_create_cover_references.sql",
         "migrations/postgres/0201_backfill_cover_references.sql",
+        "music_app/services/track_references.py",
+        "migrations/postgres/0203_create_track_references.sql",
+        "migrations/postgres/0204_backfill_track_references.sql",
         "music_app/static/js/runtime/modal-and-overlay-helpers.js"
       ],
       "targets": [

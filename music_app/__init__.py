@@ -391,6 +391,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.waveform_peaks import WaveformDecoderPool, WaveformPeaksRegistry
     from music_app.services.cover_reference_boundary import CoverReferenceBoundary
     from music_app.services.cover_references import CoverReferenceStore
+    from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
@@ -445,11 +446,9 @@ def _configure_asgi_app(app, runtime) -> None:
     app.state.auth_service_lock = threading.Lock()
     app.state.database_identity_status = None
     app.state.database_identity_status_lock = threading.Lock()
-    app.state.cover_reference_store = (
-        CoverReferenceStore(runtime.config)
-        if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
-        else None
-    )
+    has_database = bool(str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip())
+    app.state.cover_reference_store = CoverReferenceStore(runtime.config) if has_database else None
+    app.state.track_reference_store = TrackReferenceStore(runtime.config) if has_database else None
     # Added before the private boundary so it runs inside it, where the actor is resolved.
     app.add_middleware(CoverReferenceBoundary)
     # Outside the cover boundary (which names cover paths first), inside the private boundary: a library path

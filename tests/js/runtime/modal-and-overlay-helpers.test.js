@@ -495,6 +495,43 @@ test('a long Loose Tracks list paints its first rows, then adds the rest a chunk
     [tracks[120].path]);
 });
 
+test('bounded interaction: each later Loose Tracks frame adds one chunk of rows, whatever the list length', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const laterFrame = async (trackCount) => {
+    const { context, flushAnimationFrame } = loadHelper();
+    const counter = createInteractionCounter();
+    const page = openChunkedLooseTracksPage(context, looseTrackList(trackCount));
+    context.fetch = async () => {
+      counter.count('requests');
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    context.openNonAlbumModal({ libraryWide: true });
+    flushAnimationFrame();
+    flushAnimationFrame(); // the first rows settle and the first later chunk is scheduled
+    flushAnimationFrame(); // the rest of the Interviews section
+    const schedule = context.scheduleBrowserAnimationFrame;
+    context.scheduleBrowserAnimationFrame = (callback) => {
+      counter.count('animationFrames');
+      return schedule(callback);
+    };
+    const before = page.rows().length;
+    const counts = await counter.measure(() => {
+      flushAnimationFrame(); // the first chunk of the long Other section
+      counter.count('nodesCreated', page.rows().length - before);
+    });
+    assert.equal(page.rows().length, 250, 'the frame added a whole chunk after the 150 Interviews');
+    return counts;
+  };
+  await measureScalePair({
+    id: 'js:runtime/modal-and-overlay-helpers.js#appendLater',
+    small: 250,
+    large: 5000,
+    run: laterFrame,
+    budgets: { nodesCreated: 100, animationFrames: 1, requests: 0 },
+    growth: { metric: 'nodesCreated', largeMinusSmallMax: 0 },
+  });
+});
+
 test('a search opening Loose Tracks reveals a match that only a later chunk adds', async () => {
   const { context, flushAnimationFrame } = loadHelper();
   const tracks = looseTrackList(250, { match: 240 });

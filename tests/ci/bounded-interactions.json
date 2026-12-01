@@ -4689,6 +4689,40 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/modal-and-overlay-helpers.js#appendLater",
+      "action": "Add a long Loose Tracks list's later rows one chunk per animation frame, in list order, after its first rows paint",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#appendLater:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 250,
+        "production": 5000
+      },
+      "budgets": {
+        "nodesCreated": 100,
+        "animationFrames": 1,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "nodesCreated",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/modal-and-overlay-helpers.test.js",
+      "testIdentity": "bounded interaction: each later Loose Tracks frame adds one chunk of rows, whatever the list length",
+      "performanceTargets": [
+        "loose-tracks-open"
+      ],
+      "rollback": "Paint every Loose Tracks row in the first render again (drop the chunk plan and appendLater); the page then renders the whole list in one frame, with no data or API change."
+    },
+    {
       "id": "js:runtime/modal-and-overlay-helpers.js#bindOverlayPointerOrigin",
       "action": "click/pointercancel/pointerdown listeners installed by bindOverlayPointerOrigin",
       "entrypoints": [
@@ -13982,6 +14016,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/cover_refresh_runtime.py#is_cover_refresh_cancelable",
+      "action": "Answer whether a cover refresh can be cancelled from two in-memory status flags",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_runtime.py#is_cover_refresh_cancelable:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_refresh_runtime.py#refresh_cover_artwork_for_track_paths_request",
       "action": "Fetch the cover of the selected album and republish only that album",
       "entrypoints": [
@@ -14979,6 +15029,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/local_cover_inventory.py#_record_published_cover_hashes",
+      "action": "Record each published cover image's hash beside the albums whose cover path it is, in one keyed update for the published folder (index 0319)",
+      "entrypoints": [
+        "py:music_app/services/local_cover_inventory.py#_record_published_cover_hashes:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/local_cover_inventory.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
       "proof": "static"
     },
     {

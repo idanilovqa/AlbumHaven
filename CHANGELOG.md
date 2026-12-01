@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.60 - 2026-12-01
+
+- A library scan running while the watcher is on now finishes and saves. On Windows with file access times turned on, the scan reading each file made the watcher think the file had changed; the flood of changes started a catch-up of whole library folders, and the scan then threw away everything it had read and reported "cancelled". The watcher now ignores a file being read and still reacts to files being written, added, renamed or deleted.
+- A cancelled scan now says why in the log.
+
 ## 0.11.59 - 2026-12-01
 
 - On Android, returning to the app no longer reloads a page that is still waiting on a slow server ("Loading selection"): a page that draws counts as alive, so the app keeps it instead of showing a black screen and then Connecting. A request to a server that stops answering already gives itself up after a few seconds.

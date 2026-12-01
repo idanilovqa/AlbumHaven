@@ -339,6 +339,20 @@ def _fold_exception_override_intent(payloads: dict[str, dict[str, object]], inte
         payloads[track_key] = {**payloads.get(track_key, {}), **payload}
 
 
+def pending_exception_override_payload_sql(library_id: str, track_key: str) -> str:
+    """A scalar subquery: the newest pending override payload that sets an exception for one file, or null.
+    The GIN index on the pending intents (0320) answers ``overrides ? path``; the table holds only writes a
+    held publication kept back, so it is empty almost always."""
+    return f"""(
+          select pending.overrides -> {track_key}
+          from library.exception_override_intents pending
+          where pending.library_id = {library_id} and pending.failed_at is null
+            and pending.overrides ? {track_key}
+            and (pending.overrides -> {track_key}) ? 'exception_type'
+          order by pending.id desc
+          limit 1)"""
+
+
 def _inventory_publication_lock_sql() -> str:
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 

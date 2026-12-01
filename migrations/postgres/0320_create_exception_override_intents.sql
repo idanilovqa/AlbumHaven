@@ -20,6 +20,9 @@ create table if not exists library.exception_override_intents (
 );
 create index if not exists exception_override_intents_pending_idx
   on library.exception_override_intents (library_id, id) where failed_at is null;
+-- Loose Tracks and album membership look up a file's pending override by its path (overrides ? path).
+create index if not exists exception_override_intents_paths_idx
+  on library.exception_override_intents using gin (overrides) where failed_at is null;
 
 do $$
 begin

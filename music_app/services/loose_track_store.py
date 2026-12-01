@@ -144,10 +144,38 @@ def scope_keys(candidates: Iterable[Mapping[str, object]]) -> list[str]:
     return sorted(keys)
 
 
+def _pending_override_sql() -> str:
+    from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
+
+    return pending_exception_override_payload_sql("track_rows.library_id", "(stored.value ->> 'private_path')")
+
+
+_PENDING_OVERRIDE_SQL = _pending_override_sql()
+
+
+def _with_pending_override(row: Mapping[str, object]) -> dict[str, object]:
+    """A stored candidate with the override a held publication kept back laid over it, as the loader would
+    read it once the drain stores it: a reload shows the new exception at once."""
+    candidate = dict(row["candidate"])
+    pending = row.get("pending_override")
+    if not isinstance(pending, Mapping):
+        return candidate
+    stored = candidate.get("exception_override_payload")
+    payload = {**(stored if isinstance(stored, Mapping) else {}), **pending}
+    candidate.update(
+        exception_override_payload=payload,
+        # As the loader derives it: the payload's trimmed value, null when blank.
+        exception_type=str(payload.get("exception_type") or "").strip() or None,
+        custom_collection_name=payload.get("custom_collection_name"),
+        exception_override_present=True,
+    )
+    return candidate
+
+
 def read_scoped_candidates(connection: Any, keys: Iterable[str], *, limit: int) -> list[dict[str, object]]:
     """Active roots' stored candidate rows of the tracks whose scope keys meet ``keys`` (the 0300 index)."""
     rows = connection.execute(
-        f"""select stored.value as candidate
+        f"""select stored.value as candidate, {_PENDING_OVERRIDE_SQL} as pending_override
             from library.non_album_track_rows track_rows
             cross join lateral jsonb_array_elements(track_rows.track -> 'files') as stored(value)
             join library.library_roots roots
@@ -158,13 +186,13 @@ def read_scoped_candidates(connection: Any, keys: Iterable[str], *, limit: int) 
             limit %(limit)s""",
         {"keys": sorted(set(keys)), "limit": int(limit)},
     ).fetchall()
-    return [dict(dict(row)["candidate"]) for row in rows]
+    return [_with_pending_override(dict(row)) for row in rows]
 
 
 def read_candidates(connection: Any, *, limit: int) -> list[dict[str, object]]:
     """Active roots' stored candidate rows, in the loader's order, capped as the loader caps them."""
     rows = connection.execute(
-        f"""select stored.value as candidate
+        f"""select stored.value as candidate, {_PENDING_OVERRIDE_SQL} as pending_override
             from library.non_album_track_rows track_rows
             cross join lateral jsonb_array_elements(track_rows.track -> 'files') as stored(value)
             join library.library_roots roots
@@ -175,7 +203,7 @@ def read_candidates(connection: Any, *, limit: int) -> list[dict[str, object]]:
             limit %(limit)s""",
         {"limit": int(limit)},
     ).fetchall()
-    return [dict(dict(row)["candidate"]) for row in rows]
+    return [_with_pending_override(dict(row)) for row in rows]
 
 
 def _write_rows(connection: Any, rows: Mapping[int, Mapping[str, object]]) -> None:

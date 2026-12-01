@@ -124,3 +124,56 @@ def test_a_tag_edit_completed_on_its_own_takes_the_bounded_write(loose, pending_
     _drained(loose)
     assert _stored(loose) == {path: "Interview" for path in loose.paths}
     assert _pending(loose) == 0
+
+
+@pytest.fixture
+def loose_store(watcher_repair_inventory):
+    """Two tracks with no album, listed by a built Loose Tracks store."""
+    from music_app.services import library_browse_postgres as browse, loose_track_store
+    from tests.e2e.support import isolatedPostgres
+    from tests.py.test_problematic_index_two_writers_postgres import HOLD_INVENTORY_PUBLICATION
+
+    fixture = watcher_repair_inventory
+    entries = [fixture.entry(f"Owner/Loose/{track:02d}.flac", album="") for track in range(2)]
+    fixture.seed(*entries)
+    fixture.paths = [entry["path"] for entry in entries]
+    fixture.repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    loose_track_store.prepare(fixture.repository._inventory_repository, fixture.repository._owned_connection_context)
+
+    def save():
+        connection = psycopg.connect(fixture.setup_url)
+        connection.execute(HOLD_INVENTORY_PUBLICATION)
+        return connection
+
+    fixture.save = save
+    return fixture
+
+
+def _listed_exceptions(store):
+    payload = store.repository.build_library_loose_tracks_payload(query_params={})
+    return {track["path"]: track.get("exception_type") for track in payload["library_non_album_tracks"]
+            if track["path"] in store.paths}
+
+
+def test_loose_tracks_shows_an_override_kept_during_a_held_save_before_the_drain(loose_store, monkeypatch):
+    from music_app.services import ignored_repair_intents
+    from music_app.services.exception_overrides import set_track_exception_overrides
+
+    assert _listed_exceptions(loose_store) == {path: "" for path in loose_store.paths}
+    # Only this test's own drain applies the intent: what the list shows first is the pending one.
+    monkeypatch.setattr(ignored_repair_intents, "queue_drain", lambda _config: None)
+    save = loose_store.save()
+    try:
+        _answered(lambda: set_track_exception_overrides(
+            loose_store.config, {path: "Non-album rarity" for path in loose_store.paths}))
+        with psycopg.connect(loose_store.setup_url) as connection:
+            assert connection.execute("select count(*) from library.exception_overrides").fetchone()[0] == 0
+            assert connection.execute(
+                "select count(*) from library.exception_override_intents where failed_at is null").fetchone()[0] == 1
+        # A reload while the save still holds the library: the new exception shows at once.
+        assert _listed_exceptions(loose_store) == {path: "Non-album rarity" for path in loose_store.paths}
+    finally:
+        save.rollback()
+        save.close()
+    ignored_repair_intents.drain(loose_store.config)
+    assert _listed_exceptions(loose_store) == {path: "Non-album rarity" for path in loose_store.paths}

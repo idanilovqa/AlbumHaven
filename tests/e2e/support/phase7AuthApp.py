@@ -29,6 +29,7 @@ from isolatedPostgres import (
 )
 from phase7PlaybackFixture import (
     persist_settings_playback_inventory,
+    prepare_android_handover_media,
     prepare_settings_playback_media,
     prepare_settings_cover_specs,
 )
@@ -459,16 +460,18 @@ class _ServedApp:
     nothing serves or warms up, and start a fresh process on the same port, as a deploy does. A process,
     not a thread: an app's shutdown ends its process-wide executors for good."""
 
-    def __init__(self, port: int, name: str, *, prepare: bool) -> None:
+    def __init__(self, port: int, name: str, *, prepare: bool, tls: tuple[str, str] | None = None) -> None:
         self.port = port
         self.name = name
         self.prepare = prepare
+        self.tls = tls
         self.process: subprocess.Popen | None = None
 
     def start(self) -> None:
         command = [sys.executable, str(Path(__file__).resolve()), "--serve-app", str(self.port)]
         process = subprocess.Popen(
-            command + (["--prepare"] if self.prepare else []),
+            command + (["--prepare"] if self.prepare else [])
+            + (["--tls-cert", self.tls[0], "--tls-key", self.tls[1]] if self.tls else []),
             env=os.environ.copy(),
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
@@ -503,19 +506,27 @@ class _ServedApp:
         return True
 
 
-def _serve_app(port: int, *, prepare: bool) -> None:
+def _serve_app(port: int, *, prepare: bool, tls_cert: str | None = None, tls_key: str | None = None) -> None:
     import uvicorn
     from music_app import create_asgi_app
 
     app = create_asgi_app()
     if prepare:
         prepare_app_to_serve(app)
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(
+        app, host="127.0.0.1", port=port, log_level="warning",
+        ssl_certfile=tls_cert, ssl_keyfile=tls_key,
+    )
 
 
 def main() -> None:
     if sys.argv[1:2] == ["--serve-app"]:
-        _serve_app(int(sys.argv[2]), prepare="--prepare" in sys.argv[3:])
+        serve_args = argparse.ArgumentParser()
+        serve_args.add_argument("--prepare", action="store_true")
+        serve_args.add_argument("--tls-cert")
+        serve_args.add_argument("--tls-key")
+        options = serve_args.parse_args(sys.argv[3:])
+        _serve_app(int(sys.argv[2]), prepare=options.prepare, tls_cert=options.tls_cert, tls_key=options.tls_key)
         return
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
@@ -525,6 +536,11 @@ def main() -> None:
     parser.add_argument("--playback-media", action="store_true")
     parser.add_argument("--mobile-layout-media", action="store_true")
     parser.add_argument("--extended-mobile-media", action="store_true")
+    parser.add_argument("--android-handover-media", action="store_true")
+    # HTTPS, as the public base URL says: a client that keeps Secure cookies only from a secure
+    # origin (Android's WebView) can then sign in. The certificate is the caller's throwaway one.
+    parser.add_argument("--tls-cert")
+    parser.add_argument("--tls-key")
     parser.add_argument("--provider-port", type=int)
     args = parser.parse_args()
 
@@ -562,6 +578,8 @@ def main() -> None:
             playback_inventory = prepare_mobile_layout_media(temp_root / "media", extended=args.extended_mobile_media)
         elif args.playback_media:
             playback_inventory = prepare_settings_playback_media(temp_root / "media")
+        elif args.android_handover_media:
+            playback_inventory = prepare_android_handover_media(temp_root / "media")
         prepare_isolated_database(setup_database_url, runtime_database_url)
         _bootstrap_owner(runtime_database_url)
         persist_settings_playback_inventory(
@@ -625,9 +643,13 @@ def main() -> None:
             )
             provider_service.start()
 
-        served_apps.append(_ServedApp(args.port, "album-haven-phase7-app", prepare=True))
+        # HTTPS when given the caller's throwaway certificate (Android's WebView keeps Secure cookies only then).
+        tls = {"tls": (args.tls_cert, args.tls_key)} if args.tls_cert else {}
+        served_apps.append(_ServedApp(args.port, "album-haven-phase7-app", prepare=True, **tls))
         if args.worker_port is not None:
-            served_apps.append(_ServedApp(args.worker_port, "album-haven-phase7-secondary-worker", prepare=False))
+            served_apps.append(_ServedApp(
+                args.worker_port, "album-haven-phase7-secondary-worker", prepare=False, **tls,
+            ))
         for served in served_apps:
             served.start()
         print(

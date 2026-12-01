@@ -28,7 +28,7 @@ import kotlin.concurrent.thread
 class DeviceOrigin(private val ahpc: FakeAhpcServer? = null, private val pages: (RecordedRequest) -> MockResponse? = { null }) :
     AutoCloseable {
     private val server = MockWebServer()
-    private val relay = Relay()
+    private val relay = TcpRelay()
     private val lock = Any()
     private var socket: WebSocket? = null
 
@@ -56,7 +56,7 @@ class DeviceOrigin(private val ahpc: FakeAhpcServer? = null, private val pages: 
             }
         }
         server.start(InetAddress.getByName("127.0.0.1"), 0)
-        relay.start(port, server.port)
+        relay.start(port, "127.0.0.1", server.port)
         return this
     }
 
@@ -104,55 +104,6 @@ class DeviceOrigin(private val ahpc: FakeAhpcServer? = null, private val pages: 
         }
     }
 
-    /** Copies bytes both ways between each client and the server until [cut]. */
-    private class Relay : AutoCloseable {
-        private val listener = ServerSocket()
-        private val open = Collections.synchronizedSet(mutableSetOf<Socket>())
-        val port: Int get() = listener.localPort
-
-        fun start(port: Int, target: Int) {
-            listener.reuseAddress = true
-            listener.bind(InetSocketAddress("127.0.0.1", port))
-            thread(isDaemon = true, name = "DeviceOriginRelay") {
-                while (!listener.isClosed) {
-                    val client = try {
-                        listener.accept()
-                    } catch (_: IOException) {
-                        break
-                    }
-                    val upstream = Socket("127.0.0.1", target)
-                    open += client
-                    open += upstream
-                    pipe(client, upstream)
-                    pipe(upstream, client)
-                }
-            }
-        }
-
-        private fun pipe(from: Socket, to: Socket) = thread(isDaemon = true, name = "DeviceOriginPipe") {
-            try {
-                from.getInputStream().copyTo(to.getOutputStream(), 64 * 1024)
-                to.shutdownOutput()
-            } catch (_: IOException) {
-                // Cut, or the other side went.
-            }
-        }
-
-        /** Resets every connection open now; new ones still connect. */
-        fun cut() = open.toList().forEach { socket ->
-            open -= socket
-            runCatching {
-                socket.setSoLinger(true, 0)
-                socket.close()
-            }
-        }
-
-        override fun close() {
-            listener.close()
-            cut()
-        }
-    }
-
     companion object {
         /** `-PalbumHavenDevOrigin=http://127.0.0.1:18765`, the debug build's origin in CI. */
         const val DEV_PORT = 18765
@@ -173,5 +124,73 @@ AlbumHavenBridge.postMessage(JSON.stringify({
 
         fun html(body: String): MockResponse =
             MockResponse.Builder().code(200).addHeader("Content-Type", "text/html").addHeader("Cache-Control", "no-store").body(body).build()
+    }
+}
+
+/**
+ * Copies bytes both ways between each client on a device port and a server until [cut]. A client
+ * whose server cannot be reached is reset, as a request is when the network is gone.
+ */
+class TcpRelay : AutoCloseable {
+    private val listener = ServerSocket()
+    private val open = Collections.synchronizedSet(mutableSetOf<Socket>())
+    val port: Int get() = listener.localPort
+
+    fun start(port: Int, targetHost: String, targetPort: Int) {
+        listener.reuseAddress = true
+        listener.bind(InetSocketAddress("127.0.0.1", port))
+        thread(isDaemon = true, name = "TcpRelay") {
+            while (!listener.isClosed) {
+                val client = try {
+                    listener.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                thread(isDaemon = true, name = "TcpRelayConnect") { connect(client, targetHost, targetPort) }
+            }
+        }
+    }
+
+    private fun connect(client: Socket, targetHost: String, targetPort: Int) {
+        val upstream = Socket()
+        try {
+            upstream.connect(InetSocketAddress(targetHost, targetPort), CONNECT_TIMEOUT_MS)
+        } catch (_: IOException) {
+            reset(client)
+            return
+        }
+        open += client
+        open += upstream
+        pipe(client, upstream)
+        pipe(upstream, client)
+    }
+
+    private fun pipe(from: Socket, to: Socket) = thread(isDaemon = true, name = "TcpRelayPipe") {
+        try {
+            from.getInputStream().copyTo(to.getOutputStream(), 64 * 1024)
+            to.shutdownOutput()
+        } catch (_: IOException) {
+            // Cut, or the other side went.
+        }
+    }
+
+    /** Resets every connection open now; new ones still connect. */
+    fun cut() = open.toList().forEach { socket ->
+        open -= socket
+        reset(socket)
+    }
+
+    private fun reset(socket: Socket) = runCatching {
+        socket.setSoLinger(true, 0)
+        socket.close()
+    }
+
+    override fun close() {
+        listener.close()
+        cut()
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 10_000
     }
 }

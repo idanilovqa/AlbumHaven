@@ -45,7 +45,9 @@ test('mobile Home and empty Search restore the unfiltered artist tree', async ({
   await expect(app.home).toBeVisible();
   await app.libraryButton.click();
   await expect.poll(() => app.artistTreeEntries.allTextContents()).toEqual(rootArtists);
-  await app.libraryButton.click();
+  // Owner-approved 2026-11-29: the open drawer covers the hamburger; its own Back closes it.
+  await app.closeArtistRail.click();
+  await expect(app.artistRail).not.toHaveClass(/is-mobile-drawer-open/);
   await app.searchButton.click();
   await expect(app.searchInput).toHaveValue('');
   await app.searchInput.press('Enter');
@@ -169,7 +171,8 @@ test('Appearance and Integrations use pages and restricted utilities are absent'
   await app.selectSubsection('lastfm');
   await expect(app.pageTitle).toHaveText('Integrations');
   const integrations = new UtilityIntegrationsTab(page);
-  await expect(app.subsectionButton).toHaveText('Scrobbling');
+  // Owner-approved 2026-11-29: the section picker is the shared dropdown input, so its label is its value.
+  await expect(app.subsectionButton).toHaveValue('Scrobbling');
   await expect(integrations.lastfmUsername).toBeVisible();
   await capture(page, '11-integrations');
   await app.backButton.click();

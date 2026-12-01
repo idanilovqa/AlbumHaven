@@ -18,14 +18,14 @@ const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filt
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
-  ['gallery-search-visual-1', 44],
-  ['gallery-search-visual-2', 87],
+  ['gallery-search-visual-1', 47],
+  ['gallery-search-visual-2', 94],
   ['cover-providers-1', 30],
-  ['cover-providers-2', 24],
+  ['cover-providers-2', 25],
   ['metadata-mutations', 46],
-  ['playback-utilities-1', 35],
+  ['playback-utilities-1', 37],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 32],
+  ['playback-utilities-3', 33],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 331-case assignment', () => {
+test('functional shard contract pins the approved eight-way 345-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 331-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 331);
+  assert.equal(total, 345);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -831,7 +831,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 60);
+  assert.equal(sharedReaderNames.length, 68);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
@@ -926,6 +926,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PAGE-HEADERS-002 phone Settings and admin headers keep the Gallery hamburger slot then Back then the title at 360 390 and 412 px',
       'FTC-PAGE-HEADERS-003 phone artist header centres hamburger name and info on one line with the count under the name',
       'FTC-SHARED-SPINNER-001 every spinner the library shell mounts is the shared spinner',
+      'FTC-APPEARANCE-ANCHOR-001 the phone Appearance section picker joins its menu with square corners and no grey or rounded bits',
+      'FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget',
       'FTC-PLAYBACK-OFFLINE-001 a seek past the received audio offline stays playing silently, resumes by itself when the network returns, and one Play press continues a paused one',
       'FTC-PLAYER-029 The playing song keeps sounding through a press until the pressed song starts',
     ].sort(),
@@ -943,6 +945,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',
       'FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone',
       'FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide',
+      'FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits',
       'FTC-PLAYBACK-OFFLINE-004 owner round 7 with Wi-Fi off and on: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYBACK-OFFLINE-005 owner round 7 with the server answering 530 for a minute after Wi-Fi returns: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press',
@@ -1016,14 +1019,14 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
-    ['gallery-search-visual-1', { cases: 44, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 87, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-1', { cases: 47, waves: [1, 2] }],
+    ['gallery-search-visual-2', { cases: 94, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
-    ['cover-providers-2', { cases: 24, waves: [1, 2, 3, 4] }],
+    ['cover-providers-2', { cases: 25, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 46, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 35, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-1', { cases: 37, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-3', { cases: 32, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-3', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

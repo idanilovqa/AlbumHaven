@@ -14,6 +14,14 @@ export class LibraryHomeFromSettings {
     this.navBackButton = this.nav.locator('[data-settings-nav-close]');
   }
 
+  /** Frame-recorder probes for the Admin page title and its Settings navigation drawer. */
+  get settingsProbes() {
+    return {
+      pageTitle: { selector: '[data-settings-host]:not([hidden]) [data-settings-outlet] .gallery-bar__title', visibleOnly: true, text: true },
+      nav: { selector: '[data-settings-host] [data-settings-nav]', visibleOnly: true },
+    };
+  }
+
   navSection(section) {
     return this.nav.locator(`[data-settings-section="${section}"]`);
   }

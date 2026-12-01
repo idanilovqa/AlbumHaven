@@ -6854,7 +6854,7 @@
     },
     {
       "id": "js:runtime/track-modal-lightbox-helpers.js#fetchTrackModalAlbumDetails",
-      "action": "Open the same album repeatedly, then an album whose album_id an older server rejects",
+      "action": "Open the same album repeatedly, then an album whose album_id an older server rejects; an album opened from a complete gallery copy joins the same keyed, shared request in the background for its track rows (INT-036)",
       "entrypoints": [
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#fetchTrackModalAlbumDetails:request:fetchRetryingPendingProjection"
       ],

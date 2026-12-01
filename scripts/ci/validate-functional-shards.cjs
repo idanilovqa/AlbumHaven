@@ -13,14 +13,14 @@ const EXPECTED_CONFIGS = Object.freeze([
   'playwright.non-album-rescan.config.js',
 ]);
 const EXPECTED_SHARDS = Object.freeze([
-  ['gallery-search-visual-1', 44],
-  ['gallery-search-visual-2', 87],
+  ['gallery-search-visual-1', 47],
+  ['gallery-search-visual-2', 94],
   ['cover-providers-1', 30],
-  ['cover-providers-2', 24],
+  ['cover-providers-2', 25],
   ['metadata-mutations', 46],
-  ['playback-utilities-1', 35],
+  ['playback-utilities-1', 37],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 32],
+  ['playback-utilities-3', 33],
 ]);
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
@@ -210,7 +210,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 331) errors.push(`functional contract owns ${owned.length} cases; expected 331`);
+  if (owned.length !== 345) errors.push(`functional contract owns ${owned.length} cases; expected 345`);
   return errors;
 }
 

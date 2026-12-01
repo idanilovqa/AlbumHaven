@@ -30,8 +30,9 @@
   .gallery-bar.page-gallery-bar:has(> .page-gallery-bar__back:not(.page-gallery-bar__back--narrow-only)):not(:has(> .gallery-bar__actions:not(:empty):not([hidden]))) { grid-template-columns: 40px minmax(0, 1fr); }
   .page-gallery-bar > .gallery-bar__context { display: contents; }
   .page-gallery-bar__back { position: absolute; left: 0; top: -4px; width: 40px; height: 40px; display: inline-grid; place-items: center; }
-  .page-gallery-bar .gallery-bar__title { grid-column: 1; grid-row: 1; align-self: end; transform: translateY(.5px); }
-  .page-gallery-bar .gallery-bar__summary { grid-column: 1; grid-row: 2; align-self: start; transform: translateY(.5px); }
+  .page-gallery-bar .gallery-bar__title { grid-column: 1; grid-row: 1; align-self: end; }
+  /* No half-pixel nudge: a page title and summary sit on the same lines as the Gallery header's. */
+  .page-gallery-bar .gallery-bar__summary { grid-column: 1; grid-row: 2; align-self: start; }
   .page-gallery-bar:has(> .page-gallery-bar__back:not(.page-gallery-bar__back--narrow-only)) :is(.gallery-bar__title, .gallery-bar__summary) { grid-column: 2; }
   .page-gallery-bar > .gallery-bar__actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
   .page-gallery-bar:has(> .page-gallery-bar__back:not(.page-gallery-bar__back--narrow-only)) > .gallery-bar__actions { grid-column: 3; }

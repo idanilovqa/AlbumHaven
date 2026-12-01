@@ -106,6 +106,8 @@ _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _UTILITY_PROJECTION_PREWARM_CONFIG_KEY = "ALBUM_HAVEN_UTILITY_PROJECTION_PREWARM_ENABLED"
 _LIBRARY_BROWSE_SEAM_ID = "library_browse"
 _SOURCE_TELEMETRY = "postgres_library_browse"
+# A search answer checks at most this many loose tracks that its indexed lookup finds (decision A).
+LOOSE_SEARCH_MATCH_TRACK_LIMIT = 50
 _DISPLAY_COVER_VARIANT_SIZE = 480
 _DISPLAY_COVER_QUEUE_LIMIT = 2
 _SEARCH_ALL_ARTISTS_DISPLAY_COVER_QUEUE_LIMIT = 2
@@ -997,6 +999,68 @@ class PostgresLibraryBrowseRepository:
             }
 
 
+    def _library_loose_tracks_search_match(
+        self,
+        connection: Any,
+        query_params: Mapping[str, object] | None,
+    ) -> bool | None:
+        """Whether any loose track of the library matches the search (decision A, owner 2026-11-29), so the search
+        answer carries it and the Loose Tracks dot shows with its first results frame. An indexed lookup in the
+        Loose Tracks store (0318 search text, 0300 artist keys for alias names) finds at most
+        LOOSE_SEARCH_MATCH_TRACK_LIMIT candidate tracks; the Loose Tracks read's own matcher decides. None when
+        the store cannot answer from its rows (not ready, tracks waiting for the drain, or more candidates than
+        the lookup checks): the page's Loose Tracks read answers then, as before."""
+        from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
+
+        query = str((query_params or {}).get("q") or "").strip()
+        folded_query = fold_search_accents(query)
+        if not folded_query:
+            return None
+        if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
+            return None
+        if loose_track_store.waiting_marks(connection, at_most=1):
+            return None
+        relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+        alias_to_canonical = relation_alias_maps["alias_to_canonical"]
+        canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
+        alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
+        matched_names = [name for name in alias_names if folded_query in fold_search_accents(name)]
+        artist_keys = {
+            "a:" + key
+            for key in map(
+                local_inventory_identity_key,
+                _expanded_artist_name_list(matched_names, alias_to_canonical, canonical_to_aliases),
+            )
+            if key
+        }
+        candidates, more = loose_track_store.read_search_candidates(
+            connection,
+            folded_pattern=_like_contains(folded_query),
+            plain_pattern=_like_contains(query.lower()),
+            artist_keys=artist_keys,
+            limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
+        )
+        if candidates:
+            _entries, library_entries = _non_album_entries_from_inventory_candidates(
+                candidates,
+                visible_library_categories=[],
+                alias_to_canonical=alias_to_canonical,
+                canonical_to_aliases=canonical_to_aliases,
+                include_library_wide=True,
+            )
+            if _filter_non_album_snapshot_tracks(
+                build_non_album_track_list(library_entries, config=self._config),
+                visible_library_categories=list(
+                    _root_sidebar_view_state(query_params).get("visible_library_categories") or []
+                ),
+                alias_to_canonical=alias_to_canonical,
+                canonical_to_aliases=canonical_to_aliases,
+                query=query,
+            ):
+                return True
+        return None if more else False
+
     def _stored_loose_candidates_in_scope(
         self,
         connection: Any | None,
@@ -1750,7 +1814,7 @@ class PostgresLibraryBrowseRepository:
                 connection.execute(
                     "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
                 )
-                return self.build_selected_artist_payload(
+                payload = self.build_selected_artist_payload(
                     query_params=query_params,
                     library_state=library_state,
                     _relation_alias_maps=_relation_alias_maps,
@@ -1763,6 +1827,11 @@ class PostgresLibraryBrowseRepository:
                     _search_phase_ms=_search_phase_ms,
                     _connection=connection,
                 )
+                if str((query_params or {}).get("q") or "").strip():
+                    payload["library_non_album_search_match"] = self._library_loose_tracks_search_match(
+                        connection, query_params,
+                    )
+                return payload
         selected_payload_started_at = (
             perf_counter() if _search_phase_ms is not None else None
         )
@@ -2631,11 +2700,15 @@ class PostgresLibraryBrowseRepository:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            return self._build_search_payload_from_snapshot(
+            payload = self._build_search_payload_from_snapshot(
                 query_params=query_params,
                 library_state=library_state,
                 connection=connection,
             )
+            payload["library_non_album_search_match"] = self._library_loose_tracks_search_match(
+                connection, query_params,
+            )
+            return payload
 
     def _build_search_payload_from_snapshot(
         self,
@@ -5307,6 +5380,44 @@ def _non_album_entry_matches_query(
             entry.get("year"), normalize_exception_value(entry.get("exception_type")),
         )
     )
+
+
+def non_album_search_text(candidates: Iterable[Mapping[str, object]]) -> tuple[str, str]:
+    """The values ``_non_album_entry_matches_query`` tests in a track's files, as the Loose Tracks store keeps
+    them for the indexed search lookup (0318): artist names folded as the matcher folds them, and the other
+    values lowercased, one per line. A superset of what the matcher reads (raw and displayed forms), because the
+    lookup only finds candidates; the matcher decides. Alias names are not stored: the lookup meets them
+    through the artist scope keys."""
+    from music_app.services.non_album_view_payloads import (
+        _display_track_title,
+        _normalized_artist,
+        _normalized_year,
+    )
+    from music_app.services.view_search import fold_search_accents
+
+    folded: set[str] = set()
+    plain: set[str] = set()
+    for candidate in candidates:
+        entry = _non_album_entry_from_inventory_candidate(candidate)
+        folded.update(
+            fold_search_accents(str(value or ""))
+            for value in (entry.get("artist"), entry.get("album_artist"), _normalized_artist(entry))
+        )
+        file_name = Path(str(entry.get("path") or "")).name
+        plain.update(
+            str(value or "").strip().lower()
+            for value in (
+                entry.get("album"), entry.get("title"), _display_track_title(entry), file_name,
+                Path(file_name).stem, entry.get("disc_subtitle"), entry.get("year"),
+                _normalized_year(entry.get("year")), normalize_exception_value(entry.get("exception_type")),
+            )
+        )
+    return "\n".join(sorted(value for value in folded if value)), "\n".join(sorted(value for value in plain if value))
+
+
+def _like_contains(text: str) -> str:
+    """A LIKE pattern that matches ``text`` anywhere, literally (the default escape is a backslash)."""
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
 def _non_album_entries_from_inventory_candidates(
@@ -9912,6 +10023,8 @@ def _selected_artist_album_payloads(
                 "key": album_key,
                 "album_ref": album_key,
                 "_persisted_album_key": persisted_album_key,
+                # INT-036: Album Details asks for this release's own track rows by its id (a key can name several).
+                **({"album_id": album_id} if (album_id := _coerce_int(row_payload.get("album_id"))) else {}),
                 "name": str(row_payload.get("album_title") or "").strip(),
                 "album_artist": album_artist,
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],

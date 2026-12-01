@@ -122,10 +122,68 @@ test('FTC-IAR-W09 after the first visit, a new tab opened offline shows the save
   // A second tab in the test's own guarded context, so it shares the worker and the offline state.
   const tab = await page.context().newPage();
   const tabGallery = new GalleryActions(new GalleryPage(tab, testInfo));
+  // DIAGNOSTIC ONLY (throwaway branch): CPU profile of the offline tab from goto to visible albums.
+  const profiler = await tab.context().newCDPSession(tab);
+  await profiler.send('Profiler.enable');
+  await profiler.send('Profiler.setSamplingInterval', { interval: 250 });
+  const diagRequests = [];
+  tab.on('requestfinished', request => diagRequests.push({ at: Date.now(), url: request.url().replace(/^https?:\/\/[^/]+/, '').slice(0, 90), ok: true }));
+  tab.on('requestfailed', request => diagRequests.push({ at: Date.now(), url: request.url().replace(/^https?:\/\/[^/]+/, '').slice(0, 90), ok: false }));
+  await profiler.send('Profiler.start');
   const started = Date.now();
   await tab.goto('/');
+  const loadedAt = Date.now() - started;
   await tabGallery.waitForGalleryReady();
-  expectTimingBudget(expect, Date.now() - started, UNREACHABLE_VIEW_BUDGET, 'saved library in a new offline tab');
+  const elapsed = Date.now() - started;
+  const { profile } = await profiler.send('Profiler.stop');
+  await profiler.detach();
+  // parity-check: allow-read-only-measurement-evaluate: reads navigation timing of the offline tab.
+  const nav = await tab.evaluate(() => {
+    const entry = performance.getEntriesByType('navigation')[0];
+    const paints = Object.fromEntries(performance.getEntriesByType('paint').map(p => [p.name, Math.round(p.startTime)]));
+    return { responseEnd: Math.round(entry.responseEnd), domInteractive: Math.round(entry.domInteractive), dcl: Math.round(entry.domContentLoadedEventEnd), load: Math.round(entry.loadEventEnd), ...paints };
+  });
+  console.log(`[DIAG-W09] elapsed ${elapsed} ms; goto resolved ${loadedAt} ms; navigation ${JSON.stringify(nav)}`);
+  for (const r of diagRequests) console.log(`[DIAG-W09] request +${r.at - started} ${r.ok ? 'ok' : 'FAILED'} ${r.url}`);
+  const byId = new Map(profile.nodes.map(node => [node.id, node]));
+  const label = (node) => {
+    const { functionName, url, lineNumber } = node.callFrame;
+    const file = url ? url.replace(/^.*\/static\//, '').replace(/\?.*$/, '') : '';
+    return `${functionName || '(anonymous)'}${file ? ` ${file}:${lineNumber + 1}` : ''}`;
+  };
+  const parentOf = new Map();
+  for (const node of profile.nodes) for (const child of node.children || []) parentOf.set(child, node.id);
+  // Self time by bucket (100 ms from profile start) and in total, plus inclusive time of top frames.
+  const buckets = new Map();
+  const self = new Map();
+  const inclusive = new Map();
+  let t = 0;
+  profile.samples.forEach((id, index) => {
+    const dt = (profile.timeDeltas[index] || 0) / 1000;
+    t += dt;
+    const node = byId.get(id);
+    const name = label(node);
+    self.set(name, (self.get(name) || 0) + dt);
+    const bucket = Math.floor(t / 100);
+    if (!buckets.has(bucket)) buckets.set(bucket, new Map());
+    const b = buckets.get(bucket);
+    b.set(name, (b.get(name) || 0) + dt);
+    const seen = new Set();
+    for (let cur = id; cur !== undefined; cur = parentOf.get(cur)) {
+      const n = label(byId.get(cur));
+      if (seen.has(n)) continue;
+      seen.add(n);
+      inclusive.set(n, (inclusive.get(n) || 0) + dt);
+    }
+  });
+  for (const [bucket, b] of [...buckets].sort((x, y) => x[0] - y[0])) {
+    const busy = [...b].filter(([n]) => n !== '(idle)').reduce((sum, [, v]) => sum + v, 0);
+    const top = [...b].filter(([n]) => n !== '(idle)').sort((x, y) => y[1] - x[1]).slice(0, 4).map(([n, v]) => `${n} ${v.toFixed(0)}`).join(' | ');
+    console.log(`[DIAG-W09] ${bucket * 100}-${bucket * 100 + 100} ms busy ${busy.toFixed(0)}: ${top}`);
+  }
+  for (const [n, v] of [...self].sort((x, y) => y[1] - x[1]).slice(0, 30)) console.log(`[DIAG-W09] self ${v.toFixed(1)} ${n}`);
+  for (const [n, v] of [...inclusive].sort((x, y) => y[1] - x[1]).slice(0, 60)) console.log(`[DIAG-W09] inclusive ${v.toFixed(1)} ${n}`);
+  expectTimingBudget(expect, elapsed, UNREACHABLE_VIEW_BUDGET, 'saved library in a new offline tab');
 
   await expect(tabGallery.galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
   await expect(tabGallery.galleryPage.appCopyOfflineNotice).toBeVisible();

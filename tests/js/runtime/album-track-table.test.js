@@ -22,6 +22,14 @@ function loadTrackTable() {
   return context;
 }
 
+test('a play button carries the track reference the server gave, so a press can name the song by it', () => {
+  const context = loadTrackTable();
+
+  assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'one.flac', trackId: 'TrackReference00000001' }),
+    / data-track-id="TrackReference00000001" /);
+  assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'one.flac' }), / data-track-id="" /);
+});
+
 test('AlbumTrackTable changes only the inner Play and Pause glyphs to centered shared SVGs', () => {
   const context = loadTrackTable();
   const idle = context.buildAlbumTrackPlayButtonHtml({ path: 'idle.flac', title: 'Idle' });

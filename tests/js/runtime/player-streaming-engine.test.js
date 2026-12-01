@@ -439,6 +439,22 @@ function createEngineHarness(options = {}) {
   };
 }
 
+test('a song the server named by reference is probed and opened by that reference, not by its path', async () => {
+  const harness = createEngineHarness();
+
+  const start = harness.api.start({ ...makeTrack(), trackId: 'TrackReference00000001' });
+  await harness.settle();
+
+  const [opened] = harness.sent('open');
+  assert.equal(opened.track, 'TrackReference00000001');
+  assert.equal('path' in opened, false);
+  for (const probe of harness.sockets.flatMap(socket => socket.probes)) {
+    assert.equal(probe.track, 'TrackReference00000001');
+    assert.equal('path' in probe, false);
+  }
+  await start;
+});
+
 test('first playback does not wait for background decoder verification', async () => {
   let finishDecoderVerification;
   const decoderVerification = new Promise((resolve) => {

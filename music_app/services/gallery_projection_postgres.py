@@ -840,13 +840,13 @@ def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_me
     return _queue(config, key, build, trailing=True, allow_shared=incremental_membership)
 
 
-def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
-                                    recheck_after_join=False):
+def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):
     """Share one background preparation across startup and queued refreshes.
 
-    ``recheck_after_join`` (startup, the scopes' owner): a preparation this call joins may have run while the
-    relations were not yet servable and published nothing (a scan that began before startup's build, FTC-OPS-016).
-    After it ends, startup checks again and builds any scope still missing; the check is keyed header reads."""
+    A caller that joins a preparation already running checks again once it ends: that preparation read the
+    library before this caller's change (a scan's final publication queues its refresh while startup is still
+    building, FTC-OPS-016), so its scopes can be a generation behind, or it published nothing while the
+    relations were not servable. The check is keyed header reads; only scopes still missing are built."""
     from music_app.services.relation_projection_postgres import _raise_if_projection_cancelled
 
     if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
@@ -870,11 +870,9 @@ def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=No
             except FutureTimeoutError:
                 if future.done():
                     raise
-        if not recheck_after_join:
-            return joined
+        del joined  # the shared preparation's result describes the library it read, not the current one
         return ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
-            recheck_after_join=True,
         )
     try:
         result = _ensure_gallery_projection_ready(
@@ -1006,9 +1004,15 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
     if published_and_current():
         return {"built": 0}
     built = 0
-    if repository._load_relation_alias_maps().get("projection_stale_reason"):
+    stale_reason = repository._load_relation_alias_maps().get("projection_stale_reason")
+    if stale_reason:
         from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
         built = publish_scopes()
         ensure_relation_projection_ready(config, connect=connect, cancel_requested=cancel_requested)
-    return {"built": built + publish_scopes()}
+    built += publish_scopes()
+    # One line per preparation that found a scope to build: which scopes it published, and why relations
+    # first needed a rebuild (FTC-OPS-016 diagnosis: a preparation that publishes nothing leaves requests pending).
+    _LOGGER.info("Gallery scope preparation published=%s of %s relation_stale_reason=%s",
+                 built, len(scopes), stale_reason or "")
+    return {"built": built}

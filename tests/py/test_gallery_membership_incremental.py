@@ -561,7 +561,7 @@ def test_startup_rechecks_after_joining_a_refresh_that_published_nothing(monkeyp
     assert refresh_started.wait(5)
     results = []
     startup = threading.Thread(name="startup", target=lambda: results.append(
-        gallery.ensure_gallery_projection_ready(config, recheck_after_join=True)))
+        gallery.ensure_gallery_projection_ready(config)))
     startup.start()
     assert joined.wait(5)  # startup is waiting on the refresh's preparation
     release_refresh.set()
@@ -573,19 +573,25 @@ def test_startup_rechecks_after_joining_a_refresh_that_published_nothing(monkeyp
     assert published["scopes"] == 8
 
 
-def test_a_queued_refresh_that_joins_startup_takes_its_result(monkeypatch):
-    # Only startup re-checks: any other joiner takes the shared preparation's result as before.
+def test_a_refresh_queued_after_a_scan_rebuilds_what_the_running_preparation_left_behind(monkeypatch):
+    # FTC-OPS-016 (hosted, 2026-12-01): startup's preparation read the library before the scan's final
+    # publication and published its scopes a generation behind; the scan's refresh joined it. The joiner checks
+    # again once it ends and builds what is still missing; a later check with every scope current builds nothing.
     import threading
 
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated-join"}
     started, release = threading.Event(), threading.Event()
+    current = {"scopes": 0}
     calls = []
 
     def prepare(*_args, **_kwargs):
         calls.append(threading.current_thread().name)
-        started.set()
-        release.wait(5)
-        return {"built": 8}
+        if threading.current_thread().name == "startup":
+            started.set()
+            release.wait(5)
+            return {"built": 6}  # a generation behind: the scan published meanwhile
+        built, current["scopes"] = 8 - current["scopes"], 8
+        return {"built": built}
 
     monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready", prepare)
     joined = _joining_future(monkeypatch)
@@ -600,4 +606,5 @@ def test_a_queued_refresh_that_joins_startup_takes_its_result(monkeypatch):
     owner.join(5)
     joiner.join(5)
 
-    assert results == [{"built": 8}] and calls == ["startup"]
+    assert calls == ["startup", "refresh"] and results == [{"built": 8}]
+    assert gallery.ensure_gallery_projection_ready(config) == {"built": 0}

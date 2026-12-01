@@ -207,6 +207,22 @@ test('pagination prefetches several viewports before the visible list end', () =
   assert.ok(Number(list.dataset.problematicVirtualEnd) < 50, 'prefetch happens before the user reaches the temporary end');
 });
 
+// FTC-UTIL-PROBLEMS-016 bounds the pages a fresh list reads ahead by this extent: four screens past the visible end.
+test('the list reads ahead exactly to its read-ahead extent and no further', () => {
+  const { api, frames } = loadVirtualList();
+  const extent = api.readAheadExtent({ offset: 0, viewport: 600 });
+  assert.equal(extent, 9 + 36, 'nine visible rows of 68 px, then four screens');
+  assert.equal(api.readAheadExtent({ offset: 0, viewport: 60 }), 1 + 6, 'at least the overscan');
+  for (const [loaded, asks] of [[extent, 1], [extent + 1, 0]]) {
+    const list = createList({ clientHeight: 600 });
+    let pageRequests = 0;
+    api.create({ list, renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>`,
+      onNearEnd() { pageRequests += 1; } }).render(makeItems(loaded), 'album-0');
+    while (frames.length) frames.shift()();
+    assert.equal(pageRequests > 0, Boolean(asks), `${loaded} loaded rows ${asks ? 'ask' : 'never ask'} for the next page`);
+  }
+});
+
 test('reveal scrolls an offscreen selected row into the mounted range', () => {
   const { api, frames } = loadVirtualList();
   const list = createList();

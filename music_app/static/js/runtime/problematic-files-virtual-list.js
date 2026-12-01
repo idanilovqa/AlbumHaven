@@ -17,6 +17,14 @@
     };
   }
 
+  // How far the list wants rows loaded: past the visible end by four screens (at least the overscan). While it
+  // holds no more rows than this it asks for the next page; past it, it reads no further ahead of the user.
+  function readAheadExtent({ offset = 0, viewport, stride = DEFAULT_ROW_STRIDE, overscan = DEFAULT_OVERSCAN }) {
+    const visibleStart = Math.floor(Math.max(0, offset) / stride);
+    const visibleCount = Math.max(1, Math.ceil(Math.max(1, viewport) / stride));
+    return visibleStart + visibleCount + Math.max(overscan, visibleCount * 4);
+  }
+
   function create({
     list,
     renderRow,
@@ -80,8 +88,6 @@
       if (disposed) return;
       const stride = getStride();
       const { offset, viewport } = readViewport();
-      const visibleStart = Math.floor(Math.max(0, offset) / stride);
-      const visibleCount = Math.max(1, Math.ceil(Math.max(1, viewport) / stride));
       const range = calculateRange({
         count: items.length,
         offset,
@@ -140,8 +146,7 @@
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
-      const prefetchRows = Math.max(overscan, visibleCount * 4);
-      if (items.length && visibleStart + visibleCount >= Math.max(0, items.length - prefetchRows)) onNearEnd?.();
+      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
     };
 
     const schedule = () => {
@@ -233,5 +238,5 @@
     return { render, reveal, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create };
+  global.ProblematicFilesVirtualList = { calculateRange, create, readAheadExtent };
 }(window));

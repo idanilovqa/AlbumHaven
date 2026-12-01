@@ -212,6 +212,14 @@ export class UtilityProblematicFilesTab extends BasePage {
   // The first album-level problem label, the height the tag display toggle matches.
   get firstAlbumProblemPill() { return this.page.locator(this.albumProblemPillSelector).first(); }
 
+  // The rows the list wants loaded at its current place: the product's own read-ahead extent for this list.
+  async readListReadAheadExtent() {
+    // parity-check: allow-read-only-measurement-evaluate -- the product's read-ahead rule for the list's own viewport
+    return this.page.locator(this.sidebarListSelector).evaluate((list) => (
+      window.ProblematicFilesVirtualList.readAheadExtent({ offset: list.scrollTop, viewport: list.clientHeight })
+    ));
+  }
+
   async readDetectedTrackTable() {
     // parity-check: allow-read-only-measurement-evaluate -- one atomic snapshot of the rendered problem table
     return this.page.locator('#utility-problematic-detail').evaluate((detail, selectors) => {

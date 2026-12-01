@@ -557,12 +557,18 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         await settingsModalAppBarActions.openSettings();
         await utilityProblematicFilesActions.waitForReady({ timeout: 120000, requirePopulated: true });
         // Artist rows page on their own (artists=true). The album list asks for its first page once; the pages it
-        // reads ahead of the user follow that page's cursor. Every request is one page, never the complete list.
+        // reads ahead of the user follow that page's cursor, only as far as the list's own read-ahead extent
+        // (the first page that passes it is the last), and never the complete list.
         const albumPages = requests.stop().summary.filter((url) => !url.searchParams.has('artists'));
+        const readAheadExtent = await tab.readListReadAheadExtent();
         expect(albumPages.map((url) => url.searchParams.get('limit')), 'pages only, never the complete list')
           .toEqual(albumPages.map(() => String(PAGE_SIZE)));
         expect(albumPages.map((url) => url.searchParams.has('cursor')), 'one first page, then cursor pages')
           .toEqual(albumPages.map((_url, index) => index > 0));
+        expect(albumPages.length - 1, 'read-ahead pages stop at the read-ahead extent')
+          .toBeLessThanOrEqual(Math.floor(readAheadExtent / PAGE_SIZE));
+        expect(albumPages.length * PAGE_SIZE, 'the rows asked for on open stay below the whole list')
+          .toBeLessThan(LIBRARY_ROWS);
       });
 
       let offPageResults = [];

@@ -556,3 +556,21 @@ entries (the one-time compatibility preparation), and by
 Rollback: application builds that read or write `scan_cache.relation_views`
 directly are not supported against a database with `0312` (owner decision,
 2026-11-29); they would read a frozen or missing copy.
+
+## 0316: removing a library root journals its albums
+
+Migration `0316_journal_library_root_activity_by_album.sql` replaces the
+`library_roots` branch of `library.capture_gallery_metadata_changes`. Removing a
+root in Settings deactivates its row and keeps its files, so adding it back needs
+no rescan. When a root's activity, kind or path changes, each album with a file
+under that root is journaled through `library.mark_relation_album_dirty`, which
+also marks it for the Problematic Files index. The lookup is keyed by the root
+(`local_track_files_library_root_id_idx`); the drains then rebuild only those
+albums. The gallery, search, Artist Tree and Problematic Files readers skip files
+under an inactive root, including the files of an album already shown as "Album
+not found". A save that leaves every root as it was journals nothing;
+a root with no files still journals album zero, as before.
+
+The migration changes no rows and infers nothing. Rollback: restore the 0312
+function body; the root's albums then stay visible after a removal until the next
+change to each of them.

@@ -230,11 +230,12 @@ export class NavigationPanel extends BasePage {
     return '#library-loader .library-loader-spinner';
   }
 
+  sidebarArtistSelectorByName(artistName) {
+    return `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(String(artistName || '').trim())}]`;
+  }
+
   sidebarArtistByName(artistName) {
-    const selectedArtist = String(artistName || '').trim();
-    return this.page.locator(
-      `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(selectedArtist)}]`,
-    ).first();
+    return this.page.locator(this.sidebarArtistSelectorByName(artistName)).first();
   }
 
   sidebarArtistCountByName(artistName) {

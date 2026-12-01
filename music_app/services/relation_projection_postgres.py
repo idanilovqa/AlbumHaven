@@ -1446,6 +1446,7 @@ def load_relation_alias_source_rows_sql() -> str:
           join library.library_roots as roots
             on roots.id = files.library_root_id
            and roots.library_id = bootstrap_context.library_id
+           and roots.is_active is true
           where tracks.album_id is not null
           group by
             tracks.album_id,
@@ -1538,6 +1539,7 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
           join library.library_roots
             on library.library_roots.id = library.local_track_files.library_root_id
            and library.library_roots.library_id = bootstrap_context.library_id
+           and library.library_roots.is_active is true
           where library.local_tracks.album_id is not null
         ),
         relation_locations as materialized (

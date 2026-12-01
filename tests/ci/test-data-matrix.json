@@ -5029,6 +5029,39 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/libraryRootRemoval.functional.spec.js",
+    "case": "FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "library-roots-removal",
+    "databaseScenarios": [
+      "settings:owned-root-removal-and-return"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-removal-roots"
+    ],
+    "expectedContracts": [
+      "removed-root-albums-leave-gallery-and-search",
+      "removed-root-artist-leaves-artist-tree",
+      "removed-root-albums-leave-problematic-files",
+      "no-frame-shows-removed-root-albums",
+      "removed-root-folder-kept-on-disk",
+      "re-added-root-albums-return",
+      "removed-root-missing-albums-leave-every-surface"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:library-roots-removal",
+      "filesystemCopy": "settings-root-picker-fixture/Roots E2E Removal"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
     "case": "FTC-LIBROOTS-021 Re-scan answers in the Album Details alert for each outcome",
     "profile": "functional-core",

@@ -325,6 +325,8 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
 
     let untaggedFolder = '';
     let artistOnlyFolder = '';
+    // Each loose track's own problems, as its Problematic Files row lists them.
+    const looseRowReasons = new Map();
     await stepLogger.step('The watcher indexes a file without artist or album tags and one with an artist only', async () => {
       fixture = await createWatchedAlbumFixture({
         artist: '', trackArtist: '', albumArtist: '', album: '', albumFolderName: 'PF Loose Untagged', year: '',
@@ -358,6 +360,7 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
         const [row] = (await utilityProblematicFilesActions.readDetectedTrackTable()).rows;
         expect(row.label).toBe(`01. ${title}`);
         expect(row.reasons).toContain(reason);
+        looseRowReasons.set(title, row.reasons);
       }
       await settingsModalAppBarActions.closeSettings();
     });
@@ -365,10 +368,11 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
     await stepLogger.step('Loose Tracks shows the "!" with its reason and opens that exact Problematic Files entry', async () => {
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks({ timeout: 60000 });
       const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
-      expect(await artistPageSettingsActions.readLooseTrackProblemTooltip(UNTAGGED))
-        .toBe(`Missing artist and album${TOOLTIP_SUFFIX}`);
-      expect(await artistPageSettingsActions.readLooseTrackProblemTooltip(ARTIST_ONLY))
-        .toBe(`Missing album${TOOLTIP_SUFFIX}`);
+      // As in Album Details, the tooltip names that track's own problems, the ones its row lists.
+      for (const title of [UNTAGGED, ARTIST_ONLY]) {
+        expect(await artistPageSettingsActions.readLooseTrackProblemTooltip(title))
+          .toBe(`${looseRowReasons.get(title).join(', ')}${TOOLTIP_SUFFIX}`);
+      }
       const { summary, detail } = requests.stop();
       expect([...summary, ...detail].map(String), 'hovering asks nothing').toEqual([]);
       await artistPageSettingsActions.openLooseTrackInProblematicFiles(UNTAGGED);

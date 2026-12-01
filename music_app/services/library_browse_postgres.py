@@ -6657,6 +6657,10 @@ def _duplicate_sources_from_rows(
                 row = rows_by_path[track["path"]]
                 track["key"] = row.get("track_key")
                 track["track_ref"] = row.get("track_key")
+                # A stray copy (a one-track guest copy owned by this album, stray_duplicate_of) is listed under
+                # its owner's duplicates with the owner's identity; the flag keeps it recognizable.
+                if _stray_duplicate_owner_id(row):
+                    track["stray_copy"] = True
         return sources
 
     results = {}
@@ -8596,6 +8600,38 @@ def _problematic_album_summary_payload(
     }
 
 
+def _stray_copy_problem_rows(
+    album: Mapping[str, object], track_problem_rows: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """SMALL-SOUNDTRACK-GUEST (owner, 2026-11-10): a guest copy kept off the gallery is listed in its owner's
+    open entry, beside the owner's own tracks, as a duplicate file. Read from the entry's duplicate sources
+    (keyed by the album's duplicate identities), never from the library."""
+    if not album.get("has_duplicate_files"):
+        return []
+    listed = {str(row.get("path") or "") for row in track_problem_rows}
+    listed.update(str(track.get("path") or "") for track in album.get("tracks") or () if isinstance(track, Mapping))
+    rows: list[dict[str, object]] = []
+    for source in album.get("duplicate_sources") or ():
+        for track in (source.get("tracks") or ()) if isinstance(source, Mapping) else ():
+            path = str(track.get("path") or "") if isinstance(track, Mapping) else ""
+            if not path or not track.get("stray_copy") or path in listed:
+                continue
+            listed.add(path)
+            rows.append({
+                "path": path,
+                "filename": Path(path).name,
+                "reasons": ["Duplicate files"],
+                "file_type": Path(path).suffix.lstrip(".").upper(),
+                "ignorable_reasons": [{
+                    "reason": "Duplicate files",
+                    "field": "duplicate",
+                    "path": path,
+                    "row_key": _problem_identity_row_key(path, "Duplicate files", scope="file"),
+                }],
+            })
+    return rows
+
+
 def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, object] | None:
     from music_app.services.problem_suggestions import build_problem_suggestions
 
@@ -8617,6 +8653,7 @@ def _problematic_album_detail_payload(album: Mapping[str, object]) -> dict[str, 
     )
     if summary is None:
         return None
+    track_problem_rows = [*track_problem_rows, *_stray_copy_problem_rows(album, track_problem_rows)]
     repair_preview = _problematic_encoding_repair_preview(album, include_preview_rows=True)
     reasons = list(summary.get("problem_reasons") or [])
     album_problem_identity = str(

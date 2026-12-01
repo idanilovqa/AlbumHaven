@@ -2029,6 +2029,50 @@ test('latest optimistic local cover remains selected across stale gallery reconc
   );
 });
 
+// FTC-COVERS-028 (owner 2026-11-15): a reopen while a pasted save over cover.jpg is still in flight shows the
+// new picture as the selected cover.jpg card, even though the listing still names the replaced cover.jpg and
+// the album's earlier linked remote cover.
+test('a pasted save in flight over cover.jpg stays the selected card until the saved file is listed', () => {
+  const context = vm.createContext({
+    document: { getElementById: () => null },
+    state: { coverLookup: { modal: { album: null } } },
+    console,
+    getAlbumRequestKey: album => album.key,
+  });
+  vm.runInContext(helperSource, context, { filename: helperPath });
+
+  const album = { key: 'pasted-over-cover-jpg' };
+  const stale = {
+    local_covers: [
+      { candidate_cover_ref: '/a/cover.png', is_active: false },
+      { candidate_cover_ref: '/a/cover.jpg', sha256: 'OLD', cover_revision: 'old', width: 245, height: 230, is_active: false },
+    ],
+    active_cover_ref: '/a/cover.jpg',
+    selected_source_cover_ref: '',
+    remote_cover: { id: 'saved-remote:x', url: 'https://example.test/x.jpg' },
+  };
+  context.cacheCoverLookupGalleryPayload(album, stale);
+  context.cacheOptimisticLocalCoverGallery(album, {
+    candidate_cover_ref: '/a/cover.jpg',
+    preview_url: 'data:image/png;base64,NEW',
+    filename: 'cover.jpg',
+    width: 512,
+    height: 512,
+    pending_save: true,
+  });
+
+  const held = context.reconcileCoverLookupLocalInventory(album, stale, true);
+  const card = held.local_covers.find(cover => cover.candidate_cover_ref === '/a/cover.jpg');
+  assert.equal(held.selected_source_cover_ref, '/a/cover.jpg');
+  assert.equal(held.remote_cover, null);
+  assert.equal(card.is_active, true);
+  assert.equal(card.preview_url, 'data:image/png;base64,NEW');
+  assert.equal(card.sha256, undefined, 'the hash of the replaced file never names the new picture');
+  assert.equal(held.local_covers.filter(cover => cover.candidate_cover_ref === '/a/cover.jpg').length, 1);
+  // A second reopen while the save is still held is not confirmed by the same stale listing either.
+  assert.equal(context.reconcileCoverLookupLocalInventory(album, stale, true).selected_source_cover_ref, '/a/cover.jpg');
+});
+
 test('authoritative latest cover stays selected while an older addition remains pending', () => {
   const context = vm.createContext({
     document: { getElementById: () => null },
@@ -2490,7 +2534,7 @@ test('a notification opening shows Cover Look Up at once, before its gallery ans
 
 // Owner (round 13): only a card that may open the release chooser (its tracks now belong to two or more
 // albums) waits for the gallery answer, without a timeout, so the lookup never flashes before the chooser.
-for (const answer of ['same-album', 'split']) {
+for (const answer of ['same-album', 'split', 'split-after-an-earlier-opening']) {
   test(`a possible-split notification stays invisible until its gallery answers (${answer})`, async () => {
     class TestButton {}
     const attributes = new Set();
@@ -2538,6 +2582,10 @@ for (const answer of ['same-album', 'split']) {
     context.presentCoverLookupSplitChoice = async (releases) => { choosers.push(releases.length); };
     context.closeCoverLookupModal = () => { overlay.hidden = true; };
     const shown = [];
+    // FTC-COVERS-046: the lookup was opened before the album was split, so its gallery is cached.
+    if (answer === 'split-after-an-earlier-opening') {
+      context.cacheCoverLookupGalleryPayload(album, { ok: true, local_covers: [{ candidate_cover_ref: 'N:/DDT/cover.jpg' }] });
+    }
 
     const opening = context.openCoverLookupModal(album, {
       taskId: 'split-card', mobileSheet: true, onVisible: () => shown.push(attributes.has('data-awaiting-identity')),
@@ -2547,12 +2595,12 @@ for (const answer of ['same-album', 'split']) {
     assert.deepEqual(shown, []);
     assert.deepEqual(timers.filter(ms => ms >= 1000), [], 'no fallback timer shows the lookup before the answer');
 
-    answerGallery(answer === 'split'
+    answerGallery(answer !== 'same-album'
       ? { ok: false, json: async () => ({ ok: false, resolution_kind: 'album_split', current_releases: [{ album_id: 1 }, { album_id: 2 }] }) }
       : { ok: true, json: async () => ({ ok: true }) });
     await opening;
 
-    if (answer === 'split') {
+    if (answer !== 'same-album') {
       assert.deepEqual(choosers, [2], 'the split goes straight to the release chooser');
       assert.equal(overlay.hidden, true, 'the lookup was never shown');
       assert.deepEqual(shown, []);

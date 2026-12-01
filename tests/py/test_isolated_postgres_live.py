@@ -1604,6 +1604,11 @@ def test_live_stray_soundtrack_copy_is_duplicate_not_gallery_album(
         for duplicate_source in source["duplicate_sources"]
         for track in duplicate_source["tracks"]
     )
+    # SMALL-SOUNDTRACK-GUEST: the guest copy has its own Duplicate files row in the soundtrack's open entry.
+    guest_rows = [row for row in source["track_problem_rows"]
+                  if row["path"].endswith("Ofra Haza & Eden Riegel - Deliver Us.flac")]
+    assert [row["reasons"] for row in guest_rows] == [["Duplicate files"]], source["track_problem_rows"]
+    assert guest_rows[0]["path"] in source["problematic_track_paths"]
 
     from music_app.services.scoped_relation_projection import (
         _refresh_stray_duplicate_ownership,
@@ -1618,15 +1623,15 @@ def test_live_stray_soundtrack_copy_is_duplicate_not_gallery_album(
             """,
             (albums[source_key]["id"],),
         )
-        _refresh_stray_duplicate_ownership(
-            connection,
-            connection.execute(
-                "select library_id from library.local_albums where id=%s",
-                (albums[stray_key]["id"],),
-            ).fetchone()["library_id"],
-            {albums[source_key]["id"]},
-        )
+        library_id = connection.execute(
+            "select library_id from library.local_albums where id=%s",
+            (albums[stray_key]["id"],),
+        ).fetchone()["library_id"]
+        # Only the guest copy is the input: the owner it leaves is republished too, so the soundtrack's
+        # Problematic Files duplicates drop it (SMALL-SOUNDTRACK-GUEST).
+        republished = _refresh_stray_duplicate_ownership(connection, library_id, {albums[stray_key]["id"]})
         connection.commit()
+        assert republished == {albums[stray_key]["id"], albums[source_key]["id"]}
         assert connection.execute(
             "select metadata -> 'stray_duplicate_of' as ownership from library.local_albums where id=%s",
             (albums[stray_key]["id"],),
@@ -1639,6 +1644,28 @@ def test_live_stray_soundtrack_copy_is_duplicate_not_gallery_album(
             ).fetchall()
         }
     assert stray_key in gallery_keys
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        connection.execute(
+            """
+            update library.local_track_files files
+            set metadata=jsonb_set(files.metadata, '{scan_cache,stale}', 'false'::jsonb)
+            from library.local_tracks tracks
+            where tracks.id=files.track_id and tracks.album_id=%s
+            """,
+            (albums[source_key]["id"],),
+        )
+        # The guest copy joins the soundtrack again: the owner it joins is republished with it, and an
+        # unchanged same-title album is not.
+        republished = _refresh_stray_duplicate_ownership(connection, library_id, {albums[stray_key]["id"]})
+        connection.commit()
+        assert republished == {albums[stray_key]["id"], albums[source_key]["id"]}
+        assert connection.execute(
+            "select metadata #>> '{stray_duplicate_of,album_key}' as owner from library.local_albums where id=%s",
+            (albums[stray_key]["id"],),
+        ).fetchone()["owner"] == source_key
+        assert _refresh_stray_duplicate_ownership(connection, library_id, {albums[stray_key]["id"]}) == {
+            albums[stray_key]["id"]}
 
 
 @pytest.mark.parametrize("stored_albums", [2, 1])

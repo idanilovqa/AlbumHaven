@@ -513,6 +513,9 @@ def test_stray_ownership_returns_only_its_input_albums_and_those_it_changed():
     final_select = captured[0].rsplit(")", 1)[-1]
     assert "scoped_albums" not in final_select, final_select
     assert "select unnest(%(album_ids)s::bigint[]) as id union select id from changed" in captured[0]
+    # The owner a stray joins or leaves lists it among its duplicates, so it is republished too (SMALL-SOUNDTRACK-GUEST).
+    assert "union select owner_id from changed where owner_id is not null" in final_select
+    assert "union select previous_owner_id from changed where previous_owner_id is not null" in final_select
 
 
 def _joining_future(monkeypatch):

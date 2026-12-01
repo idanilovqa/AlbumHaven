@@ -955,36 +955,6 @@ test('FTC-COVERS-022 cover gallery loading starts before the task list responds'
   let appleCandidate = null;
   let knownCandidateIds = [];
 
-  await stepLogger.step('Open and reopen the indexed local gallery without false empty states or lost cards', async () => {
-    await galleryActions.goto();
-    await galleryActions.waitForGalleryReady();
-    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET))
-      .toEqual(COVER_LOOKUP_TARGET);
-    await trackModalActions.waitForLoadedSummary();
-    const lookup = coverLookupActions.coverLookup;
-    // The pinned test library also keeps its placeholder cover.png in this folder; it is a real local image.
-    const expectedNames = ['cover.jpg', 'cover.png', 'Art/Back.jpg', 'Art/CD.JPG', 'Art/Front.jpg', 'Art/Front-Larger.jpg'];
-    for (let opening = 0; opening < 2; opening += 1) {
-      const observation = await lookup.startLocalInventoryObservation(expectedNames.length);
-      let evidence;
-      try {
-        await trackModalActions.openCoverLookup();
-        await expect(lookup.manualUrlInput).toBeVisible();
-        await expect(lookup.localCoverCards).toHaveCount(expectedNames.length);
-        const names = await coverLookupActions.readLocalCoverNames();
-        expect(names.map(name => name.replaceAll('\\', '/')).sort()).toEqual([...expectedNames].sort());
-        await coverLookupActions.waitForModalResultsReady();
-      } finally {
-        evidence = await lookup.finishLocalInventoryObservation(observation);
-      }
-      expect(evidence.sawKnownCards).toBe(true);
-      const badSamples = evidence.samples.filter(sample => sample.empty || sample.wrongPlaceholderCount || sample.lostKnownCards);
-      expect(badSamples, `opening ${opening + 1}: ${JSON.stringify(badSamples.slice(0, 5))}`).toEqual([]);
-      await coverLookupActions.closeModal();
-    }
-    await trackModalActions.close();
-  });
-
   await stepLogger.step('Hold real candidate image bytes at the isolated provider', async () => {
     await coverLookupActions.holdCandidateImageFixture();
   });
@@ -1037,6 +1007,38 @@ test('FTC-COVERS-022 cover gallery loading starts before the task list responds'
     await expect(loadedPreview).toHaveAttribute('aria-busy', 'false');
     await expect(loadedPreview).not.toHaveClass(/is-loading/);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
+  });
+
+  // Runs after the held-provider steps: COVER_LOOKUP_TARGET's seeded candidates share the provider-storage
+  // images, so opening it first stores their card previews and no request would reach the held provider.
+  await stepLogger.step('Open and reopen the indexed local gallery without false empty states or lost cards', async () => {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET))
+      .toEqual(COVER_LOOKUP_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    const lookup = coverLookupActions.coverLookup;
+    // The pinned test library also keeps its placeholder cover.png in this folder; it is a real local image.
+    const expectedNames = ['cover.jpg', 'cover.png', 'Art/Back.jpg', 'Art/CD.JPG', 'Art/Front.jpg', 'Art/Front-Larger.jpg'];
+    for (let opening = 0; opening < 2; opening += 1) {
+      const observation = await lookup.startLocalInventoryObservation(expectedNames.length);
+      let evidence;
+      try {
+        await trackModalActions.openCoverLookup();
+        await expect(lookup.manualUrlInput).toBeVisible();
+        await expect(lookup.localCoverCards).toHaveCount(expectedNames.length);
+        const names = await coverLookupActions.readLocalCoverNames();
+        expect(names.map(name => name.replaceAll('\\', '/')).sort()).toEqual([...expectedNames].sort());
+        await coverLookupActions.waitForModalResultsReady();
+      } finally {
+        evidence = await lookup.finishLocalInventoryObservation(observation);
+      }
+      expect(evidence.sawKnownCards).toBe(true);
+      const badSamples = evidence.samples.filter(sample => sample.empty || sample.wrongPlaceholderCount || sample.lostKnownCards);
+      expect(badSamples, `opening ${opening + 1}: ${JSON.stringify(badSamples.slice(0, 5))}`).toEqual([]);
+      await coverLookupActions.closeModal();
+    }
+    await trackModalActions.close();
   });
 });
 

@@ -91,7 +91,6 @@ export {
   clickToSoundTiming,
   evaluatePlaybackStartBudget,
   measureAlbumTrackPlaybackStart,
-  observePlaybackTrackTraffic,
   summarizePlaybackStartAttempts,
 } from './playbackStartPerformanceHelpers.js';
 export {

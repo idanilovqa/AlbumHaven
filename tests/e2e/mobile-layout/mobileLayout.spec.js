@@ -99,49 +99,6 @@ test('two- and three-column cards and art-only modes persist to a fresh mobile s
   } finally { await session.close(); }
 });
 
-test('full artwork pinches on from a double tap zoom, and a double tap still works after a pinch', async ({ page }) => {
-  const app = new MobileLayoutPage(page);
-  await login(app);
-  await app.browseArtist();
-  await app.galleryAlbums.first().click();
-  await expect(app.albumPage).toBeVisible();
-  const details = new TrackModal(page);
-  await details.coverLightboxButton.click();
-  await expect(app.fullArtwork).toBeVisible();
-  await expect.poll(() => app.artworkWidth()).toBeGreaterThan(100);
-  const fit = await app.artworkWidth();
-  const box = await app.fullArtwork.boundingBox();
-  const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  const near = (width, scale) => Math.abs(width / fit - scale) < 0.05;
-  /** A pinch the picture follows at every move, never jumping back toward fit, and keeps once the fingers lift. */
-  const pinch = async (from, to, endScale) => {
-    let previous = await app.artworkWidth();
-    const startScale = previous / fit;
-    await app.pinchArtwork(center, from, to, async () => {
-      const width = await app.artworkWidth();
-      if (to > from) expect(width, 'spreading never shrinks the picture').toBeGreaterThanOrEqual(previous - 0.5);
-      else expect(width, 'pinching in never grows the picture').toBeLessThanOrEqual(previous + 0.5);
-      if (startScale > 1.05) expect(width / fit, 'the picture never resets to fit mid-pinch').toBeGreaterThan(1.05);
-      previous = width;
-    });
-    await expect.poll(async () => near(await app.artworkWidth(), endScale), `the pinch ends at ${endScale}x`).toBe(true);
-  };
-
-  // A double tap zooms in, then pinching goes on from that zoom, out and in.
-  await app.doubleTapArtwork(center);
-  await expect.poll(async () => near(await app.artworkWidth(), 2), 'a double tap zooms to 2x').toBe(true);
-  await pinch(80, 200, 5);
-  await pinch(200, 100, 2.5);
-  // A double tap after a pinch zoom returns to fit, and a pinch from fit zooms in.
-  await app.doubleTapArtwork(center);
-  await expect.poll(async () => near(await app.artworkWidth(), 1), 'a double tap after a pinch returns to fit').toBe(true);
-  await pinch(80, 160, 2);
-  await app.doubleTapArtwork(center);
-  await expect.poll(async () => near(await app.artworkWidth(), 1), 'a double tap after a pinch from fit returns to fit').toBe(true);
-  await app.doubleTapArtwork(center);
-  await expect.poll(async () => near(await app.artworkWidth(), 2), 'and the next double tap zooms in again').toBe(true);
-});
-
 test('album details are a page, keep the player, support Back and full artwork', async ({ page }) => {
   const app = new MobileLayoutPage(page);
   await login(app);

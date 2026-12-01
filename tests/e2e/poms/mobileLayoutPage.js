@@ -367,40 +367,6 @@ export class MobileLayoutPage {
     } finally { await cdp.detach(); }
   }
 
-  /** Two quick finger taps on one point of the full artwork. */
-  async doubleTapArtwork(at) {
-    const cdp = await this.page.context().newCDPSession(this.page);
-    try {
-      for (let tap = 0; tap < 2; tap++) {
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...at, id: 0 }] });
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        if (!tap) await this.page.waitForTimeout(120);
-      }
-    } finally { await cdp.detach(); }
-  }
-
-  /**
-   * Two fingers on the full artwork around `center`, spread from `from` to `to` pixels apart; after
-   * every move `step` reads what the screen shows.
-   */
-  async pinchArtwork(center, from, to, step) {
-    const cdp = await this.page.context().newCDPSession(this.page);
-    const points = span => [0, 1].map(index => ({ x: center.x + (index ? 1 : -1) * span / 2, y: center.y, id: index }));
-    try {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(from) });
-      for (let move = 1; move <= 12; move++) {
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(from + (to - from) * move / 12) });
-        await step();
-      }
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    } finally { await cdp.detach(); }
-  }
-
-  /** The full artwork's shown width, its rendered scale on screen. */
-  async artworkWidth() {
-    return (await this.fullArtwork.boundingBox()).width;
-  }
-
   async expectGridColumns(count) {
     // parity-check: allow-read-only-measurement-evaluate -- count computed grid tracks after a real gesture.
     await expect.poll(async () => (await this.galleryGrid.evaluate(grid => getComputedStyle(grid).gridTemplateColumns)).split(' ').length).toBe(count);

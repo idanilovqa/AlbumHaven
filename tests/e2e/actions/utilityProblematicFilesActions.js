@@ -411,11 +411,15 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       await expect(tab.listItems.last()).toBeInViewport({ timeout: 2000 });
     }).toPass({ timeout: options.timeout || 120000 });
     if (startOffset !== null) {
-      // Back where the list was, with the wheel, once every page has loaded.
+      // Back where the list was, with the wheel, once every page has loaded; a list that has lost rows since
+      // cannot scroll as far, so its end is as close as it gets.
+      // parity-check: allow-read-only-measurement-evaluate -- read the list's native scroll range
+      const readEndOffset = () => list.evaluate(node => Math.max(0, node.scrollHeight - node.clientHeight));
       await expect(async () => {
+        const target = Math.min(startOffset, await readEndOffset());
         const offset = await readOffset();
-        if (offset !== startOffset) await tab.page.mouse.wheel(0, startOffset - offset);
-        expect(await readOffset()).toBe(startOffset);
+        if (offset !== target) await tab.page.mouse.wheel(0, target - offset);
+        expect(await readOffset()).toBe(target);
       }).toPass({ timeout: 30000 });
     }
     return this.readVisibleResultCount();

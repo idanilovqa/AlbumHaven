@@ -214,8 +214,8 @@ const DEFECTS = [
     id: 'BI-H13 timer callback that sweeps every pending entry (timers were never analyzed)',
     language: 'js',
     file: 'music_app/static/js/runtime/android-bridge-client.js',
-    anchor: '    if (foregroundDocumentHealthy()) {\n',
-    replacement: '    androidBridge.pending.forEach(entry => entry.reject(new Error(\'Android bridge timed out.\')));\n    if (foregroundDocumentHealthy()) {\n',
+    anchor: "    if (document.visibilityState !== 'hidden') {\n",
+    replacement: "    androidBridge.pending.forEach(entry => entry.reject(new Error('Android bridge timed out.')));\n    if (document.visibilityState !== 'hidden') {\n",
     expected: /^js:runtime\/android-bridge-client\.js#afterPaint: \d+ reachable hazard\(s\) need a runtime contract \(.*forEach at music_app\/static\/js\/runtime\/android-bridge-client\.js:\d+/,
   },
   {

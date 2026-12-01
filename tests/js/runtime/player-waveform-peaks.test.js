@@ -54,6 +54,20 @@ test('loadWaveformPeaks accepts the higher-detail player waveform density', asyn
   assert.match(requests[0], /bins=720/);
 });
 
+test('a waveform for a song the player holds by reference is asked for by that reference', async () => {
+  const requests = [];
+  const context = loadPeaksRuntime(async (url) => {
+    requests.push(String(url));
+    return { ok: true, json: async () => peakPayload(0.5) };
+  });
+  context.state.player.current = { path: 'C:/Music/Album/01.flac', trackId: 'TrackReference00000001' };
+
+  await context.loadWaveformPeaks('C:/Music/Album/01.flac', 280, 7);
+
+  assert.match(requests[0], /[?&]track=TrackReference00000001(&|$)/);
+  assert.doesNotMatch(requests[0], /path=/);
+});
+
 test('loadWaveformPeaks requests 280 compact bins by raw path and generation', async () => {
   const requests = [];
   const context = loadPeaksRuntime(async (url, options) => {

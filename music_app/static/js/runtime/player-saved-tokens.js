@@ -67,13 +67,13 @@ async function playerTracksFromDevice(saved) {
   });
   if (!response.ok) return null;
   const answer = await response.json();
-  const paths = new Map((answer?.tracks || []).map(item => [Number(item?.clientKey), item?.path]));
+  const answers = new Map((answer?.tracks || []).map(item => [Number(item?.clientKey), item]));
   return saved.map((track, index) => {
-    const path = paths.get(index);
+    const path = answers.get(index)?.path;
     if (typeof path !== 'string' || !path) return null;
     rememberPlaybackResumeToken(path, track.resumeToken);
     const { resumeToken: _token, ...shown } = track;
-    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path };
+    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, trackId: String(answers.get(index)?.track_id || '') };
   });
 }
 

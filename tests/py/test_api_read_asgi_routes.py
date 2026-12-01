@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from starlette.concurrency import run_in_threadpool
-from tests.py.asgi_testing import create_test_asgi_app
+from tests.py.asgi_testing import create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import configure_test_bootstrap_actor
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
@@ -3478,13 +3478,26 @@ def test_asgi_album_details_finds_the_playing_album_by_its_track_file(
     missing_status, _headers, missing_body = _run_asgi_request(
         asgi_app, "GET", "/album-details", query={"track_path": r"N:\Music\Gone\01.flac"},
     )
+    # The player names its track by reference; another library's reference opens nothing.
+    reference = name_track_file(asgi_app, r"N:\Music\Artist\Album\01.flac")
+    foreign = name_track_file(asgi_app, r"N:\Music\Other\01.flac", library_id=2)
+    by_reference_status, _headers, by_reference_body = _run_asgi_request(
+        asgi_app, "GET", "/album-details", query={"track": reference},
+    )
+    foreign_status, _headers, _foreign_body = _run_asgi_request(
+        asgi_app, "GET", "/album-details", query={"track": foreign},
+    )
 
     assert found_status == 200
     assert _decode_json(found_body)["album"]["album_id"] == 41
-    assert built == [41]
+    assert built == [41, 41]
     assert missing_status == 404
     assert _decode_json(missing_body) == {"ok": False, "error": "The playing track's album isn't in the library."}
     assert resolved[0] == {r"N:\Music\Artist\Album\01.flac"}
+    assert by_reference_status == 200
+    assert _decode_json(by_reference_body)["album"]["album_id"] == 41
+    assert foreign_status == 404
+    assert len(resolved) == 3
 
 
 def test_asgi_album_details_unknown_query_parameter_never_falls_back_to_full_hydration(

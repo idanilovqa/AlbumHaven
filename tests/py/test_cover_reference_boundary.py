@@ -8,6 +8,7 @@ from music_app.services.cover_reference_boundary import (
     UNAVAILABLE_COVER_URL,
     carries_cover_paths,
     publish_cover_references,
+    publish_track_references,
     resolve_cover_references,
 )
 
@@ -182,3 +183,45 @@ def test_a_request_body_resolves_every_uncached_reference_in_one_query():
     # A second body naming the same references is answered from the cache.
     assert store.paths_for(7, references) == resolved
     assert len(statements) == 1
+
+
+TRACK = r"C:\Music\Invented Band\First Record\01 Opening.flac"
+FOLDER = r"C:\Music\Invented Band\First Record"
+
+
+class TrackNamer:
+    """Names only track files, as the store names only files in the library's inventory."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, library_id, paths):
+        self.calls.append((library_id, set(paths)))
+        return {path: "TrackReference00000001" for path in paths if path == TRACK}
+
+
+def test_a_track_path_leaves_with_its_reference_and_other_paths_get_none():
+    body = json.dumps({"tracks": [{"path": TRACK, "title": "Opening"}, {"path": ""}, {"path": None}],
+                       "folder": {"path": FOLDER}, "track": {"path": TRACK}})
+    namer = TrackNamer()
+
+    published = publish_track_references(body, 7, namer)
+
+    payload = json.loads(published)
+    assert payload["tracks"][0] == {"path": TRACK, "track_id": "TrackReference00000001", "title": "Opening"}
+    assert payload["track"]["track_id"] == "TrackReference00000001"
+    assert "track_id" not in payload["tracks"][1] and "track_id" not in payload["tracks"][2]
+    assert payload["folder"] == {"path": FOLDER}
+    assert namer.calls == [(7, {TRACK, FOLDER})]
+
+
+def test_track_references_reach_the_page_bootstrap_and_need_an_actor_library():
+    page = '<script>window.__BOOT__ = {"albums": [{"tracks": [{"path": %s}]}]};</script>' % json.dumps(TRACK)
+    namer = TrackNamer()
+
+    assert '"track_id": "TrackReference00000001"' in publish_track_references(page, 3, namer)
+    # No library (signed out, not a member): nothing is named, nothing is asked.
+    assert publish_track_references(page, None, namer) == page
+    assert len(namer.calls) == 1
+    unrelated = json.dumps({"albums": []})
+    assert publish_track_references(unrelated, 3, namer) is unrelated and len(namer.calls) == 1

@@ -1,11 +1,14 @@
-"""The edge where local cover paths become opaque references and back.
+"""The edge where local cover paths become opaque references and back, and tracks get theirs.
 
-Server code keeps working with cover paths. Every JSON and HTML response leaves through
+Server code keeps working with cover and track paths. Every JSON and HTML response leaves through
 `publish_cover_references`, which renames each cover-path field to its reference field, turns
 `data-cover-path` into `data-cover-ref`, and rewrites `/cover?path=` URLs to `/cover/<reference>`.
 Every JSON request body passes through `resolve_cover_references`, the reverse mapping, so a
 client can only name a cover the server named for it. A path the server cannot name for the
 actor's library leaves as null (or an unavailable URL), never as itself.
+
+Each track `path` that names a track file of the actor's library also leaves with its `track_id`
+(`publish_track_references`), which the routes that play or open a track accept instead of the path.
 """
 
 from __future__ import annotations
@@ -49,9 +52,14 @@ _LEGACY_URL = re.compile(r'/cover\?path=([^"\'\s<>&\\]*)(&amp;|&|\\u0026)?')
 _MARKERS = tuple(f'"{field}"' for field in OUTBOUND_FIELDS) + ("data-cover-path=", "/cover?path=")
 _INBOUND_MARKERS = tuple(f'"{field}"' for field in INBOUND_FIELDS)
 
+_TRACK_PATH_JSON = re.compile(r'"path"(\s*:\s*)("(?:[^"\\]|\\.)*")')
+_TRACK_MARKER = '"path"'
+
 # `(library_id, {path: kind}) -> {path: reference}`; `(library_id, references) -> {reference: path}`.
 NameCovers = Callable[[int, Mapping[str, str]], Mapping[str, str]]
 ResolveCovers = Callable[[int, set[str]], Mapping[str, str]]
+# `(library_id, paths) -> {path: reference}` for those that are track files of the library.
+NameTracks = Callable[[int, set[str]], Mapping[str, str]]
 
 
 def carries_cover_paths(text: str) -> bool:
@@ -104,6 +112,22 @@ def publish_cover_references(text: str, library_id: int | None, name_covers: Nam
     return _LEGACY_URL.sub(legacy_url, text)
 
 
+def publish_track_references(text: str, library_id: int | None, name_tracks: NameTracks) -> str:
+    """`text` with a `track_id` after every `path` that names a track file (one naming call per text)."""
+    if library_id is None or _TRACK_MARKER not in text:
+        return text
+    paths = {path for match in _TRACK_PATH_JSON.finditer(text) if (path := _json_string(match.group(2)))}
+    references = dict(name_tracks(library_id, paths)) if paths else {}
+    if not references:
+        return text
+
+    def with_reference(match: re.Match) -> str:
+        reference = references.get(_json_string(match.group(2)))
+        return match.group(0) + (f', "track_id"{match.group(1)}{json.dumps(reference)}' if reference else "")
+
+    return _TRACK_PATH_JSON.sub(with_reference, text)
+
+
 def resolve_cover_references(text: str, library_id: int | None, resolve_covers: ResolveCovers) -> str:
     """A JSON request body with every cover reference replaced by its path (or null)."""
     matches = list(_INBOUND_JSON.finditer(text))
@@ -146,6 +170,7 @@ class CoverReferenceBoundary:
             return
         state = scope.setdefault("state", {})
         store = getattr(scope["app"].state, "cover_reference_store", None)
+        track_store = getattr(scope["app"].state, "track_reference_store", None)
 
         async def library_id() -> int | None:
             # The private boundary normally resolved the actor already; the lookup is cached.
@@ -162,6 +187,12 @@ class CoverReferenceBoundary:
 
         def resolve_covers(library, references):
             return store.paths_for(library, references) if store is not None else {}
+
+        def name_tracks(library, paths):
+            return track_store.references_for(library, paths) if track_store is not None else {}
+
+        def publish(text, library):
+            return publish_track_references(publish_cover_references(text, library, name_covers), library, name_tracks)
 
         headers = list(scope.get("headers") or [])
         if scope["method"] in _BODY_METHODS and "application/json" in _header(headers, b"content-type").lower():
@@ -215,8 +246,8 @@ class CoverReferenceBoundary:
             body = b"".join(chunks)
             text = body.decode("utf-8", errors="surrogateescape")
             headers = list(start.get("headers") or [])
-            if carries_cover_paths(text):
-                published = await run_in_threadpool(publish_cover_references, text, await library_id(), name_covers)
+            if carries_cover_paths(text) or _TRACK_MARKER in text:
+                published = await run_in_threadpool(publish, text, await library_id())
                 body = published.encode("utf-8", errors="surrogateescape")
                 headers = _with_length(headers, len(body))
             await send({**start, "headers": headers})

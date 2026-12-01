@@ -11873,17 +11873,23 @@ function requestStreamingSampleRate(track) {
   engine.nextSampleRateProbeId = (Number(engine.nextSampleRateProbeId) || 0) + 1;
   const requestId = engine.nextSampleRateProbeId;
   return new Promise((resolve) => {
-    const probe = { path: String(track?.path || ''), resolve, socket: null };
+    const probe = { path: String(track?.path || ''), name: streamingTrackName(track), resolve, socket: null };
     engine.sampleRateProbes.set(requestId, probe);
     if (!sendStreamingProbe(requestId, probe)) settleStreamingSampleRateProbe(requestId, 0);
   });
+}
+
+// How a control names its song: by the opaque reference the server gave it, else by its path.
+function streamingTrackName(track) {
+  const trackId = String(track?.trackId || '');
+  return trackId ? { track: trackId } : { path: String(track?.path || '') };
 }
 
 // A probe sent to a socket that died without closing (a press on another song after the
 // network returned waited forever) goes again on the socket that replaces it.
 function sendStreamingProbe(requestId, probe) {
   probe.socket = streamingEngineState().socket;
-  return sendStreamingControl({ type: 'probe', requestId, path: probe.path });
+  return sendStreamingControl({ type: 'probe', requestId, ...probe.name });
 }
 
 /** Probes still waiting that went to another socket go again on [socket], now open. */
@@ -12185,7 +12191,7 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
     generation: roleState.generation,
     streamId: roleState.streamId,
     role,
-    path: track.path,
+    ...streamingTrackName(track),
     startFrame,
     sampleRate: engine.sampleRate,
     durationSeconds: Number(track.durationSeconds) || 0,
@@ -12448,7 +12454,7 @@ function requestPreparedStreamingAuthority(prepared) {
   engine.authorityCheck = { requestId, prepared };
   followStreamingPress(prepared, true);
   return sendStreamingControl({
-    type: 'probe', requestId, path: String(prepared.track.path), authorityOnly: true, ...streamingClientSendTime(),
+    type: 'probe', requestId, ...streamingTrackName(prepared.track), authorityOnly: true, ...streamingClientSendTime(),
   });
 }
 
@@ -16941,11 +16947,12 @@ async function takeOverAtConfirmedPlace() {
   return playTrackFromPayload(payload, { startSeconds, ownershipClaimed: true });
 }
 
-function takenOverTrack({ path, track, position }) {
+function takenOverTrack({ path, track_id: trackId = '', track, position }) {
   const song = normalizePlaybackOwnershipTrack(track);
   return {
     src: `/track?path=${encodeURIComponent(path)}`,
     path,
+    trackId,
     title: song.title || 'Track',
     artist: song.artist,
     albumArtist: '',
@@ -20092,9 +20099,16 @@ function showPartialWaveformPeaks(path, generation, peaks) {
   }
 }
 
+// The opaque reference the server gave the player's song at [rawPath], when the player holds it.
+function knownPlayerTrackId(rawPath) {
+  const tracks = [state.player.selectedTrack, state.player.current, ...(state.player.playbackQueue?.tracks || [])];
+  return String(tracks.find(track => track?.trackId && String(track.path || '') === rawPath)?.trackId || '');
+}
+
 // Asks for one waveform, retrying while the server is busy building others first.
 async function fetchWaveformPeaks(rawPath, sampleCount, { current, signal, onPartial, stillWanted }) {
-  const query = new URLSearchParams({ path: rawPath, bins: String(sampleCount) });
+  const trackId = knownPlayerTrackId(rawPath);
+  const query = new URLSearchParams({ ...(trackId ? { track: trackId } : { path: rawPath }), bins: String(sampleCount) });
   if (current) {
     query.set('priority', 'current');
     query.set('progressive', '1');
@@ -24948,6 +24962,7 @@ function buildCompactDataTable(config = {}) {
 
 function buildAlbumTrackPlayButtonHtml(track = {}) {
   const trackPath = String(track.path || '');
+  const trackId = String(track.trackId || '');
   const title = String(track.playbackTitle || track.title || 'Track');
   const artist = String(track.artist || '');
   const albumArtist = String(track.albumArtist || track.album_artist || '');
@@ -24959,7 +24974,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   const icon = ButtonComponent.renderIconSvg(iconName, {
     className: `album-track-table__play-icon ui-icon--${iconName}`,
   });
-  return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
+  return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-id="${escapeHtml(trackId)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
 function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
@@ -25835,9 +25850,11 @@ async function openPlayerTrackAlbum(track, modalOptions = {}) {
   }
   const path = String(track?.path || '');
   if (!path) return false;
+  const trackId = String(track?.trackId || '');
+  const query = trackId ? `track=${encodeURIComponent(trackId)}` : `track_path=${encodeURIComponent(path)}`;
   let message = "The playing album couldn't be opened. Try again.";
   try {
-    const response = await fetchRetryingPendingProjection(`/album-details?track_path=${encodeURIComponent(path)}`, {
+    const response = await fetchRetryingPendingProjection(`/album-details?${query}`, {
       headers: { Accept: 'application/json' },
     });
     const payload = await response.json().catch(() => null);
@@ -42519,6 +42536,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const secondaryArtist = String(trackRow?.secondary_artist || '').trim();
       return {
         path: trackPath,
+        trackId: String(track.track_id || ''),
         src,
         title: displayTitle,
         playbackTitle: String(track.title || '').trim(),
@@ -42547,7 +42565,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   });
   if (typeof buildAlbumTrackTableHtml !== 'function') {
     return componentGroups.flatMap((group) => group.tracks).map((track) => (
-      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
+      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
     )).join('');
   }
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
@@ -42574,6 +42592,7 @@ function buildPlayerTrackPayload(track, album = null) {
   return {
     src: `/track?path=${encodeURIComponent(track.path)}`,
     path: String(track.path || ''),
+    trackId: String(track.track_id || ''),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',
@@ -43002,13 +43021,13 @@ async function playerTracksFromDevice(saved) {
   });
   if (!response.ok) return null;
   const answer = await response.json();
-  const paths = new Map((answer?.tracks || []).map(item => [Number(item?.clientKey), item?.path]));
+  const answers = new Map((answer?.tracks || []).map(item => [Number(item?.clientKey), item]));
   return saved.map((track, index) => {
-    const path = paths.get(index);
+    const path = answers.get(index)?.path;
     if (typeof path !== 'string' || !path) return null;
     rememberPlaybackResumeToken(path, track.resumeToken);
     const { resumeToken: _token, ...shown } = track;
-    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path };
+    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, trackId: String(answers.get(index)?.track_id || '') };
   });
 }
 
@@ -50088,6 +50107,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
   const playbackStart = playTrackFromPayload({
     src,
     path: trackPath,
+    trackId: btn.getAttribute('data-track-id') || '',
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

@@ -287,6 +287,16 @@ test('the player opens an album the page no longer holds from the server by the 
   assert.deepEqual(context.toasts, []);
 });
 
+test('the player asks for its album by the track reference, never the file path, once it has one', async () => {
+  const album = { key: 'elsewhere::album', name: 'Album', tracks: [] };
+  const context = loadPlayerAlbumOpener({ status: 200, body: { ok: true, album } });
+  const track = { ...unloadedTrack, trackId: 'TrackReference00000001' };
+  context.state.player.current = track;
+
+  assert.equal(await context.openPlayerTrackAlbum(track), true);
+  assert.deepEqual(context.requests, ['/album-details?track=TrackReference00000001']);
+});
+
 test('a player album the server cannot find says why instead of doing nothing', async () => {
   const context = loadPlayerAlbumOpener({ status: 404, body: { ok: false, error: "The playing track's album isn't in the library." } });
   context.state.player.current = unloadedTrack;

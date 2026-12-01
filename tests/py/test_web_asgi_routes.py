@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from music_app.services import startup_bootstrap
 from music_app.services.loops import loop_previews_dir, loops_dir, save_loops
-from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app
+from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
 from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
@@ -1538,6 +1538,8 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
 
     asgi_app = _make_asgi_app(app)
     asgi_app.state.flask_app = _FatalFlaskBridge()
+    name_track_file(asgi_app, track_path)
+    name_track_file(asgi_app, outside_path)
     track_status, track_headers, track_body = _run_asgi_request(
         asgi_app,
         "GET",
@@ -1549,6 +1551,13 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
         "GET",
         "/track",
         query={"path": str(outside_path)},
+    )
+    # An image under the root is not a track: the track route never serves it.
+    non_track_status, _non_track_headers, _non_track_body = _run_asgi_request(
+        asgi_app,
+        "GET",
+        "/track",
+        query={"path": str(cover_path)},
     )
     cover_status, cover_headers, cover_body = _run_asgi_request(
         asgi_app,
@@ -1622,6 +1631,7 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
     assert revalidated_track_headers.get("cache-control") == "private, no-store"
     assert revalidated_track_body == b""
     assert rejected_track_status == 404
+    assert non_track_status == 404
     _assert_flask_like_private_media_not_found(_rejected_track_headers, _rejected_track_body)
     assert cover_status == 200
     assert cover_body == b"cover-bytes"

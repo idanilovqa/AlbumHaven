@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from cryptography.hazmat.primitives.ciphers.aead import AESSIV
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 
 PREFIX = "ahtrack1."
 _KEY_DOMAIN = b"album-haven.track-path-reference.v1"
@@ -225,7 +225,8 @@ def _references(scope) -> TrackPathReferences | None:
     cached = getattr(app.state, "track_path_references", None)
     if cached is not None:
         return cached
-    secret = (_policy_config(Request(scope)).get("hmac") or {}).get("secret")
+    # The first request after start-up may be a WebSocket; `Request` accepts only http scopes.
+    secret = (_policy_config(HTTPConnection(scope)).get("hmac") or {}).get("secret")
     try:
         app.state.track_path_references = TrackPathReferences(secret)
     except ValueError:

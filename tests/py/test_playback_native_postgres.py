@@ -2702,6 +2702,8 @@ def test_every_scrobble_summary_refresh_carries_full_and_partial_plays_by_the_sc
     fixture = playback_inventory
     configure_native_app(playback_app, fixture)
     _fake_lastfm(monkeypatch)
+    from music_app.routes import api_wave_b_asgi_routes as routes
+    monkeypatch.setattr(routes, "get_lastfm_total_scrobbles", lambda *args, **kwargs: 0)
     owner = _listen_owner(playback_app)
 
     def summary_statistics(progress):

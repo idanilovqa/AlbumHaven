@@ -328,6 +328,8 @@ test('re-rendering an unchanged album keeps its header (and Close) in place', ()
   context.renderTrackModalRelease({ ...album, year: 2002 });
   assert.equal(writes, 3, 'a header edited by another owner is rewritten');
   assert.match(html, /Stable Album/);
+});
+
 test("buildPlayerTrackPayload carries the server's track reference into trackId, and none when it gave none", () => {
   const context = loadHelper([]);
 

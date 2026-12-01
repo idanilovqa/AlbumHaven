@@ -225,3 +225,12 @@ def test_track_references_reach_the_page_bootstrap_and_need_an_actor_library():
     assert len(namer.calls) == 1
     unrelated = json.dumps({"albums": []})
     assert publish_track_references(unrelated, 3, namer) is unrelated and len(namer.calls) == 1
+
+
+def test_a_track_store_that_cannot_answer_leaves_the_response_as_it_was():
+    body = json.dumps({"tracks": [{"path": TRACK}]})
+
+    def failing(_library_id, _paths):
+        raise RuntimeError("pool timeout")
+
+    assert publish_track_references(body, 7, failing) is body

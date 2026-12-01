@@ -1540,6 +1540,7 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
     asgi_app.state.flask_app = _FatalFlaskBridge()
     name_track_file(asgi_app, track_path)
     name_track_file(asgi_app, outside_path)
+    name_track_file(asgi_app, cover_path, library_id=2)
     track_status, track_headers, track_body = _run_asgi_request(
         asgi_app,
         "GET",
@@ -1552,7 +1553,7 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
         "/track",
         query={"path": str(outside_path)},
     )
-    # An image under the root is not a track: the track route never serves it.
+    # An image under the root is not a track of this library (only another's): never served.
     non_track_status, _non_track_headers, _non_track_body = _run_asgi_request(
         asgi_app,
         "GET",

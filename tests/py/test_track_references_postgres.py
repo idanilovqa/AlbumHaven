@@ -68,6 +68,23 @@ def test_references_do_not_cross_libraries_and_malformed_ones_never_reach_the_da
     assert guarded.paths_for(library_id(fixture), ["", "short", "../../etc/passwd/0000000", reference + "x", None]) == {}
 
 
+def test_one_response_costs_one_connection_and_a_named_or_missing_path_costs_none(playback_inventory):
+    fixture = playback_inventory
+    leases = []
+
+    def counting(url, **kwargs):
+        leases.append(kwargs.get("workload"))
+        return connect(url)
+
+    store = TrackReferenceStore(fixture.config, connect=counting)
+    folder = str(Path(fixture.paths[0]).parent)
+    store.references_for(library_id(fixture), [*fixture.paths, folder])
+    store.references_for(library_id(fixture), [*fixture.paths, folder])
+    assert store.is_track_file(library_id(fixture), fixture.paths[0])
+
+    assert leases == ["track-references"]
+
+
 def test_two_processes_naming_one_track_at_once_get_one_reference(playback_inventory):
     fixture = playback_inventory
     track = fixture.paths[1]

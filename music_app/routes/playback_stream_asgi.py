@@ -45,7 +45,7 @@ from music_app.services.playback_pcm import (
     read_native_sample_rate,
 )
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
-from music_app.services.cover_references import REFERENCE_PATTERN
+from music_app.services.cover_references import REFERENCE_PATTERN, cover_library_id
 from music_app.services.track_references import track_path_for_actor
 from music_app.services.waveform_peaks import (
     WAVEFORM_ANALYZER_VERSION,
@@ -1170,6 +1170,8 @@ class _PlaybackPcmConnection:
         if self._closed:
             return False
         resolution = self._resolve_while_authorizing(control)
+        # A reference is resolved for the library the socket's actor had; the refresh may change it.
+        resolved_for = cover_library_id(getattr(self._websocket.state, "current_actor", None))
         if not await self._authorize_media_read():
             return False
         generation = _bounded_integer(
@@ -1224,11 +1226,14 @@ class _PlaybackPcmConnection:
                 return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         else:
             raw_path = control.get("path")
-            if isinstance(raw_path, str) and len(raw_path) > MAX_TRACK_PATH_CHARACTERS:
+            malformed_track = "track" in control and resolution is None
+            if malformed_track or (isinstance(raw_path, str) and len(raw_path) > MAX_TRACK_PATH_CHARACTERS):
                 return await self._reject_open(ticket, CLOSE_INVALID_CONTROL)
             if resolution is None:
                 return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
             resolved_path = await resolution
+            if "track" in control and cover_library_id(self._websocket.state.current_actor) != resolved_for:
+                return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         if resolved_path is None:
             return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         timing.resolved_at = time.monotonic()

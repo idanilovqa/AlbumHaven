@@ -1057,13 +1057,18 @@ async def album_details(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Invalid album_id"}, status_code=400)
     track_path = str(request.query_params.get("track_path") or "").strip()
     track_reference = str(request.query_params.get("track") or "").strip()
-    if not album_key and album_id is None and track_reference and not track_path:
-        track_path = await run_in_threadpool(
-            track_path_for_actor,
-            getattr(request.app.state, "track_reference_store", None),
-            getattr(request.state, "current_actor", None),
-            track_reference,
-        ) or ""
+    if track_reference and track_path:
+        return JSONResponse({"ok": False, "error": "Provide either track or track_path"}, status_code=400)
+    if not album_key and album_id is None and track_reference:
+        try:
+            track_path = await run_in_threadpool(
+                track_path_for_actor,
+                getattr(request.app.state, "track_reference_store", None),
+                getattr(request.state, "current_actor", None),
+                track_reference,
+            ) or ""
+        except (RuntimeError, OSError):
+            track_path = ""
         if not track_path:
             return JSONResponse(
                 {"ok": False, "error": "The playing track's album isn't in the library."},

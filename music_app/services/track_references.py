@@ -12,60 +12,79 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable
 import threading
+import time
 
 from music_app.services.cover_references import REFERENCE_PATTERN, cover_library_id
 from music_app.services.postgres_connections import pooled_connection
 
 _WORKLOAD = "track-references"
 _CACHE_SIZE = 100_000
-_INVENTORY = """from library.local_track_files f
-                join library.local_tracks t on t.id = f.track_id
-                where t.library_id = %s and f.private_path = any(%s::text[])"""
+# Paths that are not track files (folders, settings, loops) are asked about again only after this.
+_MISS_SECONDS = 300.0
+# A page waits this long at most for a lease; past it the page leaves without track references.
+CHECKOUT_TIMEOUT_SECONDS = 2.0
 
 
 class TrackReferenceStore:
     """Path <-> reference for one deployment; Postgres is the authority, the maps are caches."""
 
-    def __init__(self, config, *, connect=pooled_connection, cache_size: int = _CACHE_SIZE):
+    def __init__(self, config, *, connect=pooled_connection, cache_size: int = _CACHE_SIZE, clock=time.monotonic):
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
         # Browse-only instances on a shared database never write; they name only named files.
         self._writable = config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
         self._connect = connect
         self._cache_size = cache_size
+        self._clock = clock
         self._by_path: OrderedDict[tuple[int, str], str] = OrderedDict()
         self._by_reference: OrderedDict[str, tuple[int, str]] = OrderedDict()
+        self._misses: OrderedDict[tuple[int, str], float] = OrderedDict()
         self._lock = threading.Lock()
+
+    def _lease(self):
+        return self._connect(self._database_url, workload=_WORKLOAD, checkout_timeout_seconds=CHECKOUT_TIMEOUT_SECONDS)
 
     def references_for(self, library_id: int, paths: Iterable[str]) -> dict[str, str]:
         """References for those `paths` that are track files of this library, minting missing ones.
         Cache misses cost one connection, so a response costs one at most."""
         found: dict[str, str] = {}
         missing: list[str] = []
+        now = self._clock()
         with self._lock:
             for path in set(paths):
-                reference = self._by_path.get((library_id, path))
-                if reference is None:
-                    missing.append(path)
-                else:
-                    self._by_path.move_to_end((library_id, path))
+                key = (library_id, path)
+                reference = self._by_path.get(key)
+                if reference is not None:
+                    self._by_path.move_to_end(key)
                     found[path] = reference
-        if missing:
-            with self._connect(self._database_url, workload=_WORKLOAD) as connection:
-                if self._writable:
-                    connection.execute(
-                        "insert into library.track_references (library_id, private_path) "
-                        "select distinct t.library_id, f.private_path " + _INVENTORY
-                        + " on conflict (library_id, private_path) do nothing",
-                        (library_id, missing),
-                    )
-                rows = connection.execute(
-                    """select private_path, reference from library.track_references
-                       where library_id = %s and private_path = any(%s::text[])""",
+                elif self._misses.get(key, 0.0) <= now:
+                    missing.append(path)
+        if not missing:
+            return found
+        with self._lease() as connection:
+            if self._writable:
+                connection.execute(
+                    """insert into library.track_references (library_id, private_path)
+                       select distinct t.library_id, f.private_path
+                       from library.local_track_files f
+                       join library.local_tracks t on t.id = f.track_id
+                       where t.library_id = %s and f.private_path = any(%s::text[])
+                       on conflict (library_id, private_path) do nothing""",
                     (library_id, missing),
-                ).fetchall()
-            for row in rows:
-                self._remember(library_id, row["private_path"], row["reference"])
-                found[row["private_path"]] = row["reference"]
+                )
+            rows = connection.execute(
+                """select private_path, reference from library.track_references
+                   where library_id = %s and private_path = any(%s::text[])""",
+                (library_id, missing),
+            ).fetchall()
+        for row in rows:
+            self._remember(library_id, row["private_path"], row["reference"])
+            found[row["private_path"]] = row["reference"]
+        with self._lock:
+            for path in set(missing) - set(found):
+                self._misses[(library_id, path)] = now + _MISS_SECONDS
+                self._misses.move_to_end((library_id, path))
+            while len(self._misses) > self._cache_size:
+                self._misses.popitem(last=False)
         return found
 
     def paths_for(self, library_id: int, references: Iterable[str]) -> dict[str, str]:
@@ -84,7 +103,7 @@ class TrackReferenceStore:
                 if hit[0] == library_id:
                     resolved[reference] = hit[1]
         if missing:
-            with self._connect(self._database_url, workload=_WORKLOAD) as connection:
+            with self._lease() as connection:
                 rows = connection.execute(
                     """select library_id, private_path, reference from library.track_references
                        where reference = any(%s::text[])""",
@@ -96,19 +115,13 @@ class TrackReferenceStore:
                     resolved[row["reference"]] = row["private_path"]
         return resolved
 
-    def path_for(self, library_id: int, reference: str) -> str | None:
-        return self.paths_for(library_id, [reference]).get(reference)
-
     def is_track_file(self, library_id: int, path: str) -> bool:
-        """Whether `path` is a track file of this library's inventory; never mints (legacy `/track?path=`)."""
-        with self._lock:
-            if (library_id, path) in self._by_path:
-                return True
-        with self._connect(self._database_url, workload=_WORKLOAD) as connection:
-            return connection.execute("select 1 " + _INVENTORY + " limit 1", (library_id, [path])).fetchone() is not None
+        """Whether `path` is a track file of this library's inventory (legacy `/track?path=`)."""
+        return path in self.references_for(library_id, [path])
 
     def _remember(self, library_id: int, path: str, reference: str) -> None:
         with self._lock:
+            self._misses.pop((library_id, path), None)
             self._by_path[(library_id, path)] = reference
             self._by_path.move_to_end((library_id, path))
             self._by_reference[reference] = (library_id, path)
@@ -121,6 +134,6 @@ class TrackReferenceStore:
 def track_path_for_actor(store: TrackReferenceStore | None, actor, reference: str) -> str | None:
     """The path of a track reference of the actor's current library (while a member), or None."""
     library_id = cover_library_id(actor)
-    if store is None or library_id is None or not isinstance(reference, str):
+    if store is None or library_id is None:
         return None
-    return store.path_for(library_id, reference)
+    return store.paths_for(library_id, [reference]).get(reference)

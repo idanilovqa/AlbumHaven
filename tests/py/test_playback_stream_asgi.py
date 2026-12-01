@@ -4012,4 +4012,5 @@ def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknow
     asyncio.run(refused({**by_reference, "track": foreign}, 4404))
     asyncio.run(refused({"type": "probe", "requestId": 8, "track": "TrackReference00000404"}, 4404))
     asyncio.run(refused({"type": "probe", "requestId": 9, "track": "../outside.wav"}, 4400))
+    asyncio.run(refused({**by_reference, "track": "../outside.wav"}, 4400))
     asyncio.run(refused({**by_reference, "track": reference, "path": str(media_path)}, 4400))

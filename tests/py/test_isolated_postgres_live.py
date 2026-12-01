@@ -8981,6 +8981,10 @@ def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_t
     differs = next(item for item in items if item["name"] == "Differs")
     detail = repository.build_problematic_file_detail_payload(differs["key"])
     assert "File rating mismatch" in detail["problem_reasons"]
+    # FTC-UTIL-PROBLEMS-019: the open entry lists every file whose rating tag differs, with that file rating.
+    rating_rows = [row for row in detail["track_problem_rows"] if "File rating mismatch" in row["reasons"]]
+    assert len(rating_rows) == 4
+    assert all({"field": "album_rating", "label": "Rating", "value": 5} in row["current_values"] for row in rating_rows)
     page = repository.build_problematic_files_page(limit=50)
     assert "File rating mismatch" in next(
         item for item in page["items"] if item["name"] == "Differs"

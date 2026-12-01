@@ -134,11 +134,13 @@ test(
       expect((await librarySettingsActions.readDataCorrections()).options.map((option) => option.checked)).toEqual([false, true]);
       await settingsModalAppBarActions.closeSettings();
       await expectAlbumUnderOwner(browse);
-      await settingsModalAppBarActions.openSettings();
-      await utilityTabBarActions.openTab('problematic-files');
-      await utilityProblematicFilesActions.waitForReady();
-      await utilityProblematicFilesActions.search(ownedFixture.album);
-      await utilityProblematicFilesActions.waitForNoSearchResults(ownedFixture.album, { timeout: 120000 });
+      // The album keeps its other problem (it has no cover art), so it stays listed without this one.
+      await utilityProblematicFilesActions.waitForServerListing(ownedFixture.album, (items) => (
+        items.length === 1 && !(items[0].problem_reasons || []).includes(UNREADABLE_REASON)
+      ));
+      const { summary, rows } = await readProblematicAlbum(problems);
+      expect(summary.problemReasons).not.toContain(UNREADABLE_REASON);
+      expect(rows.filter((row) => row.reasons.includes(UNREADABLE_REASON))).toEqual([]);
       await settingsModalAppBarActions.closeSettings();
     });
 

@@ -63,9 +63,24 @@ export class MobileSettingsFeedbackPage extends MobileLoopsPage {
     expect(popup.y + popup.height).toBeLessThanOrEqual((await this.player.boundingBox()).y);
   }
 
-  async readMountedProblemCardKeys() {
-    // parity-check: allow-read-only-measurement-evaluate -- read the mounted card keys before any scroll input
-    return this.problemCards.evaluateAll(cards => cards.map(card => card.getAttribute('data-problematic-album-key')));
+  // The cards the screen shows (any part inside the window and the list's scroll frame); the list also
+  // mounts cards just off screen.
+  async readOnScreenProblemCardKeys() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the on-screen card keys before any scroll input
+    return this.problemCards.evaluateAll(cards => cards
+      .filter((card) => {
+        const box = card.getBoundingClientRect();
+        let top = 0;
+        let bottom = window.innerHeight;
+        for (let frame = card.parentElement; frame; frame = frame.parentElement) {
+          if (!/(auto|scroll|hidden)/u.test(getComputedStyle(frame).overflowY)) continue;
+          const clip = frame.getBoundingClientRect();
+          top = Math.max(top, clip.top);
+          bottom = Math.min(bottom, clip.bottom);
+        }
+        return box.height > 0 && box.bottom > top && box.top < bottom;
+      })
+      .map(card => card.getAttribute('data-problematic-album-key')));
   }
 
   problemCardTitle(card) {

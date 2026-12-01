@@ -36,6 +36,9 @@ test('FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filt
   let originalFailure;
   try {
     await stepLogger.step('The watcher indexes twelve one-track albums without a year tag', async () => {
+      // The server listing is read with this page's session, so the page opens the app first.
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
       fixture = await createWatchedAlbumFixture({
         artist: ARTIST, album: ALBUMS[0], year: '', trackTitles: ['Year Fix Track 01'],
         ownedDirectoryName: OWNED_DIRECTORY, context, managedAppLifecycle,
@@ -119,6 +122,8 @@ test('FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with i
   let originalFailure;
   try {
     await stepLogger.step('The watcher indexes one folder holding two whole albums and one two-CD folder', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
       fixture = await createWatchedAlbumFixture({
         artist: 'PF Mixed Folder Artist', album: FIRST, albumFolderName: 'PF Mixed Folder', year: 2010,
         trackTitles: ['Mixed First One', 'Mixed First Two', 'Mixed Second One', 'Mixed Second Two'],
@@ -186,42 +191,74 @@ test('FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with i
 });
 
 test('FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating', { tag: '@area:problematic-files' }, async ({
+  context,
   galleryActions,
+  managedAppLifecycle,
   settingsModalAppBarActions,
   stepLogger,
   utilityProblematicFilesActions,
   utilityTabBarActions,
 }) => {
-  const ARTIST = 'Album Rating Contract';
-  const ALBUM = 'Rating Numeric Authority';
-  const APP_RATING = 8;
-  const FILE_RATING = 3;
-  await stepLogger.step('The gallery shows the app rating', async () => {
-    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
-    await galleryActions.waitForGalleryReady();
-    await expect.poll(async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).filledStarCount,
-      { timeout: 60000 }).toBe(APP_RATING);
-  });
+  test.setTimeout(360000);
+  const ARTIST = 'PF Rating Mismatch Artist';
+  const ALBUM = 'PF Rating Mismatch Album';
+  const APP_RATING = 3;
+  const FILE_RATING = 8;
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('The watcher imports the files\' album rating, then a tagger rewrites it', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      // The first scan imports the files' rating as the app rating; the app keeps it when the tags change.
+      fixture = await createWatchedAlbumFixture({
+        artist: ARTIST, album: ALBUM, year: 2010, albumRating: APP_RATING,
+        trackTitles: ['Rating First', 'Rating Second', 'Rating Third'],
+        ownedDirectoryName: OWNED_DIRECTORY, context, managedAppLifecycle,
+      });
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      await expect.poll(async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).filledStarCount,
+        { timeout: 120000 }).toBe(APP_RATING);
+      await fixture.retagAlbumRating(FILE_RATING);
+      await utilityProblematicFilesActions.waitForServerListing(ALBUM, (items) => items.some((item) => (
+        item.name === ALBUM && (item.problem_reasons || []).includes('File rating mismatch'))));
+    });
 
-  await stepLogger.step('Problematic Files names each track and its differing file rating', async () => {
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('problematic-files');
-    await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
-    await utilityProblematicFilesActions.applySingleProblemFilter('File rating mismatch');
-    const detail = await utilityProblematicFilesActions.selectAlbumByTitle(ALBUM);
-    expect(detail.artist).toBe(ARTIST);
-    expect(detail.problemReasons).toContain('File rating mismatch');
-    const table = await utilityProblematicFilesActions.readDetectedTrackTable();
-    expect(table.headers).toEqual(['Track / file', 'Problems', 'Current Value -> Suggested Value']);
-    expect(table.rows).toHaveLength(await utilityProblematicFilesActions.readDetailTrackCount());
-    for (const row of table.rows) {
-      expect(row.reasons, row.label).toContain('File rating mismatch');
-      expect(row.values, `${row.label} shows its file rating`).toContain(`Rating: ${FILE_RATING}`);
-      expect(row.label).toMatch(/^\d{2}\. \S/u);
-    }
-    expect(FILE_RATING).not.toBe(APP_RATING);
-    await utilityProblematicFilesActions.clearProblemFilter('File rating mismatch');
-  });
+    await stepLogger.step('The gallery keeps the app rating', async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
+      await galleryActions.waitForGalleryReady();
+      await expect.poll(async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).filledStarCount,
+        { timeout: 60000 }).toBe(APP_RATING);
+    });
+
+    await stepLogger.step('Problematic Files names each track and its differing file rating', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('problematic-files');
+      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+      await utilityProblematicFilesActions.applySingleProblemFilter('File rating mismatch');
+      const detail = await utilityProblematicFilesActions.selectAlbumByTitle(ALBUM);
+      expect(detail.artist).toBe(ARTIST);
+      expect(detail.problemReasons).toContain('File rating mismatch');
+      const table = await utilityProblematicFilesActions.readDetectedTrackTable();
+      expect(table.headers).toEqual(['Track / file', 'Problems', 'Current Value -> Suggested Value']);
+      expect(table.rows).toHaveLength(await utilityProblematicFilesActions.readDetailTrackCount());
+      expect(table.rows.map((row) => normalizedPath(row.path)).sort())
+        .toEqual(fixture.tracks.map((track) => normalizedPath(track.path)).sort());
+      for (const row of table.rows) {
+        expect(row.reasons, row.label).toContain('File rating mismatch');
+        expect(row.values, `${row.label} shows its file rating`).toContain(`Rating: ${FILE_RATING}`);
+        expect(row.label).toMatch(/^\d{2}\. \S/u);
+      }
+      expect(FILE_RATING).not.toBe(APP_RATING);
+      await utilityProblematicFilesActions.clearProblemFilter('File rating mismatch');
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
 });
 
 test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks', { tag: '@area:problematic-files' }, async ({
@@ -467,7 +504,7 @@ test.describe('phone Problematic Files', () => {
       await expect(phone.problemCards.first()).toBeVisible();
     });
     await stepLogger.step('A finger swipe moves the list to cards the first screen did not show', async () => {
-      const firstScreen = await phone.readMountedProblemCardKeys();
+      const firstScreen = await phone.readOnScreenProblemCardKeys();
       const { seen, edgeCard } = await phone.scrollProblemCards('down', 'touch');
       const reached = [...seen].filter((key) => !firstScreen.includes(key));
       expect(reached.length, 'cards below the first screen are reached').toBeGreaterThan(firstScreen.length);

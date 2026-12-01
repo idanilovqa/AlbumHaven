@@ -30,14 +30,14 @@ function resolveWatcherFixtureMediaRoot(environment = process.env) {
 const RETAG_SCRIPT = `
 import sys
 from pathlib import Path
-from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TCMP, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TSST
+from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TCMP, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TSST, TXXX
 
 track = Path(sys.argv[1])
 try:
     tags = ID3(track)
 except ID3NoHeaderError:
     tags = ID3()
-for frame in ("TALB", "TCMP", "TDRC", "TIT2", "TPE1", "TPE2", "TPOS", "TRCK", "TSST"):
+for frame in ("TALB", "TCMP", "TDRC", "TIT2", "TPE1", "TPE2", "TPOS", "TRCK", "TSST", "TXXX:Album Rating"):
     tags.delall(frame)
 if sys.argv[8] == "1":
     tags.delall("APIC")
@@ -52,6 +52,9 @@ if sys.argv[10] == "1":
     tags.add(TCMP(encoding=3, text=["1"]))
 if sys.argv[11]:
     tags.add(TSST(encoding=3, text=[sys.argv[11]]))
+# The album rating tag a tagger writes (1-10); empty leaves the file unrated.
+if sys.argv[12]:
+    tags.add(TXXX(encoding=3, desc="Album Rating", text=[sys.argv[12]]))
 tags.save(track)
 if sys.argv[8] == "1" and ID3(track).getall("APIC"):
     raise RuntimeError("Watcher cover fixture still contains embedded artwork")
@@ -165,7 +168,7 @@ export async function cleanupWatchedAlbumFixture({
 
 async function retag(trackPath, {
   trackArtist, albumArtist, album, year, title, trackNumber,
-  discTag = '1/1', removeEmbeddedArtwork = false, isCompilation = false, discSubtitle = '',
+  discTag = '1/1', removeEmbeddedArtwork = false, isCompilation = false, discSubtitle = '', albumRating = null,
 }) {
   await execFileAsync(resolvePlaywrightPython(process.env), [
     '-c', RETAG_SCRIPT, trackPath, trackArtist, albumArtist, album, String(year), title,
@@ -174,6 +177,7 @@ async function retag(trackPath, {
     discTag,
     isCompilation ? '1' : '0',
     discSubtitle,
+    albumRating === null ? '' : String(albumRating),
   ], { encoding: 'utf8', windowsHide: true });
 }
 
@@ -258,6 +262,7 @@ async function buildWatchedAlbumFixture({
   trackAlbums = null,
   trackNumbers = null,
   isCompilation = false,
+  albumRating = null,
   removeEmbeddedArtwork = false,
   createLocalArt = false,
   ownedDirectoryName = 'watcher-reconciliation',
@@ -336,6 +341,7 @@ async function buildWatchedAlbumFixture({
                 discSubtitle: albumDiscSubtitles?.[index] || '',
                 removeEmbeddedArtwork,
                 isCompilation: albumCompilation,
+                albumRating,
               },
             });
             createdTracks.push({
@@ -402,6 +408,19 @@ async function buildWatchedAlbumFixture({
         removeEmbeddedArtwork,
         isCompilation,
       });
+    },
+    // An external tagger rewrites every track's album rating tag.
+    async retagAlbumRating(rating) {
+      for (const [index, track] of tracks.entries()) {
+        await retag(track.path, {
+          trackArtist, albumArtist, album, year, title: track.title, trackNumber: index + 1,
+          discTag: `${track.discNumber}/${track.discTotal}`,
+          discSubtitle: track.discSubtitle,
+          removeEmbeddedArtwork,
+          isCompilation,
+          albumRating: rating,
+        });
+      }
     },
     createSiblingAlbum(options) {
       return createAlbum(options);

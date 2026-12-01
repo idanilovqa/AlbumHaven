@@ -37,7 +37,7 @@ from tests.py.asgi_testing import runtime_app_from_asgi_app
 from tests.py.test_settings_measured_listen_ledger import ledger, listen_time, measured, rows as measured_rows
 
 
-@pytest.mark.parametrize('statistics', [None, {'local_playcount': 7}])
+@pytest.mark.parametrize('statistics', [None, {'full_plays': 7, 'partial_plays': 2}])
 def test_integrations_endpoint_reuses_scoped_statistics(monkeypatch, statistics):
     import asyncio
     from music_app.routes import api_wave_b_asgi_routes as routes
@@ -99,7 +99,7 @@ def empty_scoped_lastfm_history(monkeypatch):
 
     def statistics(config, *, account_id, library_id):
         assert (account_id, library_id) == (1, 1)
-        return {"local_playcount": 0, "total_listening_seconds": 0.0}
+        return {"full_plays": 0, "partial_plays": 0, "total_listening_seconds": 0.0}
 
     monkeypatch.setattr(routes, "build_listen_history_status_counts", counts)
     monkeypatch.setattr(listen_history, "build_measured_playback_statistics", statistics)
@@ -402,7 +402,7 @@ def test_asgi_integrations_and_foobar_asset_routes_preserve_payload_and_file_hea
     assert isinstance(lastfm["pending_scrobble_count"], int)
     assert lastfm["pending_scrobble_count"] >= 0
     assert lastfm["playback_statistics"] == {
-        "local_playcount": 0, "total_listening_seconds": 0.0,
+        "full_plays": 0, "partial_plays": 0, "total_listening_seconds": 0.0,
     }
     assert integrations_payload["playback_statistics"] == lastfm["playback_statistics"]
     assert "last_retry_summary" not in lastfm
@@ -437,7 +437,7 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
         counts.append((account_id, library_id)) or
         {"listen_history_count": 42, "pending_scrobble_count": 3, "too_old_scrobble_count": 2}
     ))
-    statistics = {"local_playcount": 40, "total_listening_seconds": 9000.0}
+    statistics = {"full_plays": 40, "partial_plays": 5, "total_listening_seconds": 9000.0}
     monkeypatch.setattr(routes, "_playback_statistics", lambda config, *, account_id, library_id: (
         counts.append(("statistics", account_id, library_id)) or statistics
     ))
@@ -822,7 +822,7 @@ def test_asgi_integrations_lastfm_enrichment_uses_route_sources(app, monkeypatch
     threadpool_calls = []
     history_count_calls = []
     statistics_calls = []
-    statistics = {"local_playcount": 12, "total_listening_seconds": 1800.0}
+    statistics = {"full_plays": 12, "partial_plays": 3, "total_listening_seconds": 1800.0}
 
     from starlette.concurrency import run_in_threadpool
 
@@ -1110,7 +1110,7 @@ def test_asgi_lastfm_settings_disconnects_saved_session(app, monkeypatch, empty_
         "integration": {
             "key": "lastfm", "connected": False, "user_timezone": "America/Denver",
             "listen_history_count": 0, "pending_scrobble_count": 0,
-            "playback_statistics": {"local_playcount": 0, "total_listening_seconds": 0.0},
+            "playback_statistics": {"full_plays": 0, "partial_plays": 0, "total_listening_seconds": 0.0},
         },
     }
     assert clear_calls == [(app.config, 1)]

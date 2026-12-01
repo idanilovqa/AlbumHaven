@@ -924,7 +924,7 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
     ),
     // Listens Last.fm can no longer take; a submission pass leaves the count as it was.
     too_old: nonnegativeInteger(payload?.too_old, nonnegativeInteger(fallback.too_old)),
-    // Local playcount and Total listening time, refreshed with the counts they sit beside.
+    // Full plays, Partial plays and Total listening time, refreshed with the counts they sit beside.
     playback_statistics: Object.prototype.hasOwnProperty.call(payload || {}, 'playback_statistics')
       ? payload.playback_statistics
       : fallback.playback_statistics,

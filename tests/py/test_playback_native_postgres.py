@@ -1180,8 +1180,10 @@ def test_durable_pause_then_two_hour_resume_scrobbles_once_and_retains_statistic
         assert status == 200, decode_json(body)
     claims.release(fixture.actor, client_id=client_id, claim_token=claim["claimToken"])
     assert run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=payload)[0] == 403
-    # The paused listen is a play once it reaches half the two-minute track, as Last.fm counts one.
-    assert statistics() == {"local_playcount": baseline["local_playcount"] + int(heard_before_pause >= 60),
+    # The paused listen is a full play once it reaches half the two-minute track, as Last.fm counts one,
+    # and a partial play before.
+    assert statistics() == {"full_plays": baseline["full_plays"] + int(heard_before_pause >= 60),
+                            "partial_plays": baseline["partial_plays"] + int(heard_before_pause < 60),
                             "total_listening_seconds": baseline["total_listening_seconds"] + heard_before_pause}
     assert len(provider_calls) == int(heard_before_pause >= 60)
 
@@ -1204,7 +1206,7 @@ def test_durable_pause_then_two_hour_resume_scrobbles_once_and_retains_statistic
             assert run_asgi_request(playback_app, "POST", "/playback/session/scrobble",
                                    json_body={**resumed_payload, "sequence": 4, "finalized": malformed})[0] == 400
         assert len(provider_calls) == 1, "same-session pause/resume and retries must not duplicate provider submissions"
-        assert statistics() == {"local_playcount": baseline["local_playcount"] + 1,
+        assert statistics() == {"full_plays": baseline["full_plays"] + 1, "partial_plays": baseline["partial_plays"],
                                 "total_listening_seconds": baseline["total_listening_seconds"] + heard_before_pause + 40}
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             rows = connection.execute("select finalized, last_sequence from integration.listen_history "
@@ -1258,8 +1260,8 @@ def test_short_track_heard_to_its_end_adds_listening_time_but_is_neither_a_play_
     assert completion["entry"]["scrobble_eligible"] is False
     assert completion["scrobbled"] is False
     assert provider_calls == []
-    # Last.fm never counts a track of 30 s or less, so neither does the playcount.
-    assert statistics() == {"local_playcount": baseline["local_playcount"],
+    # Last.fm never counts a track of 30 s or less, so it is a partial play however much was heard.
+    assert statistics() == {"full_plays": baseline["full_plays"], "partial_plays": baseline["partial_plays"] + 1,
                             "total_listening_seconds": baseline["total_listening_seconds"] + duration}
 
 
@@ -2691,12 +2693,12 @@ def test_outbox_replay_is_refused_for_another_account_or_library(playback_invent
     assert status == 200, decode_json(answer)
 
 
-def test_every_scrobble_summary_refresh_carries_statistics_whose_plays_follow_the_scrobble_rule(
+def test_every_scrobble_summary_refresh_carries_full_and_partial_plays_by_the_scrobble_rule(
     playback_inventory, playback_app, monkeypatch,
 ):
-    """Settings refreshes Scrobbled from this summary; Local playcount and Total listening time come
-    with it. A play counts as Last.fm counts one (half the track or four minutes); every measured
-    second still counts as listening time."""
+    """Settings refreshes Scrobbled from this summary; the plays and Total listening time come with it.
+    A full play is one Last.fm counts (half the track or four minutes), the other finished plays are
+    partial, and every measured second counts as listening time."""
     fixture = playback_inventory
     configure_native_app(playback_app, fixture)
     _fake_lastfm(monkeypatch)
@@ -2710,14 +2712,15 @@ def test_every_scrobble_summary_refresh_carries_statistics_whose_plays_follow_th
 
     before = summary_statistics(progress=False)
     started = datetime.now(timezone.utc) - timedelta(hours=1)
-    # 21 s of a two-minute track is heard but is no play; half of it is one.
+    # 21 s of a two-minute track is a partial play; half of it is a full one.
     for heard in (21, 60):
         status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body={
             **_replay_listen(fixture, started=started, heard=heard), "replay": True, "listenOwner": owner})
         assert status == 200, decode_json(body)
     for progress in (False, True):
         after = summary_statistics(progress)
-        assert after["local_playcount"] == before["local_playcount"] + 1
+        assert after["full_plays"] == before["full_plays"] + 1
+        assert after["partial_plays"] == before["partial_plays"] + 1
         assert after["total_listening_seconds"] == pytest.approx(before["total_listening_seconds"] + 81)
 
 

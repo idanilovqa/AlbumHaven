@@ -28,27 +28,29 @@ function loadLastfmActions(overrides = {}) {
 
 test('connected Scrobbling shows three separate Last.fm counts and an enabled shared Submit button',()=>{
  const c=load();c.state.utility.lastfmScrobbles.summary={scrobbled:17,lastfm_total:12000,pending:3,can_submit:true};
- const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true,username:'listener',listen_history_count:9,pending_scrobble_count:8,playback_statistics:{local_playcount:4,total_listening_seconds:3661}});
+ const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true,username:'listener',listen_history_count:9,pending_scrobble_count:8,playback_statistics:{full_plays:4,partial_plays:2,total_listening_seconds:3661}});
  assert.match(html,/Last\.FM/); assert.match(html,/Connected/);
  assert.match(html,/data-lastfm-scrobbled[^>]*>Scrobbled: 17</);
  assert.match(html,/data-lastfm-total[^>]*>LastFM Total: 12000</);
  assert.match(html,/data-lastfm-pending[^>]*>Pending: 3</);
  assert.match(html,/data-submit-lastfm-scrobbles="1"/);
  assert.doesNotMatch(html,/data-submit-lastfm-scrobbles="1"[^>]*disabled/);
- assert.match(html,/Local playcount/);assert.match(html,/>4</);assert.match(html,/1 hour 1 minute/);
+ // Full plays meet the scrobble rule, Partial plays are the other finished plays, then listening time.
+ assert.match(html,/<dt>Full plays<\/dt><dd>4<\/dd><\/div><div><dt>Partial plays<\/dt><dd>2<\/dd><\/div><div><dt>Total listening time<\/dt><dd>1 hour 1 minute</);
+ assert.doesNotMatch(html,/Local playcount/);
  assert.doesNotMatch(html,/Queued:|data-lastfm-field="timezone"|Save timezone|Connected as|account connected/i);
 });
 
-test('a scrobble summary refresh updates Local playcount and Total listening time with Scrobbled', async () => {
+test('a scrobble summary refresh updates the plays and Total listening time with Scrobbled', async () => {
  const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener',listen_history_count:120,pending_scrobble_count:0,
-  playback_statistics:{local_playcount:164,total_listening_seconds:26460}};
+  playback_statistics:{full_plays:86,partial_plays:80,total_listening_seconds:26460}};
  const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>({ok:true,scrobbled:127,lastfm_total:null,pending:0,can_submit:true,
-  playback_statistics:{local_playcount:166,total_listening_seconds:26700}})})});
+  playback_statistics:{full_plays:87,partial_plays:82,total_listening_seconds:26700}})})});
  const shown=()=>c.buildUtilityIntegrationDetail(lastfm);
- assert.match(shown(),/Local playcount<\/dt><dd>164</);assert.match(shown(),/7 hours 21 minutes/);
+ assert.match(shown(),/Full plays<\/dt><dd>86</);assert.match(shown(),/Partial plays<\/dt><dd>80</);assert.match(shown(),/7 hours 21 minutes/);
  await c.loadLastfmScrobbleSummary(lastfm,{replace:true});
  assert.match(shown(),/Scrobbled: 127</);
- assert.match(shown(),/Local playcount<\/dt><dd>166</);assert.match(shown(),/7 hours 25 minutes/);
+ assert.match(shown(),/Full plays<\/dt><dd>87</);assert.match(shown(),/Partial plays<\/dt><dd>82</);assert.match(shown(),/7 hours 25 minutes/);
 });
 
 test('LastFM Total distinguishes loading from provider unavailability',()=>{

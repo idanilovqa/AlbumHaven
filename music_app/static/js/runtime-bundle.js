@@ -25338,7 +25338,7 @@ function buildUtilityIntegrationDetail(item) {
   const scrobbleState = state.utility.lastfmScrobbles || {};
   const summary = scrobbleState.summary;
   const statistics = summary?.playback_statistics ?? item.playback_statistics;
-  const plays = statistics && Number.isFinite(Number(statistics.local_playcount)) ? String(statistics.local_playcount) : 'Unavailable';
+  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
   const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
   const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
   const duration = Number.isFinite(seconds) && seconds >= 0
@@ -25369,7 +25369,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}
-      <section class="library-settings-section settings-playback-statistics"><h4>Playback statistics</h4><dl><div><dt>Local playcount</dt><dd>${escapeHtml(plays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics"><h4>Playback statistics</h4><dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -34201,7 +34201,7 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
     ),
     // Listens Last.fm can no longer take; a submission pass leaves the count as it was.
     too_old: nonnegativeInteger(payload?.too_old, nonnegativeInteger(fallback.too_old)),
-    // Local playcount and Total listening time, refreshed with the counts they sit beside.
+    // Full plays, Partial plays and Total listening time, refreshed with the counts they sit beside.
     playback_statistics: Object.prototype.hasOwnProperty.call(payload || {}, 'playback_statistics')
       ? payload.playback_statistics
       : fallback.playback_statistics,

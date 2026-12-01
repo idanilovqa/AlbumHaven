@@ -20,7 +20,7 @@ def test_statistics_are_scoped_completed_measured_totals_without_duplicate_retri
             values(%s,%s,%s,'test-imported-history',%s,now(),%s::jsonb)""",
             (own['account_id'],own['library_id'],own['track_id'],str(own['library_id']),'{"total_listened_seconds":9000,"scrobbled":true}'))
     statistics = history.build_measured_playback_statistics(ledger['config'], account_id=own['account_id'], library_id=own['library_id'])
-    assert statistics == {'local_playcount':1,'total_listening_seconds':32.5}
+    assert statistics == {'full_plays':1,'partial_plays':1,'total_listening_seconds':32.5}
 
 
 @pytest.mark.parametrize('consumer', ['track_lookup', 'album_detail'])

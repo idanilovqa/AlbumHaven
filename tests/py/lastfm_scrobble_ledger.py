@@ -150,8 +150,8 @@ class ScrobbleLedger:
                 and row["account_id"] in self.sessions
                 for row_id, row in self.rows.items()
             )}])
-        if "as local_playcount" in text:
-            return _Rows([{"local_playcount": 0, "total_listening_seconds": 0.0}])
+        if "as full_plays" in text:
+            return _Rows([{"full_plays": 0, "partial_plays": 0, "total_listening_seconds": 0.0}])
         if "with scoped as" in text:
             from music_app.services.listen_history import is_pending_scrobble_entry
             scoped = [self.entry(row_id) for row_id, row in self.rows.items()

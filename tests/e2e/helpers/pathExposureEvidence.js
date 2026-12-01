@@ -119,7 +119,7 @@ export async function observePathExposure(page, { origin, markers }) {
     // A blob: URL keeps its page's origin, and Playwright cannot read its body (the player revokes its silence
     // relay worker's URL as soon as the worker starts): its text is the copy the page kept when it made the blob.
     const body = response.url().startsWith('blob:')
-      ? page.evaluate((url) => window[BLOB_TEXTS]?.get(url), response.url()).then((text) => {
+      ? page.evaluate(([key, url]) => window[key]?.get(url), [BLOB_TEXTS, response.url()]).then((text) => {
         if (typeof text !== 'string') throw new Error('the page kept no text for this blob');
         return Buffer.from(text, 'utf8');
       })

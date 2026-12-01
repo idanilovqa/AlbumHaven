@@ -556,11 +556,13 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await settingsModalAppBarActions.openSettings();
         await utilityProblematicFilesActions.waitForReady({ timeout: 120000, requirePopulated: true });
-        // Artist rows page on their own (artists=true); the album list asks for its first page only.
+        // Artist rows page on their own (artists=true). The album list asks for its first page once; the pages it
+        // reads ahead of the user follow that page's cursor. Every request is one page, never the complete list.
         const albumPages = requests.stop().summary.filter((url) => !url.searchParams.has('artists'));
-        expect(albumPages.map((url) => url.searchParams.get('limit')), 'one first page, never the complete list')
-          .toEqual([String(PAGE_SIZE)]);
-        expect(albumPages[0].searchParams.has('cursor')).toBe(false);
+        expect(albumPages.map((url) => url.searchParams.get('limit')), 'pages only, never the complete list')
+          .toEqual(albumPages.map(() => String(PAGE_SIZE)));
+        expect(albumPages.map((url) => url.searchParams.has('cursor')), 'one first page, then cursor pages')
+          .toEqual(albumPages.map((_url, index) => index > 0));
       });
 
       let offPageResults = [];

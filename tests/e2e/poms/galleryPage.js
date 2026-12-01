@@ -308,11 +308,20 @@ export class GalleryPage extends BasePage {
     return album.isVisible();
   }
 
-  // Whether the Offline notice is in the document shown right now. Unlike the locator, it never waits
-  // for a navigation still being held to commit.
+  // Whether the Offline notice is in the document shown right now. Unlike the locator and
+  // page.evaluate, Chrome's own evaluation never waits for a navigation still being held to commit.
   async readAppCopyOfflineNoticePresentNow() {
-    // parity-check: allow-read-only-measurement-evaluate -- reads whether the notice is in the current document
-    return this.page.evaluate(() => document.getElementById('app-copy-offline-notice') !== null);
+    const session = await this.page.context().newCDPSession(this.page);
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- reads whether the notice is in the current document
+      const { result } = await session.send('Runtime.evaluate', {
+        expression: "document.getElementById('app-copy-offline-notice') !== null",
+        returnByValue: true,
+      });
+      return result.value;
+    } finally {
+      await session.detach();
+    }
   }
 
   async readScrollTop() {

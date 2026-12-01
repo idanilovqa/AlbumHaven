@@ -907,6 +907,118 @@ test('lightbox touch double tap repeatedly toggles point zoom without native dou
   assert.equal(image.style.transformOrigin, '50% 50%');
 });
 
+/** An open lightbox whose fitted picture spans 100..300 x 50..150 on screen, for touch gestures. */
+function createPinchLightbox() {
+  const { context } = createContext();
+  const image = {
+    style: {},
+    dataset: {},
+    classList: { toggle() {} },
+    getBoundingClientRect() {
+      return { left: 100, top: 50, width: 200, height: 100 };
+    },
+  };
+  context.state.lightbox = {
+    zoom: 1, panX: 0, panY: 0, dragging: false, zoomBasisRect: null, zoomOriginX: 50, zoomOriginY: 50,
+  };
+  context.document.getElementById = (id) => (
+    id === 'image-lightbox' ? { hidden: false } : id === 'image-lightbox-image' ? image : null);
+  vm.runInContext(modalHelperSource, context, { filename: modalHelperPath });
+  context.getLightboxElements = () => ({ image });
+  let timeStamp = 1000;
+  // Fingers outside the picture (x < 100 or x > 300) land on the dark view around it.
+  const finger = (pointerId, clientX, clientY) => ({
+    target: { closest: (selector) => (selector === '#image-lightbox' || (selector === '#image-lightbox-image'
+      && clientX >= 100 && clientX <= 300) ? image : null) },
+    pointerId, pointerType: 'touch', isPrimary: pointerId === 1, clientX, clientY,
+    timeStamp: (timeStamp += 16), preventDefault() {},
+  });
+  /** Where the picture's untransformed point (x, y) is on screen now. */
+  const onScreen = (x, y) => {
+    const { zoom, panX, panY, zoomOriginX, zoomOriginY } = context.state.lightbox;
+    const ox = 100 + (200 * zoomOriginX) / 100;
+    const oy = 50 + (100 * zoomOriginY) / 100;
+    return { x: ox + panX + zoom * (x - ox), y: oy + panY + zoom * (y - oy) };
+  };
+  return { context, image, finger, onScreen };
+}
+
+test('spreading two fingers zooms the picture in around the point between them, never the page', () => {
+  const { context, finger, onScreen } = createPinchLightbox();
+  const down = [finger(1, 140, 75), finger(2, 160, 75)];
+  down.forEach((event) => context.handleGalleryBootstrapPointerDown(event));
+  context.handleGalleryBootstrapPointerMove(finger(1, 120, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 180, 75));
+
+  assert.equal(context.state.lightbox.zoom, 3);
+  const anchored = onScreen(150, 75);
+  assert.ok(Math.abs(anchored.x - 150) < 0.001 && Math.abs(anchored.y - 75) < 0.001,
+    `the point between the fingers stays under them: ${JSON.stringify(anchored)}`);
+
+  // A third finger moves nothing.
+  const pan = [context.state.lightbox.panX, context.state.lightbox.panY];
+  context.handleGalleryBootstrapPointerDown(finger(3, 200, 120));
+  context.handleGalleryBootstrapPointerMove(finger(3, 260, 140));
+  assert.deepEqual([context.state.lightbox.zoom, context.state.lightbox.panX, context.state.lightbox.panY], [3, ...pan]);
+  context.handleGalleryBootstrapPointerUp(finger(3, 260, 140));
+  // The two fingers still down go on pinching.
+  context.handleGalleryBootstrapPointerMove(finger(2, 210, 75));
+  assert.equal(context.state.lightbox.zoom, 4.5);
+  context.handleGalleryBootstrapPointerMove(finger(2, 180, 75));
+  assert.equal(context.state.lightbox.zoom, 3);
+
+  context.handleGalleryBootstrapPointerUp(finger(2, 180, 75));
+  context.handleGalleryBootstrapPointerUp(finger(1, 120, 75));
+  assert.equal(context.state.lightbox.zoom, 3, 'the zoom stays once the fingers lift');
+  assert.equal(context.state.lightbox.dragging, false);
+});
+
+test('pinching in zooms out, and letting go below fit snaps back to fit; spreading stops at 5x', () => {
+  const { context, finger } = createPinchLightbox();
+  context.handleGalleryBootstrapPointerDown(finger(1, 90, 75));
+  context.handleGalleryBootstrapPointerDown(finger(2, 310, 75));
+  context.handleGalleryBootstrapPointerMove(finger(1, -500, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 810, 75));
+  assert.equal(context.state.lightbox.zoom, 5, 'never past 5x, with the fingers beyond the fitted picture');
+
+  context.handleGalleryBootstrapPointerMove(finger(1, 149, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 151, 75));
+  context.handleGalleryBootstrapPointerUp(finger(1, 149, 75));
+  context.handleGalleryBootstrapPointerUp(finger(2, 151, 75));
+  assert.equal(context.state.lightbox.zoom, 1);
+  assert.equal(context.state.lightbox.panX, 0);
+  assert.equal(context.state.lightbox.panY, 0);
+});
+
+test('two fingers moved together pan the zoomed picture, and a pinch is never taken for a tap', () => {
+  const { context, finger, onScreen } = createPinchLightbox();
+  context.handleGalleryBootstrapPointerDown(finger(1, 140, 75));
+  context.handleGalleryBootstrapPointerDown(finger(2, 160, 75));
+  context.handleGalleryBootstrapPointerMove(finger(1, 130, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 170, 75));
+  assert.equal(context.state.lightbox.zoom, 2);
+  const before = onScreen(150, 75);
+
+  context.handleGalleryBootstrapPointerMove(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerMove(finger(2, 170, 95));
+  assert.equal(context.state.lightbox.zoom, 2);
+  const after = onScreen(150, 75);
+  assert.ok(Math.abs(after.y - before.y - 20) < 0.001 && Math.abs(after.x - before.x) < 0.001,
+    `the picture follows the fingers: ${JSON.stringify({ before, after })}`);
+
+  // Lifting both fingers quickly, twice, is not a double tap.
+  context.handleGalleryBootstrapPointerUp(finger(2, 170, 95));
+  context.handleGalleryBootstrapPointerUp(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerDown(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerUp(finger(1, 130, 95));
+  assert.equal(context.state.lightbox.zoom, 2);
+});
+
+test('the open picture view keeps the page itself from zooming under a pinch', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'modals.css'), 'utf8');
+  assert.match(css, /\.image-lightbox\s*\{[^}]*touch-action:\s*none/);
+});
+
 function createSidebarArtistEvent(artist = 'Broadcast') {
   const button = {
     getAttribute(name) {

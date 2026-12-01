@@ -104,6 +104,11 @@ class ControllerHarness(
     val events = mutableListOf<NativePlaybackEvent>()
     val warms = mutableListOf<Boolean>()
 
+    /** The listen outbox, and the replays sent from it with how each is answered. */
+    val outbox = ListenOutbox(MemoryOutboxStorage())
+    val replays = mutableListOf<JSONObject>()
+    var replayAnswer: () -> ListenEffectResult = { ListenEffectResult.Answered(200, JSONObject().put("ok", true)) }
+
     /** Every [StartTiming] line the controller reported, in order. */
     val timings = mutableListOf<String>()
     var listener: PcmTransportListener? = null
@@ -160,6 +165,12 @@ class ControllerHarness(
         startTimings = { timings += it },
         decoders = if (encoded) { _ -> decoders } else null,
         codecs = { setOf(org.albumhaven.playback.decode.AudioCodec.MP3) },
+        outbox = outbox,
+        replayApi = { body ->
+            replays += body
+            replayAnswer()
+        },
+        listenOrigin = "https://sandbox2.albumhaven.org",
     )
 
     fun item(track: SyntheticTrack) = QueueItem(
@@ -416,6 +427,57 @@ class NativePlaybackControllerTest {
         assertEquals(TEST_DEVICE_ID, body.getString("device_id"))
         assertEquals(TEST_CLIENT_ID, body.getJSONObject("request_origin").getString("origin_id"))
         assertTrue(harness.listen.posts.none { (_, _, sent) -> sent.has("path") || sent.has("cover_path") || sent.has("claimToken") })
+    }
+
+    @Test
+    fun aPauseCheckpointIsKeptBeforeItIsSentAndGoesOnceTheServerAcceptsIt() {
+        val listenIo = ManualExecutor()
+        val long = SyntheticTrack(tag = 3, frames = 30L * RATE)
+        val harness = ControllerHarness(long, listenIo = listenIo)
+        harness.controller.listenOwnerSeen("owner-1")
+        harness.load(1, long)
+        harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 12 * RATE }
+        // The checkpoint waits for the now-playing write, as the web's does.
+        harness.settleListening(listenIo)
+        harness.controller.pause()
+        repeat(5) { harness.step() }
+        val kept = harness.outbox.records().single()
+        assertEquals("owner-1", kept.owner)
+        assertEquals("paused", kept.payload.getString("completion_reason"))
+        assertTrue(harness.listen.posts.none { it.first == ListenEffect.COMPLETE })
+
+        harness.settleListening(listenIo)
+        assertEquals("paused", harness.writes().last().second.getString("completion_reason"))
+        assertTrue(harness.outbox.records().isEmpty())
+        assertTrue(harness.replays.isEmpty())
+    }
+
+    @Test
+    fun aListenHeardAfterTheClaimLapsedIsKeptAndReplayedWithoutAClaim() {
+        val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
+        val other = SyntheticTrack(tag = 4, frames = 60L * RATE)
+        val harness = ControllerHarness(long, other, realTime = true)
+        harness.controller.listenOwnerSeen("owner-1")
+        harness.controller.loadQueue(QueueLoad(1, listOf(harness.item(long).copy(resumeToken = "rt1.long")), 0, 0, null, true))
+        harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 12 * RATE }
+        harness.claims.renewResponse = { ClaimResponse.Conflict }
+        harness.runUntil { harness.ownership().contains("lost") }
+        // Another track ends the listen while this client holds no claim: nothing can be sent live.
+        harness.controller.loadQueue(QueueLoad(2, listOf(harness.item(other)), 0, 0, null, autoplay = false))
+        repeat(5) { harness.step() }
+        assertTrue(harness.listen.posts.none { it.first == ListenEffect.COMPLETE })
+        val kept = harness.outbox.records().single()
+        assertEquals("track-change", kept.payload.getString("completion_reason"))
+        assertEquals("rt1.long", kept.resumeToken)
+
+        harness.controller.networkAvailable()
+        harness.step()
+        val replayed = harness.replays.single()
+        assertEquals(true, replayed.get("replay"))
+        assertEquals("owner-1", replayed.getString("listenOwner"))
+        assertEquals("rt1.long", replayed.getString("resumeToken"))
+        assertFalse(replayed.has("playbackRef") || replayed.has("clientId") || replayed.has("claimToken"))
+        assertTrue(harness.outbox.records().isEmpty())
     }
 
     @Test

@@ -11,7 +11,8 @@ import kotlin.math.max
 /**
  * The path-free identity and display metadata a listen write names its track by. [listenKey] is
  * the web's opaque track identity, which decides "same track" as the browser's path does;
- * [playbackRef] only names the track to the server and may be refreshed mid-listen.
+ * [playbackRef] only names the track to the server and may be refreshed mid-listen. [resumeToken]
+ * never expires, so a listen kept on the device names its track by it when it is replayed later.
  */
 data class ListenTrack(
     val listenKey: String,
@@ -20,7 +21,16 @@ data class ListenTrack(
     val artist: String,
     val album: String,
     val trackNumber: String,
+    val resumeToken: String? = null,
 )
+
+/**
+ * Keeps a completion on the device before it is sent, and also when it cannot be sent, so the
+ * listen is replayed later ([ListenOutbox]); [resumeToken] is the track's, when it has one.
+ */
+fun interface ListenKeeper {
+    fun keep(body: JSONObject, resumeToken: String?)
+}
 
 /** Sends one listen write; [done] runs later with how the server answered it. */
 fun interface ListenWriter {
@@ -51,6 +61,8 @@ class ListenSessions(
     private val jitter: () -> Double = Math::random,
     /** The claim's latest answer says listens cannot reach Last.fm, as the web's `isScrobblingUnavailableAtClaim`. */
     private val scrobblingUnavailable: () -> Boolean = { false },
+    /** Receives every completion the listen should persist, before it is sent and whether or not [canEmit]. */
+    private val keeper: ListenKeeper = ListenKeeper { _, _ -> },
 ) {
     private var current: Session? = null
     private var selection = 0L
@@ -160,11 +172,6 @@ class ListenSessions(
         val session = current ?: return
         if (session.completion == Completion.PENDING || session.completion == Completion.DONE) return
         current = null
-        if (!canEmit()) {
-            session.completion = Completion.DONE
-            session.pausedAt = ""
-            return
-        }
         closeSegment(session, positionSeconds)
         session.durationSeconds = round3(if (durationSeconds > 0) durationSeconds else session.durationSeconds)
         val endedAt = session.pausedAt.ifEmpty { iso(wallClockMs()) }
@@ -182,7 +189,7 @@ class ListenSessions(
                 .put("scrobble_eligible", canScrobble(session))
                 .put("scrobbled", session.scrobbled)
                 .put("segments", session.segmentsJson())
-            send(ListenEffect.COMPLETE, session, body) {}
+            complete(session, body) {}
         }
         session.completion = Completion.DONE
         session.pausedAt = ""
@@ -290,6 +297,23 @@ class ListenSessions(
         writer.send(effect, body.put("playbackRef", session.track.playbackRef), done)
     }
 
+    /**
+     * A completion is kept on the device first, so neither a failed write nor a lapsed claim loses
+     * the listen; it is sent live only while [canEmit], exactly as before, and false says it was not.
+     */
+    private fun complete(
+        session: Session,
+        body: JSONObject,
+        emit: Boolean = canEmit(),
+        done: (ListenWriteOutcome) -> Unit,
+    ): Boolean {
+        body.put("playbackRef", session.track.playbackRef)
+        keeper.keep(JSONObject(body.toString()), session.track.resumeToken)
+        if (!emit) return false
+        send(ListenEffect.COMPLETE, session, body, done)
+        return true
+    }
+
     private fun sendNowPlaying(track: ListenTrack, session: Session): Pending {
         session.nowPlayingRequest?.let { return it }
         if (session.nowPlayingSent) return Pending.settled(true)
@@ -339,7 +363,7 @@ class ListenSessions(
     /** `persistPausedListenSession`: a finalized checkpoint the same listen may continue after. */
     private fun persistPaused(session: Session) {
         Pending.all(session.nowPlayingRequest, session.scrobbleRequest).then {
-            if (session !== current || !shouldPersist(session) || !canEmit()) return@then
+            if (session !== current || !shouldPersist(session)) return@then
             session.scrobbleBody = null
             val body = nowPlayingBody(session.track, session)
             measuredFields(session, advance = true, finalized = true).forEach(body::put)
@@ -352,7 +376,7 @@ class ListenSessions(
                 .put("scrobble_eligible", canScrobble(session))
                 .put("scrobbled", session.scrobbled)
                 .put("segments", session.segmentsJson())
-            send(ListenEffect.COMPLETE, session, body) {}
+            complete(session, body) {}
         }
     }
 
@@ -371,15 +395,18 @@ class ListenSessions(
             closeSegment(session, positionSeconds)
             session.durationSeconds = round3(durationSeconds)
             val endedAt = session.pausedAt.ifEmpty { iso(wallClockMs()) }
-            if (!shouldPersist(session) || !canEmit()) {
+            if (!shouldPersist(session)) {
                 session.completion = Completion.DONE
                 session.pausedAt = ""
                 return@then
             }
             val eligible = canScrobble(session)
             // The listen's end is its last chance: a backed-off scrobble is sent once more without waiting.
-            if (eligible && !session.scrobbled) retryWritesNow(session)
-            val scrobbled = if (eligible && !session.scrobbled) scrobble(session) else Pending.settled(false)
+            // Whether the completion is sent live is decided here, before the scrobble it waits for, as before.
+            val emit = canEmit()
+            val scrobbling = eligible && !session.scrobbled && emit
+            if (scrobbling) retryWritesNow(session)
+            val scrobbled = if (scrobbling) scrobble(session) else Pending.settled(false)
             scrobbled.then {
                 val body = session.completionBody ?: nowPlayingBody(session.track, session).also { body ->
                     measuredFields(session, advance = true, finalized = true).forEach(body::put)
@@ -395,8 +422,12 @@ class ListenSessions(
                         .put("segments", session.segmentsJson())
                     session.completionBody = body
                 }
-                send(ListenEffect.COMPLETE, session, body) { outcome ->
+                val sent = complete(session, body, emit) { outcome ->
                     session.completion = if (outcome == ListenWriteOutcome.Accepted) Completion.DONE else Completion.FAILED
+                    session.pausedAt = ""
+                }
+                if (!sent) {
+                    session.completion = Completion.DONE
                     session.pausedAt = ""
                 }
             }

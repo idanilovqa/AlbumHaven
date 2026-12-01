@@ -697,17 +697,18 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         }
         expect(framesWhere(recorded, (frame) => frame.listEmpty.includes(nothingFound)),
           'a filter never shows an empty list while pages load').toEqual([]);
-        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }).catch(async (error) => {
+        const diagnose = async (error) => {
           // parity-check: allow-read-only-measurement-evaluate -- TEMPORARY G11 diagnostic of the client paging state
           const client = await page.evaluate(() => ({ settled: state.utility.problematicServerSearchSettledQuery,
             pending: state.utility.problematicServerSearchPendingQuery, hasMore: state.utility.problematicServerSearchHasMore,
             next: Boolean(state.utility.problematicServerSearchNextCursor), items: (state.utility.problematicServerSearchItems || []).length,
             loading: Boolean(state.utility.problematicServerSearchLoadPromise), listHasMore: state.utility.problematicHasMore,
             shown: getFilteredProblematicAlbums().length, key: problematicServerQuery().key }));
-          console.log(`[G11-diagnostic] ${JSON.stringify({ client, filterAnswers })}`);
-          throw error;
-        })).map((item) => item.key);
-        page.off('response', onFilterAnswer);
+          throw new Error(`[G11-diagnostic] ${JSON.stringify({ client, filterAnswers })}
+${error.message}`);
+        };
+        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }).catch(diagnose))
+          .map((item) => item.key);
         const filteredSet = new Set(filtered);
         const word = chooseWordAcrossSubset(inventory, filtered);
         expect(word, 'a word rows inside and outside the filters show').not.toBe('');
@@ -721,9 +722,11 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         expect(searched).toEqual(expect.arrayContaining(rowsShowingWord(
           inventory.filter((item) => filteredSet.has(item.key)), word,
         ).map((item) => item.key)));
+        filterAnswers.length = 0;
         await utilityProblematicFilesActions.clearSearch();
-        expect((await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 })).map((item) => item.key))
+        expect((await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }).catch(diagnose)).map((item) => item.key))
           .toEqual(filtered);
+        page.off('response', onFilterAnswer);
 
         // PF-FILTER-CLICK: opening an entry under the filters reloads nothing and leaves the list as it is.
         const listBefore = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key);

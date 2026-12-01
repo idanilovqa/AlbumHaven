@@ -83,6 +83,10 @@ _WATCHER_COVER_REFRESH_MAX_ATTEMPTS = 3
 _SCAN_FILE_ERROR_HISTORY_LIMIT = 50
 
 
+class _WatcherCoverProjectionStale(RuntimeError):
+    """The inventory moved while a watcher cover refresh read it."""
+
+
 def run_runtime_state_mutation_for_state(
     mutation_action: Callable[[], object],
 ) -> object:
@@ -245,6 +249,10 @@ def _drain_watcher_cover_refresh_queue(
 ) -> None:
     while True:
         with _CACHE_LOCK:
+            if library_state.get("scan_in_progress"):
+                # The paths stay queued; the scan worker resubmits them when it ends.
+                library_state["_watcher_cover_refresh_scheduled"] = False
+                return
             pending = library_state.setdefault(
                 "_watcher_cover_refresh_pending_track_paths",
                 set(),
@@ -327,15 +335,8 @@ def _drain_watcher_cover_refresh_queue(
                     }
                 return targeted_state
 
-            def preserve_refresh_after_active_scan() -> None:
-                with _CACHE_LOCK:
-                    if library_state.get("scan_in_progress"):
-                        library_state["pending_cover_refresh_after_scan"] = True
-                        library_state["pending_cover_refresh_force_search"] = False
-
             if targeted_state_while_current() is not targeted_state:
-                preserve_refresh_after_active_scan()
-                raise RuntimeError("Watcher cover refresh projection became stale.")
+                raise _WatcherCoverProjectionStale
 
             result = refresh_cover_artwork_request(
                 get_state=targeted_state_while_current,
@@ -364,8 +365,7 @@ def _drain_watcher_cover_refresh_queue(
                 ),
             )
             if targeted_state_while_current() is not targeted_state:
-                preserve_refresh_after_active_scan()
-                raise RuntimeError("Watcher cover refresh projection became stale.")
+                raise _WatcherCoverProjectionStale
             with _CACHE_LOCK:
                 revision = int(library_state.get("inventory_mutation_revision") or 0)
             if (
@@ -392,6 +392,12 @@ def _drain_watcher_cover_refresh_queue(
                     attempts_by_path.pop(path, None)
                     album_keys_by_path.pop(path, None)
                     tokens_by_path.pop(path, None)
+        except _WatcherCoverProjectionStale:
+            # Not a failure: reread the moved inventory, or wait for the scan
+            # that moved it, without spending the paths' attempts.
+            with _CACHE_LOCK:
+                library_state["_watcher_cover_refresh_pending_track_paths"].update(track_paths)
+            continue
         except Exception:
             with _CACHE_LOCK:
                 pending = library_state.setdefault(
@@ -1442,7 +1448,11 @@ def _refresh_library_worker(
     logger,
     force: bool,
 ):
-    refresh_library_for_state(library_state, config, logger, force=force)
+    try:
+        refresh_library_for_state(library_state, config, logger, force=force)
+    finally:
+        # Watcher cover refreshes wait while a scan runs.
+        _submit_watcher_cover_refresh(library_state, config, logger)
 
 
 def _library_inventory_ready(library_state: dict[str, object]) -> bool:

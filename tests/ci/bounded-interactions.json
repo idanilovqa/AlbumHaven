@@ -17902,22 +17902,6 @@
       "proof": "static"
     },
     {
-      "id": "py:services/library_settings.py#_watched_roots",
-      "action": "List the saved library roots the watcher follows",
-      "entrypoints": [
-        "py:music_app/services/library_settings.py#_watched_roots:watcher:name"
-      ],
-      "owners": [
-        "music_app/services/library_settings.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-14"
-      ],
-      "workClass": "affected-set",
-      "proof": "static"
-    },
-    {
       "id": "py:__init__.py#run_root_changes",
       "action": "Index a Save and index root change: reconcile each added root folder by folder through the targeted publication, then drain the journal",
       "entrypoints": [

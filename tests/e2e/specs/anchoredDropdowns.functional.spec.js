@@ -20,10 +20,22 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
     test(`FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR ${deviceScaleFactor}`, {
       tag: '@area:settings',
     }, async ({
-      page, galleryActions, settingsModalAppBarActions, stepLogger, utilityTabBarActions,
-      utilityProblematicFilesActions, utilityLogHistoryActions, utilityIntegrationsActions,
+      page: emulatedPage, galleryActions: emulatedGalleryActions, settingsModalAppBarActions: emulatedAppBarActions,
+      utilityTabBarActions: emulatedTabBarActions, utilityProblematicFilesActions: emulatedProblematicFilesActions,
+      utilityLogHistoryActions: emulatedLogHistoryActions, utilityIntegrationsActions: emulatedIntegrationsActions,
+      nativeDeviceScaleSession, stepLogger,
     }) => {
       test.setTimeout(240000);
+      // A fractional ratio runs in a browser at that real device scale: an emulated one lays the page out on whole
+      // CSS pixels and scales it, which no product line placement can keep on whole device pixels.
+      const {
+        page, galleryActions, settingsModalAppBarActions, utilityTabBarActions,
+        utilityProblematicFilesActions, utilityLogHistoryActions, utilityIntegrationsActions,
+      } = Number.isInteger(deviceScaleFactor) ? {
+        page: emulatedPage, galleryActions: emulatedGalleryActions, settingsModalAppBarActions: emulatedAppBarActions,
+        utilityTabBarActions: emulatedTabBarActions, utilityProblematicFilesActions: emulatedProblematicFilesActions,
+        utilityLogHistoryActions: emulatedLogHistoryActions, utilityIntegrationsActions: emulatedIntegrationsActions,
+      } : await nativeDeviceScaleSession.create(deviceScaleFactor);
       const dropdowns = new AnchoredDropdowns(page);
       const actions = new AnchoredDropdownActions(dropdowns);
       const label = `@1440 DPR ${deviceScaleFactor}`;

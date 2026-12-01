@@ -267,7 +267,7 @@ test('an artist with no albums in the selected sources says so and can show ever
   await login(app);
   await page.goto('/?surface=albums&artist=Northlight&gallery_scope=all&category=new_arrivals');
   await expect(app.galleryContextName).toHaveText('Northlight');
-  const notice = page.locator('[data-gallery-source-filter-empty]');
+  const notice = app.sourceFilterEmpty;
   await expect(notice.getByRole('status')).toHaveText('No albums in the selected sources');
   await expect(app.galleryCards).toHaveCount(0);
   await app.expectSourcesDot(true);

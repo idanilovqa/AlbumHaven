@@ -2482,12 +2482,11 @@ function buildApiUrl(view, options = {}) {
   const requestedSources = typeof resolveRequestedGallerySources === 'function'
     ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   if (resolvedSurface === 'home') {
-    const homeParams = new URLSearchParams();
-    if (options.omitSidebar) homeParams.set('omit_sidebar', '1');
-    if (requestedSources) homeParams.set('gallery_scope', 'all');
-    (requestedSources || []).forEach(category => homeParams.append('category', category));
-    const homeQuery = homeParams.toString();
-    return `/home-data${homeQuery ? `?${homeQuery}` : ''}`;
+    if (!requestedSources) return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    const homeParams = new URLSearchParams(options.omitSidebar ? { omit_sidebar: '1' } : {});
+    homeParams.set('gallery_scope', 'all');
+    requestedSources.forEach(category => homeParams.append('category', category));
+    return `/home-data?${homeParams}`;
   }
   const params = new URLSearchParams();
   params.set('surface', resolvedSurface);

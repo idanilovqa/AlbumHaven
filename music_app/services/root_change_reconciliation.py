@@ -29,19 +29,26 @@ def reconcile_root_changes(
     stop_requested: Callable[[], bool],
     drain_journal: Callable[[], object],
 ) -> int:
-    """Reconcile each added root folder by folder, then drain the journal. Returns the targets reconciled."""
+    """Reconcile every added root's folders first, then each root's own pass, then drain the journal.
+
+    Every root's first albums publish before any root's whole-root pass (owner, 2026-12-01: the first added
+    album is shown at once, the rest as they are read). Returns the targets reconciled."""
     reconciled = 0
     added = [dict(root) for root in added_roots]
+    readable: list[tuple[str, Path]] = []
     for root in added:
         root_id, root_path = str(root.get("id") or ""), Path(str(root.get("path") or ""))
-        if not folder_is_readable(root_path):
+        if folder_is_readable(root_path):
+            readable.append((root_id, root_path))
+        else:
             reconcile_unreachable_root(root_id)
-            continue
-        for target in root_change_targets(root_path):
-            if stop_requested():
-                return reconciled
-            reconcile_target(root_id, target)
-            reconciled += 1
+    passes = [(root_id, folder) for root_id, root_path in readable for folder in root_change_targets(root_path)[:-1]]
+    passes += [(root_id, root_path) for root_id, root_path in readable]
+    for root_id, target in passes:
+        if stop_requested():
+            return reconciled
+        reconcile_target(root_id, target)
+        reconciled += 1
     if added or list(removed_roots):
         drain_journal()
     return reconciled

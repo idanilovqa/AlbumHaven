@@ -31,6 +31,17 @@ def test_an_added_root_publishes_folder_by_folder_then_covers_the_root(tmp_path)
     assert count == 3
 
 
+def test_every_added_roots_folders_publish_before_any_whole_root_pass(tmp_path):
+    hoard, arrivals = tmp_path / "Hoard", tmp_path / "Arrivals"
+    (hoard / "Hoard Album").mkdir(parents=True)
+    (arrivals / "Arrival Album").mkdir(parents=True)
+
+    calls, _ = _run([{"id": "hoard", "path": str(hoard)}, {"id": "arrivals", "path": str(arrivals)}], [])
+
+    assert calls == [("target", "hoard", "Hoard Album"), ("target", "arrivals", "Arrival Album"),
+                     ("target", "hoard", "Hoard"), ("target", "arrivals", "Arrivals"), ("drain",)]
+
+
 def test_a_removed_root_only_drains_its_journaled_albums():
     assert _run([], [{"id": "old", "path": "C:/Old"}]) == ([("drain",)], 0)
 

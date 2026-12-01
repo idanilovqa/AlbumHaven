@@ -91,8 +91,12 @@ class TargetedLibraryReconciler:
         publication_guard: object = _DEFAULT_PUBLICATION_GUARD,
         reuse_unchanged_entries: bool = False,
         interrupted: Callable[[], bool] | None = None,
+        require_stable_writes: bool = True,
     ) -> TargetedReconciliationResult:
-        """``interrupted`` stops the read and publication with health "deferred"."""
+        """``interrupted`` stops the read and publication with health "deferred".
+
+        ``require_stable_writes=False`` (a root added in Settings, owner 2026-12-01): no watcher event says
+        its files are being written, so the stable-size sampling a watcher event needs is skipped."""
         if self._stop_event.is_set():
             return TargetedReconciliationResult(0, (), "cancelled")
         root_id = str(getattr(request, "root_id", "") or "").strip()
@@ -283,7 +287,8 @@ class TargetedLibraryReconciler:
                 structural_tag_edit_resource_keys(None, reservation_paths)
             )
         try:
-            disposition = self._stable_targets_disposition(active_by_path)
+            disposition = self._stable_targets_disposition(active_by_path) if require_stable_writes else (
+                "cancelled" if self._stop_event.is_set() else "ready")
             if disposition != "ready":
                 return TargetedReconciliationResult(0, (), disposition)
             exception_overrides = (

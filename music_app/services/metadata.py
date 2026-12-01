@@ -299,6 +299,11 @@ def _apev2_tags(handle, path: Path) -> dict[str, object]:
 _LOST_CHARACTER_ARTIST = re.compile(r"^[\s?/&,;.\-]*\?[\s?/&,;.\-]*$")
 
 
+def _has_lost_characters(text: str) -> bool:
+    """Whether the credit, or one of its NUL-separated values, is only "?"."""
+    return any(_LOST_CHARACTER_ARTIST.match(part) for part in text.split("; "))
+
+
 def repair_artist_text(value: object) -> str | None:
     """An artist credit as the user meant it, or None when it is unreadable.
 
@@ -308,10 +313,14 @@ def repair_artist_text(value: object) -> str | None:
     back to the album artist. A tool that wrote UTF-8 bytes into a frame
     declared Latin-1 left them intact ("Ã©" for "é"); re-reading those bytes as
     UTF-8 recovers the name. Genuine Latin-1 text ("Björk") is not valid UTF-8
-    once encoded, so it is left as it is.
+    once encoded, so it is left as it is. Values a tag separated with NUL
+    arrive joined with "; " (_tag_text); an unreadable one among them is
+    dropped ("??; 天門" is "天門").
     """
-    text = str(value or "").strip()
-    if not text or _LOST_CHARACTER_ARTIST.match(text):
+    text = "; ".join(
+        part for part in str(value or "").split("; ") if not _LOST_CHARACTER_ARTIST.match(part)
+    ).strip()
+    if not text:
         return None
     if all(ord(character) < 0x100 for character in text) and any(ord(character) >= 0x80 for character in text):
         try:
@@ -352,12 +361,12 @@ def derive_readable_artist_credits(entry: dict[str, object]) -> dict[str, object
     if raw_track_artist and raw_track_artist != track_artist != "Unknown Artist":
         corrections["artist"] = {
             "original": raw_track_artist, "corrected": track_artist,
-            "kind": TEXT_CORRECTION_LOST_CHARACTERS if None in repaired_credits else TEXT_CORRECTION_DECODED,
+            "kind": TEXT_CORRECTION_LOST_CHARACTERS if any(map(_has_lost_characters, raw_credits)) else TEXT_CORRECTION_DECODED,
         }
     if raw_album_artist and raw_album_artist != album_artist != "Unknown Artist":
         corrections["album_artist"] = {
             "original": raw_album_artist, "corrected": album_artist,
-            "kind": TEXT_CORRECTION_LOST_CHARACTERS if repair_artist_text(raw_album_artist) is None else TEXT_CORRECTION_DECODED,
+            "kind": TEXT_CORRECTION_LOST_CHARACTERS if _has_lost_characters(raw_album_artist) else TEXT_CORRECTION_DECODED,
         }
     # Always present: stored entries merge, so only an explicit null clears it.
     derived["text_corrections"] = corrections or None

@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "requiredPaths": [
+    "scripts/prepare_duplicate_results.py",
     "music_app/services/postgres_connections.py",
     "music_app/services/postgres_first_requests.py",
     "music_app/services/foreground_requests.py",
@@ -500,6 +501,24 @@
         "music_app/services/foreground_requests.py"
       ],
       "targets": ["all-artists", "selected-artist", "root-album-browse", "app-open-all-artists", "artist-tree-scroll-navigation", "artist-family", "search-all-artists", "search-browse", "utility-problematic-files", "problematic-files-focused", "cover-lookup"]
+    },
+    {
+      "paths": [
+        "music_app/__init__.py",
+        "music_app/services/state.py",
+        "music_app/services/relation_projection_postgres.py",
+        "music_app/services/relation_reconciliation.py",
+        "music_app/services/gallery_projection_postgres.py",
+        "music_app/services/problematic_index.py",
+        "music_app/services/loose_track_store.py",
+        "music_app/services/startup_bootstrap.py",
+        "music_app/routes/web_asgi.py",
+        "scripts/prepare_duplicate_results.py",
+        "scripts/ci/load-fixture-profile.py",
+        "tests/e2e/helpers/postgresProjectionFixture.js",
+        "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js"
+      ],
+      "targets": ["cold-start"]
     }
   ]
 }

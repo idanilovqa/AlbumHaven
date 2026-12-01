@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -2230,6 +2231,25 @@ def prepare_relation_projection(database_url: str) -> None:
                       "preparation_ms": result.get("duration_ms")}))
 
 
+def prepare_deploy_state(database_url: str) -> None:
+    """What a production deploy runs before its first start, and nothing else: the deploy step
+    (scripts/prepare_duplicate_results.py). Relationships and gallery scopes stay for the app's first
+    start to build (the cold-start target)."""
+    validate_database_url(database_url)
+    repository_root = Path(__file__).resolve().parents[2]
+    if str(repository_root) not in sys.path:
+        sys.path.insert(0, str(repository_root))
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    spec = importlib.util.spec_from_file_location(
+        "prepare_duplicate_results", repository_root / "scripts" / "prepare_duplicate_results.py")
+    deploy_step = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deploy_step)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
+    if deploy_step.main([], repository_factory=lambda: PostgresLibraryBrowseRepository(config)) != 0:
+        raise RuntimeError("Fixture deploy step did not become ready")
+
+
 def load_fixture_profile(
     *,
     fixture_root: Path,
@@ -2240,8 +2260,8 @@ def load_fixture_profile(
     relation_projection: str = "missing",
     connect: Callable[[str], Any] = psycopg.connect,
 ) -> None:
-    if relation_projection not in {"missing", "ready"}:
-        raise ValueError("relation_projection must be missing or ready")
+    if relation_projection not in {"missing", "deploy", "ready"}:
+        raise ValueError("relation_projection must be missing, deploy or ready")
     fixture_root = fixture_root.resolve()
     manifest_path = fixture_root / "manifest.json"
     try:
@@ -2338,6 +2358,8 @@ def load_fixture_profile(
             )
     if relation_projection == "ready":
         prepare_relation_projection(database_url)
+    elif relation_projection == "deploy":
+        prepare_deploy_state(database_url)
 
 
 def load_fixture_scenario(
@@ -2436,9 +2458,10 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--relation-projection",
-        choices=["missing", "ready"],
+        choices=["missing", "deploy", "ready"],
         default=os.environ.get("ALBUM_HAVEN_FIXTURE_RELATION_PROJECTION", "missing"),
-        help="Prepare saved product relationships before startup; missing preserves recovery coverage.",
+        help="Prepare saved product relationships before startup; missing preserves recovery coverage; "
+             "deploy runs only the production deploy step (a cold first start).",
     )
     return parser.parse_args()
 

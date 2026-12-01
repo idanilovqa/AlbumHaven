@@ -896,11 +896,16 @@ def ensure_runtime_relation_projection_ready(
 ) -> dict[str, object]:
     library_state = app.library_state
     library_state["relation_projection_ready"] = False
+    from music_app.services.relation_reconciliation import relations_status_fields
+
     try:
+        # The start-up owner: it alone runs the one-time whole-library build, shown in the relations step.
         result = ensure_relation_projection_ready(
             app.config,
             logger=app.logger,
             cancel_requested=cancel_requested,
+            rebuild_unpublished=True,
+            progress=lambda update: library_state.update(relations_status_fields(update)),
         )
     except InterruptedError:
         raise

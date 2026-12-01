@@ -20,7 +20,7 @@ import {
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
-import { journalOldWriterRelationChange, readStoredRelationFamily } from '../helpers/postgresProjectionFixture.js';
+import { markRelationProjectionStale } from '../helpers/postgresProjectionFixture.js';
 
 const CASE_ID = 'FTC-GALLERY-STARTUP-005Q';
 const SELECTED_ARTIST_BUDGET = Object.freeze(
@@ -89,17 +89,17 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
   }, testInfo) => {
     requirePostgresRuntimeEnv('the stale-projection selected-artist benchmark');
 
-    await stepLogger.step('Stop the isolated app, journal an old-writer relation change, and restart it', async () => {
+    await stepLogger.step('Stop the isolated app, stale its relation projection, and restart it', async () => {
       await managedAppLifecycle.stop();
       try {
-        await journalOldWriterRelationChange({ keepArtist: COLD_SELECTED_ARTIST });
+        await markRelationProjectionStale();
       } finally {
         await managedAppLifecycle.restart();
       }
     });
 
     const selectedStartupMs = await stepLogger.step(
-      'Open one selected artist while the journaled relation changes replay',
+      'Open one selected artist while the full projection rebuild runs',
       async () => measureActionTime(
         () => galleryActions.goto(
           `/?surface=albums&artist=${encodeURIComponent(COLD_SELECTED_ARTIST)}`,
@@ -135,14 +135,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
 
     await stepLogger.step('Keep stale tree rows out of the selected startup view', async () => {
       expect((await galleryActions.readRelationProjectionReadiness()).ready).toBe(false);
-      // The journal replays per album, so the stored relation rows still name the selected artist's family:
-      // the selected startup view shows exactly that family after the artist, and none of the rest of the tree.
-      const startupNames = await navigationPanelActions.readHydratedSidebarArtistNames();
-      const storedFamily = await readStoredRelationFamily(COLD_SELECTED_ARTIST);
-      expect(startupNames[0]).toBe(COLD_SELECTED_ARTIST);
-      expect([...startupNames.slice(1)].sort()).toEqual([...storedFamily].sort());
-      // Exactly the artist and its family: the full tree (thousands of artists at calibration) is not rendered.
-      expect(startupNames).toHaveLength(1 + storedFamily.length);
+      expect(await navigationPanelActions.readHydratedSidebarArtistNames())
+        .toEqual([COLD_SELECTED_ARTIST]);
     });
 
     const homeMs = await stepLogger.step(
@@ -169,7 +163,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       { timeout: 5000 },
     ).toEqual({ awaiting: false, pending: null });
 
-    await stepLogger.step('Hydrate the complete current tree after the background replay', async () => {
+    await stepLogger.step('Hydrate the complete current tree after the background rebuild', async () => {
       await expect.poll(
         async () => (await galleryActions.readRelationProjectionReadiness()).ready,
         { timeout: 120000 },

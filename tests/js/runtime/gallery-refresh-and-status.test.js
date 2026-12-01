@@ -2645,6 +2645,8 @@ test('dispatchStartupHydrationFollowup dispatches sidebar hydration for the reta
 test('dispatchStartupHydrationFollowup cancels retained sidebar hydration after navigation changes', async () => {
   for (const change of [
     (context) => { context.state.view.selected_artist = 'Another artist'; },
+    // FTC-GALLERY-STARTUP-005Q: Home clears the selection; the stale follow-up must not bring it back.
+    (context) => { context.state.view.selected_artist = ''; },
     (context) => { context.state.view.query = 'Another query'; },
     (context) => { context.state.ui.viewStateRevision += 1; },
   ]) {

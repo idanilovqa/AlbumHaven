@@ -83,13 +83,15 @@ $foundationRoot = Join-Path $RunnerTemp 'album-haven-performance-foundations'
 $resultRoot = Join-Path $RepositoryRoot 'test-results\playwright-performance-targets'
 $failedTargets = [System.Collections.Generic.List[string]]::new()
 $databaseMutatingTargets = @(
-    # FTC-GALLERY-STARTUP-005Q journals an old-writer album move before its cold start.
+    # FTC-GALLERY-STARTUP-005Q stales the relation projection before its cold start.
     'selected-artist',
     'edit-tags-post-edit',
     'cover-lookup',
     'notification-history',
     'edit-tags-split-merge',
-    'edit-tags-api-consecutive'
+    'edit-tags-api-consecutive',
+    # The cold-start target restores the deploy step's state for itself.
+    'cold-start'
 )
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0

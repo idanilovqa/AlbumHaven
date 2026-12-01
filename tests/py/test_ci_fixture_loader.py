@@ -98,7 +98,7 @@ def test_prepare_relation_projection_propagates_product_failure(monkeypatch, fai
         )
 
 
-@pytest.mark.parametrize("configured,explicit,expected", [(None, None, "missing"), ("ready", None, "ready"), ("ready", "missing", "missing")])
+@pytest.mark.parametrize("configured,explicit,expected", [(None, None, "missing"), ("ready", None, "ready"), ("ready", "missing", "missing"), (None, "deploy", "deploy")])
 def test_fixture_cli_forwards_relation_projection_mode(monkeypatch, tmp_path, configured, explicit, expected):
     import sys
 
@@ -2462,3 +2462,34 @@ def test_fixture_cli_inherits_opt_in_calibration(monkeypatch):
     monkeypatch.setenv("ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET", "production-calibration")
     monkeypatch.setattr("sys.argv", ["loader", "--fixture-root", ".", "--profile", "synthetic-large-library", "--database-url", "unused"])
     assert loader._parse_args().synthetic_scale_preset == "production-calibration"
+
+
+def test_prepare_deploy_state_runs_only_the_production_deploy_step(monkeypatch):
+    """The cold-start target's state: the deploy step (scripts/prepare_duplicate_results.py) and nothing
+    else, so relationships and gallery scopes stay for the app's first start."""
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import loose_track_store
+    from music_app.services import problematic_index
+    from music_app.services import relation_projection_postgres as projection
+
+    database_url = "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123"
+    calls = []
+    monkeypatch.setattr(projection, "ensure_relation_projection_ready", lambda config: pytest.fail("relations built"))
+    monkeypatch.setattr(gallery, "initialize_gallery_membership", lambda config: pytest.fail("gallery scopes built"))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository, **_kwargs: calls.append(
+        ("problematic", repository._config)))
+    monkeypatch.setattr(loose_track_store, "prepare", lambda *_args, **_kwargs: calls.append(("loose", None)))
+    ready = {"problematic_index": "ready", "duplicate_results": "ready", "changed_albums_waiting": 0,
+             "changed_loose_groups_waiting": 0}
+    monkeypatch.setattr(problematic_index, "serving_readiness", lambda _repository: dict(ready))
+    monkeypatch.setattr(loose_track_store, "serving_readiness", lambda _context: "ready")
+
+    _load_fixture_loader_module().prepare_deploy_state(database_url)
+
+    assert calls == [("problematic", {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}), ("loose", None)]
+
+    monkeypatch.setattr(loose_track_store, "serving_readiness", lambda _context: "building")
+    with pytest.raises(RuntimeError, match="deploy step did not become ready"):
+        _load_fixture_loader_module().prepare_deploy_state(database_url)
+    with pytest.raises(ValueError):
+        _load_fixture_loader_module().prepare_deploy_state("postgresql://postgres@localhost/album_haven_core")

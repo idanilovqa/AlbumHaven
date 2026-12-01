@@ -128,6 +128,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'notification-history',
     'edit-tags-split-merge',
     'edit-tags-api-consecutive',
+    'cold-start',
   ],
   'library-browse': [
     'all-artists',
@@ -704,6 +705,26 @@ PERFORMANCE_TARGETS['edit-tags-api-consecutive'] = {
   aliasNames: ['edit-tags-api-consecutive'],
   reportId: 'editTagsApiConsecutiveLocal',
   casePattern: 'FTC-TAGS-032P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// Owner decision 2026-11-29: one cold first start after a deploy. Its database holds the migrations and the
+// deploy step (scripts/prepare_duplicate_results.py) only; every other target starts from the pre-built state.
+PERFORMANCE_TARGETS['cold-start'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  fixtureState: 'deploy',
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'The first start after a deploy, with nothing but the migrations and the deploy step done: first page, populated gallery and first artist open through the real UI while start-up builds relationships and gallery scopes once, with their progress.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js',
+  grep: 'FTC-GALLERY-STARTUP-008P',
+  aliasNames: ['cold-start', 'cold-first-start'],
+  reportId: 'coldStartLocal',
+  casePattern: 'FTC-GALLERY-STARTUP-008P',
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
@@ -2100,7 +2121,8 @@ function reloadPreloadedFixtureForAttempt(target, env, spawnSync = childProcess.
     '--replace-existing',
     // Production starts with its relation projection published; a missing one is rebuilt at startup
     // while the measured target is already reading, which answers projection_pending (FTC-COVERS-019P).
-    '--relation-projection', 'ready',
+    // The cold-start target alone starts from the deploy step's state.
+    '--relation-projection', target.fixtureState || 'ready',
   ], {
     cwd: repoRoot,
     env,
@@ -2143,7 +2165,8 @@ function runPerformanceAttempt(
     attemptEnv.PLAYWRIGHT_PERFORMANCE_HISTORY_ROOT = path.join(artifactRoot, 'history');
   }
   assertProviderWriteSafeEnv(attemptEnv);
-  if (!preparedFixture) {
+  // A prepared shard holds the pre-built state; the cold-start target restores its own on every attempt.
+  if (!preparedFixture || target.fixtureState) {
     reloadPreloadedFixtureForAttempt(target, attemptEnv);
   }
   const lastRunPath = resolvePlaywrightLastRunPath(attemptRunnerArgs);
@@ -2838,7 +2861,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');

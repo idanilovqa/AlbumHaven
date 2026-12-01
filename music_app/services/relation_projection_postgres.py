@@ -38,6 +38,12 @@ _PROJECTION_READY_MAX_ATTEMPTS = 3
 _ARTIST_SEARCH_PROJECTION_ROWS_KEY = "_artist_search_projection_rows"
 _COOPERATIVE_YIELD_INTERVAL = 256
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
+# Whole-projection staleness that no journal replay can repair: the published readiness is gone or came from an
+# older builder. Start-up rebuilds it once in the background, with progress; meanwhile requests serve the stored rows
+# for grouping but no family (FTC-GALLERY-STARTUP-005Q).
+UNPUBLISHED_PROJECTION_REASONS = frozenset({"missing_readiness_metadata", "builder_version_changed"})
+# Reading, fingerprinting, building and publishing the whole library's relations.
+FULL_BUILD_STEPS = 4
 
 
 class RelationReconciliationRequired(RuntimeError):
@@ -377,7 +383,7 @@ def relation_projection_stale_reason(scan_cache: object) -> str:
 
 def relation_projection_metadata_stale_reason(metadata: object) -> str:
     """Why a structurally complete projection is stale, from its metadata alone."""
-    if not isinstance(metadata, Mapping):
+    if not isinstance(metadata, Mapping) or not metadata:  # browse reads a missing object as {}
         return "missing_readiness_metadata"
     if str(metadata.get("status") or "") != "ready":
         return "projection_not_ready"
@@ -524,28 +530,39 @@ def ensure_relation_projection_ready(
     logger: object | None = None,
     connect: Callable[[str], Any] | None = None,
     cancel_requested: object | None = None,
+    rebuild_unpublished: bool = False,
+    progress: Callable[[Mapping[str, object]], None] | None = None,
 ) -> dict[str, object]:
+    """``rebuild_unpublished`` is the start-up owner's: it alone rebuilds an initialized library whose
+    published readiness is gone or from an older builder (``progress`` reports that one-time build)."""
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:
         raise RuntimeError("ALBUM_HAVEN_APP_DATABASE_URL is required for relation projection readiness.")
-    _raise_if_projection_cancelled(cancel_requested)
-    with _RELATION_REPAIRS_LOCK:
-        future = _RELATION_REPAIRS.get(database_url)
-        owns_repair = future is None
+    while True:
+        _raise_if_projection_cancelled(cancel_requested)
+        with _RELATION_REPAIRS_LOCK:
+            future = _RELATION_REPAIRS.get(database_url)
+            owns_repair = future is None
+            if owns_repair:
+                future = Future()
+                _RELATION_REPAIRS[database_url] = future
         if owns_repair:
-            future = Future()
-            _RELATION_REPAIRS[database_url] = future
-    if not owns_repair:
+            break
         while True:
             _raise_if_projection_cancelled(cancel_requested)
             try:
-                return future.result(timeout=0.1)
+                result = future.result(timeout=0.1)
+                break
             except FutureTimeoutError:
                 if future.done():
                     raise
+        # Another caller only served the stored rows; the start-up owner still runs its rebuild.
+        if not (rebuild_unpublished and result.get("rebuild_reason") == "reconciliation_required"):
+            return result
     try:
         result = _ensure_relation_projection_ready(
             config, logger=logger, connect=connect, cancel_requested=cancel_requested,
+            rebuild_unpublished=rebuild_unpublished, progress=progress,
         )
         future.set_result(result)
         return result
@@ -564,6 +581,8 @@ def _ensure_relation_projection_ready(
     connect: Callable[[str], Any] | None = None,
     cancel_requested: object | None = None,
     allow_initialized_rebuild: bool = False,
+    rebuild_unpublished: bool = False,
+    progress: Callable[[Mapping[str, object]], None] | None = None,
 ) -> dict[str, object]:
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:
@@ -576,6 +595,9 @@ def _ensure_relation_projection_ready(
         with _cancel_active_connection_on_request(connection, cancel_requested):
             snapshot_row = _first_row(connection.execute(_load_relation_projection_sql()))
     scan_cache = _relation_projection_scan_cache_from_row(snapshot_row)
+    # Neither a journal replay nor the stored rows can stand in for a published readiness that is gone.
+    allow_initialized_rebuild = allow_initialized_rebuild or (
+        rebuild_unpublished and relation_projection_stale_reason(scan_cache) in UNPUBLISHED_PROJECTION_REASONS)
     if scan_cache.get('normalized_relation_dirty') and not allow_initialized_rebuild:
         from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
         try:
@@ -608,9 +630,15 @@ def _ensure_relation_projection_ready(
                 'Initialized library projection requires explicit startup reconciliation: ' + reason),
         )
 
+    def report(update: Mapping[str, object]) -> None:
+        if progress is not None:
+            progress({**update, "steps": FULL_BUILD_STEPS,
+                      "elapsed_ms": round((perf_counter() - started_at) * 1000)})
+
     try:
         for attempt in range(_PROJECTION_READY_MAX_ATTEMPTS):
             _raise_if_projection_cancelled(cancel_requested)
+            report({"state": "running", "phase": "Reading library relationships", "step": 1})
             phase_timings_ms = {
                 "source_load": 0.0,
                 "fingerprint": 0.0,
@@ -645,6 +673,7 @@ def _ensure_relation_projection_ready(
                 ) * 1000
                 source_row_count = len(rows)
                 _raise_if_projection_cancelled(cancel_requested)
+                report({"state": "running", "phase": "Checking library relationships", "step": 2})
                 phase_started_at = perf_counter()
                 if cancel_requested is None:
                     source_fingerprint = relation_source_fingerprint(rows)
@@ -660,6 +689,7 @@ def _ensure_relation_projection_ready(
                 # checking its relation inputs; unchanged inputs need no rebuild.
                 source_unchanged = _restorable_ready_metadata(baseline_scan_cache, source_fingerprint) is not None
                 if not source_unchanged:
+                    report({"state": "running", "phase": "Building artist relationships", "step": 3})
                     phase_started_at = perf_counter()
                     if cancel_requested is None:
                         relation_views = build_relation_views_from_postgres_rows(config, rows)
@@ -681,6 +711,7 @@ def _ensure_relation_projection_ready(
                     close_source_connection()
 
             retry_with_current_sources = False
+            report({"state": "running", "phase": "Publishing artist relationships", "step": 4})
             with connector(database_url) as connection:
                 with _cancel_active_connection_on_request(connection, cancel_requested):
                     # Inventory writers lock library metadata before replacing family
@@ -729,6 +760,7 @@ def _ensure_relation_projection_ready(
                             locked_scan_cache
                         )
                         if not locked_reason:
+                            report({"state": "completed", "phase": "Done", "step": FULL_BUILD_STEPS})
                             return _projection_result(
                                 locked_scan_cache.get("relation_views"),
                                 locked_metadata,
@@ -739,6 +771,7 @@ def _ensure_relation_projection_ready(
                         if source_unchanged:
                             restored_metadata = _restorable_ready_metadata(locked_scan_cache, source_fingerprint)
                             if restored_metadata is not None:
+                                report({"state": "completed", "phase": "Done", "step": FULL_BUILD_STEPS})
                                 return _restore_unchanged_projection(
                                     connection,
                                     locked_scan_cache,
@@ -808,8 +841,10 @@ def _ensure_relation_projection_ready(
                     "Relation projection sources changed during all bounded publication attempts."
                 )
     except InterruptedError:
+        report({"state": "cancelled"})
         raise
     except Exception as exc:
+        report({"state": "failed"})
         _persist_failed_projection_status(
             database_url,
             reason=reason,
@@ -825,6 +860,7 @@ def _ensure_relation_projection_ready(
                 exc,
             )
         raise RuntimeError(f"Relation projection startup rebuild failed ({reason}): {exc}") from exc
+    report({"state": "completed", "phase": "Done", "step": FULL_BUILD_STEPS})
 
     if logger is not None:
         logger.info(

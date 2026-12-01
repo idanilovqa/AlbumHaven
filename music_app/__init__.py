@@ -256,6 +256,42 @@ def _start_library_warmup(
         except Exception:
             runtime.logger.exception("Library background warm-up failed.")
 
+    def _g3_diag_watchdog() -> None:  # G3DIAG temporary diagnostic, never merged
+        import faulthandler, io, sys, tempfile, time as _t
+        import psycopg
+        started = None
+        while not stop_requested.wait(15.0):
+            if not runtime.library_state.get("scan_in_progress"):
+                started = None
+                continue
+            started = started or _t.monotonic()
+            if _t.monotonic() - started < 25.0:
+                continue
+            try:
+                with tempfile.TemporaryFile("w+") as handle:
+                    faulthandler.dump_traceback(file=handle, all_threads=True)
+                    handle.seek(0)
+                    runtime.logger.warning("G3DIAG threads: %s", handle.read())
+            except Exception:
+                runtime.logger.exception("G3DIAG thread dump failed")
+            try:
+                with psycopg.connect(database_url, autocommit=True) as connection:
+                    for row in connection.execute("""select pid, state, wait_event_type, wait_event,
+                            pg_blocking_pids(pid) as blocked_by, now()-xact_start as xact_age,
+                            left(regexp_replace(query, '\s+', ' ', 'g'), 400) as query
+                          from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid()
+                          order by xact_start nulls last""").fetchall():
+                        runtime.logger.warning("G3DIAG pg %s", row)
+                    for row in connection.execute("""select locktype, classid, objid, objsubid, mode, granted, pid
+                          from pg_locks where locktype='advisory'""").fetchall():
+                        runtime.logger.warning("G3DIAG advisory %s", row)
+                    runtime.logger.warning("G3DIAG status phase=%s stage=%s relations=%s", runtime.library_state.get("scan_phase"), runtime.library_state.get("scan_stage_timings"), runtime.library_state.get("relations_in_progress"))
+            except Exception:
+                runtime.logger.exception("G3DIAG pg dump failed")
+
+    if postgres_authoritative:
+        threading.Thread(target=_g3_diag_watchdog, name="g3-diag", daemon=True).start()
+
     worker = threading.Thread(
         target=warm_library_state,
         name="albumhaven-library-warmup",

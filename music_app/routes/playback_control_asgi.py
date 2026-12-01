@@ -300,6 +300,11 @@ async def _confirmed_takeover(request, payload):
                     headers={"Cache-Control": "no-store"})
             if answer is None and not gone and not observed.get("silent"):
                 raise HTTPException(409, "Playback is active on another client.")
+            # A taker that stopped waiting can never play the claim: the holder plays on instead. Hosted
+            # FTC-PLAYBACK-TAKEOVER-006 under full CPU load: Play here was read 10.7 s after it was sent, the
+            # browser had given up at 10 s, and the late grant silenced the holder for a taker that never sounded.
+            if await request.is_disconnected():
+                raise HTTPException(409, "Play here was withdrawn.")
             result = await playback_call(claims.hand_over, actor, client_id=client_id,
                 client_surface=payload.get("clientSurface"), observed=observed, answer=answer,
                 silences_itself=payload.get("silencesItself", False), gone=gone)

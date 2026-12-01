@@ -118,7 +118,7 @@ def test_a_holder_whose_socket_still_speaks_is_waited_for_and_its_late_word_coun
         hub, holder = PlaybackHandoverHub(), Socket()
         hub.register(ACCOUNT, HOLDER, holder.send)
         hub.spoke(holder.send)
-        asking = asyncio.create_task(hub.ask(ACCOUNT, LIBRARY, HOLDER, accepts=accepts, timeout=0.05, stopping=1))
+        asking = asyncio.create_task(hub.ask(ACCOUNT, LIBRARY, HOLDER, accepts=accepts, timeout=0.15, stopping=1))
         request_id = await holder.request_id()
         await asyncio.sleep(0.2)
         assert not asking.done(), "a holder whose socket speaks is slow, not gone"

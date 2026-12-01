@@ -117,8 +117,8 @@ class PlaybackHandoverHub:
     ) -> dict | str | None:
         """The holder's word that it is silent: its track and position, both None when it has none to hand
         on. [GONE] when it has no socket or says nothing at all within [timeout] while its socket is quiet.
-        None when it is there but gives no valid word: within [timeout], or within [stopping] once told to
-        stop or while its socket still speaks.
+        None when it is there but gives no valid word: within [timeout] (twice while its socket still
+        speaks), or within [stopping] once told to stop.
         """
         key = (account_id, library_id, client_id)
         ask = self._asks.get(key)
@@ -137,7 +137,7 @@ class PlaybackHandoverHub:
             await _listen({ask.answered, ask.wanted}, timeout)
             present = self._present(ask.send)
             if present and not ask.answered.done() and not ask.wanted.done():
-                await _listen({ask.answered, ask.wanted}, stopping)
+                await _listen({ask.answered, ask.wanted}, timeout)
             if ask.wanted.done() and not ask.answered.done():
                 await _listen({ask.answered}, stopping)
             if ask.answered.done():

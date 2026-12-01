@@ -383,9 +383,12 @@ def refresh_library_state(
         else None
     )
     relations_refreshed_from_disk = False
+    snapshot_started_at = time.perf_counter()
     file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = scan_cache_adapter.load_snapshot(
         root_identity,
     )
+    logger.info("Library scan cache loaded file_count=%d elapsed_ms=%.1f", len(file_cache or {}),
+                (time.perf_counter() - snapshot_started_at) * 1000)
     if disk_error:
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:
@@ -401,7 +404,10 @@ def refresh_library_state(
          history_scope=history_scope)
 
     if file_cache and (not existing_cache or disk_last_scan > last_scan):
+        albums_started_at = time.perf_counter()
         rebuilt_albums = build_albums_from_file_cache(file_cache, set(scan_separate_release_keys or set()))
+        logger.info("Library scan cache grouped album_count=%d elapsed_ms=%.1f", len(rebuilt_albums),
+                    (time.perf_counter() - albums_started_at) * 1000)
         previous_album_keys = album_key_snapshot(rebuilt_albums)
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:
@@ -560,6 +566,14 @@ def refresh_library_state(
             raise
         if progressive_publisher is not None:
             progressive_publisher.close()
+            # A failed batch is published again here, once. The final publication writes only what differs from
+            # the stored rows, so it would not redo a batch whose files read the same as before: a publication
+            # that cannot write (FTC-OPS-003G, a revoked privilege) fails the scan here instead of being lost.
+            for root_id, entries in progressive_publisher.failed:
+                result = publish_batch(root_id, entries)
+                revision = int((result or {}).get("inventory_mutation_revision") or 0)
+                if revision:
+                    progressive_publisher.revisions.append(revision)
             # The scan's own batches advanced the revision; another writer's
             # interleaved commit still supersedes the final publication.
             expected_inventory_mutation_revision, _ = contiguous_revision(
@@ -679,6 +693,7 @@ def refresh_library_state(
             level="info",
             file_count=len(new_file_cache),
             album_count=len(rebuilt_albums),
+            elapsed_seconds=round(time.time() - scan_started_at, 1),
         )
         if queue_problematic_albums_prewarm is not None and library_state.get("albums") and library_state.get("file_cache"):
             queue_problematic_albums_prewarm()

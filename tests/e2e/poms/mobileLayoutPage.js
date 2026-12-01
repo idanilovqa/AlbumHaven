@@ -535,6 +535,18 @@ export class MobileLayoutPage {
     await expect(this.galleryCards.first()).toBeVisible();
   }
 
+  // Choosing the artist in the tree selects it explicitly (a search only auto-selects its top match).
+  async selectRailArtist(name) {
+    if ((await this.artistRail.getAttribute('aria-hidden')) !== 'false') await this.libraryButton.click();
+    await expect(this.artistRail).toHaveAttribute('aria-hidden', 'false');
+    const target = this.railArtistNamed(name).first();
+    await target.scrollIntoViewIfNeeded();
+    await target.click();
+    // An artist with family shows "<artist> family" while its family is combined.
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    await expect(this.galleryContextName).toHaveText(new RegExp(`^${escaped}(?: family)?$`, 'u'));
+  }
+
   async openAlbumBody(title) {
     const card = this.galleryCards.filter({ has: this.page.getByRole('button', { name: title, exact: true }) });
     await card.locator('.album-meta-row').click();

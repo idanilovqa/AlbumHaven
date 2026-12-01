@@ -41,7 +41,7 @@ test('sensitive browse, sidebar, modal, status, and mobile changes select their 
     ['music_app/services/http_compression.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
     // Every HTML document render reads the account's layout preferences.
     ['music_app/services/client_layout_preferences.py', ['app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-source-switch']],
-    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup']],
+    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup', 'loose-tracks-open', 'search-during-scan']],
     ['music_app/static/js/runtime/cover-lookup-modal-and-drawer.js', ['cover-lookup']],
     ['music_app/services/cover_lookup_runtime.py', ['cover-lookup']],
     ['music_app/services/album_release_candidates.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],

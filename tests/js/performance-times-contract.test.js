@@ -215,6 +215,30 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
+    'loose-tracks-open.libraryWideOpenMs': {
+      local: [1600, 400, 2000],
+      ci: [1600, 400, 2000],
+    },
+    'loose-tracks-open.libraryWideReopenMs': {
+      local: [450, 200, 650],
+      ci: [450, 200, 650],
+    },
+    'loose-tracks-open.artistOpenMs': {
+      local: [350, 200, 550],
+      ci: [350, 200, 550],
+    },
+    'loose-tracks-open.artistPhoneOpenMs': {
+      local: [300, 200, 500],
+      ci: [300, 200, 500],
+    },
+    'search-during-scan.idleSearchMs': {
+      local: [550, 200, 750],
+      ci: [550, 200, 750],
+    },
+    'search-during-scan.scanSearchMs': {
+      local: [550, 200, 750],
+      ci: [550, 200, 750],
+    },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],
       ci: [6000, 400, 6400],

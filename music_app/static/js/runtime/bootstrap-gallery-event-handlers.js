@@ -2299,7 +2299,16 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
     && state.view?.search_context?.artist_name_match_artists?.includes(selectedArtist)
     && Array.isArray(selectedAlbums)
     && selectedAlbums.length === expectedAlbumCount
-  ) return true;
+  ) {
+    // The gallery already shows exactly this artist's matches, so it stays mounted; only the selection becomes
+    // the user's own, which offers the artist's own controls (Non-album tracks) a search's top match does not.
+    if (nextView.search_context?.selected_artist_source === 'requested_artist'
+      && state.view.search_context?.selected_artist_source === 'auto_top_match') {
+      state.view.search_context = { ...state.view.search_context, selected_artist_source: 'requested_artist' };
+      if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+    }
+    return true;
+  }
   const reusableSelectedArtistBrowseView = query
     && (!optimisticGroups || optimisticGroups.skipFetch)
     && typeof getReusableSelectedArtistBrowseView === 'function'

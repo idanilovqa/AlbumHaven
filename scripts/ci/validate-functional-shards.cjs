@@ -20,7 +20,7 @@ const EXPECTED_SHARDS = Object.freeze([
   ['metadata-mutations', 46],
   ['playback-utilities-1', 35],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 30],
+  ['playback-utilities-3', 32],
 ]);
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
@@ -210,7 +210,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 329) errors.push(`functional contract owns ${owned.length} cases; expected 329`);
+  if (owned.length !== 331) errors.push(`functional contract owns ${owned.length} cases; expected 331`);
   return errors;
 }
 

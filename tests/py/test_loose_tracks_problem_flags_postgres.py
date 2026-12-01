@@ -126,3 +126,18 @@ def test_live_a_builder_change_reports_preparing_until_its_build_starts(watcher_
     monkeypatch.setattr(loose_track_store, "BUILDER_VERSION", loose_track_store.BUILDER_VERSION + 1)
 
     assert repository.loose_tracks_preparation() == {"percent": 0}, "an update that changes the stored format"
+
+
+def test_live_a_library_wide_page_of_paths_is_read_path_by_path(flagged_library):
+    """A page of about a thousand loose tracks (926 on the production-calibration library took 1.4 s as one
+    `?|` array the planner answered by reading every item) finds exactly the listed ones, path by path."""
+    from music_app.services import problematic_index
+
+    fixture = flagged_library
+    unlisted = [f"{fixture.rarity['path']}.not-in-the-library-{index}" for index in range(1000)]
+
+    listed = problematic_index.listed_track_problems(
+        fixture.repository, [*unlisted, fixture.stray["path"], fixture.rarity["path"]])
+
+    assert set(listed) == {fixture.stray["path"]}
+    assert listed[fixture.stray["path"]]["problem_reasons"] == _listed_entry(fixture, fixture.stray["path"])["problem_reasons"]

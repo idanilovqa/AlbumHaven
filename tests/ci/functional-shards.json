@@ -2316,6 +2316,20 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/pathVisibilityByRole.functional.spec.js",
+              "case": "FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list in Problematic Files and in Loose Tracks and Album Details",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/pathVisibilityByRole.functional.spec.js",
+              "case": "FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tracks or Album Details or Settings and still plays music",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/settingsIntegrations.functional.spec.js",
               "case": "FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import",
               "area": "integrations"

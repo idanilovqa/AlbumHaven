@@ -130,6 +130,8 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'edit-tags-api-consecutive',
     'cold-start',
     'gallery-source-switch',
+    'loose-tracks-open',
+    'search-during-scan',
   ],
   'library-browse': [
     'all-artists',
@@ -610,7 +612,7 @@ const PERFORMANCE_TARGETS = {
     casePatterns: ['FTC-OPS-003C', 'FTC-OPS-003E'],
     measurementExpected: false,
     env: {
-      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
+      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'scan-page',
       ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
     },
   },};
@@ -752,6 +754,43 @@ PERFORMANCE_TARGETS['gallery-source-switch'] = {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     },
   };
+
+// Owner request 2026-11-29 (INT-033, PERF-1, INT-034): Loose Tracks on a large library opens promptly and never
+// freezes the page; budgets are the measured maximum x 1.3 (owner-approved method).
+PERFORMANCE_TARGETS['loose-tracks-open'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'Real Loose Tracks UI over 924 loose tracks seeded before start: library-wide open and reopen to the first rows, the Loose Tracks of one artist to every row on desktop and a phone, each with its longest main-thread task.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/looseTracksOpenPerformance.spec.js',
+  grep: 'FTC-LOOSE-PERF-001P',
+  aliasNames: ['loose-tracks-open'],
+  reportId: 'looseTracksOpenLocal',
+  casePattern: 'FTC-LOOSE-PERF-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// Owner request 2026-11-29 (SEARCH-DURING-SCAN): a search during a full rescan is as fast as without it.
+PERFORMANCE_TARGETS['search-during-scan'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'The same visible album search with no scan and during a full rescan started from the status menu, each from Enter to the first expected album, with its longest main-thread task.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js',
+  grep: 'FTC-SEARCH-SCAN-001P',
+  aliasNames: ['search-during-scan'],
+  reportId: 'searchDuringScanLocal',
+  casePattern: 'FTC-SEARCH-SCAN-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
 
 const TARGETS_BY_ALIAS = new Map(
   Object.values(PERFORMANCE_TARGETS)
@@ -2415,7 +2454,10 @@ function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
     `${targetLabel}-port-${scanAppPort}-attempt-${attemptNumber}-${crypto.randomUUID()}.jsonl`,
   );
   fs.rmSync(samplesPath, { force: true });
-  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath };
+  // The managed scan app's own log, copied as it runs, so a case can read what the scan logged (read-only).
+  const appLogPath = samplesPath.replace(/\.jsonl$/u, '.app.log');
+  fs.rmSync(appLogPath, { force: true });
+  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath, ALBUM_HAVEN_SCAN_APP_LOG_PATH: appLogPath };
 }
 
 function cleanupManagedScanStatusSamples(samplesEnv) {
@@ -2428,6 +2470,7 @@ function cleanupManagedScanStatusSamples(samplesEnv) {
     return;
   }
   fs.rmSync(resolvedSamplesPath, { force: true });
+  if (samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH) fs.rmSync(path.resolve(samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH), { force: true });
 }
 
 function runSinglePerformanceAttempt(target, options, verificationGroup, attemptNumber, targetPorts) {
@@ -2883,7 +2926,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, rules-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');

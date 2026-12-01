@@ -14,6 +14,7 @@ import threading
 from typing import Any, Protocol
 
 from config import PERSISTENCE_BACKEND_POSTGRES
+from music_app.services import foreground_requests
 from music_app.services.album_local_cover_integrity import (
     inferred_local_cover_belongs_to_track,
     split_folder_covers,
@@ -84,6 +85,8 @@ ScanCacheSnapshot = tuple[dict[str, dict[str, object]], float, dict[str, object]
 _LOGGER = logging.getLogger(__name__)
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
+# A full rescan reads its file cache this many entries a page, stepping aside for requests between pages.
+_SNAPSHOT_PAGE_ROWS = 5_000
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -985,7 +988,13 @@ class PostgresScanCacheAdapter:
             }
 
     def load_snapshot_strict(self, root_identity: object) -> ScanCacheSnapshot:
+        """The scan cache a full rescan starts from. Its file entries are read in keyed pages of
+        _SNAPSHOT_PAGE_ROWS (by private path, the unique index's order) inside one repeatable-read
+        transaction, so every page sees the same snapshot: nothing is missed or read twice. Between pages
+        the scan steps aside for requests in flight: read whole, the library's 160,000 entries held the
+        database and the interpreter away from searches and /status (SEARCH-DURING-SCAN, owner 11-30)."""
         with self._connect_to_database() as connection:
+            connection.execute("set transaction isolation level repeatable read, read only")
             _ensure_bootstrap_context(connection)
             snapshot_row = _first_row(connection.execute(_load_scan_snapshot_sql()))
             snapshot_payload = _row_mapping(snapshot_row).get("scan_cache") if snapshot_row is not None else None
@@ -993,13 +1002,26 @@ class PostgresScanCacheAdapter:
                 return {}, 0.0, {}, 0.0, None
             if not self._root_identity_matches(snapshot_payload.get("library_root_identity"), root_identity):
                 return {}, 0.0, {}, 0.0, None
-            file_rows = list(connection.execute(_load_file_entries_sql(), {"source": _SOURCE}).fetchall())
-
-        file_cache = dict(
-            hydrated
-            for row in file_rows
-            if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
-        )
+            # Each page walks the private-path index from where the last one stopped.
+            connection.execute("set local enable_seqscan = off")
+            file_cache: dict[str, dict[str, object]] = {}
+            after = ""
+            started, pages, paused = perf_counter(), 0, 0.0
+            while True:
+                pages += 1
+                rows = connection.execute(_load_file_entry_page_sql(), {
+                    "source": _SOURCE, "after": after, "limit": _SNAPSHOT_PAGE_ROWS,
+                }).fetchall()
+                for row in rows:
+                    mapped = _row_mapping(row)
+                    if (hydrated := _hydrated_file_entry(mapped)) is not None:
+                        file_cache[hydrated[0]] = hydrated[1]
+                if len(rows) < _SNAPSHOT_PAGE_ROWS:
+                    break
+                after = str(_row_mapping(rows[-1]).get("private_path") or "")
+                paused += foreground_requests.step_aside()
+            _LOGGER.info("Scan cache read pages=%d entries=%d paused_ms=%.0f elapsed_ms=%.0f",
+                         pages, len(file_cache), paused * 1000, (perf_counter() - started) * 1000)
 
         relation_views = deserialize_relation_views(snapshot_payload.get("relation_views"))
         return (
@@ -8050,6 +8072,15 @@ def _targeted_membership_context_sql() -> str:
         "= any(%(album_identities)s::text[]) "
         f"or {physical_album_root_sql('library.local_track_files.private_path')} = any(%(physical_roots)s::text[])) "
         "order by library.local_track_files.private_path;",
+    )
+
+
+def _load_file_entry_page_sql() -> str:
+    """One keyed page of the full scan cache, after %(after)s in private-path order."""
+    return _load_file_entries_sql().replace(
+        "order by library.local_track_files.private_path;",
+        "and library.local_track_files.private_path > %(after)s "
+        "order by library.local_track_files.private_path limit %(limit)s;",
     )
 
 

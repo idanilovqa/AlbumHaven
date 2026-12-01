@@ -560,6 +560,41 @@ def test_add_album_scenario_seeds_then_mutates_filesystem(tmp_path, monkeypatch)
     assert result["added_album_name"] == "Album 1001"
 
 
+def test_scan_page_scenario_gives_the_post_scan_cover_refresh_real_work(tmp_path, monkeypatch):
+    # FTC-OPS-003C: an unchanged library's cover refresh lasts milliseconds; here the last 400 albums lose their
+    # art and their files change before the app starts, after the baseline snapshot, so the scan sees them changed.
+    module = _load_module()
+    music_dir = tmp_path / "music"
+    events: list[str] = []
+    _patch_scenario_guards(module, monkeypatch, events)
+    manifest = []
+    for index in range(module._TOTAL_ALBUMS):
+        album_dir = music_dir / f"artist-{index // 10}" / f"album-{index}"
+        album_dir.mkdir(parents=True)
+        (album_dir / "cover.jpg").write_bytes(b"cover")
+        track = album_dir / "01.mp3"
+        track.write_bytes(b"track")
+        os.utime(track, (1_000_000, 1_000_000))
+        manifest.append({"album": f"album-{index}", "track_paths": [str(track)], "cover_path": str(album_dir / "cover.jpg")})
+
+    def fake_build(**_kwargs):
+        events.append("add")
+        return {"album": "Album 1001", "track_paths": [], "cover_path": str(tmp_path / "missing-cover.jpg")}
+
+    monkeypatch.setattr(module, "build_album_fixture", fake_build)
+    result = module.prepare_scan_scenario("scan-page", music_dir, manifest, [], tmp_path / "base.mp3")
+
+    assert events == ["paths", "postgres", "seed", "add"]
+    assert result["added_album_name"] == "Album 1001"
+    changed = manifest[module._SCAN_PAGE_COVER_WORK_FIRST_ALBUM:module._TOTAL_ALBUMS]
+    assert len(changed) == 400
+    assert not any(Path(album["cover_path"]).exists() for album in changed)
+    assert all(os.stat(album["track_paths"][0]).st_mtime > 1_000_000 for album in changed)
+    kept = manifest[:module._SCAN_PAGE_COVER_WORK_FIRST_ALBUM]
+    assert all(Path(album["cover_path"]).exists() for album in kept)
+    assert all(os.stat(album["track_paths"][0]).st_mtime == 1_000_000 for album in kept)
+
+
 def test_metadata_scenario_seeds_then_changes_fixture_tags(tmp_path, monkeypatch):
     module = _load_module()
     inputs = _scenario_inputs(tmp_path)

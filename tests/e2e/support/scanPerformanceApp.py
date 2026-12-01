@@ -62,7 +62,10 @@ _NO_WINDOW_CREATION_FLAGS = (
     if os.name == "nt"
     else 0
 )
-_SCAN_SCENARIOS = frozenset({"cold", "cached", "add-album", "metadata", "health-warning"})
+_SCAN_SCENARIOS = frozenset({"cold", "cached", "add-album", "scan-page", "metadata", "health-warning"})
+# scan-page: the albums of the last artists lose their cover art and their files change before the app starts,
+# so the incremental scan genuinely gives the post-scan cover refresh work (FTC-OPS-003C).
+_SCAN_PAGE_COVER_WORK_FIRST_ALBUM = 600
 _CACHED_LAST_SCAN_MARKER = 1_609_459_200.0
 _INCREMENTAL_CACHE_MAX_AGE_SECONDS = 3600
 _RUNTIME_PATH_KEYS = (
@@ -798,7 +801,7 @@ def prepare_scan_scenario(
             music_dir,
             last_scan_marker=last_scan_marker,
         )
-    if normalized_scenario == "add-album":
+    if normalized_scenario in {"add-album", "scan-page"}:
         next_index = len(library_manifest)
         added_album = build_album_fixture(
             library_root=music_dir,
@@ -814,13 +817,19 @@ def prepare_scan_scenario(
         ):
             added_cover_path.unlink()
         library_manifest.append(added_album)
+    if normalized_scenario == "scan-page":
+        changed_at = time.time() + 2
+        for album in library_manifest[_SCAN_PAGE_COVER_WORK_FIRST_ALBUM:_TOTAL_ALBUMS]:
+            Path(str(album["cover_path"])).unlink(missing_ok=True)
+            for track_path in album["track_paths"]:
+                os.utime(track_path, (changed_at, changed_at))
     elif normalized_scenario == "metadata":
         update_album_tags(library_manifest[0], new_album_name="Album 001 Metadata Updated", new_year=2031)
     return {
         "scenario": normalized_scenario,
         "album_count": len(library_manifest),
         "changed_album_name": "Album 001 Metadata Updated" if normalized_scenario == "metadata" else "",
-        "added_album_name": album_folder_name(_TOTAL_ALBUMS) if normalized_scenario == "add-album" else "",
+        "added_album_name": album_folder_name(_TOTAL_ALBUMS) if normalized_scenario in {"add-album", "scan-page"} else "",
     }
 
 

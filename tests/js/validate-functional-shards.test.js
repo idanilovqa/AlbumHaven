@@ -25,7 +25,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['metadata-mutations', 46],
   ['playback-utilities-1', 35],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 30],
+  ['playback-utilities-3', 32],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 329-case assignment', () => {
+test('functional shard contract pins the approved eight-way 331-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 329-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 329);
+  assert.equal(total, 331);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -1023,7 +1023,7 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
     ['metadata-mutations', { cases: 46, waves: [1, 2, 3] }],
     ['playback-utilities-1', { cases: 35, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-3', { cases: 30, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-3', { cases: 32, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

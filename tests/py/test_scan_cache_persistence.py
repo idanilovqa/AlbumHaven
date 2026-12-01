@@ -4329,8 +4329,11 @@ def test_postgres_scan_cache_adapter_loads_snapshot_without_file_cache_json(monk
     load_file_entries = [
         params for sql, params in connection.executed if "metadata #>> '{scan_cache,source}' = %(source)s" in sql
     ]
-    assert load_file_entries == [{"source": "runtime_scan_cache"}]
-    assert len(connection.executed) == 3
+    # One keyed page holds the whole (small) cache; the repeatable-read and index-walk settings come first.
+    assert load_file_entries == [{"source": "runtime_scan_cache", "after": "", "limit": 5000}]
+    assert [sql for sql, _params in connection.executed if sql.startswith("set ")] == [
+        "set transaction isolation level repeatable read, read only", "set local enable_seqscan = off"]
+    assert len(connection.executed) == 5
 
 
 @pytest.mark.parametrize("physical_compilation", ["absent", None, True, False])
@@ -4570,6 +4573,45 @@ def test_postgres_scan_cache_load_uses_authoritative_private_path():
     assert file_cache[current_path]["path"] == current_path
 
 
+def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them(monkeypatch):
+    from music_app.services import foreground_requests, scan_cache_persistence
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    paths = [f"C:/Library/Artist/Album/{index:02d}.mp3" for index in range(5)]
+    rows = [{"private_path": path, "file_entry": {
+        "path": path, "album": "Album", "album_artist": "Artist", "artist": "Artist", "title": path,
+    }} for path in paths]
+    connection = FakeConnection(
+        snapshot_rows=[{"scan_cache": {"library_root_identity": "root-identity", "last_scan": 5.0}}],
+        file_rows=rows,
+    )
+    pages = []
+    real_execute = connection.execute
+
+    def execute(sql, params=None):
+        if "private_path > %(after)s" in sql:
+            # The database's keyed page: the rows after the last path read, in path order, at most `limit`.
+            page = [row for row in rows if row["private_path"] > params["after"]][:params["limit"]]
+            pages.append((params["after"], [row["private_path"] for row in page]))
+            return FakeCursor(page)
+        return real_execute(sql, params)
+
+    connection.execute = execute
+    pauses = []
+    monkeypatch.setattr(scan_cache_persistence, "_SNAPSHOT_PAGE_ROWS", 2)
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: pauses.append(len(pages)) or 0.0)
+    adapter = PostgresScanCacheAdapter(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: connection,
+    )
+
+    file_cache, *_metadata = adapter.load_snapshot_strict("root-identity")
+
+    assert list(file_cache) == paths, "every entry once, in path order"
+    assert pages == [("", paths[0:2]), (paths[1], paths[2:4]), (paths[3], paths[4:5])]
+    assert pauses == [1, 2], "the scan steps aside between pages, not after the last"
+
+
 def test_postgres_scan_cache_adapter_ignores_mismatched_root_identity(monkeypatch):
     from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
@@ -4585,7 +4627,8 @@ def test_postgres_scan_cache_adapter_ignores_mismatched_root_identity(monkeypatc
     )
 
     assert adapter.load_snapshot("root-identity") == ({}, 0.0, {}, 0.0, None)
-    assert len(connection.executed) == 2
+    # The transaction setting, the bootstrap check and the snapshot row: no file entry is read.
+    assert len(connection.executed) == 3
 
 
 def test_postgres_scan_cache_adapter_strict_load_propagates_original_database_error():

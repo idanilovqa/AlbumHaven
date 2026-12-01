@@ -13624,6 +13624,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/track_path_references.py#TrackPathReferenceBoundary.__call__",
+      "action": "For an actor who may not read paths, rewrite library paths to track references in each JSON/HTML response; resolve references in each query string, JSON body and WebSocket text frame (no database work)",
+      "entrypoints": [
+        "py:music_app/services/track_path_references.py#TrackPathReferenceBoundary.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/track_path_references.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/track_path_references.py#publish_track_references",
+      "action": "Replace every library path in one response body with its track reference, in memory (called per response by the boundary, not a background job)",
+      "entrypoints": [
+        "py:music_app/services/track_path_references.py#publish_track_references:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/track_path_references.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_refresh_execution.py#execute_cover_job",
       "action": "Execute one album's cover refresh job",
       "entrypoints": [

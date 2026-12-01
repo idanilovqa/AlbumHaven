@@ -21,6 +21,7 @@ from music_app.services.cover_refresh_jobs import (
     select_manual_track_cover_refresh_jobs,
 )
 from music_app.services.cover_refresh_runtime import (
+    RESCAN_COVER_PASS_KEY,
     PreparedCoverRefresh,
     refresh_cover_artwork_for_track_paths_request,
     refresh_cover_artwork_request,
@@ -436,11 +437,20 @@ def _run_poor_art_cover_lookup(
     scan ends the pass, since its own end starts the next one."""
     with _CACHE_LOCK:
         scan_generation = int(library_state.get("scan_generation") or 0)
+        cover_generation = int(library_state.get("cover_generation") or 0)
+        # The pass is the scan's cover phase (FTC-OPS-003C): shown as cover work and cancellable like a cover run,
+        # without holding the cover-run slot, so a background refresh the scan starts still runs.
+        reported = not library_state.get(RESCAN_COVER_PASS_KEY)
+        if reported:
+            library_state[RESCAN_COVER_PASS_KEY] = True
+
+    def cancelled() -> bool:
+        return reported and int(library_state.get("cover_generation") or 0) != cover_generation
 
     def superseded() -> bool:
         return bool(library_state.get("scan_in_progress")) or int(
             library_state.get("scan_generation") or 0
-        ) != scan_generation
+        ) != scan_generation or cancelled()
 
     searched = 0
     try:
@@ -460,7 +470,14 @@ def _run_poor_art_cover_lookup(
                 searched += 1
     except Exception:
         logger.exception("Rescan cover lookup stopped.")
-    if superseded():
+    finally:
+        if reported:
+            with _CACHE_LOCK:
+                if not cancelled():
+                    library_state[RESCAN_COVER_PASS_KEY] = False
+    if cancelled():
+        logger.info("Rescan cover lookup stopped: cancelled.")
+    elif superseded():
         logger.info("Rescan cover lookup stopped: a newer scan started.")
     if searched:
         log_app_event(config, logger, "Cover art refresh after a rescan completed", level="info",

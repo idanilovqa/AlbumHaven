@@ -812,15 +812,25 @@ class PostgresLibraryBrowseRepository:
         A track carries the Problematic Files "!" only when Problematic Files lists it, with that entry's
         reasons, read per track from the persisted index after the store read has left its lease. While no
         ready index can say, no track carries one."""
-        payload = self._read_library_loose_tracks(query_params=query_params)
+        started_at = perf_counter()
+        phase_ms: dict[str, float] = {}
+        payload = self._read_library_loose_tracks(query_params=query_params, phase_ms=phase_ms)
         tracks = [*payload.get("library_non_album_tracks", ()), *payload.get("non_album_tracks", ())]
         if tracks:
+            problems_started_at = perf_counter()
             listed = problematic_index.listed_track_problems(self, (track["path"] for track in tracks)) or {}
             for track in tracks:
                 entry = listed.get(track["path"])
                 track["is_problematic"] = entry is not None
                 if entry is not None:
                     track["problem_reasons"] = entry["problem_reasons"]
+            phase_ms["problems"] = (perf_counter() - problems_started_at) * 1000
+        logging.getLogger(__name__).info("Loose Tracks payload prepared %s", json.dumps({
+            "artist_scope": bool(str((query_params or {}).get("artist") or "").strip()),
+            "track_count": len(tracks),
+            "elapsed_ms": round((perf_counter() - started_at) * 1000, 2),
+            "phase_ms": {key: round(value, 2) for key, value in phase_ms.items()},
+        }))
         return payload
 
     def loose_tracks_preparation(self) -> dict[str, int] | None:
@@ -839,7 +849,17 @@ class PostgresLibraryBrowseRepository:
         self,
         *,
         query_params: Mapping[str, object] | None = None,
+        phase_ms: dict[str, float] | None = None,
     ) -> dict[str, object]:
+        phase_ms = {} if phase_ms is None else phase_ms
+        phase_started_at = perf_counter()
+
+        def phase_done(name: str) -> None:
+            nonlocal phase_started_at
+            now = perf_counter()
+            phase_ms[name] = phase_ms.get(name, 0.0) + (now - phase_started_at) * 1000
+            phase_started_at = now
+
         params = query_params or {}
         view_state = _root_sidebar_view_state(query_params)
         selected_artist = str(params.get("artist") or "").strip()
@@ -896,6 +916,7 @@ class PostgresLibraryBrowseRepository:
                 # Root activity, the loader's cap and order, and the alias maps apply here, at read. While the
                 # store builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
                 candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+            phase_done("store_read")
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
                 {} if ready
@@ -919,6 +940,7 @@ class PostgresLibraryBrowseRepository:
                     "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
                 }
             relation_alias_maps = relation_alias_maps or self._load_relation_alias_maps(connection=connection)
+            phase_done("alias_maps")
             loaded = _non_album_entries_from_inventory_candidates(
                 candidates,
                 visible_library_categories=[],
@@ -929,6 +951,7 @@ class PostgresLibraryBrowseRepository:
                 include_library_wide=True,
             )
             entries = loaded[1] if isinstance(loaded, tuple) else loaded
+            phase_done("entries")
             configured_root_paths = (
                 configured_library_root_paths_snapshot(self._config, connection=connection)
                 if entries else ()
@@ -938,6 +961,7 @@ class PostgresLibraryBrowseRepository:
                 config=self._config,
                 configured_root_paths=configured_root_paths,
             )
+            phase_done("track_list")
             if family_context is not None:
                 tracks = _filter_non_album_snapshot_tracks(
                     tracks,

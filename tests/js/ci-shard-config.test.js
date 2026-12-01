@@ -34,7 +34,7 @@ test('performance shard resolver preserves the existing fixture and target mappi
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library').targets, [
     'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit',
     'cover-lookup', 'search-browse', 'artist-tree-scroll-navigation', 'notification-history',
-    'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start',
+    'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-during-scan',
   ]);
   assert.deepEqual(resolvePerformanceShard('gallery-artwork-diversity'), {
     shard: 'gallery-artwork-diversity',

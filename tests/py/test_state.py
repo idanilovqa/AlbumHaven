@@ -4342,6 +4342,30 @@ def test_recovered_cover_direct_guard_rejects_mixed_album_ids(recovered_cover_ca
     assert case.cover.read_bytes() == b"recovered-cover-bytes"
 
 
+def test_recovered_cover_is_refused_when_the_folder_holds_another_album(recovered_cover_case, monkeypatch):
+    # A targeted run (the rescan's missing-art pass) knows only its own album's files; the folder's other album
+    # is read under the publication lock, and its artwork stays off this album (FTC-COVERS-025).
+    case = recovered_cover_case
+    baseline = {path: dict(entry) for path, entry in case.entries.items()}
+    requested = []
+
+    def persist(_config, _paths, _selected, **options):
+        requested.append(options.get("reject_if_mixed_album_folder"))
+        return {"album_rows_updated": 0, "track_file_rows_updated": 0, "blocked_by_mixed_album_folder": True}
+
+    monkeypatch.setattr(cover_refresh_execution, "persist_cover_selection_in_shared_transaction", persist)
+
+    result = cover_refresh_execution._recover_existing_cover_selection(
+        config=case.kwargs["config"], job=case.job, cover_path=case.cover,
+        file_cache=case.entries, get_state=case.kwargs["get_state"], library_state=case.state,
+        cache_lock=case.kwargs["cache_lock"], scan_generation=None, cover_generation=None,
+    )
+
+    assert requested == [True]
+    assert result == (False, True)
+    assert case.entries == baseline
+
+
 def test_recovered_cover_heterogeneous_baseline_reports_conflict(recovered_cover_case, monkeypatch):
     case = recovered_cover_case
     # Distinct persisted revisions cannot share one exact expected-state guard.
@@ -6204,3 +6228,39 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
 
     assert calls == [{"a/track.flac"}, {"a/track.flac"}], "the overtaken batch runs again; the new scan ends the pass"
     assert ttls == [True, False], "the rerun reuses what the first search just found"
+
+
+def test_rescan_cover_pass_reports_itself_as_the_cover_phase_and_stops_when_cancelled(config, logger, monkeypatch):
+    """FTC-OPS-003C: the pass a user-started rescan runs over the albums whose art is missing or poor is the
+    scan's cover phase: the status shows cover work, cancellable, for its whole length, without holding the
+    cover-run slot (a background refresh the scan starts still runs), and Cancel Album Cover Scan ends it."""
+    from music_app.services.cover_refresh_runtime import build_cover_progress_status, cancel_cover_refresh
+
+    paths_by_album = {key: {f"{key}/track.flac"} for key in ("a", "b", "c")}
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
+    seen = []
+    cancel_at = [2]
+
+    def refresh(**kwargs):
+        status = build_cover_progress_status(library_state)
+        seen.append((status["covers_in_progress"], status["covers_cancelable"], library_state.get("covers_in_progress")))
+        if cancel_at and len(seen) == cancel_at[0]:
+            cancel_at.clear()
+            cancel_cover_refresh(lambda: library_state)  # the user cancels during the second album
+        return {"changed": False, "failed": 0}
+
+    submissions, _reads, _stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+
+    assert seen == [(True, True, None), (True, True, None)], "cover work shown; the cancelled pass searches no further"
+    assert build_cover_progress_status(library_state)["covers_in_progress"] is False
+
+    library_state.update({"scan_generation": 3})
+    seen.clear()
+    submissions.clear()
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+    assert [entry[:2] for entry in seen] == [(True, True)] * 3
+    assert build_cover_progress_status(library_state)["covers_in_progress"] is False

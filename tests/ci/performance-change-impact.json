@@ -79,6 +79,9 @@
     "music_app/services/cover_references.py",
     "migrations/postgres/0200_create_cover_references.sql",
     "migrations/postgres/0201_backfill_cover_references.sql",
+    "music_app/services/track_references.py",
+    "migrations/postgres/0203_create_track_references.sql",
+    "migrations/postgres/0204_backfill_track_references.sql",
     "music_app/static/js/runtime/modal-and-overlay-helpers.js"
   ],
   "rules": [
@@ -296,6 +299,9 @@
         "music_app/services/cover_references.py",
         "migrations/postgres/0200_create_cover_references.sql",
         "migrations/postgres/0201_backfill_cover_references.sql",
+        "music_app/services/track_references.py",
+        "migrations/postgres/0203_create_track_references.sql",
+        "migrations/postgres/0204_backfill_track_references.sql",
         "music_app/static/js/runtime/modal-and-overlay-helpers.js"
       ],
       "targets": [

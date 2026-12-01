@@ -453,7 +453,9 @@ def test_shared_gallery_refresh_replays_dirty_keys_without_a_full_build(monkeypa
 
 
 @pytest.mark.parametrize("present", [False, True])
-def test_shared_custom_scope_is_seeded_once_not_rebuilt_when_stale(monkeypatch, present):
+def test_shared_custom_scope_is_seeded_at_startup_not_rebuilt_when_stale(monkeypatch, present):
+    """A shared reader's custom Sources scope is seeded once, by startup with every scope (6e6b25199): startup
+    is not ready without its header, and a later shared refresh replays journaled keys without rebuilding it."""
     from music_app.services import scoped_relation_projection as relations
 
     class Connection:
@@ -463,26 +465,37 @@ def test_shared_custom_scope_is_seeded_once_not_rebuilt_when_stale(monkeypatch, 
         def __exit__(self, *_args):
             return False
 
-        def execute(self, sql, params):
-            assert "gallery_membership_headers" in sql
-            assert "source_generation" not in sql
-            return type("Cursor", (), {"fetchone": lambda _: {"present": 1} if present else None})()
+    custom = gallery.gallery_projection_scope_key({"gallery_scope": "all", "visible_library_categories": ["hoard"]})
+    assert custom in {gallery.gallery_projection_scope_key(browse._root_sidebar_view_state(params))
+                      for params in gallery.common_gallery_scope_params()}
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated", "SHARED_LIBRARY_BROWSE_ONLY": True}
+
+    def connect(_url):
+        return Connection()
 
     calls = []
-    state = {"gallery_scope": "all", "visible_library_categories": ["hoard"]}
-    monkeypatch.setattr(relations, "ensure_pending_relation_projection_ready",
-                        lambda *_args, **_kwargs: {"initialized": True, "updated": False})
+    monkeypatch.setattr(gallery, "_membership_installed", lambda _: True)
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _: {"library_id": 1, "generation": 3})
-    monkeypatch.setattr(gallery, "_queue", lambda _config, _key, action, **_options: action())
+    monkeypatch.setattr(gallery, "_ready_header", lambda _connection, _context, state: (
+        None if not present and gallery.gallery_projection_scope_key(state) == custom else {"revision": "a" * 64}))
     monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready",
                         lambda *_args, **options: calls.append(options) or {"built": 1})
-    gallery._schedule_gallery_projection_refresh({
-        "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated", "SHARED_LIBRARY_BROWSE_ONLY": True,
-    }, connect=lambda _: Connection(), view_state=state, incremental_membership=True)
-    assert len(calls) == (0 if present else 1)
-    if calls:
-        assert calls[0]["view_state"] == state
-        assert calls[0]["allow_shared_seed"] is True
+    if present:
+        assert gallery.initialize_gallery_membership(config, connect=connect) == {"built": 1}
+    else:
+        with pytest.raises(RuntimeError, match="startup is not ready"):
+            gallery.initialize_gallery_membership(config, connect=connect)
+    assert calls == [{"connect": connect, "allow_shared_seed": True}]
+
+    monkeypatch.setattr(relations, "ensure_pending_relation_projection_ready",
+                        lambda *_args, **_kwargs: {"initialized": True, "updated": False})
+    monkeypatch.setattr(gallery, "_queue", lambda _config, _key, action, **_options: action())
+    monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
+                        lambda *_args, **_kwargs: pytest.fail("a stale shared scope is never rebuilt"))
+    assert gallery._schedule_gallery_projection_refresh(
+        config, connect=connect, incremental_membership=True,
+    ) == {"initialized": True, "updated": False}
+    assert len(calls) == 1
 
 
 def test_stray_ownership_returns_only_its_input_albums_and_those_it_changed():

@@ -101,11 +101,25 @@ def test_gallery_summary_all_scopes_preserve_pages_and_cross_path_cursors(watche
                 with isolatedPostgres._connect(fixture.runtime_url) as connection:
                     connection.execute("set transaction isolation level repeatable read, read only")
                     actual = projection.load_gallery_projection_page(connection, state, page_params)
-                assert actual == expected
-                if not actual[3]["next_cursor"]:
+                cursor, expected_cursor = actual[3]["next_cursor"], expected[3]["next_cursor"]
+                assert (*actual[:3], {**actual[3], "next_cursor": None}) == (
+                    *expected[:3], {**expected[3], "next_cursor": None})
+                if not cursor:
+                    assert expected_cursor is None
                     break
-                # A persisted-page cursor is consumed by the unchanged selector and vice versa.
-                page_params["gallery_cursor"] = actual[3]["next_cursor"]
+                # The persisted page's cursor (e01e5fcbe, M7) adds the key of its next entry, read by key on the
+                # order index; its offset is the computed snapshot's.
+                token = browse._root_gallery_cursor_token(cursor)
+                assert token[:3] == browse._root_gallery_cursor_token(expected_cursor)
+                following = snapshot["ordered"][token[2]]
+                assert token[3] == [following["artist_id"], following["album_key"]]
+                # The computed snapshot's keyless cursor cannot resume a persisted page without counting.
+                with isolatedPostgres._connect(fixture.runtime_url) as connection:
+                    with pytest.raises(ValueError, match="restart required"):
+                        projection.load_gallery_projection_page(
+                            connection, state, {**page_params, "gallery_cursor": expected_cursor})
+                # The persisted-page cursor is consumed by the unchanged selector.
+                page_params["gallery_cursor"] = cursor
     print(f"gallery seed {len(entries)} entries: {seed_seconds:.3f}s")
 
 

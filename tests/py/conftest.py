@@ -542,6 +542,16 @@ def _assert_safe_runtime_config(config_carrier: object) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _restore_dropped_isolated_database_after_each_test():
+    """A test that dropped the isolated database's schemas (a migration test) leaves its prepared baseline
+    behind, so no later test depends on the order tests run in. Defined first, it ends last."""
+    yield
+    isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
+    if isolated_postgres is not None:
+        isolated_postgres.restore_dropped_baselines()
+
+
+@pytest.fixture(autouse=True)
 def _close_asgi_request_loop_after_each_test():
     """A test's ASGI requests share one server-like loop; it ends with the test."""
     yield

@@ -204,6 +204,12 @@ test('FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with 
   const ALBUM = 'PF Rating Mismatch Album';
   const APP_RATING = 3;
   const FILE_RATING = 8;
+  // The gallery opened afresh, so an album the watcher has just indexed is on it.
+  const readAppRating = async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
+    return (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).filledStarCount;
+  };
   let fixture;
   let originalFailure;
   try {
@@ -216,20 +222,14 @@ test('FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with 
         trackTitles: ['Rating First', 'Rating Second', 'Rating Third'],
         ownedDirectoryName: OWNED_DIRECTORY, context, managedAppLifecycle,
       });
-      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
-      await galleryActions.waitForGalleryReady();
-      await expect.poll(async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).filledStarCount,
-        { timeout: 120000 }).toBe(APP_RATING);
+      await expect.poll(readAppRating, { timeout: 120000, intervals: [2000, 5000] }).toBe(APP_RATING);
       await fixture.retagAlbumRating(FILE_RATING);
       await utilityProblematicFilesActions.waitForServerListing(ALBUM, (items) => items.some((item) => (
         item.name === ALBUM && (item.problem_reasons || []).includes('File rating mismatch'))));
     });
 
     await stepLogger.step('The gallery keeps the app rating', async () => {
-      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(ARTIST)}`);
-      await galleryActions.waitForGalleryReady();
-      await expect.poll(async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).filledStarCount,
-        { timeout: 60000 }).toBe(APP_RATING);
+      expect(await readAppRating()).toBe(APP_RATING);
     });
 
     await stepLogger.step('Problematic Files names each track and its differing file rating', async () => {

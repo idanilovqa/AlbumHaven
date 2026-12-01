@@ -8,6 +8,10 @@
 - The device copy (Android app and browsers) never keeps those owner-only paths; it stores a placeholder in their place.
 - A queue saved by an earlier version keeps playing: the server still accepts the paths it holds, and the next album load names its songs by ID.
 
+## 0.11.60 - 2026-12-01
+
+- On Android, losing the network no longer stops playback with "Playback could not connect.": the player waits, shown as buffering with "Waiting for connection" on the media card, and plays on once the network returns. Reconnects retry at once, then after 0.5, 1, 2, 4, 8 and 15 seconds, then every 30 seconds; a returning network, a Play or a seek retries at once. Audio that runs out while offline waits silently where it stopped instead of moving the bar over silence. Only refusals (sign-in, forbidden, missing media) still stop with an error.
+
 ## 0.11.59 - 2026-12-01
 
 - On Android, returning to the app no longer reloads a page that is still waiting on a slow server ("Loading selection"): a page that draws counts as alive, so the app keeps it instead of showing a black screen and then Connecting. A request to a server that stops answering already gives itself up after a few seconds.

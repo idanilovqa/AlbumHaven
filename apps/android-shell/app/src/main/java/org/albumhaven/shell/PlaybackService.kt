@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -41,6 +42,7 @@ import org.albumhaven.shell.playback.AudioFocusPolicy
 import org.albumhaven.playback.engine.AudioTrackPcmSink
 import org.albumhaven.shell.playback.CommandResult
 import org.albumhaven.shell.playback.CommandSource
+import org.albumhaven.shell.playback.ConnectivityNetworkSource
 import org.albumhaven.shell.playback.ControllerPlaybackPort
 import org.albumhaven.shell.playback.CurrentItemReason
 import org.albumhaven.shell.playback.FocusChange
@@ -53,6 +55,8 @@ import org.albumhaven.shell.playback.NativePlaybackController
 import org.albumhaven.shell.playback.NativePlaybackEvent
 import org.albumhaven.shell.playback.NativePlaybackPort
 import org.albumhaven.shell.playback.NativePlaybackState
+import org.albumhaven.shell.playback.NetworkWatcher
+import org.albumhaven.shell.playback.OfflinePhase
 import org.albumhaven.shell.playback.OkHttpConnectionWarmer
 import org.albumhaven.shell.playback.OkHttpPcmTransportFactory
 import org.albumhaven.shell.playback.PlaybackHost
@@ -126,6 +130,9 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var restoreStore: PlaybackRestoreStore
     private lateinit var audioManager: AudioManager
     private lateinit var focusRequest: AudioFocusRequest
+
+    /** While play is wanted, a validated network retries a wait for the server at once. */
+    private lateinit var network: NetworkWatcher
     private var lastSavedMs = 0L
 
     // When the applied queue's references were issued at the latest, and the last revision refreshed for a failure.
@@ -168,7 +175,12 @@ class PlaybackService : MediaLibraryService() {
         val restored = restoreStore.load(origin)
         // The restored queue's controller ID lets the document that handed Android that queue adopt it again.
         controller = createController(origin, restored?.clientId)
-        player = NativeMediaPlayer(Looper.getMainLooper(), { controller }, { origin }, ::resumeFor)
+        network = NetworkWatcher(ConnectivityNetworkSource(getSystemService(ConnectivityManager::class.java), main)) {
+            controller.networkAvailable()
+        }
+        player = NativeMediaPlayer(Looper.getMainLooper(), { controller }, { origin }, ::resumeFor) { phase ->
+            getString(if (phase == OfflinePhase.WAITING) R.string.playback_offline_waiting else R.string.playback_offline_gave_up)
+        }
         player.showRestored(restored)
         artwork = SessionArtworkLoader(client) { session(origin) }
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
@@ -258,6 +270,8 @@ class PlaybackService : MediaLibraryService() {
         override fun signedOut() = startOver(this@PlaybackService.origin)
 
         private fun startOver(origin: String) {
+            // The retired controller's events no longer reach the service, so its wait for a network ends here.
+            network.stop()
             retireController()
             newExecutors()
             restoreStore.clear()
@@ -311,6 +325,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         destroyed = true
+        network.stop()
         session.release()
         player.release()
         retireController()
@@ -412,7 +427,10 @@ class PlaybackService : MediaLibraryService() {
         }
         if (event.snapshot.state == NativePlaybackState.PLAYING) player.showResumption(false)
         player.onEvent(event)
-        if (event is NativePlaybackEvent.State) apply(focusPolicy.onState(event.snapshot.state))
+        if (event is NativePlaybackEvent.State) {
+            apply(focusPolicy.onState(event.snapshot.state))
+            network.follow(event.snapshot.state)
+        }
         saveRestorable(event)
         eventListener?.invoke(event)
         refreshAfterFailure(event)

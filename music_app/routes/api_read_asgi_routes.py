@@ -482,6 +482,8 @@ async def status(request: Request) -> JSONResponse:
         if is_library_browse_postgres_available(_app_config(request)) else None
     )
     payload["problematic_index_in_progress"] = problematic_index.in_progress(repository) if repository else False
+    # A failed whole-library backfill parks until the owner's explicit retry; it is shown, never rerun on a timer.
+    payload["problematic_index_parked"] = problematic_index.parked_backfill(repository) if repository else None
     # The Loose Tracks page's "Preparing Loose Tracks… N%" note follows this through the existing status poll.
     payload["loose_tracks_preparation"] = (
         await run_in_threadpool(repository.loose_tracks_preparation) if repository else None

@@ -10,7 +10,7 @@ from pathlib import Path
 from time import perf_counter
 
 from music_app.services.relation_projection_builder import (
-    CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY,
+    COMPATIBILITY_SEMANTICS_SQL, CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY,
     _album_facts, _display_choice, _is_va_name, _low_value_artist_key,
     _normalize_key, build_component_relation_views, build_postgres_relation_views, serialized_family_key,
 )
@@ -553,7 +553,9 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
             and albums.metadata -> 'stray_duplicate_of' is distinct from desired.ownership
           returning albums.id
         )
-        select id from scoped_albums
+        -- The input albums and those whose ownership changed: an unchanged same-title album needs no
+        -- republication.
+        select unnest(%(album_ids)s::bigint[]) as id
         union select id from changed
     """, {
         'library_id': library_id,
@@ -770,9 +772,12 @@ def publish_affected_relation_projection_or_defer(connection, **options):
     try:
         with connection.transaction():
             return publish_affected_relation_projection(connection, **options)
-    except (psycopg.OperationalError, psycopg.errors.QueryCanceled):
-        raise  # the connection or the statement is gone: not an indexing state
     except Exception as error:
+        # A gone connection or a cancelled statement is not an indexing state; a lock or deadlock timeout is:
+        # another writer holds these albums, and the savepoint has rolled back.
+        if isinstance(error, psycopg.OperationalError) and not isinstance(
+                error, (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected)):
+            raise
         logging.getLogger(__name__).warning(
             'Relation publication deferred to the journal owner: reason=%s error=%s',
             options.get('reason'), type(error).__name__, exc_info=True)
@@ -1037,8 +1042,7 @@ def tag_edit_baseline_ready(config, *, connect=None, track_paths=()):
             and state.source_fingerprint=context.metadata->>'source_fingerprint'
           and exists(select 1 from library.local_relation_compatibility_state compatibility
             where compatibility.library_id=state.library_id
-              and compatibility.current_semantics='current-v11-explicit-collaboration'
-              and compatibility.legacy_semantics='legacy-v11-broad-aliases'
+              and """ + COMPATIBILITY_SEMANTICS_SQL + """
               and compatibility.source_fingerprint=state.source_fingerprint
               and compatibility.last_publication_xid=state.last_publication_xid)
             and not exists(select 1 from library.local_relation_dirty_albums dirty

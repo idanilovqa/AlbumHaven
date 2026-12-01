@@ -598,3 +598,45 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_realigns_one_
     else:
         assert realigned == [] and result['gallery_headers_behind_journal'] == ['behind']
         assert not acknowledged, "A save emptied the journal ahead of a header behind its floor (R3)."
+
+
+@pytest.mark.parametrize("error_name", ["LockNotAvailable", "DeadlockDetected"])
+def test_a_save_defers_its_relation_publication_on_a_lock_or_deadlock_timeout(monkeypatch, error_name):
+    """PR #159 review L6: a lock or deadlock timeout is an indexing state, not a failed save."""
+    import contextlib
+
+    import psycopg
+
+    from music_app.services import scoped_relation_projection as scoped
+
+    def blocked(_connection, **_options):
+        raise getattr(psycopg.errors, error_name)("timed out waiting for a lock")
+
+    class Connection:
+        @contextlib.contextmanager
+        def transaction(self):
+            yield
+
+    monkeypatch.setattr(scoped, "publish_affected_relation_projection", blocked)
+    assert scoped.publish_affected_relation_projection_or_defer(Connection(), reason="test") == {
+        "relation_publication_deferred": True}
+
+
+def test_a_lost_connection_still_fails_the_save_instead_of_deferring(monkeypatch):
+    import contextlib
+
+    import psycopg
+
+    from music_app.services import scoped_relation_projection as scoped
+
+    def lost(_connection, **_options):
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    class Connection:
+        @contextlib.contextmanager
+        def transaction(self):
+            yield
+
+    monkeypatch.setattr(scoped, "publish_affected_relation_projection", lost)
+    with pytest.raises(psycopg.OperationalError):
+        scoped.publish_affected_relation_projection_or_defer(Connection(), reason="test")

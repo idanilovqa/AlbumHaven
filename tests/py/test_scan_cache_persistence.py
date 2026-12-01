@@ -433,7 +433,7 @@ def test_unchanged_row_prefilter_sends_every_row_it_cannot_prove_unchanged(repor
             return SimpleNamespace(fetchall=lambda: [{"row_index": index} for index in reported])
 
     unchanged = scan_cache_persistence._unchanged_row_fingerprints(
-        Connection(), scan_cache_persistence._unchanged_local_track_rows_sql(), rows,
+        Connection(), scan_cache_persistence._unchanged_local_track_file_rows_sql(), rows,
     )
 
     assert executed == [[0, 1, 2]]
@@ -442,18 +442,25 @@ def test_unchanged_row_prefilter_sends_every_row_it_cannot_prove_unchanged(repor
     )
 
 
-@pytest.mark.parametrize("builder", ["_unchanged_local_track_rows_sql", "_unchanged_local_track_file_rows_sql"])
-def test_unchanged_row_prefilters_mirror_their_upsert_guards(builder):
+def test_the_unchanged_file_row_prefilter_mirrors_its_upsert_guard():
     from music_app.services import scan_cache_persistence
 
-    normalized_sql = _normalized_sql(getattr(scan_cache_persistence, builder)())
+    normalized_sql = _normalized_sql(scan_cache_persistence._unchanged_local_track_file_rows_sql())
 
     assert normalized_sql.startswith("with bootstrap_context as (")
     assert "is not distinct from" in normalized_sql
     assert "insert into" not in normalized_sql and "update " not in normalized_sql
-    if builder == "_unchanged_local_track_file_rows_sql":
-        assert "root_resolution.resolution_status = 'resolved'" in normalized_sql
-        assert "#- '{scan_cache,stale_marked_at}'" in normalized_sql
+    assert "root_resolution.resolution_status = 'resolved'" in normalized_sql
+    assert "#- '{scan_cache,stale_marked_at}'" in normalized_sql
+
+
+def test_a_full_scan_computes_no_unchanged_track_rows_it_never_reads():
+    """PR #159 review M11: the track-row prefilter ran a query per full scan whose result nothing read."""
+    from music_app.services import scan_cache_persistence
+
+    source = Path(scan_cache_persistence.__file__).read_text(encoding="utf-8")
+    assert "unchanged_track_rows" not in source
+    assert not hasattr(scan_cache_persistence, "_unchanged_local_track_rows_sql")
 
 
 def test_full_scan_stale_sql_reconciles_legacy_rows_without_a_source_marker():
@@ -503,7 +510,7 @@ def test_targeted_inventory_mutation_uses_shared_lock_and_commits_one_revision(m
         def execute(self, sql, params=None):
             cursor = super().execute(sql, params)
             normalized = _normalized_sql(sql)
-            if sql == missing_album_auto_removal._UNTOUCHED_DELETED_ALBUMS_SQL:
+            if sql == missing_album_auto_removal._UNTOUCHED_DELETED_SQL:
                 return FakeCursor([])
             if "from library.separate_releases" in normalized:
                 return FakeCursor([{"release_key": "artist::new album"}])
@@ -5563,3 +5570,43 @@ def test_the_metadata_repair_lease_lives_on_a_session_lease_and_is_released_on_e
         else:
             assert lease is None
     assert len(leases) == 1 and leases[0].closed
+
+
+def test_a_year_split_key_lookup_reads_only_this_librarys_albums_by_its_key_index():
+    """PR #159 review M2: under the publication lock the lookup uses (library_id, album_key), never another
+    library's albums or a whole-table scan."""
+    from music_app.services import scan_cache_persistence
+
+    captured = []
+
+    class Connection:
+        def execute(self, sql, params):
+            captured.append((" ".join(sql.split()), params))
+            return SimpleNamespace(fetchall=lambda: [{"album_key": "artist::album::year::1999"}])
+
+    album_rows = [{"album_key": "artist::album", "release_year": 1999}]
+    track_rows = [{"album_key": "artist::album"}]
+    scan_cache_persistence._follow_existing_year_split_album_keys(
+        Connection(), album_rows=album_rows, featured_artist_rows=[], track_rows=track_rows)
+
+    sql, params = captured[0]
+    assert "where library_id = " + " ".join(scan_cache_persistence._BOOTSTRAP_LIBRARY_ID_SQL.split()) in sql
+    assert "and album_key = any(%(keys)s::text[])" in sql
+    assert params == {"keys": ["artist::album::year::1999"]}
+    assert album_rows[0]["album_key"] == track_rows[0]["album_key"] == "artist::album::year::1999"
+
+
+def test_only_a_group_holding_a_whole_source_album_rebinds_its_cover_lookup_cards():
+    """PR #159 review M1: per group of a multi-group save; a split album's later group is never taken as whole."""
+    from music_app.services import scan_cache_persistence
+
+    stored = [("a/1.flac", 1), ("a/2.flac", 1), ("b/1.flac", 2), ("b/2.flac", 2), ("c/1.flac", 3)]
+
+    class Connection:
+        def execute(self, sql, params):
+            assert "files.private_path=any(%s::text[])" in sql and "scan_cache_stale is false" in sql
+            return SimpleNamespace(fetchall=lambda: [
+                {"private_path": str(Path(path)), "album_id": album_id} for path, album_id in stored])
+
+    groups = [["a/1.flac", "a/2.flac"], ["b/1.flac"], ["b/2.flac"], ["c/1.flac", "a/1.flac"]]
+    assert scan_cache_persistence._whole_source_album_groups(Connection(), groups) == {0}

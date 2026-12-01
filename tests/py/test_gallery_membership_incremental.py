@@ -483,3 +483,20 @@ def test_shared_custom_scope_is_seeded_once_not_rebuilt_when_stale(monkeypatch, 
     if calls:
         assert calls[0]["view_state"] == state
         assert calls[0]["allow_shared_seed"] is True
+
+
+def test_stray_ownership_returns_only_its_input_albums_and_those_it_changed():
+    """PR #159 review H5: same-title albums whose ownership did not change are not republished by every save."""
+    from music_app.services import scoped_relation_projection as relations
+
+    captured = []
+
+    class Connection:
+        def execute(self, sql, params):
+            captured.append(" ".join(sql.split()).lower())
+            return type("Cursor", (), {"fetchall": lambda _: [{"id": 11}, {"id": 30}]})()
+
+    assert relations._refresh_stray_duplicate_ownership(Connection(), 7, [11, 12]) == {11, 30}
+    final_select = captured[0].rsplit(")", 1)[-1]
+    assert "scoped_albums" not in final_select, final_select
+    assert "select unnest(%(album_ids)s::bigint[]) as id union select id from changed" in captured[0]

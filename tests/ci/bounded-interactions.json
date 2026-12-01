@@ -14301,6 +14301,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/gallery_projection_postgres.py#_republish_headers_from_snapshot",
+      "action": "Run publisher _republish_headers_from_snapshot",
+      "entrypoints": [
+        "py:music_app/services/gallery_projection_postgres.py#_republish_headers_from_snapshot:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/gallery_projection_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/gallery_projection_postgres.py#_refresh_all_stray_duplicate_ownership",
       "action": "Run refresh _refresh_all_stray_duplicate_ownership",
       "entrypoints": [

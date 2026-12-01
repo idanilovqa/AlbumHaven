@@ -17,6 +17,7 @@ from music_app.services.artist_family_postgres import (
 )
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.relation_projection_builder import (
+    COMPATIBILITY_SEMANTICS_SQL,
     build_postgres_relation_views,
 )
 
@@ -1221,8 +1222,7 @@ def _load_scan_cache_sql() -> str:
               and state.source_fingerprint=library.libraries.metadata #>> '{scan_cache,relation_projection,source_fingerprint}'
               and exists(select 1 from library.local_relation_compatibility_state compatibility
                 where compatibility.library_id=state.library_id
-                  and compatibility.current_semantics='current-v11-explicit-collaboration'
-                  and compatibility.legacy_semantics='legacy-v11-broad-aliases'
+                  and """ + COMPATIBILITY_SEMANTICS_SQL + """
                   and compatibility.source_fingerprint=state.source_fingerprint
                   and compatibility.last_publication_xid=state.last_publication_xid)
               and not exists(select 1 from library.local_relation_dirty_albums dirty where dirty.library_id=library.libraries.id)) as normalized_relation_ready,
@@ -1273,8 +1273,7 @@ def _load_relation_projection_sql() -> str:
               and state.source_fingerprint=library.libraries.metadata #>> '{scan_cache,relation_projection,source_fingerprint}'
               and exists(select 1 from library.local_relation_compatibility_state compatibility
                 where compatibility.library_id=state.library_id
-                  and compatibility.current_semantics='current-v11-explicit-collaboration'
-                  and compatibility.legacy_semantics='legacy-v11-broad-aliases'
+                  and """ + COMPATIBILITY_SEMANTICS_SQL + """
                   and compatibility.source_fingerprint=state.source_fingerprint
                   and compatibility.last_publication_xid=state.last_publication_xid)) as normalized_relation_published,
           exists(select 1 from library.local_relation_projection_state state
@@ -1283,8 +1282,7 @@ def _load_relation_projection_sql() -> str:
               and state.source_fingerprint=library.libraries.metadata #>> '{scan_cache,relation_projection,source_fingerprint}'
               and exists(select 1 from library.local_relation_compatibility_state compatibility
                 where compatibility.library_id=state.library_id
-                  and compatibility.current_semantics='current-v11-explicit-collaboration'
-                  and compatibility.legacy_semantics='legacy-v11-broad-aliases'
+                  and """ + COMPATIBILITY_SEMANTICS_SQL + """
                   and compatibility.source_fingerprint=state.source_fingerprint
                   and compatibility.last_publication_xid=state.last_publication_xid)
               and not exists(select 1 from library.local_relation_dirty_albums dirty where dirty.library_id=library.libraries.id)) as normalized_relation_ready,

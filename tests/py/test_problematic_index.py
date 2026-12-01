@@ -286,3 +286,82 @@ def test_a_library_scan_registers_itself_for_the_whole_refresh(monkeypatch):
 
     assert seen == [True], "card reads did not see the running scan"
     assert problematic_index.library_scan_running(config["ALBUM_HAVEN_APP_DATABASE_URL"]) is False
+
+
+def test_an_inline_evaluation_failure_keeps_serving_the_ready_index_and_hands_the_marks_to_the_pass(monkeypatch):
+    """PR #159 review M5: a failed inline drain never turns a ready list into "indexing 0/0"."""
+    from contextlib import contextmanager
+
+    queued = []
+
+    class Browse:
+        def execute(self, sql, params=None):
+            if "problematic_index_dirty_albums" in sql:
+                return SimpleNamespace(fetchall=lambda: [{"album_id": 7, "marked_xid": "1"}])
+            return SimpleNamespace(fetchall=lambda: [])
+
+    @contextmanager
+    def lease():
+        yield Browse()
+
+    def failing_drain(*_args, **_kwargs):
+        raise RuntimeError("inline evaluation failed")
+
+    repository = SimpleNamespace(
+        _config={problematic_index.ENABLED_KEY: "1"}, _use_shared_connection_pool=True,
+        _database_url="postgresql://fixture/inline-failure", _browse_connection_context=lease,
+        _connect_to_database=lease,
+    )
+    monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
+    monkeypatch.setattr(problematic_index, "_state", lambda _connection, _library_id: "ready")
+    monkeypatch.setattr(problematic_index, "_drain", failing_drain)
+    monkeypatch.setattr(problematic_index, "queue_maintenance", queued.append)
+
+    assert problematic_index.refresh(repository) is True, "the ready index stays readable"
+    assert queued == [repository], "the background pass evaluates the marks the inline drain could not"
+    problematic_index._READY.discard(repository._database_url)
+
+
+def test_a_failed_backfill_parks_for_its_builder_version_until_an_explicit_retry(monkeypatch):
+    """PR #159 review M5: a failed whole-library backfill is not rerun every 300 s from /status polls; it parks,
+    logged and visible in /status, until an explicit retry (the owner's prepare step or a restart)."""
+    repository = SimpleNamespace(
+        _config={problematic_index.ENABLED_KEY: "1"}, _use_shared_connection_pool=True,
+        _database_url="postgresql://fixture/parked-backfill", build_problematic_file_detail_payload=lambda _key: None,
+    )
+    submitted, connections = [], []
+
+    def worker_connection(_repository):
+        connections.append(_WorkerConnection(True))
+        return connections[-1]
+
+    def failing_backfill(*_args, **_kwargs):
+        raise PermissionError("permission denied for table problematic_index_items")
+
+    monkeypatch.setattr(problematic_index._EXECUTOR, "submit", lambda function, *args: submitted.append(args))
+    monkeypatch.setattr(problematic_index, "_worker_connection", worker_connection)
+    monkeypatch.setattr(problematic_index, "_library_id", lambda _connection: 1)
+    monkeypatch.setattr(problematic_index, "_state", lambda _connection, _library_id: None)
+    monkeypatch.setattr(problematic_index, "_backfill", failing_backfill)
+    clock = [1000.0]
+    monkeypatch.setattr(problematic_index.time, "monotonic", lambda: clock[0])
+    try:
+        problematic_index._maintain(repository)
+
+        parked = problematic_index.parked_backfill(repository)
+        assert parked == {"builder_version": problematic_index.BUILDER_VERSION,
+                          "error": "PermissionError"}, "the failure is named only, never a driver's message"
+        clock[0] += problematic_index.RETRY_AFTER_FAILURE_SECONDS * 10
+        assert problematic_index.in_progress(repository) is False, "a parked backfill is not running work"
+        problematic_index.queue_maintenance(repository)
+        assert submitted == [], "no /status poll or request reruns the whole-library pass"
+        assert len(connections) == 1, "the backfill ran once"
+    finally:
+        problematic_index._QUEUED.discard(repository._database_url)
+        problematic_index._PARKED_BACKFILLS.pop(repository._database_url, None)
+        problematic_index._RETRY_NOT_BEFORE.pop(repository._database_url, None)
+
+
+def test_the_library_status_shows_a_parked_problematic_files_backfill():
+    source = (Path(__file__).resolve().parents[2] / "music_app/routes/api_read_asgi_routes.py").read_text(encoding="utf-8")
+    assert 'payload["problematic_index_parked"] = problematic_index.parked_backfill(repository)' in source

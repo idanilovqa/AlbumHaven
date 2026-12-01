@@ -180,18 +180,21 @@ def test_scope_refresh_coalesces_and_releases_failed_owner(monkeypatch, custom):
     state = browse._root_sidebar_view_state({"category": "hoard"} if custom else {})
     expected = {**state, "visible_library_categories": list(state["visible_library_categories"])}
     first = gallery._schedule_gallery_projection_refresh(config, view_state=state)
-    assert gallery._schedule_gallery_projection_refresh(config, view_state=state) is None
     assert len(submitted) == 1
     first.set_exception(RuntimeError("owned recovery failure"))
-    assert len(submitted) == 1
+    assert len(submitted) == 1, "nothing was queued behind the failed run, so nothing reruns"
     assert not gallery._PENDING
 
     retry = gallery._schedule_gallery_projection_refresh(config, view_state=state)
+    assert gallery._schedule_gallery_projection_refresh(config, view_state=state) is None
     state["visible_library_categories"].append("changed-after-queue")
     action, future = submitted[1]
     assert retry is future
     future.set_result(action())
-    assert prepared == [{"connect": None, **({"view_state": expected} if custom else {})}]
+    # The coalesced trailing refresh runs after the first (PR #159 review H4: whether or not that one failed).
+    action, future = submitted[2]
+    future.set_result(action())
+    assert prepared == [{"connect": None, **({"view_state": expected} if custom else {})}] * 2
     assert not gallery._PENDING
 
 
@@ -614,3 +617,98 @@ def test_a_request_with_a_published_common_scope_never_publishes_a_live_snapshot
     monkeypatch.setattr(repository, "_load_non_album_entries", lambda **_: [])
     payload = repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "8"})
     assert "projection_stale" not in payload["gallery_page"]
+
+
+# PR #159 review H2: a write's journal drain replays by key only. A replay that needs the legacy-contract proof
+# is handed to the reconciliation owner (its one-time, parkable backfill), never redone on every drain.
+
+def test_a_journal_drain_replays_by_key_and_hands_a_legacy_proof_to_the_reconciliation_owner(monkeypatch):
+    from music_app.services import cache, relation_reconciliation, scoped_relation_projection
+    from music_app.services.relation_projection_postgres import RelationReconciliationRequired
+
+    calls, handed = [], []
+
+    def drain(_config, **options):
+        calls.append(options)
+        raise RelationReconciliationRequired("Journaled changes need the compatibility backfill.")
+
+    monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", _RunningExecutor())
+    monkeypatch.setattr(gallery, "_PENDING", {})
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready", drain)
+    monkeypatch.setattr(relation_reconciliation, "request_relation_reconciliation", handed.append)
+    monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
+                        lambda *_a, **_k: pytest.fail("a drain needing the legacy proof rebuilt the gallery"))
+    monkeypatch.setattr("music_app.services.tag_edit_catch_up.retry_waiting_catch_ups", lambda: None)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-keyed-drain"}
+
+    future = gallery.queue_journaled_relation_drain(config)
+
+    assert [options.get("keyed_only") for options in calls] == [True]
+    assert handed == [config], "the legacy-contract replay belongs to the reconciliation owner"
+    assert future.result()["reconciliation_requested"] is True
+    assert not gallery._PENDING
+
+
+# PR #159 review H4: the journal drain and the full refresh are separate single-flight slots, and a queued
+# follow-up runs even when the run before it failed.
+
+def _deferred_executor(monkeypatch):
+    from concurrent.futures import Future
+    from music_app.services import cache
+
+    submitted = []
+
+    class Executor:
+        def submit(self, action):
+            future = Future()
+            submitted.append((action, future))
+            return future
+
+    monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
+    monkeypatch.setattr(gallery, "_PENDING", {})
+    monkeypatch.setattr("music_app.services.tag_edit_catch_up.retry_waiting_catch_ups", lambda: None)
+    return submitted
+
+
+def test_a_full_refresh_never_replaces_a_queued_journal_drain(monkeypatch):
+    from music_app.services import scoped_relation_projection
+
+    submitted = _deferred_executor(monkeypatch)
+    ran = []
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
+                        lambda *_a, **_k: ran.append("drain") or {"initialized": True, "updated": False})
+    monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
+                        lambda *_a, **_k: ran.append("full") or {"built": 0})
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-separate-slots"}
+
+    assert gallery.queue_journaled_relation_drain(config) is not None
+    assert gallery.schedule_full_gallery_projection_refresh(config) is not None, "its own slot, not the drain's"
+    assert gallery.queue_journaled_relation_drain(config) is None  # a trailing drain behind the running one
+    assert gallery.schedule_full_gallery_projection_refresh(config) is None  # a trailing full refresh
+    while submitted:
+        action, future = submitted.pop(0)
+        future.set_result(action())
+
+    assert sorted(ran) == ["drain", "drain", "full", "full"]
+    assert not gallery._PENDING
+
+
+def test_a_failed_drain_still_runs_the_drain_queued_behind_it(monkeypatch):
+    from music_app.services import scoped_relation_projection
+
+    submitted = _deferred_executor(monkeypatch)
+    ran = []
+    monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
+                        lambda *_a, **_k: ran.append("drain") or {"initialized": True, "updated": False})
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-failed-then-follow-up"}
+
+    gallery.queue_journaled_relation_drain(config)
+    assert gallery.queue_journaled_relation_drain(config) is None
+    _action, failed = submitted.pop(0)
+    failed.set_exception(RuntimeError("drain failed"))
+    assert len(submitted) == 1, "the write queued behind the failed drain is still drained"
+    action, future = submitted.pop(0)
+    future.set_result(action())
+
+    assert ran == ["drain"]
+    assert not gallery._PENDING

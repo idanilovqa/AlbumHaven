@@ -51,6 +51,10 @@ _ARTIST_PUNCT_TRANSLATION = str.maketrans(
 )
 CURRENT_ALIAS_POLICY = 'current-v11-explicit-collaboration'
 LEGACY_ALIAS_POLICY = 'legacy-v11-broad-aliases'
+# The compatibility state proven for these two policies (migration 0111's check constraints), as SQL over a
+# `library.local_relation_compatibility_state compatibility` row.
+COMPATIBILITY_SEMANTICS_SQL = (f"compatibility.current_semantics='{CURRENT_ALIAS_POLICY}' "
+                               f"and compatibility.legacy_semantics='{LEGACY_ALIAS_POLICY}'")
 
 
 _EXPLICIT_COLLABORATION_RE = re.compile(

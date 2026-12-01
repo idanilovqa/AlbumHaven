@@ -130,3 +130,26 @@ def test_a_build_another_process_holds_is_not_taken_for_an_interrupted_one(monke
 
     assert loose_track_store.build(object(), _Connect) is None
     assert statements == [loose_track_store._BUILD_LOCK_SQL]
+
+
+def test_a_drain_never_runs_beside_a_build_whose_sweep_could_delete_its_rows():
+    """PR #159 review M12: a drain (from any instance) claims marks only while it holds the build key shared, so
+    a running build's `updated_at < build_started` sweep can never remove rows that drain wrote."""
+    from types import SimpleNamespace
+
+    from music_app.services import loose_track_store
+
+    statements = []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            statements.append(" ".join(sql.split()))
+            return SimpleNamespace(fetchall=lambda: [])  # a build holds the key: no mark is claimed
+
+    inventory = SimpleNamespace()
+    assert loose_track_store.drain(inventory, Connection()) == 0
+    assert len(statements) == 1, "nothing is loaded or written while the build holds the key"
+    assert ("pg_try_advisory_xact_lock_shared(hashtextextended('album-haven.loose-track-store.build', 0))"
+            in statements[0])
+    assert "pg_try_advisory_xact_lock(hashtextextended('album-haven.loose-track-store.build', 0))" in (
+        loose_track_store._BUILD_LOCK_SQL)

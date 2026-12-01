@@ -193,9 +193,37 @@ def _kept_as_missing(c, a):
                  where id = %s""", (a.album_id,))
 
 
+# PR #159 review H3: plays and preferences are written by file path with no track id, so a lookup by track
+# id alone would miss them; each is checked by its path as well.
+def _track_preference_by_path(c, a):
+    c.execute("""insert into app.track_preferences (account_id, library_id, track_key, rating)
+                 values (%s, %s, %s, 4)""", (a.account_id, a.library_id, a.path))
+
+
+def _play_by_path(c, a):
+    c.execute("""insert into integration.listen_history (library_id, account_id, track_key, played_at)
+                 values (%s, %s, %s, now())""", (a.library_id, a.account_id, a.path))
+
+
+def _scrobble_by_path(c, a):
+    c.execute("""insert into integration.pending_scrobbles (library_id, account_id, track_key, played_at)
+                 values (%s, %s, %s, now())""", (a.library_id, a.account_id, a.path))
+
+
+def _loved_by_path(c, a):
+    c.execute("""insert into integration.lastfm_loved_tracks (account_id, track_key)
+                 values (%s, %s)""", (a.account_id, a.path))
+
+
+def _loop_order(c, a):
+    c.execute("""insert into app.saved_loop_orders (account_id, library_id, track_id)
+                 values (%s, %s, %s)""", (a.account_id, a.library_id, a.track_id))
+
+
 @pytest.mark.parametrize("touch", [
     _user_rating, _track_preference, _loop, _play, _loved, _override, _written_correction, _tag_edit,
     _separate_release, _ignored_version, _manual_version, _ignored_repair, _kept_as_missing,
+    _track_preference_by_path, _play_by_path, _scrobble_by_path, _loved_by_path, _loop_order,
 ], ids=lambda touch: touch.__name__.strip("_"))
 def test_live_a_new_arrivals_album_the_user_touched_stays_missing(inventory, touch):
     album = _album(inventory, "Touched Album")
@@ -436,3 +464,18 @@ def test_live_confirmed_removal_keeps_the_gallery_baseline_for_the_next_watcher_
 
     assert not _album_exists(inventory, kept_key)
     assert not _album_exists(inventory, mistake_key)
+
+
+def test_live_the_touch_lookups_of_a_deleted_file_are_indexed(inventory):
+    """PR #159 review H3: inside the publication transaction every user-data reference of a deleted file is an
+    index lookup, never a scan of plays, scrobbles, loves, preferences or tag-edit intents."""
+    from music_app.services.missing_album_auto_removal import _UNTOUCHED_DELETED_SQL
+
+    album = _album(inventory, "Indexed Touches")
+    with isolatedPostgres._connect(inventory.setup_url) as connection:
+        connection.execute("set enable_seqscan = off")
+        plan = chr(10).join(row["QUERY PLAN"] for row in connection.execute(
+            "explain " + _UNTOUCHED_DELETED_SQL, {"file_ids": [album.file_id]}).fetchall())
+    for table in ("track_preferences", "listen_history", "pending_scrobbles", "lastfm_loved_tracks",
+                  "saved_loop_orders", "tag_edit_intents", "exception_overrides"):
+        assert f"Seq Scan on {table}" not in plan, plan

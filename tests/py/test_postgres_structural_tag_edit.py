@@ -4034,3 +4034,47 @@ def test_live_restored_track_keeps_its_album_folder_cover_across_the_next_folder
                                 deleted_paths=(), deleted_subtrees=(), moves=()))
 
     assert album_covers() == {"Split Album": str(cover), "Split Album 3": str(cover)}
+
+
+def test_live_postgres_a_save_of_two_albums_carries_each_card_onto_the_merged_album(watcher_repair_inventory, monkeypatch):
+    """PR #159 review M1: a save split into several groups (two source albums, one per group) rebinds each
+    whole source album's Cover Look Up card, as a one-group save does, with the destination's final tracks."""
+    from psycopg.types.json import Jsonb
+
+    fixture = watcher_repair_inventory
+    entries, other, _scheduled = _seed_split_merge_album(fixture, monkeypatch)
+    everything = {**entries, **other}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for task_key, paths in (("first-card", sorted(entries)), ("second-card", sorted(other))):
+            album = connection.execute("""select distinct albums.id, albums.album_key, albums.library_id, albums.title
+                from library.local_track_files files join library.local_tracks tracks on tracks.id=files.track_id
+                join library.local_albums albums on albums.id=tracks.album_id
+                where files.private_path=any(%s::text[])""", (paths,)).fetchone()
+            metadata = {"source_family": "runtime_cover_lookup_notifications_adapter", "track_paths": paths,
+                        "notification_order_at": "2026-01-01T00:00:00Z",
+                        "source_payload": {"track_paths": paths, "album_payload": {
+                            "id": album["id"], "key": album["album_key"], "name": album["title"],
+                            "track_paths": paths}}}
+            connection.execute("""insert into ops.cover_lookup_tasks (library_id,task_key,status,album_key,metadata)
+                values(%s,%s,'completed',%s,%s)""", (album["library_id"], task_key, album["album_key"], Jsonb(metadata)))
+        connection.commit()
+
+    _save_album_edit(fixture, everything, sorted(everything), "Сборник")
+    _refresh_after_save(fixture, "merge two albums")
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        merged = connection.execute("""select distinct tracks.album_id from library.local_track_files files
+            join library.local_tracks tracks on tracks.id=files.track_id where files.private_path=any(%s::text[])""",
+            (sorted(everything),)).fetchall()
+        cards = {row["task_key"]: row for row in connection.execute(
+            "select task_key, album_key, metadata from ops.cover_lookup_tasks where task_key in ('first-card','second-card')")}
+        merged_key = connection.execute("select album_key from library.local_albums where id=%s",
+                                        (merged[0]["album_id"],)).fetchone()["album_key"]
+    assert len(merged) == 1
+    for task_key, card in cards.items():
+        payload = card["metadata"]["source_payload"]["album_payload"]
+        assert card["album_key"] == merged_key, task_key
+        assert payload["id"] == merged[0]["album_id"], task_key
+        assert payload["name"] == "Сборник", task_key
+        assert sorted(card["metadata"]["track_paths"]) == sorted(everything), task_key
+        assert payload["track_count"] == len(everything), task_key

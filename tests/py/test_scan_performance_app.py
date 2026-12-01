@@ -1025,6 +1025,7 @@ def test_launcher_holds_database_lock_through_server_and_cleanup(setup_fails, mo
     monkeypatch.setenv(module._SCAN_STATUS_SAMPLES_ENV, "C:/tmp/scan-status.jsonl")
     monkeypatch.setattr(module, "resolve_scan_performance_database_urls", lambda: ("setup-url", "runtime-url"))
     monkeypatch.setattr(module, "_scan_database_lock", lambda _url: Lock())
+    monkeypatch.setattr(module, "end_previous_app_sessions", lambda _url: 0)
     monkeypatch.setattr(module, "install_shutdown_handlers", lambda: events.append("handlers"))
     monkeypatch.setattr(module, "create_scan_performance_asgi_app", factory)
     monkeypatch.setattr("uvicorn.run", lambda *_args, **_kwargs: events.append("server"))
@@ -1080,6 +1081,7 @@ def test_launcher_preserves_caller_owned_scan_profile_root(monkeypatch):
     monkeypatch.setenv("ALBUM_HAVEN_E2E_PRESERVE_ON_SHUTDOWN", "1")
     monkeypatch.setattr(module, "resolve_scan_performance_database_urls", lambda: ("setup-url", "runtime-url"))
     monkeypatch.setattr(module, "_scan_database_lock", lambda _url: Lock())
+    monkeypatch.setattr(module, "end_previous_app_sessions", lambda _url: 0)
     monkeypatch.setattr(module, "install_shutdown_handlers", lambda: None)
     monkeypatch.setattr(module, "create_scan_performance_asgi_app", lambda _scenario: object())
     monkeypatch.setattr(module, "ProductionStatusFileSampler", Sampler)
@@ -1090,3 +1092,26 @@ def test_launcher_preserves_caller_owned_scan_profile_root(monkeypatch):
 
     assert "cleanup" not in events
     assert events[-1] == "lock.release"
+
+
+def test_a_target_ends_the_runtime_sessions_a_previous_app_left_behind():
+    # PR Gates 46624529079: the previous target's killed app left a statement running; the next deploy step waited.
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs not configured.")
+    import threading
+
+    import psycopg
+
+    module = _load_module()
+    _setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    leftover = psycopg.connect(runtime_url, autocommit=True)
+    running = threading.Thread(target=lambda: leftover.execute("select pg_sleep(30)"), daemon=True)
+    started = time.monotonic()
+    running.start()
+    time.sleep(0.5)
+
+    assert module.end_previous_app_sessions(runtime_url) >= 1
+    running.join(10)
+    assert not running.is_alive() and time.monotonic() - started < 10
+    with psycopg.connect(runtime_url) as connection:  # the caller's own sessions are unaffected afterwards
+        assert connection.execute("select 1").fetchone()[0] == 1

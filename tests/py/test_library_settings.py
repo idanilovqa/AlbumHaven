@@ -162,3 +162,52 @@ def test_a_save_without_the_corrections_mode_keeps_the_stored_mode_and_starts_no
     assert saved == [stored]
     assert result["settings"]["metadata_corrections"] == "write_tags"
     assert (result["refresh_started"], result["refresh_queued"]) == (False, False)
+
+
+def _roots(**categories):
+    return {category: [{"id": root_id, "path": path} for root_id, path in roots] for category, roots in categories.items()}
+
+
+def test_a_root_change_indexes_only_the_added_and_removed_roots():
+    # Owner, 2026-12-01: "Yes, only changed folders". No full scan starts.
+    previous = _roots(main_library_roots=[("main", "C:/Music")], hoarding_library_roots=[("old", "C:/Old")])
+    saved = _roots(main_library_roots=[("main", "C:/Music")], hoarding_library_roots=[("hoard", "C:/Hoard")],
+                   new_arrivals_roots=[("arrivals", "C:/Arrivals")])
+    refresh_calls, reconciled = [], []
+
+    result = save_library_settings_and_start_refresh(
+        {}, {"settings": True}, library_state={},
+        start_background_refresh=lambda **kwargs: refresh_calls.append(kwargs),
+        build_status_payload=lambda: {},
+        save_root_settings=lambda _config, _payload: saved,
+        load_root_settings=lambda _config: previous,
+        reconcile_root_changes=lambda added, removed: reconciled.append((added, removed)) or True,
+    )
+
+    assert refresh_calls == []
+    assert reconciled == [(
+        [{"id": "hoard", "path": "C:/Hoard", "category": "hoarding_library_roots"},
+         {"id": "arrivals", "path": "C:/Arrivals", "category": "new_arrivals_roots"}],
+        [{"id": "old", "path": "C:/Old", "category": "hoarding_library_roots"}],
+    )]
+    assert result["refresh_started"] is False and result["roots_reconciling"] is True
+
+
+def test_a_moved_root_path_is_indexed_as_a_changed_root_and_an_unchanged_save_indexes_nothing():
+    previous = _roots(main_library_roots=[("main", "C:/Music")])
+    moved = _roots(main_library_roots=[("main", "D:/Music")])
+    reconciled = []
+
+    def save(settings_before, settings_after):
+        return save_library_settings_and_start_refresh(
+            {}, {"settings": True}, library_state={}, start_background_refresh=lambda **_kwargs: None,
+            build_status_payload=lambda: {}, save_root_settings=lambda _config, _payload: settings_after,
+            load_root_settings=lambda _config: settings_before,
+            reconcile_root_changes=lambda added, removed: reconciled.append((added, removed)) or True,
+        )
+
+    save(previous, moved)
+    assert reconciled == [([{"id": "main", "path": "D:/Music", "category": "main_library_roots"}],
+                           [{"id": "main", "path": "C:/Music", "category": "main_library_roots"}])]
+    assert "roots_reconciling" not in save(previous, previous)
+    assert len(reconciled) == 1

@@ -679,6 +679,7 @@ async def library_settings_write(request: Request) -> JSONResponse:
                 queue_root_change_scan=lambda identity: queue_root_change_scan_for_state(
                     _library_state(request), _app_config(request), _asgi_logger(request), identity,
                 ),
+                reconcile_root_changes=getattr(request.app.state, "reconcile_library_root_changes", None),
                 build_status_payload=lambda: _build_status_payload_from_state(_library_state(request)),
                 replace_watch_roots=(
                     replace_live_watch_roots

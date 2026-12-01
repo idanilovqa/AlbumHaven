@@ -162,8 +162,9 @@ export class AppBarActions {
         throw new Error(`Status request failed with HTTP ${response.status()}.`);
       }
       lastStatus = await response.json();
+      // A root change's Save and index reconciles only the changed roots, without a scan (owner, 2026-12-01).
       const scanBusy = Boolean(
-        lastStatus.scan_in_progress || lastStatus.relations_in_progress
+        lastStatus.scan_in_progress || lastStatus.relations_in_progress || lastStatus.roots_reconciling
       );
       if (!scanBusy) {
         const scanOutcome = String(lastStatus.scan_outcome || '').trim().toLowerCase();

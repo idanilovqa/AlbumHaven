@@ -1072,6 +1072,79 @@ def create_asgi_app():
             logger=runtime.logger,
         )
 
+        root_change_executor = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-root-changes")
+
+        def run_root_changes(added_roots, removed_roots, saved_at) -> None:
+            from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+            from music_app.services.library_reachability import folder_is_readable as readable
+            from music_app.services.relation_projection_postgres import RelationReconciliationRequired
+            from music_app.services.root_change_reconciliation import reconcile_root_changes
+            from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
+            started = time.monotonic()
+            runtime.logger.info("Library root change indexing started queued_ms=%.0f added=%s removed=%s",
+                                (started - saved_at) * 1000, len(added_roots), len(removed_roots))
+            # The save journaled its roots (0316: a root with no files journals album zero). Replayed by key
+            # first, so the folders below publish their albums directly instead of deferring to the drain.
+            step = time.monotonic()
+            try:
+                ensure_pending_relation_projection_ready(runtime.config, keyed_only=True)
+            except RelationReconciliationRequired as refusal:
+                runtime.logger.warning("Root change journal left for its owner: %s", refusal)
+            runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
+
+            def reconcile_target(root_id, target) -> None:
+                wait_for_scan()
+                step = time.monotonic()
+                result = targeted_reconciler.reconcile(
+                    TargetedReconciliationRequest(root_id=root_id, paths=frozenset({target}),
+                                                  deleted_subtrees=frozenset({target})),
+                    root_healthy=True, publication_guard=None, reuse_unchanged_entries=True,
+                    interrupted=scan_in_progress, require_stable_writes=False,
+                )
+                runtime.logger.info(
+                    "Library root change target published root=%s folder=%s health=%s elapsed_ms=%.0f since_save_ms=%.0f",
+                    root_id, Path(target).name, getattr(result, "health", ""), (time.monotonic() - step) * 1000,
+                    (time.monotonic() - saved_at) * 1000)
+
+            def reconcile_unreachable_root(root_id) -> None:
+                # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.
+                try:
+                    catch_up_library_roots(frozenset({root_id}))
+                except LibraryRootUnavailableError:
+                    runtime.logger.warning("Added library root %s cannot be read; it is indexed once it can.", root_id)
+
+            try:
+                reconcile_root_changes(
+                    added_roots, removed_roots,
+                    reconcile_target=reconcile_target,
+                    reconcile_unreachable_root=reconcile_unreachable_root,
+                    folder_is_readable=readable,
+                    stop_requested=lambda: targeted_reconciler.wait_for_stop(0),
+                    drain_journal=lambda: queue_journaled_relation_drain(runtime.config),
+                )
+            except Exception:
+                runtime.logger.exception("Library root change could not be indexed; Full Rescan indexes it.")
+            finally:
+                runtime.library_state["roots_reconciling"] = False
+                runtime.logger.info("Library root change indexing finished elapsed_ms=%.0f",
+                                    (time.monotonic() - started) * 1000)
+
+        def reconcile_library_root_changes(added_roots, removed_roots) -> bool:
+            if not added_roots and not removed_roots:
+                return False
+            runtime.library_state["roots_reconciling"] = True
+            try:
+                root_change_executor.submit(run_root_changes, [dict(root) for root in added_roots],
+                                            [dict(root) for root in removed_roots], time.monotonic())
+            except Exception:
+                runtime.library_state["roots_reconciling"] = False
+                runtime.logger.exception("Library root change could not be queued; Full Rescan indexes it.")
+                return False
+            return True
+
+        _app.state.reconcile_library_root_changes = reconcile_library_root_changes
+
         try:
             runtime.library_event_coordinator = LibraryEventCoordinator(
                 emit_request=submit_targeted_reconciliation,

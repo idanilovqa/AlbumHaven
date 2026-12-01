@@ -35,9 +35,12 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
   }) => {
     requirePostgresRuntimeEnv('the Loose Tracks open benchmark');
     const measurements = {};
-    const timedOpen = async (key, targetPage, click, ready) => {
+    const timedOpen = async (key, targetPage, click, ready, settle = null) => {
       const requests = startRequestTimeline(targetPage);
-      const measurement = { ...await measureInteractionToPaint(targetPage, click, ready), requests: requests.stop() };
+      const measurement = {
+        ...await measureInteractionToPaint(targetPage, click, ready, { settle }),
+        requests: requests.stop(),
+      };
       measurements[key] = measurement;
       await looseTracksOpenLocalReport.recordTimingCheckpoint({
         key,
@@ -59,6 +62,8 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
         page,
         () => artistPageSettingsActions.clickLibraryWideNonAlbumTracks(),
         () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY }),
+        // The freeze guard watches until every row is in the page; the time is to the first rows.
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS }),
       );
     });
 
@@ -70,6 +75,8 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
         page,
         () => artistPageSettingsActions.clickLibraryWideNonAlbumTracks(),
         () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY }),
+        // The freeze guard watches until every row is in the page; the time is to the first rows.
+        () => artistPageSettingsActions.waitForNonAlbumTracksShown({ summary: LIBRARY_SUMMARY, rowCount: LIBRARY_LOOSE_TRACKS }),
       );
       await artistPageSettingsActions.closeNonAlbumTracks();
     });

@@ -377,6 +377,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   covers_completed: 0,
   covers_total: 0,
   covers_downloaded: 0,
+  covers_change_revision: null,
   covers_current_folder: '',
   pending_cover_refresh_after_scan: false,
   last_scan_display: '',
@@ -1473,6 +1474,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     covers_completed: normalizeRuntimeNumber(source.covers_completed, normalizeRuntimeNumber(source.covers_processed, base.covers_processed)),
     covers_total: normalizeRuntimeNumber(source.covers_total, base.covers_total),
     covers_downloaded: normalizeRuntimeNumber(source.covers_downloaded, base.covers_downloaded),
+    covers_change_revision: normalizeRuntimeOptionalInt(source.covers_change_revision, base.covers_change_revision),
     covers_current_folder: normalizeRuntimeString(source.covers_current_folder, base.covers_current_folder),
     pending_cover_refresh_after_scan: normalizeRuntimeBoolean(source.pending_cover_refresh_after_scan, base.pending_cover_refresh_after_scan),
     last_scan_display: normalizeRuntimeString(source.last_scan_display, base.last_scan_display),
@@ -23981,8 +23983,14 @@ async function pollStatus() {
     }
     state.wasPollingBusy = busyNow;
     state.ui.pendingScanCompletionViewRefreshPromise = null;
+    // Cover runs that changed nothing (a watcher pass over a folder still downloading)
+    // leave the open gallery and album details as they are. A server without the
+    // revision counts every run as a change.
+    const coverChangeRevision = normalizedStatus.covers_change_revision;
+    const coversChangedSinceIdle = !Number.isSafeInteger(coverChangeRevision)
+      || coverChangeRevision !== state.coverChangeRevisionAtIdle;
     if (wasCoverPollingBusy && !coverBusyNow) {
-      if (shouldAutoRefreshViewAfterCoverCompletion()) {
+      if (coversChangedSinceIdle && shouldAutoRefreshViewAfterCoverCompletion()) {
         if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
           clearPendingCoverCompletionViewRefresh();
           state.ui.pendingCoverCompletionViewRefresh = true;
@@ -24000,6 +24008,7 @@ async function pollStatus() {
       }
     }
     state.wasCoverPollingBusy = coverBusyNow;
+    if (!coverBusyNow) state.coverChangeRevisionAtIdle = coverChangeRevision;
     state.ui.pendingCoverCompletionViewRefreshPromise = null;
     const staleProjectionViewRefreshDueAt = Number(state.ui.staleProjectionViewRefreshDueAt);
     if (staleProjectionViewRefreshDueAt > 0 && Date.now() >= staleProjectionViewRefreshDueAt) {

@@ -380,6 +380,7 @@ class EncodedPcmEngineTest {
         assertEquals("the place does not move", timeline, harness.engine.timelineFrame)
         assertTrue("the seek still names the new place", harness.engine.seekPending)
         assertTrue(harness.engine.detached)
+        assertEquals("it says once that it awaits the next socket", 1, harness.emitted<PcmEngineEvent.AwaitingSocket>().size)
 
         harness.server.reconnect()
         assertTrue(harness.engine.resume())
@@ -390,15 +391,57 @@ class EncodedPcmEngineTest {
         assertEquals(emptyList<String>(), harness.server.violations)
     }
 
-    /** With no socket, [track] plays to its last frame and then waits for its successor; no control is sent. */
+    /**
+     * With no socket, [track] plays to its last frame and then waits for its successor; no control is
+     * sent, and it says once that it awaits the next socket instead of an underrun every render pass.
+     */
     private fun playsOnAloneToItsEnd(harness: PcmHarness, track: SyntheticTrack) {
         val controls = harness.server.controls.size
         val underruns = harness.emitted<PcmEngineEvent.Underrun>().size
-        harness.playUntil { harness.emitted<PcmEngineEvent.Underrun>().size > underruns }
+        harness.playUntil { harness.emitted<PcmEngineEvent.AwaitingSocket>().isNotEmpty() }
+        repeat(50) { harness.step() }
         assertEquals(null, harness.failure())
         assertEquals(controls, harness.server.controls.size)
         assertEquals(listOf(Run(track.tag, 0, track.frames)), harness.sink.runs())
         assertEquals(emptyList<PcmEngineEvent.Ended>(), harness.emitted<PcmEngineEvent.Ended>())
+        assertEquals(listOf(track.frames), harness.emitted<PcmEngineEvent.AwaitingSocket>().map { it.timelineFrame })
+        assertEquals(underruns, harness.emitted<PcmEngineEvent.Underrun>().size)
+    }
+
+    /**
+     * Android 3 (owner 2026-11-30): offline, the received audio ran out and the engine reported an
+     * underrun on every render pass. It now says once that it awaits the next socket, again only
+     * after it is played again, and the next socket still joins the rest at the splice with no gap.
+     */
+    @Test
+    fun aDetachedStreamOutOfReceivedAudioSaysOnceThatItAwaitsTheNextSocket() {
+        val long = SyntheticTrack(tag = 3, frames = 48_000L * 60)
+        val harness = PcmHarness(long, encoded = true)
+        harness.engine.start(long.pcm)
+        harness.playUntil { harness.sink.writtenFrames >= 48_000 }
+        harness.server.disconnect()
+        val splice = checkNotNull(harness.engine.detach())
+        val underruns = harness.emitted<PcmEngineEvent.Underrun>().size
+
+        harness.playUntil { harness.emitted<PcmEngineEvent.AwaitingSocket>().isNotEmpty() }
+        repeat(200) { harness.step() }
+        assertEquals(null, harness.failure())
+        assertEquals(splice, harness.sink.writtenFrames.toLong())
+        assertEquals(listOf(splice), harness.emitted<PcmEngineEvent.AwaitingSocket>().map { it.timelineFrame })
+        assertEquals("no underrun per pass", underruns, harness.emitted<PcmEngineEvent.Underrun>().size)
+
+        harness.engine.pause(immediate = true)
+        harness.engine.play()
+        repeat(20) { harness.step() }
+        assertEquals("played again, it says so once more", 2, harness.emitted<PcmEngineEvent.AwaitingSocket>().size)
+
+        harness.server.reconnect()
+        assertTrue(harness.engine.resume())
+        harness.playToEnd()
+        assertEquals(null, harness.failure())
+        assertEquals(listOf(Run(3, 0, long.frames)), harness.sink.runs())
+        assertEquals(2, harness.emitted<PcmEngineEvent.AwaitingSocket>().size)
+        assertEquals(emptyList<String>(), harness.server.violations)
     }
 
     private fun opened(harness: PcmHarness) = harness.sent<PcmClientControl.Open>().map { it.track.playbackRef }

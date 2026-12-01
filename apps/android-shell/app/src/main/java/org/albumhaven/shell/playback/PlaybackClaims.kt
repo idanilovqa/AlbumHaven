@@ -67,6 +67,8 @@ class PlaybackClaimOwner(
     private val post: (Runnable) -> Unit,
     private val clock: () -> Long,
     private val events: (ClaimEvent) -> Unit,
+    /** Varies each retry's wait (see [OfflineRetry]); a value in [0, 1). */
+    private val random: () -> Double = Math::random,
     /** Where the playing song is now, sent with every acquire and renewal; null when unknown. */
     private val position: () -> ClaimPosition? = { null },
 ) {
@@ -83,6 +85,12 @@ class PlaybackClaimOwner(
         private set
     private var renewing = false
     private var nextRenewMs = 0L
+
+    /** Requests in a row nobody answered; each retry waits longer (see [OfflineRetry]). */
+    private var unanswered = 0
+
+    /** When [confirm] last asked: a request sent before it and lost is sent again at once, not after its wait. */
+    private var confirmAskedMs = Long.MIN_VALUE
 
     /** Until when the held claim, or a start without the server, may sound: until the server says another plays. */
     private var soundUntilMs = 0L
@@ -189,6 +197,21 @@ class PlaybackClaimOwner(
         return held
     }
 
+    /**
+     * After an outage the owner asks the server before it sounds or fetches more: a held claim renews
+     * now, and an acquire nobody answered is sent again now. [onResult] runs once the server answers,
+     * with [ClaimOutcome.GRANTED] only if the claim is still this client's; no answer keeps it waiting
+     * for the next retry. With no claim held or asked for, it answers [ClaimOutcome.UNAVAILABLE] at once.
+     */
+    fun confirm(onResult: (ClaimOutcome) -> Unit) {
+        if (token == null && !acquiring) return onResult(ClaimOutcome.UNAVAILABLE)
+        waiters += onResult
+        unanswered = 0
+        confirmAskedMs = clock()
+        if (token != null) nextRenewMs = minOf(nextRenewMs, clock())
+        else acquireRetryAtMs?.let { acquireRetryAtMs = minOf(it, clock()) }
+    }
+
     /** The claim mirrors [claimTrack] at once. */
     fun updateTrack(claimTrack: ClaimTrack) {
         track = claimTrack
@@ -204,9 +227,10 @@ class PlaybackClaimOwner(
     }
 
     /**
-     * Heartbeats a held claim every ten seconds, and two seconds after a renewal the server did not
-     * answer. Losing the network gives nothing up: the claim outlives its
-     * lease, whose token the server renews until another device claims, so only a refusal gives it up.
+     * Heartbeats a held claim every ten seconds, and retries a renewal the server did not answer
+     * after two seconds, then longer (see [OfflineRetry]). Losing the network gives nothing up: the
+     * claim outlives its lease, whose token the server renews until another device claims, so only a
+     * refusal gives it up.
      */
     fun tick() {
         val now = clock()
@@ -287,6 +311,7 @@ class PlaybackClaimOwner(
         takeover = false
         acquireRetryAtMs = null
         renewing = false
+        unanswered = 0
         settle(ClaimOutcome.UNAVAILABLE)
     }
 
@@ -300,7 +325,10 @@ class PlaybackClaimOwner(
         }
         acquiring = false
         // An unanswered takeover is sent again as one; any answer settles it.
-        if (response != ClaimResponse.Unreachable) takeover = false
+        if (response != ClaimResponse.Unreachable) {
+            takeover = false
+            unanswered = 0
+        }
         val played = withoutServer
         if (response != ClaimResponse.Unreachable) withoutServer = false
         when (response) {
@@ -326,7 +354,7 @@ class PlaybackClaimOwner(
                 // again until answered, the offered token its best credential.
                 if (offered != null) unansweredRelease = offered
                 acquiring = true
-                acquireRetryAtMs = sentMs + RETRY_MS
+                acquireRetryAtMs = retryAtMs(sentMs)
                 if (!withoutServer) {
                     withoutServer = true
                     soundUntilMs = sentMs + SOUND_WITHOUT_SERVER_MS
@@ -339,22 +367,29 @@ class PlaybackClaimOwner(
     private fun renewed(requestEpoch: Long, sentMs: Long, response: ClaimResponse) {
         if (requestEpoch != epoch) return
         renewing = false
+        if (response != ClaimResponse.Unreachable) unanswered = 0
         when (response) {
             is ClaimResponse.Granted -> {
                 token = response.claimToken
                 scrobblingAvailable = response.scrobblingAvailable
                 soundUntilMs = sentMs + SOUND_WITHOUT_SERVER_MS
+                // An owner waiting to sound again after an outage may now.
+                settle(ClaimOutcome.GRANTED)
             }
             // The server no longer recognizes this claim: another client owns playback now.
             ClaimResponse.Conflict, is ClaimResponse.Rejected -> {
                 drop()
                 events(ClaimEvent.Lost)
             }
-            // No answer is not a refusal, however long it lasts: retried two seconds after it was sent.
-            // That also holds back a publishNow: a dead network is not asked in a tight loop.
-            ClaimResponse.Unreachable -> nextRenewMs = sentMs + RETRY_MS
+            // No answer is not a refusal, however long it lasts: retried two seconds after it was sent, then
+            // longer. That also holds back a publishNow: a dead network is not asked in a tight loop.
+            ClaimResponse.Unreachable -> nextRenewMs = retryAtMs(sentMs)
         }
     }
+
+    /** When to send again a request sent at [sentMs] that nobody answered. */
+    private fun retryAtMs(sentMs: Long): Long =
+        if (sentMs < confirmAskedMs) clock() else sentMs + OfflineRetry.claimDelayMs(++unanswered, random)
 
     private fun settle(outcome: ClaimOutcome) {
         val pending = waiters.toList()
@@ -367,7 +402,6 @@ class PlaybackClaimOwner(
 
         /** The server's thirty-second lease, counted from when the request left this device. */
         const val LEASE_MS = 30_000L
-        const val RETRY_MS = 2_000L
 
         /** How long the claim, or a start without the server, may sound with no answer: until another device plays. */
         const val SOUND_WITHOUT_SERVER_MS = 24L * 60 * 60 * 1000

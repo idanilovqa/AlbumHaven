@@ -9385,7 +9385,8 @@
       "owners": [
         "music_app/routes/api_read_asgi_routes.py",
         "music_app/services/view_payloads.py",
-        "music_app/services/library_roots.py"
+        "music_app/services/library_roots.py",
+        "music_app/services/library_browse_postgres.py"
       ],
       "rules": [
         "BI-04",

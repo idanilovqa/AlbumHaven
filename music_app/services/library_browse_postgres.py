@@ -655,6 +655,40 @@ class PostgresLibraryBrowseRepository:
             "show_all_artists_sidebar_link": True,
         }
 
+    def build_root_non_album_tracks_payload(
+        self,
+        *,
+        query_params: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        """The root loose tracks alone, for a surface without a gallery page (Home) that deferred them."""
+        view_state = _root_sidebar_view_state(query_params)
+        configured_root_paths = ()
+        with self._browse_connection_context() as connection:
+            try:
+                connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+                non_album_entries = self._load_non_album_entries(
+                    view_state=view_state,
+                    alias_to_canonical=relation_alias_maps["alias_to_canonical"],
+                    canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
+                    connection=connection,
+                )
+                if non_album_entries:
+                    configured_root_paths = configured_library_root_paths_snapshot(
+                        self._config, connection=connection,
+                    )
+            finally:
+                rollback = getattr(connection, "rollback", None)
+                if callable(rollback):
+                    rollback()
+        non_album_tracks = build_non_album_track_list(
+            non_album_entries, config=self._config, configured_root_paths=configured_root_paths,
+        )
+        payload = {"non_album_tracks": non_album_tracks}
+        if _request_flag((query_params or {}).get("include_library_wide_non_album")):
+            payload["library_non_album_tracks"] = non_album_tracks
+        return payload
+
     def build_root_sidebar_payload(
         self,
         *,

@@ -62,7 +62,6 @@ from music_app.services.playlist_read_seams import (
     resolve_active_view_surface,
 )
 from music_app.services.discovery_center_read_seams import build_discovery_center_page_payload
-from music_app.services.recent_listen_read_seams import build_recent_listen_payloads
 from music_app.services.shell_layout_seams import build_shell_layout_payload
 from music_app.services.state import (
     format_timestamp,
@@ -1795,6 +1794,78 @@ def _resolve_root_browse_artist_groups(
     return artist_groups
 
 
+def _view_state_fields(
+    view_request: _ViewPayloadRequest,
+    *,
+    config: object,
+    viewer_opinion_preferences: dict[str, object],
+) -> dict[str, object]:
+    """Request, settings and per-viewer fields every surface payload carries; no library data."""
+    return {
+        "query": view_request.query_raw,
+        "search_filters": view_request.search_filters,
+        "search_filter_contract": build_search_filter_contract(),
+        "search_query_contract": build_search_query_contract(),
+        "gallery_scope": view_request.gallery_scope,
+        "gallery_display_mode": view_request.gallery_display_mode or DEFAULT_GALLERY_DISPLAY_MODE,
+        "gallery_scale_percent": view_request.gallery_scale_percent or DEFAULT_GALLERY_SCALE_PERCENT,
+        "local_tree_submode": view_request.local_tree_submode,
+        "visible_library_categories": view_request.visible_library_categories,
+        "app_name": config.get("APP_NAME", "Album Haven"),
+        "app_version": config.get("APP_VERSION", RELEASE_VERSION),
+        "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
+        "viewer_opinion_preferences": build_viewer_opinion_preferences_payload(
+            viewer_opinion_preferences,
+        ),
+        "popularity_browse": build_popularity_browse_payload(
+            viewer_opinion_preferences=viewer_opinion_preferences,
+        ),
+    }
+
+
+def build_home_view_state_payload(
+    *,
+    query_args: object,
+    config: object,
+    library_state: Mapping[str, object],
+) -> dict[str, object]:
+    """Home's payload without library data: the caller adds the sidebar and counts from Postgres.
+
+    The client keeps any field a payload omits from the previous view, so every browse field is cleared;
+    the version links and ignored versions Home never reads keep their loaded values.
+    """
+    view_request = _resolve_view_payload_request(active_surface_override="home", query_args=query_args)
+    return {
+        "surface": build_view_surface_payload(view_request.active_surface),
+        "shell_layout": build_shell_layout_payload(
+            active_surface=view_request.active_surface,
+            selected_artist="",
+            local_tree_submode=view_request.local_tree_submode,
+        ),
+        **_view_state_fields(
+            view_request,
+            config=config,
+            viewer_opinion_preferences=resolve_viewer_opinion_preferences(
+                library_state.get("viewer_opinion_preferences", {})
+            ),
+        ),
+        "query": "",
+        "selected_artist": "",
+        "all_artists_active": False,
+        "artist_groups": [],
+        "primary_artist_groups": [],
+        "family_artist_groups": [],
+        "related_artists": [],
+        "artist_family_filters": [],
+        "related_filter_artists": [],
+        "primary_filter_active": False,
+        "search_context": None,
+        "non_album_tracks": [],
+        "non_album_tracks_deferred": True,
+        "payload_tier": "full",
+    }
+
+
 def build_view_payload(
     *,
     public_safe: bool = False,
@@ -1840,8 +1911,6 @@ def build_view_payload(
     sidebar_only_payload = view_request.sidebar_only_payload
     omit_sidebar = view_request.omit_sidebar
     search_filters = view_request.search_filters
-    search_filter_contract = build_search_filter_contract()
-    search_query_contract = build_search_query_contract()
     if active_surface == "playlists":
         manual_versions_started_at = time.perf_counter()
         manual_version_links = load_manual_version_links(config)
@@ -1867,27 +1936,14 @@ def build_view_payload(
             ),
             "album_count": 0,
             "artist_count": 0,
-            "query": query_raw,
-            "search_filters": search_filters,
-            "search_filter_contract": search_filter_contract,
-            "search_query_contract": search_query_contract,
-            "gallery_scope": gallery_scope,
-            "gallery_display_mode": gallery_display_mode or DEFAULT_GALLERY_DISPLAY_MODE,
-            "gallery_scale_percent": gallery_scale_percent or DEFAULT_GALLERY_SCALE_PERCENT,
-            "local_tree_submode": local_tree_submode,
-            "visible_library_categories": visible_library_categories,
-            "app_name": config.get("APP_NAME", "Album Haven"),
-            "app_version": config.get("APP_VERSION", RELEASE_VERSION),
+            **_view_state_fields(
+                view_request,
+                config=config,
+                viewer_opinion_preferences=viewer_opinion_preferences,
+            ),
             "ignored_version_keys": ignored_version_keys,
             "manual_version_links": manual_version_links,
             "non_album_tracks": [],
-            "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
-            "viewer_opinion_preferences": build_viewer_opinion_preferences_payload(
-                viewer_opinion_preferences,
-            ),
-            "popularity_browse": build_popularity_browse_payload(
-                viewer_opinion_preferences=viewer_opinion_preferences,
-            ),
         }
         payload.update(playlist_surface_payload)
         total_elapsed_ms = round((time.perf_counter() - payload_started_at) * 1000, 2)
@@ -2724,8 +2780,8 @@ def build_view_payload(
             "artist_count": len(artists_sidebar),
             "query": query_raw,
             "search_filters": search_filters,
-            "search_filter_contract": search_filter_contract,
-            "search_query_contract": search_query_contract,
+            "search_filter_contract": build_search_filter_contract(),
+            "search_query_contract": build_search_query_contract(),
             "selected_artist": selected_artist,
             "all_artists_active": bool(query and requested_all_artists and not selected_artist),
             "show_all_artists_sidebar_link": show_all_artists_sidebar_link,
@@ -2960,32 +3016,19 @@ def build_view_payload(
                 )
             )
         ),
-        "query": query_raw,
-        "search_filters": search_filters,
-        "search_filter_contract": search_filter_contract,
-        "search_query_contract": search_query_contract,
+        **_view_state_fields(
+            view_request,
+            config=config,
+            viewer_opinion_preferences=viewer_opinion_preferences,
+        ),
+        "ignored_version_keys": ignored_version_keys,
+        "manual_version_links": manual_version_links,
         "selected_artist": selected_artist,
         "all_artists_active": bool(query and requested_all_artists and not selected_artist),
         "show_all_artists_sidebar_link": show_all_artists_sidebar_link,
         "related_filter_artists": related_filter_artists,
         "primary_filter_active": primary_filter_active,
-        "gallery_scope": gallery_scope,
-        "gallery_display_mode": gallery_display_mode or DEFAULT_GALLERY_DISPLAY_MODE,
-        "gallery_scale_percent": gallery_scale_percent or DEFAULT_GALLERY_SCALE_PERCENT,
-        "local_tree_submode": local_tree_submode,
-        "visible_library_categories": visible_library_categories,
-        "app_name": config.get("APP_NAME", "Album Haven"),
-        "app_version": config.get("APP_VERSION", RELEASE_VERSION),
-        "ignored_version_keys": ignored_version_keys,
-        "manual_version_links": manual_version_links,
         "non_album_tracks": non_album_tracks,
-        "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
-        "viewer_opinion_preferences": build_viewer_opinion_preferences_payload(
-            viewer_opinion_preferences,
-        ),
-        "popularity_browse": build_popularity_browse_payload(
-            viewer_opinion_preferences=viewer_opinion_preferences,
-        ),
     }
     artist_page_playback_context: dict[str, object] | None = None
     if selected_artist:
@@ -3084,13 +3127,6 @@ def build_home_payload(
     payload["family_artist_groups"] = []
     payload["selected_artist"] = ""
     payload["all_artists_active"] = False
-    if public_safe:
-        payload.update({
-            "recent_local_albums": [],
-            "recent_not_local_albums": [],
-        })
-    else:
-        payload.update(build_recent_listen_payloads(config, st.get("albums", [])))
     return payload
 
 

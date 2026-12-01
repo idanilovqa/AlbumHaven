@@ -40,6 +40,7 @@ test('mobile login, Home rows, artist drawer, search and right-side family panel
   await expect.poll(() => app.librarySectionLabelsFit()).toBeTruthy();
   await capture(page, '03-artist-navigation');
   await expect(app.artistHeading).toHaveText('Artists');
+  await expect(app.artist('Northlight')).toBeVisible();
   await expect(app.artistPlaceholderTabs).toHaveCount(0);
   await app.allArtists.click();
   await app.expectGalleryAlbumInventory([
@@ -67,6 +68,27 @@ test('mobile login, Home rows, artist drawer, search and right-side family panel
   expect(familyBounds.x + familyBounds.width).toBeCloseTo(390, 0);
   await page.keyboard.press('Escape');
   await expect(app.familyPanel).not.toBeVisible();
+  // The brand opens Home through /home-data, which answers from Postgres at once (never a "still loading"
+  // 503) and clears the artist and search it replaces.
+  const homeStatuses = [];
+  const recordHomeData = response => {
+    if (new URL(response.url()).pathname === '/home-data') homeStatuses.push(response.status());
+  };
+  page.on('response', recordHomeData);
+  const homeData = page.waitForResponse(response => new URL(response.url()).pathname === '/home-data'
+    && response.status() === 200);
+  await app.revealHeaderActions();
+  await app.homeBrand.click();
+  await homeData;
+  page.off('response', recordHomeData);
+  expect(homeStatuses.length).toBeGreaterThan(0);
+  expect(homeStatuses.filter(status => status !== 200)).toEqual([]);
+  await expect(app.homePanel).toHaveText('Nothing to show yet. Work in progress.');
+  await expect(app.galleryContextName).toHaveText('Rendref');
+  await expect(app.galleryCards.first()).not.toBeVisible();
+  await capture(page, '06-home-after-artist');
+  await app.libraryButton.click();
+  await expect(app.artist('Northlight')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

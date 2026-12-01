@@ -1449,34 +1449,40 @@ def test_asgi_home_data_reads_empty_state_once_hydration_settles_without_a_snaps
     assert queued == []
 
 
-def test_asgi_home_data_uses_postgres_root_sidebar_as_authoritative_state(app, asgi_app, monkeypatch):
+def _postgres_home_data_route(monkeypatch, asgi_read_routes, repository_class):
+    def fail_in_memory_build(**_kwargs):
+        raise AssertionError("A Postgres /home-data must not build the in-memory library payload")
+
+    def fail_hydration(*_args, **_kwargs):
+        raise AssertionError("A Postgres /home-data must not wait for or queue in-memory hydration")
+
+    monkeypatch.setattr(asgi_read_routes, "build_home_payload", fail_in_memory_build)
+    monkeypatch.setattr(asgi_read_routes, "build_view_payload", fail_in_memory_build)
+    monkeypatch.setattr(asgi_read_routes, "request_library_hydration_for_state", fail_hydration)
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", repository_class)
+    monkeypatch.setattr(
+        asgi_read_routes,
+        "select_runtime_persistence_adapter",
+        lambda seam_id, _config: type("Selection", (), {"seam_id": seam_id, "effective_backend": "postgres"})(),
+    )
+    monkeypatch.setattr(asgi_read_routes, "_log_view_data_request_from_asgi", lambda *_args: None)
+
+
+def test_asgi_home_data_answers_from_postgres_without_the_in_memory_library(app, asgi_app, monkeypatch):
+    # Production 0.11.57: every /home-data built the whole library's artist groups in memory (up to 21.8 s)
+    # and answered 503 while the in-memory inventory loaded. Home renders none of them.
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     repository_calls: list[dict[str, object]] = []
 
-    def fake_build_home_payload(**_kwargs) -> dict[str, object]:
-        return {
-            "kind": "home",
-            "recent_listens": [{"album": "Preserved home content"}],
-            "artists_sidebar": [
-                {"artist": "Stale runtime artist", "artist_display": "Stale runtime artist", "count": 1},
-            ],
-            "artist_count": 1,
-            "album_count": 99,
-            "show_all_artists_sidebar_link": False,
-        }
-
-    class FakePostgresSidebarRepository:
+    class FakePostgresHomeRepository:
         def __init__(self, config):
             assert config is app.config
 
         def build_root_sidebar_payload(self, *, query_params=None):
             _assert_off_event_loop()
             repository_calls.append(
-                {
-                    "gallery_display": query_params.get("gallery_display"),
-                    "categories": query_params.getlist("category"),
-                }
+                {"gallery_display": query_params.get("gallery_display"), "categories": query_params.getlist("category")}
             )
             return {
                 "artists_sidebar": [
@@ -1487,71 +1493,62 @@ def test_asgi_home_data_uses_postgres_root_sidebar_as_authoritative_state(app, a
                 "album_count": 2,
                 "show_all_artists_sidebar_link": True,
                 "persistence_backend": "postgres",
-                "view_data_source": "postgres_library_browse",
             }
 
-    monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", lambda _request: None)
-    monkeypatch.setattr(asgi_read_routes, "build_home_payload", fake_build_home_payload)
-    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresSidebarRepository)
-    monkeypatch.setattr(
-        asgi_read_routes,
-        "select_runtime_persistence_adapter",
-        lambda seam_id, _config: type(
-            "Selection",
-            (),
-            {"seam_id": seam_id, "effective_backend": "postgres"},
-        )(),
-    )
-    monkeypatch.setattr(asgi_read_routes, "_log_view_data_request_from_asgi", lambda *_args: None)
+        def build_root_non_album_tracks_payload(self, *, query_params=None):
+            raise AssertionError("Home loads loose tracks only when the client asks for them")
+
+    asgi_app.state.library_state.update({
+        "albums": [],
+        "scan_in_progress": False,
+        "hydrate_in_progress": True,
+        "hydration_settled": False,
+        "inventory_mutation_revision": 7,
+    })
+    _postgres_home_data_route(monkeypatch, asgi_read_routes, FakePostgresHomeRepository)
 
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "GET",
         "/home-data",
-        query={
-            "gallery_display": "covers",
-            "category": ["main_library", "new_arrivals"],
-        },
+        query={"gallery_display": "covers", "category": ["main_library", "new_arrivals"]},
     )
 
     payload = _decode_json(body)
     assert status == 200
-    assert payload["kind"] == "home"
-    assert payload["recent_listens"] == [{"album": "Preserved home content"}]
+    assert payload["surface"]["active"] == "home"
     assert payload["artists_sidebar"] == [
         {"artist": "Frank Churchill", "artist_display": "Frank Churchill", "count": 1},
         {"artist": "Larry Morey", "artist_display": "Larry Morey", "count": 1},
     ]
-    assert payload["artist_count"] == 2
-    assert payload["album_count"] == 2
+    assert (payload["artist_count"], payload["album_count"]) == (2, 2)
     assert payload["show_all_artists_sidebar_link"] is True
-    assert repository_calls == [
-        {
-            "gallery_display": "covers",
-            "categories": ["main_library", "new_arrivals"],
-        }
-    ]
+    assert payload["inventory_mutation_revision"] == 7
+    assert payload["gallery_display_mode"] == "covers"
+    assert payload["visible_library_categories"] == ["main_library", "new_arrivals"]
+    # The client keeps any omitted field from the previous view, so Home clears every browse field.
+    assert payload["query"] == ""
+    assert payload["selected_artist"] == ""
+    assert payload["all_artists_active"] is False
+    assert payload["primary_filter_active"] is False
+    assert payload["search_context"] is None
+    for field in ("artist_groups", "primary_artist_groups", "family_artist_groups", "related_artists",
+                  "artist_family_filters", "related_filter_artists", "non_album_tracks"):
+        assert payload[field] == [], field
+    assert payload["non_album_tracks_deferred"] is True
+    assert payload["payload_tier"] == "full"
+    assert "recent_local_albums" not in payload
+    assert "recent_not_local_albums" not in payload
+    assert "persistence_backend" not in payload
+    assert repository_calls == [{"gallery_display": "covers", "categories": ["main_library", "new_arrivals"]}]
 
 
-def test_asgi_home_data_omit_sidebar_keeps_postgres_counts_without_readding_sidebar(
-    app,
-    asgi_app,
-    monkeypatch,
-):
+def test_asgi_home_data_omit_sidebar_reads_postgres_counts_only(app, asgi_app, monkeypatch):
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     repository_queries: list[dict[str, object]] = []
 
-    def fake_build_home_payload(**kwargs) -> dict[str, object]:
-        assert kwargs["query_args"].get("omit_sidebar") == "1"
-        return {
-            "kind": "home",
-            "artist_count": 1,
-            "album_count": 99,
-            "show_all_artists_sidebar_link": False,
-        }
-
-    class FakePostgresSidebarRepository:
+    class FakePostgresHomeRepository:
         def __init__(self, config):
             assert config is app.config
 
@@ -1560,57 +1557,78 @@ def test_asgi_home_data_omit_sidebar_keeps_postgres_counts_without_readding_side
 
         def build_root_counts_payload(self, *, query_params=None):
             _assert_off_event_loop()
-            repository_queries.append(
-                {
-                    "omit_sidebar": query_params.get("omit_sidebar"),
-                    "gallery_display": query_params.get("gallery_display"),
-                    "categories": query_params.getlist("category"),
-                }
-            )
-            return {
-                "artist_count": 2,
-                "album_count": 3,
-                "show_all_artists_sidebar_link": True,
-            }
+            repository_queries.append({"omit_sidebar": query_params.get("omit_sidebar"),
+                                       "categories": query_params.getlist("category")})
+            return {"artist_count": 2, "album_count": 3, "show_all_artists_sidebar_link": True}
 
-    monkeypatch.setattr(asgi_read_routes, "_library_hydration_pending_for_asgi", lambda _request: None)
-    monkeypatch.setattr(asgi_read_routes, "build_home_payload", fake_build_home_payload)
-    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresSidebarRepository)
-    monkeypatch.setattr(
-        asgi_read_routes,
-        "select_runtime_persistence_adapter",
-        lambda seam_id, _config: type(
-            "Selection",
-            (),
-            {"seam_id": seam_id, "effective_backend": "postgres"},
-        )(),
-    )
-    monkeypatch.setattr(asgi_read_routes, "_log_view_data_request_from_asgi", lambda *_args: None)
+    _postgres_home_data_route(monkeypatch, asgi_read_routes, FakePostgresHomeRepository)
 
     status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/home-data",
-        query={
-            "omit_sidebar": "1",
-            "gallery_display": "list",
-            "category": ["main_library", "new_arrivals"],
-        },
+        asgi_app, "GET", "/home-data", query={"omit_sidebar": "1", "category": ["main_library"]},
     )
 
     payload = _decode_json(body)
     assert status == 200
     assert "artists_sidebar" not in payload
-    assert payload["artist_count"] == 2
-    assert payload["album_count"] == 3
+    assert (payload["artist_count"], payload["album_count"]) == (2, 3)
     assert payload["show_all_artists_sidebar_link"] is True
-    assert repository_queries == [
-        {
-            "omit_sidebar": "1",
-            "gallery_display": "list",
-            "categories": ["main_library", "new_arrivals"],
-        }
-    ]
+    assert repository_queries == [{"omit_sidebar": "1", "categories": ["main_library"]}]
+
+
+def test_asgi_home_data_loads_requested_loose_tracks_from_postgres(app, asgi_app, monkeypatch):
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    loose_track_queries: list[dict[str, object]] = []
+    loose_tracks = [{"track_ref": "loose-1", "title": "Loose One"}]
+
+    class FakePostgresHomeRepository:
+        def __init__(self, config):
+            assert config is app.config
+
+        def build_root_counts_payload(self, *, query_params=None):
+            return {"artist_count": 1, "album_count": 1, "show_all_artists_sidebar_link": True}
+
+        def build_root_non_album_tracks_payload(self, *, query_params=None):
+            _assert_off_event_loop()
+            loose_track_queries.append({
+                "include_non_album": query_params.get("include_non_album"),
+                "include_library_wide_non_album": query_params.get("include_library_wide_non_album"),
+            })
+            return {"non_album_tracks": loose_tracks, "library_non_album_tracks": loose_tracks}
+
+    _postgres_home_data_route(monkeypatch, asgi_read_routes, FakePostgresHomeRepository)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/home-data",
+        query={"omit_sidebar": "1", "include_non_album": "1", "include_library_wide_non_album": "1"},
+    )
+
+    payload = _decode_json(body)
+    assert status == 200
+    assert payload["non_album_tracks"] == loose_tracks
+    assert payload["library_non_album_tracks"] == loose_tracks
+    assert payload["non_album_tracks_deferred"] is False
+    assert loose_track_queries == [{"include_non_album": "1", "include_library_wide_non_album": "1"}]
+
+
+def test_asgi_home_data_answers_pending_while_the_postgres_projection_is_prepared(app, asgi_app, monkeypatch):
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    class PendingRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_root_sidebar_payload(self, *, query_params=None):
+            raise asgi_read_routes.GalleryProjectionPending("not ready")
+
+    _postgres_home_data_route(monkeypatch, asgi_read_routes, PendingRepository)
+
+    status, headers, body = _run_asgi_request(asgi_app, "GET", "/home-data")
+
+    assert status == 503
+    assert _decode_json(body)["code"] == "gallery_projection_pending"
+    assert headers["retry-after"] == "1"
+    assert headers["cache-control"] == "no-store"
 
 
 def test_asgi_home_data_preserves_transient_sidebar_while_scan_is_active(app, asgi_app, monkeypatch):

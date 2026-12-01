@@ -18985,3 +18985,60 @@ def test_display_cover_variant_queue_contract_probes_a_fixed_cover_count_at_prod
         growth=("stat_calls", 0),
     )
     assert small == production
+
+
+def test_root_non_album_tracks_payload_reads_loose_tracks_without_a_gallery_page(monkeypatch):
+    # Home defers its loose tracks and has no gallery page; it reads them alone, in one read-only snapshot.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    _stub_windows_media_root(monkeypatch)
+    executed: list[str] = []
+    rolled_back: list[bool] = []
+
+    class FakeConnection:
+        def execute(self, sql, params=None):
+            executed.append(" ".join(str(sql).split()))
+
+        def rollback(self):
+            rolled_back.append(True)
+
+    repository = PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app", "MUSIC_DIR": r"D:\Music"},
+        connect=lambda _database_url: FakeConnection(),
+    )
+    entry_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        repository,
+        "_load_relation_alias_maps",
+        lambda *, connection: {"alias_to_canonical": {"Broadcast": "Broadcast"},
+                               "canonical_to_aliases": {"Broadcast": ["Broadcast"]}},
+    )
+
+    def fake_load_non_album_entries(**kwargs):
+        entry_calls.append({key: kwargs[key] for key in ("view_state", "alias_to_canonical")})
+        return [{
+            "path": r"D:\Music\Broadcast\Loose\01.flac",
+            "artist": "Broadcast",
+            "album_artist": "Broadcast",
+            "album": "",
+            "title": "Root loose track",
+            "track_number": 1,
+            "duration_seconds": 90,
+            "library_root_category": "main_library",
+        }]
+
+    monkeypatch.setattr(repository, "_load_non_album_entries", fake_load_non_album_entries)
+
+    library_wide = repository.build_root_non_album_tracks_payload(
+        query_params={"include_non_album": "1", "include_library_wide_non_album": "1", "category": ["main_library"]},
+    )
+    scoped = repository.build_root_non_album_tracks_payload(query_params={"include_non_album": "1"})
+
+    assert [track["title"] for track in library_wide["non_album_tracks"]] == ["Root loose track"]
+    assert library_wide["library_non_album_tracks"] == library_wide["non_album_tracks"]
+    assert "library_non_album_tracks" not in scoped
+    assert [track["title"] for track in scoped["non_album_tracks"]] == ["Root loose track"]
+    assert entry_calls[0]["view_state"]["visible_library_categories"] == ["main_library"]
+    assert entry_calls[0]["alias_to_canonical"] == {"Broadcast": "Broadcast"}
+    assert executed == ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"] * 2
+    assert rolled_back == [True, True]

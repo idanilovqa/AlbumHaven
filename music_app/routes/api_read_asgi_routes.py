@@ -62,6 +62,7 @@ from music_app.services.persistence_selection import select_runtime_persistence_
 from music_app.services.scan_state import resolve_active_scan_browse_state
 from music_app.services.view_payloads import (
     build_home_payload,
+    build_home_view_state_payload,
     build_view_payload,
     compact_selected_artist_wire_payload,
     project_library_watch_health,
@@ -585,6 +586,13 @@ def _transient_scan_view_response(
     return JSONResponse(payload)
 
 
+def _gallery_projection_pending_response() -> JSONResponse:
+    return JSONResponse(
+        {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
+        status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
+    )
+
+
 @router.get("/view-data")
 def view_data(request: Request) -> JSONResponse:
     library_state = _library_state(request)
@@ -624,11 +632,7 @@ def view_data(request: Request) -> JSONResponse:
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_startup_preview_payload(
                 query_params=page_params, library_state=library_state)
         except GalleryProjectionPending:
-            return JSONResponse(
-                {"ok": False, "code": "gallery_projection_pending",
-                 "error": "Gallery is being prepared."},
-                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
-            )
+            return _gallery_projection_pending_response()
         except ValueError as error:
             restart = "restart required" in str(error)
             return JSONResponse({"ok": False, "error": str(error), "restart_required": restart},
@@ -666,15 +670,7 @@ def view_data(request: Request) -> JSONResponse:
                         query_params=request.query_params,
                     )
                 except (GalleryProjectionPending, SearchProjectionPending):
-                    return JSONResponse(
-                        {
-                            "ok": False,
-                            "code": "gallery_projection_pending",
-                            "error": "Gallery is being prepared.",
-                        },
-                        status_code=503,
-                        headers={"Retry-After": "1", "Cache-Control": "no-store"},
-                    )
+                    return _gallery_projection_pending_response()
             payload.update(
                 {
                     field: root_sidebar_payload[field]
@@ -981,11 +977,56 @@ def _query_requires_file_backed_search_semantics(query: str) -> bool:
 
 @router.get("/home-data")
 def home_data(request: Request) -> JSONResponse:
+    library_state = _library_state(request)
+    config = _app_config(request)
+    browse_state = resolve_active_scan_browse_state(library_state)
+    if _should_use_transient_scan_browse_state(library_state, browse_state) or (
+        select_runtime_persistence_adapter("library_browse", config).effective_backend
+        != PERSISTENCE_BACKEND_POSTGRES
+    ):
+        return _in_memory_home_data_response(request, browse_state)
+    # Home renders no library content: its payload is view state plus the Postgres sidebar and counts,
+    # never the in-memory library build, so it answers while that inventory loads.
+    request_started_at = time.perf_counter()
+    # Read before the payload, as /view-data does, so a change during the request still marks it stale.
+    inventory_mutation_revision = int(library_state.get("inventory_mutation_revision") or 0)
+    query_params = request.query_params
+    omit_sidebar = _request_flag_value(query_params.get("omit_sidebar"))
+    repository = PostgresLibraryBrowseRepository(config)
+    try:
+        root_payload = (
+            repository.build_root_counts_payload if omit_sidebar else repository.build_root_sidebar_payload
+        )(query_params=query_params)
+        loose_tracks_payload = (
+            repository.build_root_non_album_tracks_payload(query_params=query_params)
+            if _request_flag_value(query_params.get("include_non_album"))
+            or _request_flag_value(query_params.get("include_library_wide_non_album"))
+            else {}
+        )
+    except (GalleryProjectionPending, SearchProjectionPending):
+        return _gallery_projection_pending_response()
+    payload = build_home_view_state_payload(
+        query_args=_AsgiQueryArgs(query_params), config=config, library_state=library_state,
+    )
+    payload.update(
+        {
+            field: root_payload[field]
+            for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link")
+            if field in root_payload
+        }
+    )
+    if loose_tracks_payload:
+        payload.update(loose_tracks_payload, non_album_tracks_deferred=False)
+    payload["inventory_mutation_revision"] = inventory_mutation_revision
+    _log_view_data_request_from_asgi(request, payload, request_started_at)
+    return JSONResponse(payload)
+
+
+def _in_memory_home_data_response(request: Request, browse_state: Mapping[str, object]) -> JSONResponse:
+    """Home while a first scan's transient state is the only inventory, or without Postgres browse."""
     if (pending := _library_hydration_pending_for_asgi(request)) is not None:
         return pending
     request_started_at = time.perf_counter()
-    library_state = _library_state(request)
-    browse_state = resolve_active_scan_browse_state(library_state)
     payload = build_home_payload(
         query_args=_AsgiQueryArgs(request.query_params),
         config=_app_config(request),
@@ -998,31 +1039,6 @@ def home_data(request: Request) -> JSONResponse:
             or request.headers.get("X-Album-Haven-Client-Surface-Class")
         ),
     )
-    if not library_state.get("scan_in_progress"):
-        selection = select_runtime_persistence_adapter("library_browse", _app_config(request))
-        if selection.effective_backend == PERSISTENCE_BACKEND_POSTGRES:
-            omit_sidebar = _request_flag_value(request.query_params.get("omit_sidebar"))
-            repository = PostgresLibraryBrowseRepository(_app_config(request))
-            payload_builder = (
-                repository.build_root_counts_payload
-                if omit_sidebar
-                else repository.build_root_sidebar_payload
-            )
-            root_sidebar_payload = payload_builder(query_params=request.query_params)
-            authoritative_fields = [
-                "artist_count",
-                "album_count",
-                "show_all_artists_sidebar_link",
-            ]
-            if not omit_sidebar:
-                authoritative_fields.insert(0, "artists_sidebar")
-            payload.update(
-                {
-                    field: root_sidebar_payload[field]
-                    for field in authoritative_fields
-                    if field in root_sidebar_payload
-                }
-            )
     _log_view_data_request_from_asgi(request, payload, request_started_at)
     return JSONResponse(payload)
 

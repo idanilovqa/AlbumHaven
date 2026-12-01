@@ -2742,3 +2742,57 @@ test('paged source hydration retains navigation location but captures continuati
   assert.equal(c.state.view.gallery_page_scope.gallery_scope, 'all');
   assert.deepEqual(Array.from(c.state.view.gallery_page_scope.visible_library_categories), ['hoard']);
 });
+
+test('a Home payload clears the previous selected-artist and search view it replaces', () => {
+  const { normalizeViewPayload } = loadHelpers();
+  const previousView = {
+    surface: { active: 'albums' },
+    query: 'broadcast',
+    selected_artist: 'Broadcast',
+    all_artists_active: true,
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    primary_artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    family_artist_groups: [{ artist: 'Trish Keenan', albums: [{ key: 'solo' }] }],
+    related_artists: ['Trish Keenan'],
+    related_filter_artists: ['Trish Keenan'],
+    primary_filter_active: true,
+    search_context: { selected_artist: 'Broadcast', selected_artist_source: 'auto_top_match' },
+    non_album_tracks: [{ track_ref: 'loose-1' }],
+  };
+  // The Postgres /home-data payload: view state plus sidebar and counts, every browse field cleared.
+  const homePayload = {
+    surface: { active: 'home' },
+    query: '',
+    selected_artist: '',
+    all_artists_active: false,
+    artist_groups: [],
+    primary_artist_groups: [],
+    family_artist_groups: [],
+    related_artists: [],
+    artist_family_filters: [],
+    related_filter_artists: [],
+    primary_filter_active: false,
+    search_context: null,
+    non_album_tracks: [],
+    non_album_tracks_deferred: true,
+    payload_tier: 'full',
+    artists_sidebar: [{ artist: 'Broadcast', artist_display: 'Broadcast', count: 1 }],
+    artist_count: 1,
+    album_count: 1,
+  };
+
+  const view = JSON.parse(JSON.stringify(normalizeViewPayload(homePayload, previousView)));
+
+  assert.equal(view.surface.active, 'home');
+  assert.equal(view.query, '');
+  assert.equal(view.selected_artist, '');
+  assert.equal(view.all_artists_active, false);
+  assert.equal(view.primary_filter_active, false);
+  assert.equal(view.search_context, null);
+  for (const field of ['artist_groups', 'primary_artist_groups', 'family_artist_groups',
+    'related_artists', 'related_filter_artists', 'non_album_tracks']) {
+    assert.deepEqual(view[field], [], field);
+  }
+  assert.equal(view.non_album_tracks_deferred, true);
+  assert.deepEqual(view.artists_sidebar, [{ artist: 'Broadcast', artist_display: 'Broadcast', count: 1 }]);
+});

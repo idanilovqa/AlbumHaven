@@ -1078,3 +1078,30 @@ def prepare_isolated_database(setup_database_url: str, runtime_database_url: str
     seed_bootstrap_owner_and_library(setup_database_url)
     assert_runtime_connection(runtime_database_url)
     assert_runtime_grants(runtime_database_url)
+    _DROPPED_BASELINES.discard(setup_database_url)
+
+
+# Setup URLs whose application schemas were dropped and not prepared again since: the database may hold no
+# schemas, or migrations a test applied outside the ledger.
+_DROPPED_BASELINES: set[str] = set()
+
+
+def drop_application_schemas(setup_database_url: str) -> None:
+    """Drop every application schema. Until prepare_isolated_database runs again, the database is owed its
+    prepared baseline, which restore_dropped_baselines rebuilds after the test (tests/py/conftest.py)."""
+    _DROPPED_BASELINES.add(setup_database_url)
+    with _connect(setup_database_url) as connection:
+        _assert_connected_role(connection, SETUP_ROLE)
+        connection.execute(f"drop schema if exists {', '.join(_APPLICATION_SCHEMAS)} cascade")
+
+
+def restore_dropped_baselines() -> None:
+    """Rebuild, from empty schemas, the prepared baseline of the isolated database a test left dropped or
+    partly migrated, so the next test never depends on which test ran before it."""
+    if not _DROPPED_BASELINES:
+        return
+    setup_url, runtime_url = resolve_isolated_database_urls()
+    if _DROPPED_BASELINES != {setup_url}:
+        raise RuntimeError("A dropped isolated database is not the configured one; it cannot be restored.")
+    drop_application_schemas(setup_url)
+    prepare_isolated_database(setup_url, runtime_url)

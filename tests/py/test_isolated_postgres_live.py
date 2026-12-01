@@ -2603,10 +2603,7 @@ def test_live_artist_search_projection_requires_matching_stale_authority(
         assert repository._artist_search_projection_is_authoritative(connection=connection) is bool(expected)
 
 
-def _drop_application_schemas(setup_url: str) -> None:
-    with isolatedPostgres._connect(setup_url) as connection:
-        isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
-        connection.execute("drop schema if exists app, integration, library, ops cascade")
+_drop_application_schemas = isolatedPostgres.drop_application_schemas
 
 
 def _lifecycle_counts(setup_url: str) -> tuple[int, int]:

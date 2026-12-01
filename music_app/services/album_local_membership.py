@@ -5,6 +5,8 @@ from collections import defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping, Iterable
 
+from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
+
 # Older scans stored this label for any folder of two album names. The strict multi-album folder rule owns the
 # reason now (multi_album_folders; owner, fix A, 2026-11-25): a stored copy of it is read as no label, and the
 # stored scan entries are never rewritten.
@@ -268,10 +270,14 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
           left join local_membership_track_overrides membership_track_override
             on membership_track_override.library_id = tracks.library_id and membership_track_override.track_id = tracks.id
            and membership_path_override.id is null
+          cross join lateral (select __PENDING_OVERRIDE__ as override_payload) membership_pending_override
           where files.scan_cache_stale is false
             and coalesce(files.scan_file_album, tracks.metadata ->> 'album', albums.title, '')
               !~* '^[![:space:]\[\(-]*non[[:space:]_-]*album([[:space:]]|$)'
             and lower(btrim(coalesce(case
+              -- An override a held publication kept back already counts (rule_state_postgres's intents).
+              when membership_pending_override.override_payload is not null
+                then membership_pending_override.override_payload ->> 'exception_type'
               when membership_path_override.override_payload ? 'exception_type' then membership_path_override.override_payload ->> 'exception_type'
               when jsonb_typeof(membership_path_override.override_payload) = 'string' then membership_path_override.override_payload #>> '{}'
               when membership_track_override.override_payload ? 'exception_type' then membership_track_override.override_payload ->> 'exception_type'
@@ -311,4 +317,6 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
         )
     """.replace("__PHYSICAL_ROOT__", physical_album_root_sql("files.private_path")).replace(
         "__PHYSICAL_FOLDER__", physical_album_folder_sql("files.private_path")
-    ).replace("__SCOPE_SEEDS__", seeds).replace("__SCOPE_JOIN__", scope_join)
+    ).replace("__SCOPE_SEEDS__", seeds).replace("__SCOPE_JOIN__", scope_join).replace(
+        "__PENDING_OVERRIDE__", pending_exception_override_payload_sql("tracks.library_id", "files.private_path")
+    )

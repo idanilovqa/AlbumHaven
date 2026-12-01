@@ -201,48 +201,32 @@ class RuleStatePostgresAdapter:
                 )
 
     def load_exception_overrides(self) -> dict[str, str]:
-        overrides: dict[str, str] = {}
-        for row in self._load_rows(_load_exception_overrides_sql()):
-            row_payload = _row_mapping(row, ("track_key", "override_payload", "exception_type"))
-            track_key = _text(row_payload.get("track_key"))
-            if not track_key:
-                continue
-            overrides[track_key] = _exception_type_from_payload(row_payload)
-        return overrides
+        """The stored overrides with the pending intents laid over them, read in one statement."""
+        payloads: dict[str, dict[str, object]] = {}
+        for row in self._load_rows(_load_exception_overrides_with_intents_sql()):
+            _fold_exception_override_intent(payloads, _row_mapping(row, ("id", "action", "overrides")))
+        return {
+            track_key: _exception_type_from_payload({"override_payload": payload})
+            for track_key, payload in payloads.items()
+        }
 
-    def save_exception_overrides(self, overrides: Mapping[object, object] | None) -> None:
-        normalized = _normalize_exception_overrides(overrides)
-        with self._connect_to_database() as connection:
-            with _transaction(connection):
-                _ensure_bootstrap_context(connection)
-                if not normalized:
-                    connection.execute(_delete_table_rows_sql("exception_overrides"))
-                    return
-                for track_key, override_payload in sorted(normalized.items()):
-                    connection.execute(
-                        _upsert_exception_override_sql(),
-                        (track_key, _jsonb(override_payload)),
-                    )
-                connection.execute(
-                    _delete_exception_overrides_except_sql(),
-                    (len(normalized), sorted(normalized)),
-                )
+    def save_exception_overrides(self, overrides: Mapping[object, object] | None) -> str:
+        return self._write_exception_overrides("replace", _normalize_exception_overrides(overrides))
 
     def upsert_exception_overrides(
         self,
         overrides: Mapping[object, object] | None,
-    ) -> None:
+    ) -> str:
         normalized = _normalize_exception_overrides(overrides)
         if not normalized:
-            return
+            return "applied"
+        return self._write_exception_overrides("upsert", normalized)
+
+    def _write_exception_overrides(self, action: str, overrides: dict[str, dict[str, str]]) -> str:
         with self._connect_to_database() as connection:
             with _transaction(connection):
                 _ensure_bootstrap_context(connection)
-                for track_key, override_payload in sorted(normalized.items()):
-                    connection.execute(
-                        _upsert_exception_override_sql(),
-                        (track_key, _jsonb(override_payload)),
-                    )
+                return write_exception_overrides_bounded(connection, action, overrides)
 
     def _load_rows(self, sql: str) -> list[object]:
         with self._connect_to_database() as connection:
@@ -279,6 +263,94 @@ def _connect(database_url: str) -> Any:
 # request answers well inside a second either way (6.5, deadlock part 3).
 PUBLICATION_WAIT_MS = 500
 _INTENT_FIELDS = ("id", "action", "repair_keys", "album_keys", "remove_keys", "labels")
+
+
+def write_exception_overrides_bounded(
+    connection: Any, action: str, overrides: Mapping[str, Mapping[str, object]],
+) -> str:
+    """"applied", or "pending" when a publication holds the inventory lock past the bound.
+
+    An override marks its file's loose group (0294's trigger); a save or scan marks its groups under the
+    inventory publication lock, so the write takes that lock before any row, as an ignored repair does. It
+    never waits longer than PUBLICATION_WAIT_MS (6.5): past it, the write keeps a durable intent that every
+    read of the overrides already shows, and the drain applies it after the publication, in order
+    (exception_override_intents). Runs in the caller's transaction."""
+    payloads = {key: dict(value) for key, value in overrides.items()}
+    connection.execute(f"set local lock_timeout = '{PUBLICATION_WAIT_MS}ms'")
+    try:
+        with _transaction(connection):
+            connection.execute(_inventory_publication_lock_sql())
+            # Intents kept earlier come first: a write never overtakes an older one (the Exception/Album
+            # rule relies on that order).
+            apply_pending_exception_override_intents(connection)
+            _apply_exception_override_intent(connection, {"action": action, "overrides": payloads})
+        return "applied"
+    except _LockNotAvailable:
+        connection.execute(_insert_exception_override_intent_sql(), (action, _jsonb(payloads)))
+        return "pending"
+
+
+def apply_pending_exception_override_intents(connection: Any) -> int:
+    """Apply and drop every kept override intent, oldest first, under the inventory publication lock the
+    caller holds. Each applies in its own savepoint: one that cannot be applied is failed and logged (reads
+    then skip it), and the others still apply. Returns how many it applied."""
+    return _apply_exception_override_intents(connection, [
+        _row_mapping(row, ("id", "action", "overrides")) for row in connection.execute(
+            _load_exception_override_intents_sql().rstrip() + " for update of intents").fetchall()])
+
+
+def _apply_exception_override_intents(connection: Any, rows: list[dict[str, object]]) -> int:
+    applied = []
+    for intent in rows:
+        try:
+            with _transaction(connection):
+                _apply_exception_override_intent(connection, intent)
+        except Exception as error:  # this intent alone: the rest goes on
+            _LOGGER.warning("An exception-override intent failed and was not applied (tracks %s): %s",
+                            ", ".join(sorted(dict(intent.get("overrides") or {}))), error)
+            connection.execute(
+                "update library.exception_override_intents set failed_at = now(), failure = %s where id = %s",
+                (str(error)[:500], int(intent["id"])))
+            continue
+        applied.append(int(intent["id"]))
+    if applied:
+        connection.execute("delete from library.exception_override_intents where id = any(%s::bigint[])", (applied,))
+    return len(applied)
+
+
+def _apply_exception_override_intent(connection: Any, intent: Mapping[str, object]) -> None:
+    overrides = {_text(key): value for key, value in dict(intent.get("overrides") or {}).items() if _text(key)}
+    for track_key, override_payload in sorted(overrides.items()):
+        connection.execute(_upsert_exception_override_sql(), (track_key, _jsonb(dict(override_payload))))
+    if intent.get("action") == "replace":
+        connection.execute(_delete_exception_overrides_except_sql(), (len(overrides), sorted(overrides)))
+
+
+def _fold_exception_override_intent(payloads: dict[str, dict[str, object]], intent: Mapping[str, object]) -> None:
+    """Lay one write over ``payloads`` as the SQL applies it: each payload merges into its track's, and a
+    replacing write drops every track it does not name."""
+    overrides = {_text(key): dict(value) if isinstance(value, Mapping) else {"exception_type": value}
+                 for key, value in dict(intent.get("overrides") or {}).items() if _text(key)}
+    if intent.get("action") == "replace":
+        kept = {key: payloads[key] for key in overrides if key in payloads}
+        payloads.clear()
+        payloads.update(kept)
+    for track_key, payload in overrides.items():
+        payloads[track_key] = {**payloads.get(track_key, {}), **payload}
+
+
+def pending_exception_override_payload_sql(library_id: str, track_key: str) -> str:
+    """A scalar subquery: the newest pending override payload that sets an exception for one file, or null.
+    The GIN index on the pending intents (0320) answers ``overrides ? path``; the table holds only writes a
+    held publication kept back, so it is empty almost always."""
+    return f"""(
+          select pending.overrides -> {track_key}
+          from library.exception_override_intents pending
+          where pending.library_id = {library_id} and pending.failed_at is null
+            and pending.overrides ? {track_key}
+            and (pending.overrides -> {track_key}) ? 'exception_type'
+          order by pending.id desc
+          limit 1)"""
 
 
 def _inventory_publication_lock_sql() -> str:
@@ -371,8 +443,20 @@ def apply_pending_ignored_repair_intents(connection: Any) -> int:
     """Apply and drop every kept ignored-repair intent, oldest first. The caller holds the inventory
     publication lock in this transaction, so no intent is applied twice or out of order. Each applies in its
     own savepoint: one that cannot be applied is failed and logged, and the others still apply (6.5)."""
-    rows = [_row_mapping(row, _INTENT_FIELDS) for row in connection.execute(
-        _load_ignored_repair_intents_sql().rstrip() + " for update of intents").fetchall()]
+    return _apply_ignored_repair_intents(connection, [_row_mapping(row, _INTENT_FIELDS) for row in connection.execute(
+        _load_ignored_repair_intents_sql().rstrip() + " for update of intents").fetchall()])
+
+
+def apply_pending_intents(connection: Any) -> tuple[int, int]:
+    """The drain's pass: every kept ignored-repair and exception-override intent, read in one statement and
+    applied oldest first, each kind in its own order. Returns how many of each it applied."""
+    rows = [_row_mapping(row, ("kind", "intent")) for row in connection.execute(_load_pending_intents_sql()).fetchall()]
+    intents = {kind: [dict(row["intent"]) for row in rows if row.get("kind") == kind] for kind in ("ignored", "override")}
+    return (_apply_ignored_repair_intents(connection, intents["ignored"]),
+            _apply_exception_override_intents(connection, intents["override"]))
+
+
+def _apply_ignored_repair_intents(connection: Any, rows: list[dict[str, object]]) -> int:
     applied = []
     for intent in rows:
         try:
@@ -644,18 +728,72 @@ def _load_manual_versions_sql() -> str:
     )
 
 
-def _load_exception_overrides_sql() -> str:
+def _load_exception_overrides_with_intents_sql() -> str:
+    """Each stored override as an upsert of itself, then the pending intents, oldest first."""
     return (
         _bootstrap_context_sql()
         + """
-        select
-          library.exception_overrides.track_key,
-          library.exception_overrides.override_payload,
-          library.exception_overrides.override_payload ->> 'exception_type' as exception_type
-        from library.exception_overrides
-        join bootstrap_context
-          on bootstrap_context.library_id = library.exception_overrides.library_id
-        order by library.exception_overrides.track_key;
+        select null::bigint as id, 'upsert' as action,
+               jsonb_build_object(overrides.track_key, overrides.override_payload) as overrides
+        from library.exception_overrides overrides
+        join bootstrap_context on overrides.library_id = bootstrap_context.library_id
+        union all
+        select intents.id, intents.action, intents.overrides
+        from library.exception_override_intents intents
+        join bootstrap_context on intents.library_id = bootstrap_context.library_id
+        where intents.failed_at is null
+        order by id nulls first
+    """
+    )
+
+
+def _load_exception_override_intents_sql() -> str:
+    return (
+        _bootstrap_context_sql()
+        + """
+        select intents.id, intents.action, intents.overrides
+        from library.exception_override_intents intents
+        join bootstrap_context on intents.library_id = bootstrap_context.library_id
+        where intents.failed_at is null
+        order by intents.id
+    """
+    )
+
+
+def _load_pending_intents_sql() -> str:
+    """Both kinds of pending intents, locked, one row per intent: its kind and its columns as JSON."""
+    return (
+        _bootstrap_context_sql()
+        + """
+        , ignored as (
+          select intents.id, intents.action, intents.repair_keys, intents.album_keys, intents.remove_keys,
+                 intents.labels
+          from library.ignored_repair_intents intents
+          join bootstrap_context on intents.library_id = bootstrap_context.library_id
+          where intents.failed_at is null
+          for update of intents
+        ), override_rows as (
+          select intents.id, intents.action, intents.overrides
+          from library.exception_override_intents intents
+          join bootstrap_context on intents.library_id = bootstrap_context.library_id
+          where intents.failed_at is null
+          for update of intents
+        )
+        select 'ignored' as kind, to_jsonb(ignored) as intent, ignored.id from ignored
+        union all
+        select 'override', to_jsonb(override_rows), override_rows.id from override_rows
+        order by kind, id
+    """
+    )
+
+
+def _insert_exception_override_intent_sql() -> str:
+    return (
+        _bootstrap_context_sql()
+        + """
+        insert into library.exception_override_intents (library_id, action, overrides)
+        select bootstrap_context.library_id, %s, %s
+        from bootstrap_context;
     """
     )
 

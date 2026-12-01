@@ -1142,8 +1142,9 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
     metadata_sql = """
         select
           coalesce((metadata ->> 'inventory_mutation_revision')::bigint, 0) as revision,
+          metadata #> '{scan_cache,relation_views}' is null as relation_views_copy_absent,
           encode(convert_to(coalesce(
-            (metadata #> '{scan_cache,relation_views}')::text, 'null'
+            library.local_relation_views(id, true)::text, 'null'
           ), 'UTF8'), 'hex') as relation_views_bytes,
           encode(convert_to(coalesce(
             (metadata #> '{scan_cache,relation_projection}')::text, 'null'
@@ -1190,6 +1191,8 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
         before = connection.execute(metadata_sql).fetchone()
 
     assert before["readiness_status"] == "ready"
+    # 0312: the relation views live in their indexed rows; the library row keeps no copy of them.
+    assert before["relation_views_copy_absent"] is True
     assert before["relation_views_bytes"] != "6e756c6c"
     assert before["relation_projection_bytes"] != "6e756c6c"
 
@@ -1257,6 +1260,7 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
     assert removed["removed_album_count"] == 1
     assert remaining == {"albums": 0, "tracks": 0, "files": 0}
     assert after["revision"] == before["revision"] + 1
+    assert after["relation_views_copy_absent"] is True
     assert after["relation_views_bytes"] == before["relation_views_bytes"]
     assert after["relation_projection_bytes"] == before["relation_projection_bytes"]
     assert after["relations_last_built_bytes"] == before["relations_last_built_bytes"]

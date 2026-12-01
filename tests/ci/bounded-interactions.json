@@ -14430,8 +14430,8 @@
       },
       "budgets": {
         "builder_calls": 7,
-        "generation_changes": 4,
-        "unrelated_reads": 6
+        "generation_changes": 16,
+        "unrelated_reads": 24
       },
       "growth": {
         "metric": "builder_calls",

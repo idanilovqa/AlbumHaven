@@ -572,9 +572,12 @@ def test_native_scan_invalidation_recovers_root_snapshot_publication(gallery_inv
     # up here as 4.
     # Edits always save (R3/R4): the relation replay now patches each header from its own generation by the
     # journal's albums instead of asking for a full republication. After the relation rebuild the scopes are
-    # already current, so the second full publication of both scopes is gone: 2 (the pre-pass) without a
-    # failure, and 0 after one, since the failed attempt's pre-pass already published them.
-    assert refreshes[-1].result(timeout=10) == {"built": 0 if fail_first else 2}
+    # already current, so the second full publication of every scope is gone: one per scope (the pre-pass)
+    # without a failure, and 0 after one, since the failed attempt's pre-pass already published them. Startup
+    # and this refresh own every Sources scope (6e6b25199), not only the two above.
+    scopes = len(gallery.common_gallery_scope_params())
+    assert scopes == 8
+    assert refreshes[-1].result(timeout=10) == {"built": 0 if fail_first else scopes}
     assert len(attempts) == (2 if fail_first else 1)
     assert not repository._load_relation_alias_maps().get("projection_stale_reason")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -851,14 +854,15 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
                   Jsonb(rows))).fetchone()["published"]
 
         class Recording:
-            """Records each bounds query the page runs, to explain it afterwards."""
+            """Records each membership read the page runs, to explain it afterwards."""
 
             def __init__(self, connection):
                 self.connection, self.bounds = connection, []
 
             def execute(self, query, params=None):
-                if "join library.gallery_membership_artists artist" in str(query):
-                    self.bounds.append((str(query), dict(params or {})))
+                text = str(query)
+                if "library.gallery_membership_artists" in text or "library.gallery_membership_entries" in text:
+                    self.bounds.append((text, dict(params or {})))
                 return self.connection.execute(query, params)
 
             def __getattr__(self, name):
@@ -880,6 +884,7 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
                 connection, fixture.view_state, {"gallery_page_size": "60", "gallery_anchor_artist": "Artist 0666"})
             anchored_ms = (monotonic() - started) * 1000
             assert metadata.get("previous_cursor"), "the anchored page has a previous page"
+            anchored_reads = len(connection.bounds)
             started = monotonic()
             previous, _sidebar, _count, _metadata = gallery.load_gallery_projection_page(
                 connection, fixture.view_state,
@@ -887,10 +892,13 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
                  "gallery_page_direction": "previous"})
             previous_ms = (monotonic() - started) * 1000
 
-            assert {"artist_name", "ordinal"} <= {key for _query, params in connection.bounds
-                                                  for key, value in params.items() if value is not None}, (
-                "both bounds forms ran: by artist name and by ordinal"
-            )
+            # Both bounds forms ran (e01e5fcbe, M7: no ordinal form): the anchor by artist name, and the previous
+            # page walking back over the per-artist counts from its cursor's artist.
+            assert any(params.get("artist_name") for _query, params in connection.bounds[:anchored_reads]), (
+                "the anchored page found its artist by name")
+            assert any("from library.gallery_membership_artists" in query and " desc" in query
+                       and params.get("artist_id") for query, params in connection.bounds[anchored_reads:]), (
+                "the previous page walked back over the per-artist counts")
             explained = [raw.execute("explain (analyze, buffers, format json) " + query, params)
                          .fetchone()["QUERY PLAN"][0] for query, params in connection.bounds]
     finally:
@@ -909,7 +917,7 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
     assert previous_ms < 1000, f"previous-page gallery request took {previous_ms:.0f} ms"
     for plan in explained:
         buffers = plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
-        assert buffers < 1000, f"a bounds query read {buffers} buffers: {json.dumps(plan)[:400]}"
+        assert buffers < 1000, f"a membership read read {buffers} buffers: {json.dumps(plan)[:400]}"
 
 
 def test_a_cover_look_up_save_journals_one_album_and_its_owner_drains_it_alone(gallery_inventory, monkeypatch):

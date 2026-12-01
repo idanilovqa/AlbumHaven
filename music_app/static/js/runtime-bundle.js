@@ -14648,19 +14648,14 @@ function sendAndroidBridgeCommand(name, payload = {}) {
   });
 }
 
-// A page that paints is alive, also while it waits on a slow server ("Loading selection"): its
-// requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable), so
-// only a document that cannot paint needs the shell to replace it.
-function foregroundDocumentHealthy() {
-  return document.visibilityState !== 'hidden';
-}
-
 // The native shell replaces a foregrounded document only when it cannot paint and report healthy.
+// A page that paints is alive, also while it waits on a slow server ("Loading selection"): its
+// requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable).
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (foregroundDocumentHealthy()) {
+    if (document.visibilityState !== 'hidden') {
       void sendAndroidBridgeCommand('shell.foregroundReady', { token }).catch(() => {});
     } else if (Date.now() < deadline) {
       setTimeout(afterPaint, 100);

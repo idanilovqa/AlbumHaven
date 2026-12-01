@@ -72,7 +72,7 @@ export async function enrollListenerMember(ownerPage, freshBrowserSession, { ori
   // 46472191335, 46526108848). Everything the member's page receives is recorded from its next library page on.
   await session.page.goto('about:blank');
   const markers = memberPathMarkers(fixture);
-  const exposure = observePathExposure(session.page, { origin, markers });
+  const exposure = await observePathExposure(session.page, { origin, markers });
   await editor.openEditUser(username);
   await ownerPage.reload();
   await expectExactCapabilityProfile(editor, LISTENER);

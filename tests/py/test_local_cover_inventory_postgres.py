@@ -390,43 +390,39 @@ def test_inventory_changes_read_and_write_only_what_they_change_at_two_library_s
     assert costs["root-level event"][2_000][0] == costs["idle poll"][2_000][0] == 0
 
 
-def test_publish_keeps_each_album_cover_revision_the_hash_of_its_published_cover(watcher_repair_inventory):
-    """FTC-COVERS-011: an album an older scan stored without a cover revision takes the hash the inventory
-    publishes for its cover file, so the gallery and Cover Look Up name that file by the same revision.
 
-    Only albums whose cover is a published image change, only their revision (and its copies in their track
-    entries); a revision that already matches is not rewritten and cover ownership is left alone."""
+def test_publish_records_the_cover_file_hash_only_beside_the_published_folders_albums(watcher_repair_inventory):
+    """FTC-COVERS-011: an album an older scan stored without a cover revision gets the hash the inventory
+    publishes for its cover file, kept apart from cover_revision, so its gallery card names the file as
+    Cover Look Up does while no saved art choice is implied.
+
+    Only albums whose cover_path is a published image change; an album in the folder whose cover was not
+    published, and an album in another folder, are untouched; an unchanged record is not rewritten; cover
+    revision, ownership, selection and the track entries are left alone."""
     import hashlib
 
     fixture = watcher_repair_inventory
     music = Path(fixture.roots[0]["path"])
-    covers = {}
-    entries = []
-    for name, stored_revision, origin in (
-        ("Matched", None, "user"), ("Unmatched", None, "automatic"),
-        ("Current", "current", "automatic"), ("Stale", "stale", "automatic"),
+    covers, entries = {}, []
+    for name, cover_name, revision, origin in (
+        ("Matched", "cover.jpg", None, "user"), ("Revised", "cover.jpg", "saved-revision", "automatic"),
+        ("Unmatched", "folder.jpg", None, "automatic"), ("Elsewhere", "cover.jpg", None, "automatic"),
     ):
-        cover = music / "Owner" / name / "cover.jpg"
+        cover = music / "Owner" / name / cover_name
         cover.parent.mkdir(parents=True, exist_ok=True)
         cover.write_bytes(f"{name} cover bytes".encode())
         covers[name] = (cover, hashlib.sha256(cover.read_bytes()).hexdigest())
-        revision = covers[name][1] if stored_revision == "current" else stored_revision
         for track in ("one", "two"):
             entries.append({**fixture.entry(f"Owner/{name}/{track}.flac", album=name),
-                            "cover_path": str(cover), "cover_revision": revision,
-                            "cover_selection_origin": origin})
+                            "cover_path": str(cover), "cover_revision": revision, "cover_selection_origin": origin})
     fixture.seed(*entries)
 
     def albums():
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             rows = connection.execute(
-                """select albums.title, albums.xmin::text as version, albums.metadata ->> 'cover_revision' as revision,
-                          albums.metadata ->> 'cover_selection_origin' as origin,
-                          array_agg(distinct coalesce(files.metadata #>> '{scan_cache,file_entry,cover_revision}', '')
-                                    order by coalesce(files.metadata #>> '{scan_cache,file_entry,cover_revision}', ''))
-                            as track_revisions,
-                          array_agg(distinct files.metadata #>> '{scan_cache,file_entry,cover_selection_origin}')
-                            as track_origins
+                """select albums.title, albums.xmin::text as version, albums.cover_path,
+                          albums.metadata - 'cover_file_hash' as metadata, albums.metadata -> 'cover_file_hash' as recorded,
+                          array_agg(files.metadata order by files.private_path) as track_entries
                    from library.local_albums albums
                    join library.local_tracks tracks on tracks.album_id = albums.id
                    join library.local_track_files files on files.track_id = tracks.id
@@ -434,24 +430,32 @@ def test_publish_keeps_each_album_cover_revision_the_hash_of_its_published_cover
             ).fetchall()
         return {row["title"]: dict(row) for row in rows}
 
+    def publish(name):
+        folder = covers[name][0].parent
+        repository.request(folder)
+        published = [
+            {"path": str(folder / "cover.jpg"),
+             "sha256": covers[name][1] if covers[name][0].name == "cover.jpg" else hashlib.sha256(b"other").hexdigest()},
+            {"path": str(folder / "Art" / "Back.jpg"), "sha256": hashlib.sha256(b"back").hexdigest()},
+            {"path": str(folder / "unhashed.jpg")},
+        ]
+        assert repository.publish(folder, 1, published)
+
     before = albums()
-    assert before["Matched"]["revision"] is None and before["Matched"]["track_revisions"] == [""]
     repository = LocalCoverInventoryRepository(fixture.config, connect=isolatedPostgres._connect)
-    for name in ("Matched", "Current", "Stale"):
-        cover, sha256 = covers[name]
-        back = cover.parent / "Art" / "Back.jpg"
-        repository.request(cover.parent)
-        assert repository.publish(cover.parent, 1, [
-            {"path": str(cover), "sha256": sha256},
-            {"path": str(back), "sha256": hashlib.sha256(b"back").hexdigest()},
-            {"path": str(cover.parent / "unhashed.jpg")},
-        ])
+    for name in ("Matched", "Revised", "Unmatched"):
+        publish(name)
     after = albums()
 
-    for name in ("Matched", "Stale"):
-        assert after[name]["revision"] == covers[name][1], f"{name} takes its published cover's hash"
-        assert after[name]["track_revisions"] == [covers[name][1]], f"{name}'s track entries carry it too"
-    assert after["Unmatched"] == before["Unmatched"], "an album whose cover was not published is untouched"
-    assert after["Current"] == before["Current"], "a revision that already matches is not rewritten"
-    assert after["Matched"]["origin"] == "user" and after["Matched"]["track_origins"] == ["user"]
-    assert after["Stale"]["origin"] == "automatic"
+    for name in ("Matched", "Revised"):
+        cover, sha256 = covers[name]
+        assert after[name]["recorded"] == {"path": str(cover), "sha256": sha256}, f"{name} records its cover's hash"
+        assert after[name]["metadata"] == before[name]["metadata"], "revision, ownership and selection are unchanged"
+        assert after[name]["track_entries"] == before[name]["track_entries"], "the track entries are unchanged"
+    assert after["Revised"]["metadata"]["cover_revision"] == "saved-revision"
+    assert after["Matched"]["metadata"].get("cover_revision") is None
+    assert after["Unmatched"] == before["Unmatched"], "an album whose cover file was not published is untouched"
+    assert after["Elsewhere"] == before["Elsewhere"], "another folder's album is untouched"
+
+    publish("Matched")
+    assert albums()["Matched"]["version"] == after["Matched"]["version"], "an unchanged record is not rewritten"

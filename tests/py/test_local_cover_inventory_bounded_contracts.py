@@ -112,7 +112,7 @@ class _InventoryTables:
             self._write(row, indexed=row["revision"], claimed=False)
             return [{"root_path": params["root"]}]
         if "update library.local_albums as albums set metadata" in sql:
-            # A published folder's albums already carry its images' hashes: no album or track entry changes.
+            # A published folder's albums already record its images' hashes: no album row changes.
             return []
         if "update library.local_cover_inventory_contexts set root_path = %(root)s" in sql:
             self._write(self.contexts[params["key"]], root=params["root"], claimed=False)

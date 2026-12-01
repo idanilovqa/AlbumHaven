@@ -3496,3 +3496,25 @@ for (const [label, view, opens] of [
     if (opens) assert.deepEqual(JSON.parse(JSON.stringify(opened[0])), { libraryWide: true });
   });
 }
+
+test('album cover URLs are versioned by cover_revision, then the published file hash, then the process token', () => {
+  // FTC-COVERS-011: an album stored without a cover revision names its cover.jpg by the hash the local cover
+  // inventory published for it, as Cover Look Up's card does, instead of a per-process token.
+  const readVersion = (url) => new URL(url, 'http://127.0.0.1').searchParams.get('v');
+  const album = (fields) => ({
+    key: 'mastodon::crack the skye::2009', name: 'Crack The Skye', album_artist: 'Mastodon',
+    cover_ref: 'cover-ref-1', ...fields,
+  });
+  const cases = [
+    [{ cover_revision: 'saved-revision', cover_file_sha256: 'file-hash' }, 'saved-revision'],
+    [{ cover_file_sha256: 'file-hash' }, 'file-hash'],
+    [{}, 'process-process-a'],
+  ];
+  for (const [fields, expected] of cases) {
+    const { context } = loadHelper();
+    context.window = context;
+    context.__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__ = { bootstrap: { coverCacheToken: 'process-a' } };
+    assert.equal(readVersion(context.buildAlbumDisplayCoverUrl(album(fields))), expected, JSON.stringify(fields));
+    assert.equal(readVersion(context.buildAlbumLightboxCoverUrl(album(fields))), expected, JSON.stringify(fields));
+  }
+});

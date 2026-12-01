@@ -3039,7 +3039,7 @@ function formatCoverLookupImageCount(count) {
 // that picture at once while the rest are still placeholders.
 function buildCoverLookupSelectedCoverPreviewUrl(album) {
   const coverRef = String(album?.cover_ref || '').trim();
-  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: album?.cover_revision }) : '';
+  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) }) : '';
 }
 
 function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '') {

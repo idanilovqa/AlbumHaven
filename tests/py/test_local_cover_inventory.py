@@ -809,13 +809,13 @@ def test_the_work_slot_holds_its_session_lock_on_a_session_lease_and_releases_it
                        if acquired else [])
 
 
-class _RecordingConnection:
-    """Answers the inventory publish, then the album revision update, with the given rows."""
 
-    def __init__(self, published, updated_album_keys):
+class _RecordingConnection:
+    """Answers the inventory publish; every other statement is only recorded."""
+
+    def __init__(self, published):
         self.statements = []
         self._published = published
-        self._updated = [{"album_key": key} for key in updated_album_keys]
         self.committed = False
 
     def __enter__(self):
@@ -826,12 +826,7 @@ class _RecordingConnection:
 
     def execute(self, sql, params=None):
         self.statements.append((" ".join(sql.split()), params))
-        if "update library.local_cover_inventories" in sql:
-            rows = [{"root_path": "album"}] if self._published else []
-        elif "update library.local_albums" in sql:
-            rows = self._updated
-        else:
-            rows = []
+        rows = [{"root_path": "album"}] if self._published and "local_cover_inventories" in sql else []
         return SimpleNamespace(fetchone=lambda: rows[0] if rows else None, fetchall=lambda: rows)
 
     def commit(self):
@@ -845,33 +840,23 @@ def _publish(tmp_path, connection, candidates):
     return repository.publish(tmp_path / "Album", 4, candidates)
 
 
-def test_publish_records_each_hashed_image_as_the_revision_of_the_albums_it_covers(tmp_path):
-    from music_app.services.scan_cache_persistence import _synchronize_album_cover_file_entries_sql
-
+def test_publish_records_each_hashed_image_beside_the_albums_it_covers(tmp_path):
     cover, back = str(tmp_path / "Album" / "cover.jpg"), str(tmp_path / "Album" / "Art" / "Back.jpg")
-    connection = _RecordingConnection(published=True, updated_album_keys=["owner::album"])
+    connection = _RecordingConnection(published=True)
 
     assert _publish(tmp_path, connection, [
         {"path": cover, "sha256": "a" * 64}, {"path": back, "sha256": "b" * 64}, {"path": str(tmp_path / "x.jpg")},
     ])
 
-    (_, _), (album_sql, album_params), (sync_sql, sync_params) = connection.statements
-    assert album_params == {"paths": [cover, back], "hashes": ["a" * 64, "b" * 64]}, "only hashed images name a revision"
+    (_, _), (album_sql, album_params) = connection.statements
+    assert album_params == {"paths": [cover, back], "hashes": ["a" * 64, "b" * 64]}, "only hashed images are recorded"
     assert "albums.cover_path = published.path" in album_sql, "an album matches only by its exact cover path"
-    assert "is distinct from published.sha256" in album_sql, "a revision already equal to the hash is not rewritten"
-    assert "set metadata = albums.metadata || jsonb_build_object('cover_revision', published.sha256)" in album_sql
-    assert "cover_selection" not in album_sql, "cover ownership and selection are left alone"
-    assert sync_sql == " ".join(_synchronize_album_cover_file_entries_sql().split())
-    assert sync_params == {"album_keys": ["owner::album"]}, "the changed albums' track entries carry the revision"
+    assert "jsonb_build_object('cover_file_hash', published.recorded)" in album_sql
+    assert "jsonb_build_object('path', path, 'sha256', sha256)" in album_sql, "the hash keeps the path it describes"
+    assert "is distinct from published.recorded" in album_sql, "an unchanged record is not rewritten"
+    for authority_field in ("cover_revision", "cover_selection", "selected_local_cover_source_path"):
+        assert authority_field not in album_sql, f"{authority_field} is never written from the inventory"
     assert connection.committed
-
-
-def test_publish_syncs_no_track_entries_when_no_album_cover_changed(tmp_path):
-    connection = _RecordingConnection(published=True, updated_album_keys=[])
-
-    assert _publish(tmp_path, connection, [{"path": str(tmp_path / "Album" / "cover.jpg"), "sha256": "a" * 64}])
-
-    assert len(connection.statements) == 2, "an unmatched or already current album leaves the tracks alone"
 
 
 @pytest.mark.parametrize("published, candidates", [
@@ -880,7 +865,7 @@ def test_publish_syncs_no_track_entries_when_no_album_cover_changed(tmp_path):
     (True, []),
 ])
 def test_publish_touches_no_album_for_a_superseded_listing_or_unhashed_images(tmp_path, published, candidates):
-    connection = _RecordingConnection(published=published, updated_album_keys=["owner::album"])
+    connection = _RecordingConnection(published=published)
 
     assert _publish(tmp_path, connection, candidates) is published
 

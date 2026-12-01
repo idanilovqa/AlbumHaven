@@ -1313,6 +1313,41 @@ def test_build_startup_cover_url_uses_stable_process_token_without_filesystem_ac
     assert startup_bootstrap.build_startup_cover_url({"cover_path": cover_path}) == expected_url
 
 
+@pytest.mark.parametrize("album, version", [
+    ({"cover_revision": "saved", "cover_file_sha256": "hashed"}, "saved"),
+    ({"cover_file_sha256": "hashed"}, "hashed"),
+    ({}, None),
+])
+def test_build_startup_cover_url_versions_by_revision_then_published_file_hash(album, version):
+    """FTC-COVERS-011: cover_revision, else the inventory's hash of the cover file, else the process token."""
+    cover_path = r"\fixture.invalidlbum-haven-e2e\Artist\Album\cover.jpg"
+    expected = version or f"process-{startup_bootstrap.COVER_CACHE_PROCESS_TOKEN}"
+
+    url = startup_bootstrap.build_startup_cover_url({"cover_path": cover_path, **album})
+
+    assert url == f"/cover?path={quote(cover_path)}&size=480&v={expected}"
+
+
+def test_album_payloads_carry_the_published_cover_file_hash_only_for_the_current_cover():
+    """The hash recorded for an earlier cover path names other bytes, so no payload carries it."""
+    from music_app.services.library_browse_postgres import (
+        _root_album_browse_album_payloads,
+        _selected_artist_album_payloads,
+    )
+
+    def row(recorded_path):
+        return {"album_id": 1, "album_key": "artist::album", "album_title": "Album", "artist_name": "Artist",
+                "track_count": 1, "album_cover_path": "/music/Artist/Album/cover.jpg",
+                "album_metadata": {"cover_file_hash": {"path": recorded_path, "sha256": "f" * 64}}}
+
+    for build in (_root_album_browse_album_payloads, _selected_artist_album_payloads):
+        current = build([row("/music/Artist/Album/cover.jpg")], "Artist")
+        earlier = build([row("/music/Artist/Album/folder.jpg")], "Artist")
+        assert [album["cover_file_sha256"] for album in current] == ["f" * 64], build.__name__
+        assert [album["cover_file_sha256"] for album in earlier] == [None], build.__name__
+        assert [album["cover_revision"] for album in current] == [None], "cover_revision is not filled from it"
+
+
 def test_build_startup_cover_url_keeps_explicit_preview_url_authoritative(tmp_path, monkeypatch):
     cover_path = tmp_path / "cover.jpg"
     cover_path.write_bytes(b"real-cover-bytes")

@@ -295,11 +295,8 @@ def _inventory_cover_backup_name(candidates: list[dict[str, object]], folder: Pa
     if cover is None:
         return None
     # The same comparison the save makes (reserve_existing_cover_variant): no backup when another album image
-    # holds cover.jpg's bytes. Hashes from the index answer it; an unhashed file is compared by size, then bytes.
-    try:
-        cover_size = cover_path.stat().st_size
-    except OSError:
-        return None
+    # holds cover.jpg's bytes. Hashes from the index answer it; only an unhashed file is compared by size, then
+    # bytes, so a fully indexed folder is never read.
     cover_bytes: bytes | None = None
 
     def cover_data() -> bytes:
@@ -319,7 +316,7 @@ def _inventory_cover_backup_name(candidates: list[dict[str, object]], folder: Pa
             continue
         other_path = Path(str(item["path"]))
         try:
-            if other_path.stat().st_size == cover_size and other_path.read_bytes() == cover_data():
+            if other_path.stat().st_size == cover_path.stat().st_size and other_path.read_bytes() == cover_data():
                 return None
         except OSError:
             continue

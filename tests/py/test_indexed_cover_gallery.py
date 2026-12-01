@@ -83,16 +83,23 @@ def test_successful_empty_index_is_immediately_empty_without_disk_reads(monkeypa
     assert payload["local_inventory_pending"] is False
 
 
-def test_initial_duplicate_bytes_do_not_infer_a_saved_art_choice(monkeypatch, tmp_path):
+@pytest.mark.parametrize("recorded_hash", [False, True])
+def test_initial_duplicate_bytes_do_not_infer_a_saved_art_choice(monkeypatch, tmp_path, recorded_hash):
+    # The hash the inventory records beside an album (cover_file_hash) only versions image addresses: even
+    # beside the cover, it never makes a duplicate the selected art or one card per picture fold cover.jpg.
+    entry = {"cover_path": str(tmp_path / "cover.jpg")}
+    if recorded_hash:
+        entry["cover_file_hash"] = {"path": str(tmp_path / "cover.jpg"), "sha256": "a" * 64}
     payload = _serialize_without_file_access(
         monkeypatch, tmp_path,
         {"available": True, "complete": True, "candidates": [
             _candidate(tmp_path, "cover.jpg"), _candidate(tmp_path, "original.jpg"),
         ]},
-        {"cover_path": str(tmp_path / "cover.jpg")},
+        entry,
     )
-    assert payload["selected_source_path"] == str(tmp_path / "cover.jpg")
-    assert payload["local_covers"][1]["duplicate_of"] == str(tmp_path / "cover.jpg")
+    assert payload["selected_source_cover_path"] == str(tmp_path / "cover.jpg")
+    assert [item["is_active"] for item in payload["local_covers"]] == [True, False]
+    assert payload["local_covers"][1]["duplicate_of_cover_path"] == str(tmp_path / "cover.jpg")
     assert all("cover_revision" not in item for item in payload["local_covers"])
 
 

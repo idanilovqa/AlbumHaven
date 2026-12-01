@@ -197,12 +197,14 @@ async function readConnectedOutline(page, anchor, surface) {
     // The panel's top line is laid out in its ::after box, which may overhang the panel.
     const lineLeft = panel.left + Number.parseFloat(surfaceStyle.borderLeftWidth) + Number.parseFloat(lineStyle.left);
     const lineRight = panel.right - Number.parseFloat(surfaceStyle.borderRightWidth) - Number.parseFloat(lineStyle.right);
+    const deviceEdge = value => Math.round(value * devicePixelRatio) / devicePixelRatio;
     return {
       connectorGaps,
       connectorAccentGaps,
       topGaps,
       topLineSideWidths: { left: topLineSizes[1], right: topLineSizes[2] },
-      triggerOffsets: { left: trigger.left - lineLeft, right: lineRight - trigger.right },
+      // Owner (2026-12-01): the trigger's ring sits on its border box rounded to whole device pixels.
+      triggerOffsets: { left: deviceEdge(trigger.left) - lineLeft, right: lineRight - deviceEdge(trigger.right) },
     };
   }, {
     base64: screenshot.toString('base64'),

@@ -67,6 +67,9 @@ class ListenReplay(
     /** Records the server said belong to another owner, skipped while [owner] stays the same. */
     private val mismatched = mutableSetOf<String>()
 
+    /** Whether a kept listen of the current owner waits for the server, including one being sent. */
+    val hasWaiting: Boolean get() = next() != null
+
     fun start() = trigger()
 
     /** `GET /playback/state` answered [value]; a different owner may make other records sendable. */

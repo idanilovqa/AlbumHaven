@@ -142,6 +142,33 @@ test('FTC-IAR-W09 after the first visit, a new tab opened offline shows the save
   const started = Date.now();
   await tab.goto('/');
   const loadedAt = Date.now() - started;
+  const timeline = [];
+  let last = '';
+  for (let i = 0; i < 200; i += 1) {
+    // parity-check: allow-read-only-measurement-evaluate: reads the readiness flags of the offline tab.
+    const snap = await tab.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-album-card], .album-card')).filter(c => { const b = c.getBoundingClientRect(); return b.width > 0 && b.height > 0; }).length;
+      const m = window.__ALBUM_HAVEN_STARTUP_METRICS__ || {};
+      const loader = document.querySelector('#library-loader, [data-library-loader]');
+      const progress = document.querySelector('#startup-progress, [data-startup-progress]');
+      return {
+        cards,
+        refresh: Boolean(m.initialRefreshCompleted || m.marks?.initial_refresh_complete),
+        loaderHidden: !loader || loader.hidden,
+        progressHidden: !progress || progress.hidden,
+        busy: typeof state !== 'undefined' ? Boolean(state.busy) : null,
+        active: typeof state !== 'undefined' ? String(state.ui?.activeViewRequestUrl || '').slice(0, 120) : null,
+        pending: typeof state !== 'undefined' ? Boolean(state.ui?.pendingViewRequest) : null,
+        surface: document.body?.dataset?.activeSurface || '',
+        marks: Object.keys(m.marks || {}).join(','),
+      };
+    });
+    const key = JSON.stringify(snap);
+    if (key !== last) { timeline.push(`+${Date.now() - started} ${key}`); last = key; }
+    if (snap.cards > 0 && snap.refresh && snap.loaderHidden && snap.progressHidden && !snap.busy && !snap.active && !snap.pending) break;
+    await tab.waitForTimeout(20);
+  }
+  for (const line of timeline) console.log(`[DIAG-W09] ready ${line}`);
   await tabGallery.waitForGalleryReady();
   const elapsed = Date.now() - started;
   const { profile } = await profiler.send('Profiler.stop');

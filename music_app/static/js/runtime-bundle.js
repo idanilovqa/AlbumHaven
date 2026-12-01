@@ -50034,8 +50034,10 @@ function renderTrackModalRelease(album) {
       els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
         severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
         actionsPlacement: 'inline',
+        // Copies of one folder (FLAC and MP3 side by side) share its single folder button.
         actionsHtml: duplicateSources.map((source, index) => {
           const folder = String(source.folder_path || source.folder_name || `Folder ${index + 1}`);
+          if (duplicateSources.findIndex((other) => String(other.folder_path || other.folder_name || '') === folder) !== index) return '';
           return ButtonComponent.renderActionButton({
             icon: 'folder',
             badge: String(index + 1),
@@ -50061,7 +50063,7 @@ function renderTrackModalRelease(album) {
             type="button"
             data-track-duplicate-source-index="${index}"
             title="${sourceTitle}">
-            Files ${index + 1}
+            Files ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
           </button>
         `;
       }).join('');

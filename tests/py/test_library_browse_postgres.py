@@ -15441,8 +15441,12 @@ def _normal_problematic_product_row(*, album_key="product-album", album_title="P
     }
 
 
-@pytest.mark.parametrize("track_key, is_duplicate", [("product-track", True), ("", False)])
-def test_problematic_same_track_files_keep_duplicate_reason_scoped_to_album(track_key, is_duplicate):
+# Owner, 2026-12-01: several files of one track in one folder (same disc, number and title, durations within
+# the copy tolerance) are duplicate copies even without a shared track key; beyond the tolerance they are not.
+@pytest.mark.parametrize("track_key, copy_duration_shift, is_duplicate", [
+    ("product-track", 0, True), ("", 0, True), ("", 3, False),
+])
+def test_problematic_same_track_files_keep_duplicate_reason_scoped_to_album(track_key, copy_duration_shift, is_duplicate):
     from music_app.services.library_browse_postgres import (
         _problematic_album_projection_payloads,
         _problematic_album_summary_payload,
@@ -15452,7 +15456,8 @@ def test_problematic_same_track_files_keep_duplicate_reason_scoped_to_album(trac
     duplicate = _normal_problematic_product_row()
     duplicate["track_key"] = track_key
     duplicate["duplicate_file_count"] = 2
-    second = {**duplicate, "file_private_path": duplicate["file_private_path"].replace("01.flac", "copy.flac")}
+    second = {**duplicate, "file_private_path": duplicate["file_private_path"].replace("01.flac", "copy.flac"),
+              "duration_seconds": duplicate["duration_seconds"] + copy_duration_shift}
     second["file_entry"] = {**duplicate["file_entry"], "path": second["file_private_path"]}
     sibling = _normal_problematic_product_row(album_key="other", album_title="Other")
     sibling.update(album_id=102, track_id=502, track_key="other-track")

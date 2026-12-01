@@ -19,6 +19,9 @@
   const driftIntervalMs = 500;
   const completionHoldMs = 200;
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+  // A page the device copy answered (instant return, app-copy-worker.js) is the saved app shown at
+  // once: it finishes without the bar's closing ease, as reduced motion does.
+  const fromDeviceCopy = document.querySelector('meta[name="album-haven-app-copy"]')?.getAttribute?.('content') === 'cache';
   const markFirstVisibleFeedback = () => {
     const queue = Array.isArray(window.__ALBUM_HAVEN_STARTUP_MARKS__)
       ? window.__ALBUM_HAVEN_STARTUP_MARKS__
@@ -113,7 +116,9 @@
       // The app is ready: the page takes input now; the bar finishes on top without blocking it.
       root.dataset.startupFinishing = '';
       releasePage();
-      if (reducedMotion) {
+      if (reducedMotion || fromDeviceCopy) {
+        if (animationFrame) window.cancelAnimationFrame(animationFrame);
+        animationFrame = 0;
         render(100);
         finishHide();
       } else if (!animationFrame) {

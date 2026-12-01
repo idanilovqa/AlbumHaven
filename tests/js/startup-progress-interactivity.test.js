@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function loadStartupProgress() {
+function loadStartupProgress({ appCopyMarker = null } = {}) {
   const frames = new Map();
   let nextFrameId = 0;
   const fill = { style: {} };
@@ -42,7 +42,9 @@ function loadStartupProgress() {
   const document = {
     addEventListener() {},
     body: { children: [root, content] },
-    querySelector: () => root,
+    querySelector: selector => (selector.startsWith('meta[name="album-haven-app-copy"]')
+      ? (appCopyMarker === null ? null : { getAttribute: name => (name === 'content' ? appCopyMarker : null) })
+      : root),
   };
   const sourcePath = path.resolve(__dirname, '../../music_app/static/js/startup-progress.js');
   vm.runInNewContext(fs.readFileSync(sourcePath, 'utf8'), { document, window });
@@ -95,6 +97,32 @@ test('startup completion releases the usable app at once and holds the full bar 
 
   assert.equal(ui.root.hidden, true);
   assert.equal(ui.content.inert, false);
+});
+
+test('a page answered from the device copy hides the bar at once when the app is ready', () => {
+  const ui = loadStartupProgress({ appCopyMarker: 'cache' });
+  ui.runNextFrame(0);
+  assert.equal(ui.root.hidden, false);
+  assert.equal(ui.content.inert, true);
+
+  ui.controller.finish();
+
+  assert.equal(ui.content.inert, false);
+  assert.equal(ui.percentLabel.textContent, '100%');
+  ui.runNextFrame(16);
+  ui.runNextFrame(32);
+  assert.equal(ui.root.hidden, true);
+});
+
+test('a page the server answered, also one marked for the copy, keeps the closing ease', () => {
+  const ui = loadStartupProgress({ appCopyMarker: 'network' });
+  ui.runNextFrame(0);
+  ui.controller.finish();
+  ui.runNextFrame(16);
+  ui.runNextFrame(32);
+
+  assert.equal(ui.root.hidden, false);
+  assert.notEqual(ui.percentLabel.textContent, '100%');
 });
 
 test('a finishing startup overlay never takes pointer events', () => {

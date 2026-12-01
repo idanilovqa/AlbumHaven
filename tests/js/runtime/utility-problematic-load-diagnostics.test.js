@@ -2801,6 +2801,28 @@ test('status summary refresh removes deleted selected albums without fetching ob
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50']);
 });
 
+test('a refresh reads the kept detail of a selected album pinned past the page again (FTC-NON-ALBUM-014)', async () => {
+  const requested = [];
+  const { context } = loadHelper({ async fetch(url) {
+    requested.push(url);
+    if (String(url).includes('album_key=')) {
+      return { ok: true, status: 200, async json() {
+        return { key: 'z-later', name: 'Z Later', detail_loaded: true, tracks: [{ path: 'b.mp3' }],
+          repair_preview_rows: [], track_problem_rows: [], problematic_track_paths: [] };
+      } };
+    }
+    return { ok: true, status: 200, async json() {
+      return { items: [{ key: 'a-first', name: 'A First', detail_loaded: false }], complete: false, has_more: true };
+    } };
+  } });
+  Object.assign(context.state.utility, { loaded: true, selectedProblematicKey: 'z-later',
+    problematicFiles: [{ key: 'z-later', name: 'Z Later', detail_loaded: true, tracks: [{ path: 'a.mp3' }, { path: 'b.mp3' }] }] });
+  await context.loadProblematicFiles(true, { preserveSelectedDetail: true });
+  assert.ok(requested.some((url) => String(url).includes("album_key=z-later")), 'the pinned detail is read again');
+  const current = context.state.utility.problematicFiles.find((item) => item.key === 'z-later');
+  assert.deepEqual(current.tracks.map((track) => track.path), ['b.mp3']);
+});
+
 for (const freshFirst of [true, false]) {
   test(`obsolete status refresh cannot discard fresh detail after A to B to A (fresh first: ${freshFirst})`, async () => {
     const oldA = createDeferred(), pendingB = createDeferred(), freshA = createDeferred();

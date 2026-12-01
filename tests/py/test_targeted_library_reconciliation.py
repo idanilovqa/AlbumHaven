@@ -1838,3 +1838,33 @@ def test_a_catch_up_interrupted_during_its_root_walk_never_publishes_the_root_as
 
     assert result.health == "deferred"
     assert reconciler._repository.calls == [], "an interrupted walk published the root as deleted"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="A junction is a Windows mount of another folder.")
+def test_an_album_folder_that_is_a_junction_onto_another_drive_is_read_at_its_library_path(tmp_path):
+    """FTC-LIBROOTS-021: a Re-scan once the drive is back restores the album where the library has it."""
+    import _winapi
+
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Music"
+    drive = tmp_path / "Drive" / "Album"
+    drive.mkdir(parents=True)
+    (drive / "01.flac").write_bytes(b"media")
+    album = root / "Artist" / "Album"
+    album.parent.mkdir(parents=True)
+    _winapi.CreateJunction(str(drive), str(album))
+    repository = RecordingRepository()
+    parsed = []
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}}, repository=repository,
+        root_definitions=[{"id": "main", "path": root}], wait=lambda _seconds: None,
+        metadata_reader=lambda path: parsed.append(path) or {"path": str(path)},
+    )
+
+    result = reconciler.reconcile(_request(paths=(album,), deleted_subtrees=(album,)))
+
+    assert result.health == "healthy"
+    library_track = Path(os.path.abspath(album / "01.flac"))
+    assert parsed == [library_track]
+    assert set(repository.calls[0]["active_file_entries"]) == {str(library_track)}

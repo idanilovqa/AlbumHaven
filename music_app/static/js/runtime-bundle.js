@@ -1330,9 +1330,12 @@ function normalizeViewPayload(payload, fallbackView = null) {
       cloneRuntimeArray(source.visible_library_categories, base.visible_library_categories),
       base.visible_library_categories,
     ),
+    // A view without a query describes no search: the cleared search's context (its auto-picked artist) must not
+    // outlive it in a payload that leaves the field out.
     search_context: normalizeRuntimeSearchContext(
       source.search_context,
       Object.prototype.hasOwnProperty.call(source, 'search_context')
+        || !normalizeRuntimeString(source.query, base.query).trim()
         ? null
         : base.search_context,
     ),
@@ -1907,6 +1910,18 @@ function applyViewPayload(payload, options = {}) {
   ) {
     nextView.non_album_tracks = previousView.non_album_tracks;
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
+    nextView.non_album_tracks_deferred = false;
+  }
+  // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks
+  // it again after a same-scope view response: a count of 0 keeps the artist's empty list complete.
+  if (
+    sameNonAlbumScope
+    && nextView.non_album_tracks_deferred
+    && Number(nextView.non_album_track_count) === 0
+    && typeof hasHydratedArtistNonAlbumAvailability === 'function'
+    && hasHydratedArtistNonAlbumAvailability(nextView)
+  ) {
+    nextView.non_album_tracks = [];
     nextView.non_album_tracks_deferred = false;
   }
   if (nextView.gallery_page && !options.rootGalleryContinuation && !nextPayload?.gallery_page_scope) {
@@ -2790,8 +2805,9 @@ function showAppFormDialog(options = {}) {
   const description = get('description');
   if (description) { description.textContent = options.description || ''; description.hidden = !options.description; }
   submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
-  submit.hidden = options.mode === 'reading'; cancel.hidden = false;
-  if (options.mode === 'reading') { cancel.textContent = 'Close'; modal.classList?.add('app-form-reading'); }
+  // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
+  submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
+  if (options.mode === 'reading') modal.classList?.add('app-form-reading');
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {
@@ -2839,7 +2855,7 @@ function showAppFormDialog(options = {}) {
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => !node.disabled && !node.hidden);
+    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -3243,7 +3259,8 @@ function shouldShowLibraryLoader(view, status = {}, options = {}) {
   if (pendingViewTransition) {
     return true;
   }
-  if (hasSearch && emptyView) {
+  // A search whose only matches are loose tracks found them: it is not "Nothing found" (they show in Loose Tracks).
+  if (hasSearch && emptyView && !options.looseSearchMatches) {
     return true;
   }
   if (sidebarOnlyRootPreview && awaitingInitialDataRefresh) {
@@ -7225,6 +7242,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     forceScanPageVisible: forcedScanPageVisible,
     awaitingInitialDataRefresh: state.awaitingInitialDataRefresh,
     pendingViewTransition,
+    looseSearchMatches: typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true }),
   });
   const finalizingActiveScan = scanPageVisible
     && Boolean(data.scan_in_progress)
@@ -16625,6 +16643,63 @@ function libraryNonAlbumWaitExhausted() {
   return Boolean(retry?.exhausted) && retry.scopeKey === getLibraryNonAlbumScopeKey(state.view || {});
 }
 
+// Owner-approved (2026-11-30): a save that moves a track into Loose Tracks can make it problematic (a cleared
+// Album, say), which the row built from the edit cannot know. Each edited loose row reads its current Problematic
+// Files flag per track path, and an open Loose Tracks page shows its "!" slot without a reload.
+async function refreshLooseTrackProblemFlags(paths) {
+  const view = state.view || {};
+  const rowsFor = (path) => [view.non_album_tracks, view.library_non_album_tracks]
+    .flatMap((rows) => (Array.isArray(rows) ? rows : []))
+    .filter((row) => String(row?.path || '') === path);
+  const loosePaths = Array.from(new Set((paths || []).map((path) => String(path || '')).filter(Boolean)))
+    .filter((path) => rowsFor(path).length);
+  if (!loosePaths.length) return false;
+  // The Loose Tracks read gives each row the flag the server reads per track from the Problematic Files index.
+  const url = String(view.selected_artist || '').trim()
+    ? buildArtistNonAlbumRequestUrl(view)
+    : buildLibraryNonAlbumRequestUrl(view, { withQuery: false });
+  const payload = await fetchNonAlbumPayload(url);
+  const fresh = new Map(
+    [...(payload?.non_album_tracks || []), ...(payload?.library_non_album_tracks || [])]
+      .map((track) => [String(track?.path || ''), track]),
+  );
+  let changed = false;
+  loosePaths.forEach((path) => {
+    const answered = fresh.get(path);
+    // A row the answer does not list keeps the flag the server last sent.
+    if (!answered) return;
+    const problematic = Boolean(answered.is_problematic);
+    rowsFor(path).forEach((row) => {
+      if (Boolean(row.is_problematic) === problematic) return;
+      row.is_problematic = problematic;
+      row.problem_reasons = problematic && Array.isArray(answered.problem_reasons) ? answered.problem_reasons : [];
+      changed = true;
+    });
+  });
+  const overlay = getNonAlbumModalElements().overlay;
+  if (changed && overlay && !overlay.hidden) {
+    openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
+  }
+  return changed;
+}
+
+// A save queues the Problematic Files index pass for its albums, so the read right after it can still see the
+// old index; the edited loose rows are read again once a status poll reports the index idle.
+const looseProblemFlagsAwaitingIndex = new Set();
+
+function refreshLooseTrackProblemFlagsAfterSave(paths) {
+  (paths || []).forEach((path) => { if (String(path || '')) looseProblemFlagsAwaitingIndex.add(String(path)); });
+  return refreshLooseTrackProblemFlags(paths);
+}
+
+function refreshLooseTrackProblemFlagsOnIndexIdle(status) {
+  if (!looseProblemFlagsAwaitingIndex.size || status?.problematic_index_in_progress === true) return false;
+  const paths = Array.from(looseProblemFlagsAwaitingIndex);
+  looseProblemFlagsAwaitingIndex.clear();
+  void refreshLooseTrackProblemFlags(paths).catch(() => {});
+  return true;
+}
+
 function rerenderOpenLibraryNonAlbumModal() {
   const overlay = getNonAlbumModalElements().overlay;
   if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {
@@ -16634,11 +16709,19 @@ function rerenderOpenLibraryNonAlbumModal() {
 
 // Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
 // which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
+// A search that showed albums stays that search: when a save then leaves it only loose tracks, nothing opens.
 let looseOnlySearchOpenedScope = '';
-function openLooseTracksForLooseOnlySearch(scopeKey) {
+let looseOnlySearchWithAlbums = '';
+function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
   const view = state.view || {};
-  if (!String(view.query || '').trim() || looseOnlySearchOpenedScope === scopeKey) return;
-  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) return;
+  const query = String(view.query || '').trim();
+  if (!query) return;
+  const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
+  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
+    looseOnlySearchWithAlbums = search;
+    return;
+  }
+  if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
   looseOnlySearchOpenedScope = scopeKey;
   openNonAlbumModal({ libraryWide: true });
   // After the page's own two-frame enhancement, which lays out its sections.
@@ -16721,9 +16804,14 @@ function cancelDeferredNonAlbumRetries() {
 }
 
 function hasHydratedArtistNonAlbumAvailability(view = state.view || {}) {
-  if (!String(view.selected_artist || '').trim()) return false;
-  return view.non_album_track_count_scope
-    === getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(view, { availability: true }));
+  if (!String(view.selected_artist || '').trim() || !view.non_album_track_count_scope) return false;
+  const current = buildArtistNonAlbumRequestUrl(view, { availability: true });
+  if (view.non_album_track_count_scope === getDeferredNonAlbumScopeKey(current)) return true;
+  // The scope names the revision its answer was for; before the page knows the revision, it still answers.
+  if (current.searchParams.has('inventory_revision')) return false;
+  const answered = new URL(view.non_album_track_count_scope, 'http://localhost');
+  answered.searchParams.delete('inventory_revision');
+  return getDeferredNonAlbumScopeKey(answered) === getDeferredNonAlbumScopeKey(current);
 }
 
 async function fetchNonAlbumPayload(url) {
@@ -16751,7 +16839,16 @@ function hydrateArtistNonAlbumAvailability() {
   }
   const request = { key: scopeKey, promise: null };
   request.promise = fetchNonAlbumPayload(url).then((payload) => {
-    if (getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) !== scopeKey) {
+    const currentScopeKey = getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true }));
+    // An ask sent before the page knew the inventory revision is answered for the revision the server
+    // names: when that is the one now known, the answer is current and is not asked again.
+    const answeredUrl = new URL(url.href);
+    const answeredRevision = Number(payload?.inventory_mutation_revision);
+    if (!url.searchParams.has('inventory_revision') && Number.isSafeInteger(answeredRevision)) {
+      answeredUrl.searchParams.set('inventory_revision', String(answeredRevision));
+    }
+    const answeredScopeKey = getDeferredNonAlbumScopeKey(answeredUrl);
+    if (currentScopeKey !== scopeKey && currentScopeKey !== answeredScopeKey) {
       // The scope moved while this answer was on its way (the status poll raised the inventory revision):
       // ask again for the current scope rather than drop the answer with nothing asking again.
       return artistNonAlbumAvailabilityRequest === request
@@ -16765,7 +16862,12 @@ function hydrateArtistNonAlbumAvailability() {
       request.deferred = true;
       return state.view.non_album_track_count;
     }
-    state.view.non_album_track_count_scope = scopeKey;
+    state.view.non_album_track_count_scope = answeredScopeKey;
+    // An artist with no loose tracks has none to load: its (empty) list is complete.
+    if (state.view.non_album_track_count === 0) {
+      state.view.non_album_tracks = [];
+      state.view.non_album_tracks_deferred = false;
+    }
     settleDeferredNonAlbumRetry('artist');
     if (String(state.view.query || '').trim()
         && getVisibleNonAlbumTracks().length !== state.view.non_album_track_count) {
@@ -16831,6 +16933,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
       return tracks;
     }
     if (searching && !searchMatched) {
+      openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
       // The search is settled: an empty gallery may now say "Nothing found".
       if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
@@ -16851,6 +16954,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
+    // Whether the search found only loose tracks decides the empty gallery's "Nothing found".
+    if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
     if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
     return tracks;
   })().finally(() => {
@@ -21226,10 +21331,11 @@ function isPagedRootGallery(view = state.view) {
   const surface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active || view?.surface_request || 'albums');
+  // A cleared search keeps the page-entry home surface while it shows the root gallery: it pages the same.
   return Boolean(view?.gallery_page
     && !String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
-    && surface === 'albums');
+    && (surface === 'albums' || surface === 'home'));
 }
 
 function isRootGalleryPageRequestLoading() {
@@ -21330,7 +21436,9 @@ function appendRootGalleryPage(artistGroups, galleryPage, renderOptions) {
 }
 
 function buildRootGalleryPageUrl(view) {
-  return buildApiUrl({ ...view, ...(view.gallery_page_scope || {}) });
+  return buildApiUrl({
+    ...view, ...(view.gallery_page_scope || {}), surface: { ...(view.surface || {}), active: 'albums' }, surface_request: 'albums',
+  });
 }
 
 // A root refresh reloads one anchored window around the artist on screen, whatever the scroll
@@ -22471,9 +22579,23 @@ async function recoverRootGalleryWindow(
   throw new Error('The previously viewed gallery artists are unavailable. Refresh the gallery to continue.');
 }
 
+// A search refresh asks to keep its auto-picked artist (keep_artist); the answer may no longer pick one (an
+// edit moved the artist's matches away). The address then names the view on screen, not the artist it lost.
+function syncAddressAfterKeptArtistRefresh(apiUrl) {
+  if (!new URL(apiUrl, 'http://localhost').searchParams.has('keep_artist')) return;
+  const addressArtist = String(new URL(getBrowserLocationHref()).searchParams.get('artist') || '').trim();
+  if (addressArtist !== String(state.view?.selected_artist || '').trim()) replaceBrowserViewState(state.view);
+}
+
 async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
+  // so a reload before the response keeps the choice; the response then pushes no second entry.
+  if (requestOptions.pushViewNow) {
+    pushBrowserViewState(requestOptions.pushViewNow);
+    push = false;
+  }
   const albumDetailPrewarmSearchGeneration = state.ui?.albumDetailPrewarmSearchSuspended
     ? Number(state.ui.albumDetailPrewarmSearchGeneration || 0)
     : 0;
@@ -22972,6 +23094,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       );
     }
     if (state.ui.activeViewRequestPush) pushBrowserViewState(state.view);
+    else syncAddressAfterKeptArtistRefresh(apiUrl);
     recordSuccessfulCanonicalFullViewApply(data, requestOptions);
     consumePendingScanCompletionViewRefresh(requestId, data, requestOptions);
     return true;
@@ -23611,6 +23734,9 @@ async function pollStatus() {
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
     const problematicIndexSettled = knownProblematicIndexBusy
       && normalizedStatus.problematic_index_in_progress !== true;
+    if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
+      refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
+    }
     if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
@@ -34211,8 +34337,11 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.loaded = true;
       state.utility.problematicLoadError = '';
         stateCommitMs += roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
+        // A kept detail pinned past this page (its album sorts on a later one) is read again too: only its own
+        // detail can show what a change did to it (FTC-NON-ALBUM-014). An absent unpinned album is gone.
+        const pinnedSelection = Boolean(selectedDetail && pinnedAlbum === selectedDetail && selectedKey !== initialDetailKey);
         return { selectedKey, selectedDetail,
-          selectedSummary: (continuation && unchangedSelection) ? null : selectedSummary,
+          selectedSummary: (continuation && unchangedSelection) ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
           refreshChangedSelection };
       };
 
@@ -36456,6 +36585,26 @@ function installCommittedTagValues(album, committedValues) {
   });
 
   applyTagEditsToNonAlbumView(album, committedValues);
+  // An Exception or Album save can move a track into or out of Loose Tracks without raising the inventory
+  // revision their reads are keyed by, so the committed save forgets the artist's count and the library's
+  // search answer, and asks again for those on screen.
+  const changesLooseMembership = Object.values(committedValues).some((values) => (
+    values && typeof values === 'object'
+    && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
+  ));
+  if (!changesLooseMembership || !state.view) return;
+  if (typeof refreshLooseTrackProblemFlagsAfterSave === 'function') {
+    void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
+  }
+  delete state.view.library_non_album_search_probe_scope;
+  delete state.view.library_non_album_tracks_hydrated_scope;
+  if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
+    delete state.view.non_album_track_count_scope;
+    void hydrateArtistNonAlbumAvailability().catch(() => {});
+  }
+  if (String(state.view.query || '').trim() && typeof hydrateLibraryNonAlbumTracks === 'function') {
+    void hydrateLibraryNonAlbumTracks().catch(() => {});
+  }
 }
 
 function getTagEditorPendingIconMarkup() {
@@ -36592,12 +36741,74 @@ function toggleTagEditorExceptionMenu(input) {
   return openTagEditorExceptionMenu();
 }
 
-function selectTagEditorExceptionOption(value) {
+// Owner rule (2026-11-29): a track whose Album tag is non-empty belongs to that album, so an exception and a
+// non-empty Album tag never coexist. Choosing one on tracks that have the other asks first (the shared
+// confirm dialog); Yes clears the other on those tracks, No changes nothing. The server keeps the same rule.
+async function confirmTagEditorAlbumExceptionRule(field, nextValue, selectedPaths) {
+  const value = String(nextValue || '').trim();
+  if (!value) return true;
+  const values = state.tagEditor.values || {};
+  const clearedField = field === 'exception_type' ? 'album' : 'exception_type';
+  const affected = selectedPaths.filter((path) => String(values[path]?.[clearedField] ?? '').trim());
+  if (!affected.length) return true;
+  const tracks = affected.length === 1 ? 'this track' : `these ${affected.length} tracks`;
+  const accepted = await showAppConfirmDialog(field === 'exception_type'
+    ? {
+      title: 'Clear the Album tag?',
+      message: `A track with an exception doesn't belong to an album. Setting "${value}" clears the Album tag of ${tracks}.`,
+      acceptLabel: 'Clear Album',
+      cancelLabel: 'Cancel',
+    }
+    : {
+      title: 'Remove the exception?',
+      message: `A track with an Album tag belongs to that album. Setting the Album to "${value}" removes the exception of ${tracks}.`,
+      acceptLabel: 'Remove exception',
+      cancelLabel: 'Cancel',
+    });
+  if (!accepted) return false;
+  affected.forEach((path) => {
+    values[path] = {
+      ...values[path],
+      [clearedField]: '',
+      ...(clearedField === 'exception_type' ? { custom_collection_name: '' } : {}),
+    };
+  });
+  const clearedInput = getTagEditorElements().form?.querySelector(`[data-tag-field="${clearedField}"]`);
+  if (clearedInput) clearedInput.value = getTagEditorFieldDisplayValue(clearedField, selectedPaths).value;
+  if (clearedField === 'exception_type') syncTagEditorCollectionFields(selectedPaths);
+  return true;
+}
+
+async function selectTagEditorExceptionOption(value) {
   const input = getTagEditorElements().form?.querySelector('[data-tag-field="exception_type"]');
   if (!input) return;
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  closeTagEditorExceptionMenu();
+  if (!(await confirmTagEditorAlbumExceptionRule('exception_type', value, selectedPaths))) {
+    input.focus?.({ preventScroll: true });
+    return;
+  }
   input.value = String(value || '');
   input.dispatchEvent(new Event('input', { bubbles: true }));
   closeTagEditorExceptionMenu({ restoreFocus: true });
+}
+
+// A committed Album value (change) on tracks with an exception asks first; No restores the Album they had.
+async function confirmTagEditorAlbumChange(albumInput) {
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  const before = state.tagEditor.albumBeforeEdit || {};
+  state.tagEditor.albumBeforeEdit = null;
+  if (await confirmTagEditorAlbumExceptionRule('album', albumInput.value, selectedPaths)) {
+    syncTagEditorPendingChanges();
+    return true;
+  }
+  selectedPaths.forEach((path) => {
+    if (!Object.prototype.hasOwnProperty.call(before, path)) return;
+    state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: before[path] };
+  });
+  albumInput.value = getTagEditorFieldDisplayValue('album', selectedPaths).value;
+  syncTagEditorPendingChanges();
+  return false;
 }
 
 function syncTagEditorCollectionFields(selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || [])) {
@@ -55236,7 +55447,7 @@ async function handleUtilityBootstrapClick(event) {
   const exceptionOption = event.target.closest('[data-tag-editor-exception-option]');
   if (exceptionOption) {
     event.preventDefault();
-    selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+    void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
     return;
   }
   const exceptionInput = event.target.closest('#tag-editor-form [data-tag-field="exception_type"]');
@@ -56270,6 +56481,12 @@ function handleUtilityBootstrapInput(event) {
   if (!field) return;
   const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
   if (!selectedPaths.length) return;
+  // The Album the tracks had before this edit, restored when the exception rule's confirm is declined.
+  if (field === 'album' && !state.tagEditor.albumBeforeEdit) {
+    state.tagEditor.albumBeforeEdit = Object.fromEntries(selectedPaths.map((path) => (
+      [path, String(state.tagEditor.values[path]?.album ?? '')]
+    )));
+  }
   selectedPaths.forEach((path) => {
     state.tagEditor.values[path] = {
       ...(state.tagEditor.values[path] || {}),
@@ -56424,6 +56641,11 @@ function handleUtilityBootstrapChange(event) {
   if (handleLibrarySettingsChange(event)) {
     return;
   }
+  const albumInput = event.target.closest('#tag-editor-form input[data-tag-field="album"]');
+  if (albumInput && typeof confirmTagEditorAlbumChange === 'function') {
+    void confirmTagEditorAlbumChange(albumInput);
+    return;
+  }
   const input = event.target.closest('#tag-editor-form select[data-tag-field]');
   if (!input) return;
   const field = input.getAttribute('data-tag-field') || '';
@@ -56568,7 +56790,7 @@ function handleUtilityBootstrapKeyDown(event) {
     }
     if (event.key === 'Enter' && exceptionOption) {
       event.preventDefault();
-      selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+      void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
       return true;
     }
     if (exceptionInput && ['Enter', ' '].includes(event.key)) {
@@ -57668,9 +57890,11 @@ function handleSidebarArtistSelectionClick(event) {
     });
   }
   const resumeCoverLoads = beginSidebarArtistCoverLoadSuspension();
+  // The chosen artist shows as selected now, so the address names it when the request starts, as the
+  // optimistic path does: a reload before the response keeps the choice.
   Promise.resolve(fetchAndRender(buildApiUrl(nextView, {
     omitSidebar: true,
-  }), true)).then(resumeCoverLoads, () => resumeCoverLoads(true));
+  }), true, { pushViewNow: nextView })).then(resumeCoverLoads, () => resumeCoverLoads(true));
   if (!sidebarSelectionUpdated) {
     renderSidebar();
   }

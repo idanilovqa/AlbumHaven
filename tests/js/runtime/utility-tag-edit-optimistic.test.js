@@ -346,6 +346,23 @@ test('committed blank Album and None exception remain in the Other projection', 
   assert.equal(context.state.view.non_album_tracks[0].exception_type, '');
 });
 
+test('a committed Exception asks for the artist Loose Tracks count again; a title edit does not', () => {
+  const context = loadHelpers();
+  const trackPath = 'C:\Music\Artist\Album\01 - Track.flac';
+  const album = { name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, album: 'Album', title: 'Track' }] };
+  let asked = 0;
+  context.hydrateArtistNonAlbumAvailability = () => { asked += 1; return Promise.resolve(1); };
+  context.state = { tagEditor: {}, view: { non_album_tracks: [], non_album_track_count: 0, non_album_track_count_scope: 'scope' } };
+
+  context.installCommittedTagValues(album, { [trackPath]: { title: 'Renamed' } });
+  assert.equal(asked, 0);
+  assert.equal(context.state.view.non_album_track_count_scope, 'scope');
+
+  context.installCommittedTagValues(album, { [trackPath]: { exception_type: 'Non-album rarity' } });
+  assert.equal(asked, 1);
+  assert.equal(context.state.view.non_album_track_count_scope, undefined);
+});
+
 test('pending tag diff controls Apply eligibility and exact track-row markers', () => {
   const context = loadHelpers();
   const changedPath = 'C:\\Music\\Artist\\Album\\01 Changed.flac';

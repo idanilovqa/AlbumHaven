@@ -531,6 +531,63 @@ function libraryNonAlbumWaitExhausted() {
   return Boolean(retry?.exhausted) && retry.scopeKey === getLibraryNonAlbumScopeKey(state.view || {});
 }
 
+// Owner-approved (2026-11-30): a save that moves a track into Loose Tracks can make it problematic (a cleared
+// Album, say), which the row built from the edit cannot know. Each edited loose row reads its current Problematic
+// Files flag per track path, and an open Loose Tracks page shows its "!" slot without a reload.
+async function refreshLooseTrackProblemFlags(paths) {
+  const view = state.view || {};
+  const rowsFor = (path) => [view.non_album_tracks, view.library_non_album_tracks]
+    .flatMap((rows) => (Array.isArray(rows) ? rows : []))
+    .filter((row) => String(row?.path || '') === path);
+  const loosePaths = Array.from(new Set((paths || []).map((path) => String(path || '')).filter(Boolean)))
+    .filter((path) => rowsFor(path).length);
+  if (!loosePaths.length) return false;
+  // The Loose Tracks read gives each row the flag the server reads per track from the Problematic Files index.
+  const url = String(view.selected_artist || '').trim()
+    ? buildArtistNonAlbumRequestUrl(view)
+    : buildLibraryNonAlbumRequestUrl(view, { withQuery: false });
+  const payload = await fetchNonAlbumPayload(url);
+  const fresh = new Map(
+    [...(payload?.non_album_tracks || []), ...(payload?.library_non_album_tracks || [])]
+      .map((track) => [String(track?.path || ''), track]),
+  );
+  let changed = false;
+  loosePaths.forEach((path) => {
+    const answered = fresh.get(path);
+    // A row the answer does not list keeps the flag the server last sent.
+    if (!answered) return;
+    const problematic = Boolean(answered.is_problematic);
+    rowsFor(path).forEach((row) => {
+      if (Boolean(row.is_problematic) === problematic) return;
+      row.is_problematic = problematic;
+      row.problem_reasons = problematic && Array.isArray(answered.problem_reasons) ? answered.problem_reasons : [];
+      changed = true;
+    });
+  });
+  const overlay = getNonAlbumModalElements().overlay;
+  if (changed && overlay && !overlay.hidden) {
+    openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
+  }
+  return changed;
+}
+
+// A save queues the Problematic Files index pass for its albums, so the read right after it can still see the
+// old index; the edited loose rows are read again once a status poll reports the index idle.
+const looseProblemFlagsAwaitingIndex = new Set();
+
+function refreshLooseTrackProblemFlagsAfterSave(paths) {
+  (paths || []).forEach((path) => { if (String(path || '')) looseProblemFlagsAwaitingIndex.add(String(path)); });
+  return refreshLooseTrackProblemFlags(paths);
+}
+
+function refreshLooseTrackProblemFlagsOnIndexIdle(status) {
+  if (!looseProblemFlagsAwaitingIndex.size || status?.problematic_index_in_progress === true) return false;
+  const paths = Array.from(looseProblemFlagsAwaitingIndex);
+  looseProblemFlagsAwaitingIndex.clear();
+  void refreshLooseTrackProblemFlags(paths).catch(() => {});
+  return true;
+}
+
 function rerenderOpenLibraryNonAlbumModal() {
   const overlay = getNonAlbumModalElements().overlay;
   if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {
@@ -540,11 +597,19 @@ function rerenderOpenLibraryNonAlbumModal() {
 
 // Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
 // which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
+// A search that showed albums stays that search: when a save then leaves it only loose tracks, nothing opens.
 let looseOnlySearchOpenedScope = '';
-function openLooseTracksForLooseOnlySearch(scopeKey) {
+let looseOnlySearchWithAlbums = '';
+function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
   const view = state.view || {};
-  if (!String(view.query || '').trim() || looseOnlySearchOpenedScope === scopeKey) return;
-  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) return;
+  const query = String(view.query || '').trim();
+  if (!query) return;
+  const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
+  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
+    looseOnlySearchWithAlbums = search;
+    return;
+  }
+  if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
   looseOnlySearchOpenedScope = scopeKey;
   openNonAlbumModal({ libraryWide: true });
   // After the page's own two-frame enhancement, which lays out its sections.
@@ -627,9 +692,14 @@ function cancelDeferredNonAlbumRetries() {
 }
 
 function hasHydratedArtistNonAlbumAvailability(view = state.view || {}) {
-  if (!String(view.selected_artist || '').trim()) return false;
-  return view.non_album_track_count_scope
-    === getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(view, { availability: true }));
+  if (!String(view.selected_artist || '').trim() || !view.non_album_track_count_scope) return false;
+  const current = buildArtistNonAlbumRequestUrl(view, { availability: true });
+  if (view.non_album_track_count_scope === getDeferredNonAlbumScopeKey(current)) return true;
+  // The scope names the revision its answer was for; before the page knows the revision, it still answers.
+  if (current.searchParams.has('inventory_revision')) return false;
+  const answered = new URL(view.non_album_track_count_scope, 'http://localhost');
+  answered.searchParams.delete('inventory_revision');
+  return getDeferredNonAlbumScopeKey(answered) === getDeferredNonAlbumScopeKey(current);
 }
 
 async function fetchNonAlbumPayload(url) {
@@ -657,7 +727,16 @@ function hydrateArtistNonAlbumAvailability() {
   }
   const request = { key: scopeKey, promise: null };
   request.promise = fetchNonAlbumPayload(url).then((payload) => {
-    if (getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) !== scopeKey) {
+    const currentScopeKey = getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true }));
+    // An ask sent before the page knew the inventory revision is answered for the revision the server
+    // names: when that is the one now known, the answer is current and is not asked again.
+    const answeredUrl = new URL(url.href);
+    const answeredRevision = Number(payload?.inventory_mutation_revision);
+    if (!url.searchParams.has('inventory_revision') && Number.isSafeInteger(answeredRevision)) {
+      answeredUrl.searchParams.set('inventory_revision', String(answeredRevision));
+    }
+    const answeredScopeKey = getDeferredNonAlbumScopeKey(answeredUrl);
+    if (currentScopeKey !== scopeKey && currentScopeKey !== answeredScopeKey) {
       // The scope moved while this answer was on its way (the status poll raised the inventory revision):
       // ask again for the current scope rather than drop the answer with nothing asking again.
       return artistNonAlbumAvailabilityRequest === request
@@ -671,7 +750,12 @@ function hydrateArtistNonAlbumAvailability() {
       request.deferred = true;
       return state.view.non_album_track_count;
     }
-    state.view.non_album_track_count_scope = scopeKey;
+    state.view.non_album_track_count_scope = answeredScopeKey;
+    // An artist with no loose tracks has none to load: its (empty) list is complete.
+    if (state.view.non_album_track_count === 0) {
+      state.view.non_album_tracks = [];
+      state.view.non_album_tracks_deferred = false;
+    }
     settleDeferredNonAlbumRetry('artist');
     if (String(state.view.query || '').trim()
         && getVisibleNonAlbumTracks().length !== state.view.non_album_track_count) {
@@ -737,6 +821,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
       return tracks;
     }
     if (searching && !searchMatched) {
+      openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
       // The search is settled: an empty gallery may now say "Nothing found".
       if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
@@ -757,6 +842,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
+    // Whether the search found only loose tracks decides the empty gallery's "Nothing found".
+    if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
     if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
     return tracks;
   })().finally(() => {

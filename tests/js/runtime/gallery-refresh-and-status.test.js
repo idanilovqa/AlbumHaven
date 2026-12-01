@@ -8084,3 +8084,45 @@ test('a refreshed root window anchors on the section of the card on screen, not 
   // Without a known section the first group holding the album still anchors the window.
   assert.equal(context.rootGalleryViewportArtists(groups, { albumKey: 'joint-album' }, 900).artists[0], 'Compilation Signal Guest');
 });
+
+test('a kept-artist search refresh that no longer picks the artist leaves the address without it', async () => {
+  const { context, pendingRequests } = createContext();
+  const replaced = [];
+  let href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture&artist=E2E+Rarity+Artist';
+  context.getBrowserLocationHref = () => href;
+  context.replaceBrowserViewState = (view) => {
+    replaced.push(view.selected_artist);
+    href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture';
+  };
+  context.state.view = { ...context.state.view, query: 'Two Track Rarity Fixture', selected_artist: 'E2E Rarity Artist' };
+
+  const refresh = context.fetchAndRender(
+    '/view-data?surface=albums&q=Two+Track+Rarity+Fixture&keep_artist=E2E+Rarity+Artist', false, { preserveScroll: true },
+  );
+  pendingRequests[0].resolveWith({ query: 'Two Track Rarity Fixture', selected_artist: '', artist_groups: [] });
+  await refresh;
+
+  assert.equal(context.state.view.selected_artist, '');
+  assert.deepEqual(replaced, [''], 'the address follows the view that dropped the artist');
+
+  // A refresh that keeps the artist leaves the address as it is.
+  href = 'http://localhost/albums?q=Two+Track+Rarity+Fixture&artist=E2E+Rarity+Artist';
+  context.state.view = { ...context.state.view, selected_artist: 'E2E Rarity Artist' };
+  const kept = context.fetchAndRender(
+    '/view-data?surface=albums&q=Two+Track+Rarity+Fixture&keep_artist=E2E+Rarity+Artist', false, { preserveScroll: true },
+  );
+  pendingRequests[1].resolveWith({ query: 'Two Track Rarity Fixture', selected_artist: 'E2E Rarity Artist', artist_groups: [] });
+  await kept;
+  assert.deepEqual(replaced, ['']);
+});
+
+test('a request told to push its chosen view does so when it starts and pushes no second entry', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  const chosen = { ...context.state.view, selected_artist: 'Broadcast' };
+
+  const request = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast', true, { pushViewNow: chosen });
+  assert.deepEqual(calls.pushBrowserViewState.map((view) => view.selected_artist), ['Broadcast']);
+  pendingRequests[0].resolveWith({ selected_artist: 'Broadcast', artist_groups: [] });
+  await request;
+  assert.equal(calls.pushBrowserViewState.length, 1);
+});

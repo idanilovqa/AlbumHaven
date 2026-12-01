@@ -261,6 +261,22 @@ test('new cover run explicit zero discards previous completed count', () => {
 }
 
 {
+  // An artist page reached by clearing a search leaves search_context out: the search's auto-picked artist
+  // must not keep that page's artist-scoped controls hidden, while a payload still inside the search keeps it.
+  const { normalizeViewPayload } = loadHelpers();
+  const searching = {
+    query: 'Two Track Rarity Fixture',
+    selected_artist: 'E2E Rarity Artist',
+    search_context: { selected_artist: 'E2E Rarity Artist', selected_artist_source: 'auto_top_match' },
+  };
+  assert.equal(normalizeViewPayload({ query: '', selected_artist: 'E2E Rarity Artist' }, searching).search_context, null);
+  assert.equal(
+    normalizeViewPayload({ non_album_tracks: [] }, searching).search_context?.selected_artist_source,
+    'auto_top_match',
+  );
+}
+
+{
   const { normalizeViewPayload } = loadHelpers();
   const normalized = JSON.parse(JSON.stringify(normalizeViewPayload({
     artist_groups: [{ artist: 'Broadcast' }],
@@ -2712,6 +2728,30 @@ test('deferred same-scope payload retains already hydrated non-album tracks', ()
   assert.deepEqual(Array.from(refreshed.non_album_tracks, (track) => track.path), [tracks[0].path]);
   assert.deepEqual(Array.from(refreshed.library_non_album_tracks, (track) => track.path), [tracks[0].path]);
   assert.equal(refreshed.non_album_tracks_deferred, false);
+});
+
+test('a same-scope view response keeps the artist loose-track count it already answered', () => {
+  const context = loadHelpers();
+  const categories = ['main_library', 'hoard', 'new_arrivals'];
+  const artistView = (artist) => ({
+    surface: { active: 'albums' }, selected_artist: artist, query: '',
+    visible_library_categories: categories, artist_groups: [],
+    non_album_tracks: [], library_non_album_tracks: [], non_album_tracks_deferred: true,
+  });
+  // The modal helpers own the scope check; here the answered scope is the artist's own.
+  context.hasHydratedArtistNonAlbumAvailability = (view) => view.non_album_track_count_scope === `${view.selected_artist}-scope`;
+  context.applyViewPayload(artistView('Neal Morse'));
+  Object.assign(context.state.view, {
+    non_album_track_count: 0, non_album_track_count_scope: 'Neal Morse-scope',
+    non_album_tracks: [], non_album_tracks_deferred: false,
+  });
+
+  const refreshed = context.applyViewPayload(artistView('Neal Morse'));
+  assert.equal(refreshed.non_album_track_count, 0);
+  assert.equal(refreshed.non_album_track_count_scope, 'Neal Morse-scope');
+  assert.equal(refreshed.non_album_tracks_deferred, false);
+
+  assert.equal(context.applyViewPayload(artistView('Art Zoyd')).non_album_tracks_deferred, true);
 });
 
 test('artist navigation keeps hydrated library-wide Loose Tracks', () => {

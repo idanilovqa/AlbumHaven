@@ -181,12 +181,14 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
       await trackModalActions.openTagEditor();
       await tagEditorActions.waitForOpen({ expectedTrackCount: 18 });
       await tagEditorActions.selectAllTracks();
-      await tagEditorActions.setException('Interview');
+      // Owner rule (2026-11-29): an exception and a non-empty Album tag never coexist. Marking every track
+      // Interview asks first and clears their Album tags, so the album itself leaves the library's albums.
+      await tagEditorActions.setException('Interview', { albumRule: 'confirm' });
       exceptionSaveMayHaveStarted = true;
       await tagEditorActions.applyAndWaitForSavedFiles();
       await trackModalActions.closeIfOpen();
     });
-    await stepLogger.step('Exclude Interview albums from the nonempty root gallery', async () => {
+    await stepLogger.step('Exclude the album made Interview tracks from the nonempty root gallery', async () => {
       await searchToolbarActions.clearSearch({ submitWithEnter: true });
       await searchToolbarActions.waitForQuery('');
       await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
@@ -197,7 +199,7 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
         artist: CONTROL_LEAD, album: CONTROL_LEAD_SOLO, query: '',
       });
     });
-    await stepLogger.step('Exclude Interview albums from the settled family across reload and retained artist search', async () => {
+    await stepLogger.step('Exclude the album made Interview tracks from the settled family across reload and retained artist search', async () => {
       await artistFamilyActions.expectInterviewAlbumExcludedFromFamily({
         primaryArtist: CONTROL_PARTNER, excludedArtist: CONTROL_LEAD, excludedAlbum: CONTROL_LEAD_SOLO,
         controls: [[CONTROL_PARTNER, CONTROL_PARTNER_SOLO], [CONTROL_PARTNER, CONTROL_SHARED_ALBUM]],
@@ -218,7 +220,7 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
         galleryActions, navigationPanelActions, searchToolbarActions,
       });
     });
-    await stepLogger.step('Retain all eighteen Interview tracks in Loose Tracks and restore their exceptions through the editor', async () => {
+    await stepLogger.step('Retain all eighteen Interview tracks in Loose Tracks and restore their Album through the editor', async () => {
       await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(CONTROL_LEAD)}`);
       await galleryActions.waitForGalleryReady();
       await navigationPanelActions.waitForSidebarSelection(CONTROL_LEAD);
@@ -228,7 +230,9 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
       await tagEditorActions.waitForOpen({ expectedTrackCount: 18 });
       await tagEditorActions.selectAllTracks();
       expect((await tagEditorActions.readSummary()).exceptionType).toBe('Interview');
-      await tagEditorActions.clearException();
+      await tagEditorActions.expectAlbumName('');
+      // Setting the Album back makes them the album's again and removes the Interview exception (owner rule).
+      await tagEditorActions.setAlbumName(CONTROL_LEAD_SOLO, { exceptionRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles();
       exceptionSaveMayHaveStarted = false;
     });
@@ -239,8 +243,12 @@ test('FTC-ALBUM-DETAILS-021 and FTC-ARTIST-FAMILY-019 and FTC-NON-ALBUM-015 pres
           ...ownedAlbum, artistPageSettingsActions, tagEditorActions, expectedTrackCount: 18,
         });
         await tagEditorActions.selectAllTracks();
-        await tagEditorActions.clearException();
-        await tagEditorActions.applyAndWaitForSavedFiles();
+        if ((await tagEditorActions.readSummary()).exceptionType === 'Interview') {
+          await tagEditorActions.setAlbumName(CONTROL_LEAD_SOLO, { exceptionRule: 'confirm' });
+          await tagEditorActions.applyAndWaitForSavedFiles();
+        } else {
+          await tagEditorActions.close();
+        }
         exceptionSaveMayHaveStarted = false;
       });
     }

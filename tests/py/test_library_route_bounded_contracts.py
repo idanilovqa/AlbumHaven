@@ -733,7 +733,9 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             status, _headers, body = run_asgi_request(library_app, "POST", "/utilities/edit-tags", json_body=payload)
         assert status == 200, body
         result = decode_json(body)
-        assert result["ok"] is True and result["changed_files"] == [{"path": moved, "fields": sorted(update)}]
+        # Owner rule (2026-11-29): an exception on a track with an Album tag also clears that tag.
+        written = sorted({*update, "album"}) if edit == "postgres-exception" else sorted(update)
+        assert result["ok"] is True and result["changed_files"] == [{"path": moved, "fields": written}]
         assert save_task_result(result["save_task_id"])["status"] == "completed"
         # Persisted and published: the store holds the edit, and the live cache
         # entry and the published albums reflect it.
@@ -743,6 +745,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
         if edit == "postgres-exception":
             assert database.completed_exception_updates == [{moved: "Non-album rarity"}]
             assert live_entry["exception_type"] == "Non-album rarity"
+            assert live_entry["album"] == ""
         else:
             assert database.persisted_paths == [{moved}] and database.entries[moved]["album"] == "Tender Buttons (Demos)"
             assert live_entry["album"] == "Tender Buttons (Demos)"

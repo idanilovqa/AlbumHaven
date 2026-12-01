@@ -956,9 +956,12 @@ function normalizeViewPayload(payload, fallbackView = null) {
       cloneRuntimeArray(source.visible_library_categories, base.visible_library_categories),
       base.visible_library_categories,
     ),
+    // A view without a query describes no search: the cleared search's context (its auto-picked artist) must not
+    // outlive it in a payload that leaves the field out.
     search_context: normalizeRuntimeSearchContext(
       source.search_context,
       Object.prototype.hasOwnProperty.call(source, 'search_context')
+        || !normalizeRuntimeString(source.query, base.query).trim()
         ? null
         : base.search_context,
     ),
@@ -1533,6 +1536,18 @@ function applyViewPayload(payload, options = {}) {
   ) {
     nextView.non_album_tracks = previousView.non_album_tracks;
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
+    nextView.non_album_tracks_deferred = false;
+  }
+  // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks
+  // it again after a same-scope view response: a count of 0 keeps the artist's empty list complete.
+  if (
+    sameNonAlbumScope
+    && nextView.non_album_tracks_deferred
+    && Number(nextView.non_album_track_count) === 0
+    && typeof hasHydratedArtistNonAlbumAvailability === 'function'
+    && hasHydratedArtistNonAlbumAvailability(nextView)
+  ) {
+    nextView.non_album_tracks = [];
     nextView.non_album_tracks_deferred = false;
   }
   if (nextView.gallery_page && !options.rootGalleryContinuation && !nextPayload?.gallery_page_scope) {

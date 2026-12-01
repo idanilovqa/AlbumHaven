@@ -973,10 +973,20 @@ async def _with_problematic_files_origin_album(
     ):
         return value
     response = dict(value)
+    edited_paths = {str(path) for path in updates}
+    # The Problematic Files album is the one its unedited files still make up; only when the save
+    # edited all of them does the entry follow the edited files (FTC-NON-ALBUM-014: a track whose
+    # Album was cleared leaves, and the album keeps its sibling).
+    origin_album = payload.get("album")
+    origin_track_paths = origin_album.get("track_paths") if isinstance(origin_album, Mapping) else None
+    origin_paths = {
+        path for path in (origin_track_paths if isinstance(origin_track_paths, list) else [])
+        if isinstance(path, str) and path.strip()
+    }
     try:
         response["updated_problematic_album"] = await run_in_threadpool(
             PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_album_payload_by_track_paths,
-            {str(path) for path in updates},
+            (origin_paths - edited_paths) or edited_paths,
         )
     except Exception:
         # The save stands; without its entry the client keeps the list until it reconciles.

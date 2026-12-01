@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import AsyncIterator, NoReturn
 
+from music_app.services import foreground_requests
 from music_app.services.app_copy import APP_COPY_HEADER
 
 
@@ -158,7 +159,8 @@ def _start_library_warmup(
                 if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
                     return
                 try:
-                    ensure_relations(runtime, cancel_requested=stop_requested)
+                    # Each step starts between requests: a first search after load never waits on it (11-30).
+                    ensure_relations(runtime, cancel_requested=stop_requested, yield_to_requests=True)
                 except InterruptedError:
                     raise
                 except Exception:
@@ -169,6 +171,7 @@ def _start_library_warmup(
                     _startup_timing(runtime.logger, "warmup-relations-ready")
                 # After relation readiness: the one-time backfill never delays artist pages at startup.
                 if import_cover_cache is not None and not stop_requested.is_set():
+                    foreground_requests.wait_between_requests(stop=stop_requested)
                     try:
                         import_cover_cache(runtime.config, stop_requested=stop_requested)
                     except Exception:
@@ -511,9 +514,7 @@ def _configure_asgi_app(app, runtime) -> None:
     # Outside every middleware that changes a body, so it compresses the final JSON body.
     app.add_middleware(JsonGzipMiddleware)
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
-    from music_app.services.foreground_requests import ForegroundRequestMiddleware
-
-    app.add_middleware(ForegroundRequestMiddleware)
+    app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
     app.mount("/static", CompressedStaticFiles(directory=str(static_dir)), name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)

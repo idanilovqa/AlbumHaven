@@ -181,8 +181,10 @@ test('exception listbox renders every library-scoped choice as a selectable opti
   assert.match(html, /Archive &amp; outtake/);
 });
 
-test('selecting None preserves an empty exception value and reports the change', () => {
+test('selecting None preserves an empty exception value and reports the change', async () => {
   const context = loadHelpers();
+  context.state = { tagEditor: { tracks: [], values: {} } };
+  context.getSelectedTagEditorPaths = () => [];
   const inputEvents = [];
   const input = {
     value: 'Interview',
@@ -201,7 +203,7 @@ test('selecting None preserves an empty exception value and reports the change',
   });
   context.closeTagEditorExceptionMenu = (options) => { closeOptions = options; };
 
-  context.selectTagEditorExceptionOption('');
+  await context.selectTagEditorExceptionOption('');
 
   assert.equal(input.value, '');
   assert.deepEqual(inputEvents, ['input']);
@@ -225,4 +227,73 @@ test('exception listbox supports selection, dismissal, and keyboard navigation',
   assert.match(handlers, /\['ArrowDown', 'ArrowUp', 'Home', 'End'\]/);
   assert.match(handlers, /event\.key === 'Escape'.*closeTagEditorExceptionMenu/s);
   assert.match(handlers, /!event\.target\.closest\('\[data-tag-editor-exception-anchor\]'\).*closeTagEditorExceptionMenu/s);
+});
+
+
+function ruleEditor({ album = '', exception = '', accept }) {
+  const context = loadHelpers();
+  const path = '/music/broadcast/tender-buttons/01.flac';
+  const fields = {
+    album: { value: album, focus() {} },
+    exception_type: { value: exception, focus() {}, dispatchEvent(event) { context.dispatched.push(event.type); } },
+  };
+  context.dispatched = [];
+  context.confirms = [];
+  context.Event = class Event { constructor(type) { this.type = type; } };
+  context.state = { tagEditor: { tracks: [{ path }], values: { [path]: { album, exception_type: exception } } } };
+  context.getSelectedTagEditorPaths = () => [path];
+  context.getTagEditorElements = () => ({
+    form: { querySelector: (selector) => fields[selector.match(/data-tag-field="([^"]+)"/)?.[1]] || null },
+  });
+  context.closeTagEditorExceptionMenu = () => {};
+  context.syncTagEditorCollectionFields = () => true;
+  context.syncTagEditorPendingChanges = () => ({});
+  context.showAppConfirmDialog = async (options) => { context.confirms.push(options.title); return accept; };
+  return { context, path, fields };
+}
+
+test('owner rule: an exception chosen for a track with an Album tag asks, and Yes clears the Album tag', async () => {
+  const { context, path, fields } = ruleEditor({ album: 'Tender Buttons', accept: true });
+  await context.selectTagEditorExceptionOption('Interview');
+  assert.deepEqual(context.confirms, ['Clear the Album tag?']);
+  assert.equal(context.state.tagEditor.values[path].album, '');
+  assert.equal(fields.album.value, '');
+  assert.equal(fields.exception_type.value, 'Interview');
+  assert.deepEqual(context.dispatched, ['input']);
+});
+
+test('owner rule: declining the Album clear changes nothing', async () => {
+  const { context, path, fields } = ruleEditor({ album: 'Tender Buttons', accept: false });
+  await context.selectTagEditorExceptionOption('Interview');
+  assert.deepEqual(context.confirms, ['Clear the Album tag?']);
+  assert.equal(context.state.tagEditor.values[path].album, 'Tender Buttons');
+  assert.equal(fields.exception_type.value, '');
+  assert.deepEqual(context.dispatched, []);
+});
+
+test('owner rule: an exception for a track without an Album tag asks nothing', async () => {
+  const { context, fields } = ruleEditor({ accept: false });
+  await context.selectTagEditorExceptionOption('Interview');
+  assert.deepEqual(context.confirms, []);
+  assert.equal(fields.exception_type.value, 'Interview');
+});
+
+test('owner rule: an Album committed on an exception track asks, Yes removes the exception, No restores the Album', async () => {
+  const accepted = ruleEditor({ exception: 'Non-album rarity', accept: true });
+  accepted.context.state.tagEditor.albumBeforeEdit = { [accepted.path]: '' };
+  accepted.context.state.tagEditor.values[accepted.path].album = 'Haha Sound';
+  accepted.fields.album.value = 'Haha Sound';
+  assert.equal(await accepted.context.confirmTagEditorAlbumChange(accepted.fields.album), true);
+  assert.deepEqual(accepted.context.confirms, ['Remove the exception?']);
+  assert.equal(accepted.context.state.tagEditor.values[accepted.path].exception_type, '');
+  assert.equal(accepted.fields.exception_type.value, '');
+
+  const declined = ruleEditor({ exception: 'Non-album rarity', accept: false });
+  declined.context.state.tagEditor.albumBeforeEdit = { [declined.path]: '' };
+  declined.context.state.tagEditor.values[declined.path].album = 'Haha Sound';
+  declined.fields.album.value = 'Haha Sound';
+  assert.equal(await declined.context.confirmTagEditorAlbumChange(declined.fields.album), false);
+  assert.equal(declined.context.state.tagEditor.values[declined.path].album, '');
+  assert.equal(declined.fields.album.value, '');
+  assert.equal(declined.context.state.tagEditor.values[declined.path].exception_type, 'Non-album rarity');
 });

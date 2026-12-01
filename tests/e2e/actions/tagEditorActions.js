@@ -76,11 +76,11 @@ export class TagEditorActions {
     await expect(this.tagEditor.trackButtons.first()).toBeVisible();
     const trackCount = await this.tagEditor.trackButtons.count();
     await this.selectAllTracks();
-    await this.setException('Non-album rarity');
+    // Owner rule (2026-11-29): the rarity asks first and clears the tracks' Album tags; they become loose.
+    await this.setException('Non-album rarity', { albumRule: 'confirm' });
     await this.applyAndWaitForSavedFiles({
       savedNotificationDelivery: 'status-page',
       beforeSavedNotification: () => trackModalActions.close(),
-      expectNonAlbumRarityWarning: true,
     });
     await galleryActions.expectAlbumAbsentFromSettledGallery({ artist, album, query: '' });
     return trackCount;
@@ -419,13 +419,41 @@ export class TagEditorActions {
     await expect(this.tagEditor.activeTrackButtons).toHaveCount(trackCount);
   }
 
-  async setAlbumName(albumName) {
+  // Owner rule (2026-11-29): a non-empty Album tag and an exception never coexist. The Album is committed
+  // (blurred) here; on tracks with an exception the shared confirm asks first: exceptionRule 'confirm'
+  // removes the exception, 'cancel' restores the Album; without one no confirm may appear.
+  async setAlbumName(albumName, { exceptionRule } = {}) {
     const expectedAlbumName = String(albumName || '').trim();
     if (!expectedAlbumName) {
       throw new Error('Album name cannot be empty.');
     }
+    const albumBefore = await this.tagEditor.albumNameInput.inputValue();
+    const exceptionBefore = await this.tagEditor.exceptionSelect.inputValue();
     await this.tagEditor.albumNameInput.fill(expectedAlbumName);
-    await expect(this.tagEditor.albumNameInput).toHaveValue(expectedAlbumName);
+    await this.tagEditor.albumNameInput.blur();
+    if (!exceptionRule) {
+      await expect(this.tagEditor.albumExceptionConfirm).toBeHidden();
+      await expect(this.tagEditor.albumNameInput).toHaveValue(expectedAlbumName);
+      return;
+    }
+    await this.answerAlbumExceptionConfirm('Remove the exception?', exceptionRule);
+    if (exceptionRule === 'confirm') {
+      await expect(this.tagEditor.albumNameInput).toHaveValue(expectedAlbumName);
+      await expect(this.tagEditor.exceptionSelect).toHaveValue('');
+    } else {
+      await expect(this.tagEditor.albumNameInput).toHaveValue(albumBefore);
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(exceptionBefore);
+    }
+  }
+
+  async answerAlbumExceptionConfirm(title, answer) {
+    if (!['confirm', 'cancel'].includes(answer)) throw new Error(`Unknown confirm answer: ${answer}`);
+    await expect(this.tagEditor.albumExceptionConfirm).toBeVisible();
+    await expect(this.tagEditor.albumExceptionConfirmTitle).toHaveText(title);
+    await (answer === 'confirm'
+      ? this.tagEditor.albumExceptionConfirmAccept
+      : this.tagEditor.albumExceptionConfirmCancel).click();
+    await expect(this.tagEditor.albumExceptionConfirm).toBeHidden();
   }
 
   async setArtist(artist) {
@@ -643,8 +671,13 @@ export class TagEditorActions {
   }
 
   // The Exception field is a read-only dropdown: open it and pick the option, as clearException does.
-  async setException(exceptionType) {
+  // Owner rule (2026-11-29): on tracks with a non-empty Album tag the shared confirm asks first: albumRule
+  // 'confirm' clears the Album tag and sets the exception, 'cancel' changes nothing; without one no confirm
+  // may appear.
+  async setException(exceptionType, { albumRule } = {}) {
     const label = String(exceptionType || '').trim();
+    const albumBefore = await this.tagEditor.albumNameInput.inputValue();
+    const exceptionBefore = await this.tagEditor.exceptionSelect.inputValue();
     await this.tagEditor.exceptionSelect.click();
     await expect(this.tagEditor.exceptionMenu).toBeVisible();
     const option = this.tagEditor.exceptionOptions.filter({
@@ -652,7 +685,19 @@ export class TagEditorActions {
     });
     await expect(option).toHaveCount(1);
     await option.click();
-    await expect(this.tagEditor.exceptionSelect).toHaveValue(label);
+    if (!albumRule) {
+      await expect(this.tagEditor.albumExceptionConfirm).toBeHidden();
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(label);
+      return;
+    }
+    await this.answerAlbumExceptionConfirm('Clear the Album tag?', albumRule);
+    if (albumRule === 'confirm') {
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(label);
+      await expect(this.tagEditor.albumNameInput).toHaveValue('');
+    } else {
+      await expect(this.tagEditor.exceptionSelect).toHaveValue(exceptionBefore);
+      await expect(this.tagEditor.albumNameInput).toHaveValue(albumBefore);
+    }
   }
 
   async clearException() {

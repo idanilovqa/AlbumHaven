@@ -217,7 +217,8 @@ export async function expectSlowActivationLights(play) {
   }
 }
 
-export async function expectSharedOutlineGeometry(surfaces) {
+export async function expectSharedOutlineGeometry(surfaces, { closedBorderTopWidth } = {}) {
+  if (!closedBorderTopWidth) throw new Error('Pass the closed Artist Family trigger border width read before opening.');
   // parity-check: allow-read-only-measurement-evaluate -- measure CSS joins and gradients without altering the page
   const join = await surfaces.familyTrigger.evaluate(trigger => {
     const owner = trigger.closest('[data-gallery-bar]');
@@ -246,7 +247,9 @@ export async function expectSharedOutlineGeometry(surfaces) {
         parseFloat(interior.right) - parseFloat(outline.right)] };
   });
   expect(idle.image).toContain('linear-gradient');
-  expect(idle.top).toBe('2px');
+  // Owner-approved (2026-11-29): opening keeps the trigger's own border width (the 2px ring is its ::after),
+  // so its contents never move.
+  expect(idle.top).toBe(closedBorderTopWidth);
   expect(idle.joinSideWidths).toEqual([2, 2]);
   expect(idle.shadow).toBe('none');
   expect(idle.transition).toContain('--trigger-anchor-cap');

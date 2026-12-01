@@ -184,8 +184,11 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.loaded = true;
       state.utility.problematicLoadError = '';
         stateCommitMs += roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
+        // A kept detail pinned past this page (its album sorts on a later one) is read again too: only its own
+        // detail can show what a change did to it (FTC-NON-ALBUM-014). An absent unpinned album is gone.
+        const pinnedSelection = Boolean(selectedDetail && pinnedAlbum === selectedDetail && selectedKey !== initialDetailKey);
         return { selectedKey, selectedDetail,
-          selectedSummary: (continuation && unchangedSelection) ? null : selectedSummary,
+          selectedSummary: (continuation && unchangedSelection) ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
           refreshChangedSelection };
       };
 
@@ -2429,6 +2432,26 @@ function installCommittedTagValues(album, committedValues) {
   });
 
   applyTagEditsToNonAlbumView(album, committedValues);
+  // An Exception or Album save can move a track into or out of Loose Tracks without raising the inventory
+  // revision their reads are keyed by, so the committed save forgets the artist's count and the library's
+  // search answer, and asks again for those on screen.
+  const changesLooseMembership = Object.values(committedValues).some((values) => (
+    values && typeof values === 'object'
+    && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
+  ));
+  if (!changesLooseMembership || !state.view) return;
+  if (typeof refreshLooseTrackProblemFlagsAfterSave === 'function') {
+    void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
+  }
+  delete state.view.library_non_album_search_probe_scope;
+  delete state.view.library_non_album_tracks_hydrated_scope;
+  if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
+    delete state.view.non_album_track_count_scope;
+    void hydrateArtistNonAlbumAvailability().catch(() => {});
+  }
+  if (String(state.view.query || '').trim() && typeof hydrateLibraryNonAlbumTracks === 'function') {
+    void hydrateLibraryNonAlbumTracks().catch(() => {});
+  }
 }
 
 function getTagEditorPendingIconMarkup() {
@@ -2565,12 +2588,74 @@ function toggleTagEditorExceptionMenu(input) {
   return openTagEditorExceptionMenu();
 }
 
-function selectTagEditorExceptionOption(value) {
+// Owner rule (2026-11-29): a track whose Album tag is non-empty belongs to that album, so an exception and a
+// non-empty Album tag never coexist. Choosing one on tracks that have the other asks first (the shared
+// confirm dialog); Yes clears the other on those tracks, No changes nothing. The server keeps the same rule.
+async function confirmTagEditorAlbumExceptionRule(field, nextValue, selectedPaths) {
+  const value = String(nextValue || '').trim();
+  if (!value) return true;
+  const values = state.tagEditor.values || {};
+  const clearedField = field === 'exception_type' ? 'album' : 'exception_type';
+  const affected = selectedPaths.filter((path) => String(values[path]?.[clearedField] ?? '').trim());
+  if (!affected.length) return true;
+  const tracks = affected.length === 1 ? 'this track' : `these ${affected.length} tracks`;
+  const accepted = await showAppConfirmDialog(field === 'exception_type'
+    ? {
+      title: 'Clear the Album tag?',
+      message: `A track with an exception doesn't belong to an album. Setting "${value}" clears the Album tag of ${tracks}.`,
+      acceptLabel: 'Clear Album',
+      cancelLabel: 'Cancel',
+    }
+    : {
+      title: 'Remove the exception?',
+      message: `A track with an Album tag belongs to that album. Setting the Album to "${value}" removes the exception of ${tracks}.`,
+      acceptLabel: 'Remove exception',
+      cancelLabel: 'Cancel',
+    });
+  if (!accepted) return false;
+  affected.forEach((path) => {
+    values[path] = {
+      ...values[path],
+      [clearedField]: '',
+      ...(clearedField === 'exception_type' ? { custom_collection_name: '' } : {}),
+    };
+  });
+  const clearedInput = getTagEditorElements().form?.querySelector(`[data-tag-field="${clearedField}"]`);
+  if (clearedInput) clearedInput.value = getTagEditorFieldDisplayValue(clearedField, selectedPaths).value;
+  if (clearedField === 'exception_type') syncTagEditorCollectionFields(selectedPaths);
+  return true;
+}
+
+async function selectTagEditorExceptionOption(value) {
   const input = getTagEditorElements().form?.querySelector('[data-tag-field="exception_type"]');
   if (!input) return;
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  closeTagEditorExceptionMenu();
+  if (!(await confirmTagEditorAlbumExceptionRule('exception_type', value, selectedPaths))) {
+    input.focus?.({ preventScroll: true });
+    return;
+  }
   input.value = String(value || '');
   input.dispatchEvent(new Event('input', { bubbles: true }));
   closeTagEditorExceptionMenu({ restoreFocus: true });
+}
+
+// A committed Album value (change) on tracks with an exception asks first; No restores the Album they had.
+async function confirmTagEditorAlbumChange(albumInput) {
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  const before = state.tagEditor.albumBeforeEdit || {};
+  state.tagEditor.albumBeforeEdit = null;
+  if (await confirmTagEditorAlbumExceptionRule('album', albumInput.value, selectedPaths)) {
+    syncTagEditorPendingChanges();
+    return true;
+  }
+  selectedPaths.forEach((path) => {
+    if (!Object.prototype.hasOwnProperty.call(before, path)) return;
+    state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: before[path] };
+  });
+  albumInput.value = getTagEditorFieldDisplayValue('album', selectedPaths).value;
+  syncTagEditorPendingChanges();
+  return false;
 }
 
 function syncTagEditorCollectionFields(selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || [])) {

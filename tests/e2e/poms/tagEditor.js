@@ -122,6 +122,11 @@ export class TagEditor extends BasePage {
     this.trackNumberInput = this.overlay.locator('input[data-tag-field="track_number"]');
     this.discNumberInput = this.overlay.locator('input[data-tag-field="disc_number"]');
     this.exceptionSelect = this.overlay.locator('input[data-tag-field="exception_type"]');
+    // Owner rule (2026-11-29): the shared confirm dialog that guards an exception beside a non-empty Album tag.
+    this.albumExceptionConfirm = page.locator('#app-confirm-modal');
+    this.albumExceptionConfirmTitle = this.albumExceptionConfirm.locator('#app-confirm-title');
+    this.albumExceptionConfirmAccept = this.albumExceptionConfirm.locator('#app-confirm-accept');
+    this.albumExceptionConfirmCancel = this.albumExceptionConfirm.locator('#app-confirm-cancel');
     this.exceptionMenu = this.page.locator('#tag-editor-exception-menu');
     this.exceptionOptions = this.exceptionMenu.locator('[data-tag-editor-exception-option]');
     this.exceptionNoneOption = page.locator(
@@ -167,6 +172,14 @@ export class TagEditor extends BasePage {
     this.repairAlertMessage = page.locator(this.repairAlertMessageSelector);
     this.repairAlertLogHistory = page.locator(this.repairAlertLogHistorySelector);
     this.repairAlertDismiss = this.repairAlert.getByRole('button', { name: 'Dismiss repair alert', exact: true });
+  }
+
+  // Owner-approved (2026-11-29): the library state a saved notification returns to is the one after the save's
+  // post-save view request has finished; the app shows "Saved" before that refresh lands (owner, 2026-11-19).
+  async waitForPostSaveViewRequestFinished({ timeout }) {
+    await this.waitForPageCondition(() => (
+      typeof state !== 'undefined' && Boolean(state.view) && !state.ui?.activeViewRequestController
+    ), { timeout });
   }
 
   async readLibraryReturnState() {

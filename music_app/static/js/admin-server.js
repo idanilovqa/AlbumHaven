@@ -111,6 +111,8 @@
     const render = next => {
       state = next;
       const mode = savedMode();
+      // The saved choice is shown settled, not animated in; a choice made here still animates.
+      modes.forEach((control) => { control.dataset.uiRadioRestored = ''; });
       albumFolders.checked = mode === 'album_folders';
       custom.checked = mode === 'custom';
       pathInput.value = mode === 'custom' ? savedPath() : '';
@@ -194,7 +196,10 @@
       return next;
     };
 
-    modes.forEach(control => control.addEventListener('change', syncPathControl));
+    modes.forEach(control => control.addEventListener('change', () => {
+      modes.forEach((mode) => { delete mode.dataset.uiRadioRestored; });
+      syncPathControl();
+    }));
     pathInput.addEventListener('input', syncControls);
     browse?.addEventListener('click', async event => {
       event.preventDefault?.();

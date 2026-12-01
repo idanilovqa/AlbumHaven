@@ -70,7 +70,8 @@ function shouldShowLibraryLoader(view, status = {}, options = {}) {
   if (pendingViewTransition) {
     return true;
   }
-  if (hasSearch && emptyView) {
+  // A search whose only matches are loose tracks found them: it is not "Nothing found" (they show in Loose Tracks).
+  if (hasSearch && emptyView && !options.looseSearchMatches) {
     return true;
   }
   if (sidebarOnlyRootPreview && awaitingInitialDataRefresh) {

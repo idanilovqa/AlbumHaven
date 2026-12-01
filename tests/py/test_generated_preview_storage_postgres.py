@@ -381,6 +381,9 @@ def test_cancel_and_retry_are_idempotent_state_transitions():
     assert retried["operation_state"] == "queued"
     assert "in ('queued', 'running', 'cancel_requested')" in cancel_connection.calls[0][0]
     assert "item.status in ('failed', 'skipped')" in retry_connection.calls[0][0]
+    # A preview the move skipped was counted as completed: Retry takes that count back before moving it again.
+    assert "completed_count = completed_count - (select item_count from counted_skips)" in retry_connection.calls[0][0]
+    assert "where status = 'skipped' and actual_sha256 is not null" in retry_connection.calls[0][0]
 
 
 def test_retry_resumes_canceled_items_before_another_destination_can_replace_them():

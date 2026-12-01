@@ -37,7 +37,8 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumPathCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="path"]');
     this.nonAlbumProblemCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="problem"]');
     this.nonAlbumDurationCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="duration"]');
-    this.nonAlbumHeader = this.nonAlbumTracksModal.locator('.album-details-header');
+    // Owner-approved (2026-11-29): the Loose Tracks page header is its page gallery bar.
+    this.nonAlbumHeader = this.nonAlbumTracksModal.locator('#non-album-modal-header');
     this.nonAlbumHeaderActions = this.nonAlbumHeader.locator('.album-details-header__action');
     this.nonAlbumHeaderFolderActions = this.nonAlbumHeader.locator('.album-details-header__action-icon--folder');
     this.nonAlbumDialog = this.nonAlbumTracksModal.locator('.non-album-modal-dialog');
@@ -155,6 +156,11 @@ export class ArtistPageSettings extends BasePage {
 
   nonAlbumTrackTitleByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__title');
+  }
+
+  // The row's quieter second line: the track's artist, and its year when known.
+  nonAlbumTrackSecondLineByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__secondary');
   }
 
   nonAlbumTrackPathByTitle(trackTitle) {

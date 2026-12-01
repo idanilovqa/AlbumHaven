@@ -13,10 +13,11 @@ function isPagedRootGallery(view = state.view) {
   const surface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active || view?.surface_request || 'albums');
+  // A cleared search keeps the page-entry home surface while it shows the root gallery: it pages the same.
   return Boolean(view?.gallery_page
     && !String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
-    && surface === 'albums');
+    && (surface === 'albums' || surface === 'home'));
 }
 
 function isRootGalleryPageRequestLoading() {
@@ -117,7 +118,9 @@ function appendRootGalleryPage(artistGroups, galleryPage, renderOptions) {
 }
 
 function buildRootGalleryPageUrl(view) {
-  return buildApiUrl({ ...view, ...(view.gallery_page_scope || {}) });
+  return buildApiUrl({
+    ...view, ...(view.gallery_page_scope || {}), surface: { ...(view.surface || {}), active: 'albums' }, surface_request: 'albums',
+  });
 }
 
 // A root refresh reloads one anchored window around the artist on screen, whatever the scroll
@@ -1258,9 +1261,23 @@ async function recoverRootGalleryWindow(
   throw new Error('The previously viewed gallery artists are unavailable. Refresh the gallery to continue.');
 }
 
+// A search refresh asks to keep its auto-picked artist (keep_artist); the answer may no longer pick one (an
+// edit moved the artist's matches away). The address then names the view on screen, not the artist it lost.
+function syncAddressAfterKeptArtistRefresh(apiUrl) {
+  if (!new URL(apiUrl, 'http://localhost').searchParams.has('keep_artist')) return;
+  const addressArtist = String(new URL(getBrowserLocationHref()).searchParams.get('artist') || '').trim();
+  if (addressArtist !== String(state.view?.selected_artist || '').trim()) replaceBrowserViewState(state.view);
+}
+
 async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
+  // so a reload before the response keeps the choice; the response then pushes no second entry.
+  if (requestOptions.pushViewNow) {
+    pushBrowserViewState(requestOptions.pushViewNow);
+    push = false;
+  }
   const albumDetailPrewarmSearchGeneration = state.ui?.albumDetailPrewarmSearchSuspended
     ? Number(state.ui.albumDetailPrewarmSearchGeneration || 0)
     : 0;
@@ -1759,6 +1776,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       );
     }
     if (state.ui.activeViewRequestPush) pushBrowserViewState(state.view);
+    else syncAddressAfterKeptArtistRefresh(apiUrl);
     recordSuccessfulCanonicalFullViewApply(data, requestOptions);
     consumePendingScanCompletionViewRefresh(requestId, data, requestOptions);
     return true;
@@ -2398,6 +2416,9 @@ async function pollStatus() {
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
     const problematicIndexSettled = knownProblematicIndexBusy
       && normalizedStatus.problematic_index_in_progress !== true;
+    if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
+      refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
+    }
     if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }

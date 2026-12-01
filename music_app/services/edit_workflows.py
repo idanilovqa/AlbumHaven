@@ -8,6 +8,7 @@ from pathlib import Path
 from time import perf_counter, sleep
 import uuid
 
+from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
 from music_app.services.edit_tag_timings import EditTagTimingRecorder
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.scan_cache_persistence import (
@@ -584,6 +585,13 @@ def _handle_edit_tags_request_after_reservation(
                     app_owned_updates[field_name] = text_value
                 else:
                     repairs[field_name] = text_value
+
+        try:
+            resolve_album_exception(
+                entry, repairs, app_owned_updates, normalize_exception=normalize_exception_value,
+            )
+        except AlbumExceptionConflict as exc:
+            return {"ok": False, "error": str(exc)}, 400
 
         if app_owned_updates:
             effective_exception = normalize_exception_value(

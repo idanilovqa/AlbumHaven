@@ -63,11 +63,11 @@ test('FTC-LOOSE-SEARCH-001 a loose-only artist\'s track opens from search and it
     await trackModalActions.openTagEditor();
     await tagEditorActions.waitForOpen({ expectedTrackCount: TRACKS.length });
     await tagEditorActions.selectAllTracks();
-    await tagEditorActions.setException('Non-album rarity');
+    // Owner rule (2026-11-29): the rarity asks first and clears the tracks' Album tags; they become loose.
+    await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
     await tagEditorActions.applyAndWaitForSavedFiles({
       savedNotificationDelivery: 'status-page',
       beforeSavedNotification: () => trackModalActions.close(),
-      expectNonAlbumRarityWarning: true,
     });
     await galleryActions.expectAlbumAbsentFromSettledGallery({ artist: ARTIST, album: ALBUM, query: '' });
   });

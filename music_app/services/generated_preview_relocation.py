@@ -52,6 +52,11 @@ class GeneratedPreviewRelocationWorker:
         self._cleanup_checked_at_start = False
         self._next_cleanup_at = 0.0
         self._discovered_operation_id: str | None = None
+        # The album cache folders this move emptied and removed as their last preview moved, and the folders an
+        # earlier cleanup of the move had to keep or leave. A folder a cleanup could not clean that a later pass
+        # of the move (a Retry) emptied counts as cleaned up; a folder the move simply emptied does not.
+        self._move_removed_folders: tuple[str, set[str]] = ("", set())
+        self._uncleaned_folders: tuple[str, set[str]] = ("", set())
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -214,6 +219,8 @@ class GeneratedPreviewRelocationWorker:
                                     remove_empty_album_preview_directories(
                                         parent, emptied_directory=source_to_delete.parent,
                                     )
+                                    if not parent.exists():
+                                        self._record_move_removed_folder(operation_id, parent)
                                 except OSError as exc:
                                     self._logger.warning(
                                         "Generated preview moved, but empty directory cleanup failed: %s",
@@ -252,9 +259,19 @@ class GeneratedPreviewRelocationWorker:
                 for path in self._repository.covered_source_paths(operation_id=operation_id)
             ) if directory is not None
         ]
+        removed_operation, removed_folders = self._move_removed_folders
+        uncleaned_operation, uncleaned_folders = self._uncleaned_folders
         summary = clean_album_preview_folders(
             directories, Path(root), operation_id=operation_id, stop_requested=self._stop_requested.is_set,
+            removed_by_move=(
+                removed_folders & uncleaned_folders
+                if removed_operation == operation_id and uncleaned_operation == operation_id else set()
+            ),
+            record_moved=self._record_leftover_preview,
         )
+        self._uncleaned_folders = (operation_id, {
+            os.path.normcase(folder) for folder in (*summary["kept"], *summary["left"])
+        })
         self.cleanup_summary = {
             "cleaned_count": summary["cleaned"],
             "kept_count": len(summary["kept"]),
@@ -268,6 +285,31 @@ class GeneratedPreviewRelocationWorker:
         # Folders on a drive that was unreachable are cleaned on a later pass.
         self._cleanup_pending = (operation_id, root) if summary["left"] else None
         self._next_cleanup_at = time.monotonic() + _CLEANUP_RETRY_SECONDS
+
+
+    def _record_leftover_preview(self, source: Path, target: Path, relative: Path) -> None:
+        """A leftover preview the cleanup moved is inventoried where it now is, so a later move (back to album
+        folders) moves it too instead of leaving it in a folder that is then cleared."""
+        fingerprint = _fingerprint(target)
+        if fingerprint is None:
+            return
+        try:
+            self._repository.record_inventory(
+                current_path=str(target),
+                album_preview_path=str(source),
+                managed_relative_path=relative.as_posix(),
+                byte_count=fingerprint[0],
+                sha256=fingerprint[1],
+            )
+        except Exception:
+            self._logger.exception("A moved leftover preview could not be inventoried: %s", target)
+
+    def _record_move_removed_folder(self, operation_id: str, folder: Path) -> None:
+        recorded_operation, folders = self._move_removed_folders
+        if recorded_operation != operation_id:
+            folders = set()
+            self._move_removed_folders = (operation_id, folders)
+        folders.add(os.path.normcase(str(folder)))
 
 
 _CLEANUP_RETRY_SECONDS = 300.0
@@ -431,6 +473,8 @@ def clean_album_preview_folders(
     *,
     operation_id: str,
     stop_requested=None,
+    removed_by_move: Iterable[str] = (),
+    record_moved=None,
 ) -> dict[str, object]:
     """Owner (11-09): a move to a custom folder leaves no ``.album-haven`` folders behind in the album folders it
     covered. App previews still there (written after the move passed) move to the custom folder with the move's
@@ -439,6 +483,8 @@ def clean_album_preview_folders(
     deleted."""
     summary: dict[str, object] = {"cleaned": 0, "kept": [], "left": []}
     seen: set[str] = set()
+    # Folders an earlier pass could not clean that the move has since emptied and removed (normcased).
+    removed = set(removed_by_move)
     for directory in cache_directories:
         if stop_requested is not None and stop_requested():
             break
@@ -450,15 +496,23 @@ def clean_album_preview_folders(
             if not _drive_reachable(directory):
                 summary["left"].append(str(directory))
                 continue
-            if not directory.is_dir() or _is_link(directory):
+            if not directory.is_dir():
+                if key in removed and not directory.exists():
+                    summary["cleaned"] += 1
+                continue
+            if _is_link(directory):
                 continue
             keep = False
             for file_path in _iter_regular_files(directory):
                 relative = managed_preview_relative_path(file_path)
                 if relative is None:
                     keep = True
-                elif _move_leftover_preview(file_path, target_root / relative, operation_id) == "conflict":
-                    keep = True
+                else:
+                    outcome = _move_leftover_preview(file_path, target_root / relative, operation_id)
+                    if outcome == "conflict":
+                        keep = True
+                    elif outcome == "moved" and record_moved is not None:
+                        record_moved(file_path, target_root / relative, relative)
             remove_empty_album_preview_directories(directory)
             if directory.exists():
                 summary["kept"].append(str(directory))

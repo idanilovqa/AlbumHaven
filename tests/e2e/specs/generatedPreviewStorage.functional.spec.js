@@ -188,7 +188,8 @@ test(
     test.setTimeout(300_000);
     expect(process.env.PLAYWRIGHT_MANAGED_APP).toBe('1');
 
-    const tempRoot = path.resolve(String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || ''));
+    // The server stores a custom root resolved to its long form; hosted runners hand out an 8.3 temp path.
+    const tempRoot = fs.realpathSync.native(path.resolve(String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '')));
     const customRoot = path.join(tempRoot, 'generated-preview-storage-custom');
     let fixture;
     let originalFailure;

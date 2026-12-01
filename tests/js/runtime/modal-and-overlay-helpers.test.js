@@ -610,6 +610,32 @@ test('confirmed zero artist loose-track availability remains terminal under sear
   assert.equal(requested[0].searchParams.get('q'), null);
 });
 
+test('an availability asked before the inventory revision is known answers for the revision it names (FTC-NON-ALBUM-012)', async () => {
+  const { context } = loadHelper();
+  const requested = [];
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.state.status = {};
+  context.state.view = {
+    selected_artist: 'E2E Rarity Artist', query: '', visible_library_categories: ['main_library'],
+    non_album_tracks: [], non_album_tracks_deferred: true,
+  };
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({ non_album_track_count: 1, inventory_mutation_revision: 0 }) };
+  };
+
+  assert.equal(await context.hydrateArtistNonAlbumAvailability(), 1);
+  assert.equal(requested[0].searchParams.has('inventory_revision'), false);
+  assert.equal(context.hasHydratedArtistNonAlbumAvailability(), true, 'still answered before the revision is known');
+  context.state.status = { inventory_mutation_revision: 0 };
+  assert.equal(context.hasHydratedArtistNonAlbumAvailability(), true, 'the answer was for revision 0');
+  assert.equal(await context.hydrateArtistNonAlbumAvailability(), 1);
+  assert.equal(requested.length, 1, 'one ask for the artist, not a second once the revision arrives');
+  context.state.status = { inventory_mutation_revision: 1 };
+  assert.equal(context.hasHydratedArtistNonAlbumAvailability(), false, 'a newer revision asks again');
+});
+
 test('library loose tracks automatically retry a deferred snapshot and follow inventory revision', async () => {
   const { context } = loadHelper();
   const requested = [];
@@ -3552,3 +3578,92 @@ for (const [label, view, opens] of [
     if (opens) assert.deepEqual(JSON.parse(JSON.stringify(opened[0])), { libraryWide: true });
   });
 }
+
+test('a search that showed albums opens nothing when a save leaves it only loose tracks', async () => {
+  const page = loadDeferredNonAlbumPage();
+  const tracks = [{ path: 'D:/Music/Eva.flac', title: 'Eva' }];
+  let answer = [];
+  page.context.fetch = async () => ({ ok: true, status: 200, json: async () => ({ library_non_album_tracks: answer }) });
+  page.context.buildApiUrl = (current) => `/view-data?q=${encodeURIComponent(current.query || '')}`;
+  page.context.state.view = {
+    ...page.context.state.view, selected_artist: '', query: 'Eva', album_count: 1, artist_groups: [{ albums: [{ key: 'a' }] }],
+  };
+  const opened = [];
+  page.context.openNonAlbumModal = (options) => opened.push(options);
+  page.context.scheduleBrowserAnimationFrame = () => 0;
+
+  await page.context.hydrateLibraryNonAlbumTracks();
+  // The save turned the album's tracks loose: the same search now finds only them.
+  answer = tracks;
+  Object.assign(page.context.state.view, { album_count: 0, artist_groups: [] });
+  delete page.context.state.view.library_non_album_search_probe_scope;
+  page.context.state.view.library_non_album_tracks_hydrated_scope = '';
+  await page.context.hydrateLibraryNonAlbumTracks();
+
+  assert.equal(opened.length, 0);
+  assert.equal(page.context.state.view.library_non_album_tracks_search_matched, true);
+});
+
+test('a loose row a save made problematic carries its Problematic Files flag read per track (FTC-NON-ALBUM-013)', async () => {
+  const { context } = loadHelper();
+  const path = '/music/rarity/queued/02 - Rename Track 2.mp3';
+  const other = '/music/rarity/queued/05 - Elsewhere.mp3';
+  const requested = [];
+  const reopened = [];
+  context.URL = URL;
+  context.state.view = {
+    selected_artist: 'E2E Rarity Artist',
+    visible_library_categories: ['main_library'],
+    non_album_tracks: [{ path, title: 'Rename Track 2' }, { path: other, title: 'Elsewhere', is_problematic: true }],
+  };
+  context.state.ui = { nonAlbumLibraryWide: false };
+  context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
+  context.openNonAlbumModal = (options) => reopened.push(options);
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({
+      non_album_tracks: [{ path, is_problematic: true, problem_reasons: ['Missing album tag'] }],
+    }) };
+  };
+
+  assert.equal(await context.refreshLooseTrackProblemFlags([path, other, '/not/loose.mp3']), true);
+  assert.equal(requested.length, 1, 'one Loose Tracks read answers every edited row');
+  assert.equal(requested[0].pathname, '/library/loose-tracks');
+  assert.equal(requested[0].searchParams.get('artist'), 'E2E Rarity Artist');
+  assert.equal(context.state.view.non_album_tracks[0].is_problematic, true);
+  assert.deepEqual(Array.from(context.state.view.non_album_tracks[0].problem_reasons), ['Missing album tag']);
+  assert.equal(context.state.view.non_album_tracks[1].is_problematic, true, 'a row the answer does not list keeps its flag');
+  assert.equal(reopened.length, 1);
+  assert.equal(reopened[0].libraryWide, false);
+
+  assert.equal(await context.refreshLooseTrackProblemFlags([path]), false, 'an unchanged flag repaints nothing');
+  assert.equal(reopened.length, 1);
+});
+
+test('the edited loose rows are read again once the Problematic Files index is idle after the save', async () => {
+  const { context } = loadHelper();
+  const path = '/music/rarity/queued/02 - Rename Track 2.mp3';
+  let indexed = false;
+  let reads = 0;
+  context.URL = URL;
+  context.state.view = { selected_artist: 'E2E Rarity Artist', non_album_tracks: [{ path, title: 'Rename Track 2' }] };
+  context.state.ui = { nonAlbumLibraryWide: false };
+  context.getNonAlbumModalElements = () => ({ overlay: { hidden: true } });
+  context.fetch = async () => {
+    reads += 1;
+    return { ok: true, status: 200, json: async () => ({ non_album_tracks: [{ path, is_problematic: indexed }] }) };
+  };
+
+  await context.refreshLooseTrackProblemFlagsAfterSave([path]);
+  assert.equal(Boolean(context.state.view.non_album_tracks[0].is_problematic), false, 'the index pass has not run yet');
+  assert.equal(context.refreshLooseTrackProblemFlagsOnIndexIdle({ problematic_index_in_progress: true }), false);
+  assert.equal(reads, 1, 'nothing is read while the index pass runs');
+
+  indexed = true;
+  assert.equal(context.refreshLooseTrackProblemFlagsOnIndexIdle({ problematic_index_in_progress: false }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.equal(context.state.view.non_album_tracks[0].is_problematic, true);
+  assert.equal(context.refreshLooseTrackProblemFlagsOnIndexIdle({ problematic_index_in_progress: false }), false, 'read once');
+});

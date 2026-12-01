@@ -216,8 +216,9 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
 .on-page-alert[hidden] { display: none; }
 /* Flat: no glow, for an alert set directly on a page beside other controls (owner, 2026-11-19). */
 .on-page-alert.on-page-alert--flat { box-shadow: none; }
-/* Compact: as wide as its message, for a short note beside the controls it concerns (owner, 11-10). */
-.on-page-alert--compact { width: fit-content; max-width: 100%; }
+/* Compact: as wide as its message, for a short note beside the controls it concerns (owner, 11-10). A longer
+   message is cut with an ellipsis at its container's width; it never widens the grid or flex track it sits in. */
+.on-page-alert--compact { width: fit-content; max-width: 100%; min-width: 0; }
 .on-page-alert__icon { width: 40px; height: 40px; border-radius: 12px; background: color-mix(in srgb, var(--alert-edge) 15%, transparent); color: var(--alert-ink); }
 .on-page-alert__icon svg { width: 22px; height: 22px; }
 .on-page-alert__content { min-width: 0; }

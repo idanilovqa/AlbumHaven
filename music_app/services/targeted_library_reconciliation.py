@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
 import stat
+from time import perf_counter
 from threading import Event, Lock
 from typing import Any
 
@@ -33,6 +34,8 @@ class TargetedReconciliationResult:
     # True when active_track_paths names every file the mutation touched
     # (no deletions or moves), so projections may be patched by those paths.
     paths_complete: bool = False
+    # Milliseconds per step of this pass (read, persist and its stages, after-commit), for timing logs.
+    timings: tuple[tuple[str, float], ...] = field(default=(), compare=False)
 
 
 class TargetedLibraryReconciler:
@@ -97,6 +100,7 @@ class TargetedLibraryReconciler:
 
         ``require_stable_writes=False`` (a root added in Settings, owner 2026-12-01): no watcher event says
         its files are being written, so the stable-size sampling a watcher event needs is skipped."""
+        pass_started = perf_counter()
         if self._stop_event.is_set():
             return TargetedReconciliationResult(0, (), "cancelled")
         root_id = str(getattr(request, "root_id", "") or "").strip()
@@ -336,18 +340,24 @@ class TargetedLibraryReconciler:
                 if publication_guard is _DEFAULT_PUBLICATION_GUARD
                 else publication_guard
             )
-            persisted = self._repository.persist_targeted_inventory_mutation(
-                root_id=root_id,
-                active_file_entries=active_entries,
-                deleted_paths=tuple(dict.fromkeys(str(path) for path in deleted_paths)),
-                deleted_subtrees=tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
-                moves=tuple(normalized_moves),
-                **(
-                    {"publication_guard": effective_publication_guard}
-                    if effective_publication_guard is not None
-                    else {}
-                ),
-            )
+            from music_app.services.edit_tag_timings import collect_persistence_stages
+
+            read_ms = (perf_counter() - pass_started) * 1000
+            persist_started = perf_counter()
+            with collect_persistence_stages() as persistence_stages:
+              persisted = self._repository.persist_targeted_inventory_mutation(
+                  root_id=root_id,
+                  active_file_entries=active_entries,
+                  deleted_paths=tuple(dict.fromkeys(str(path) for path in deleted_paths)),
+                  deleted_subtrees=tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
+                  moves=tuple(normalized_moves),
+                  **(
+                      {"publication_guard": effective_publication_guard}
+                      if effective_publication_guard is not None
+                      else {}
+                  ),
+              )
+            persist_ms = (perf_counter() - persist_started) * 1000
             identity_conflicts = list(persisted.get("identity_conflicts") or ())
             if identity_conflicts:
                 from music_app.services.app_logging import log_app_event
@@ -385,9 +395,14 @@ class TargetedLibraryReconciler:
                     )
                 ),
             )
+            after_commit_started = perf_counter()
             if self._after_commit is not None and result.revision:
                 self._after_commit(result)
-            return result
+            return replace(result, timings=(
+                ("read_ms", round(read_ms, 1)), ("persist_ms", round(persist_ms, 1)),
+                *((f"persist.{name}", round(value, 1)) for name, value in sorted(persistence_stages.items())),
+                ("after_commit_ms", round((perf_counter() - after_commit_started) * 1000, 1)),
+            ))
         except Exception as exc:
             from music_app.services.library_watch_health import LibraryRootUnhealthyError
 

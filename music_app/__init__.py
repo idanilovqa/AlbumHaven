@@ -1104,9 +1104,9 @@ def create_asgi_app():
                     interrupted=scan_in_progress, require_stable_writes=False,
                 )
                 runtime.logger.info(
-                    "Library root change target published root=%s folder=%s health=%s elapsed_ms=%.0f since_save_ms=%.0f",
+                    "Library root change target published root=%s folder=%s health=%s elapsed_ms=%.0f since_save_ms=%.0f steps=%s",
                     root_id, Path(target).name, getattr(result, "health", ""), (time.monotonic() - step) * 1000,
-                    (time.monotonic() - saved_at) * 1000)
+                    (time.monotonic() - saved_at) * 1000, dict(getattr(result, "timings", ()) or ()))
 
             def reconcile_unreachable_root(root_id) -> None:
                 # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.

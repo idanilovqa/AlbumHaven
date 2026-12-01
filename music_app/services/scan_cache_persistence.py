@@ -14,7 +14,7 @@ import threading
 from typing import Any, Protocol
 
 from config import PERSISTENCE_BACKEND_POSTGRES
-from music_app.services import foreground_requests
+from music_app.services import deferred_missing_marks, foreground_requests
 from music_app.services.album_local_cover_integrity import (
     inferred_local_cover_belongs_to_track,
     split_folder_covers,
@@ -43,6 +43,7 @@ from music_app.services.library import (
     build_albums_from_file_cache,
     safe_int,
     split_album_artist_members,
+    split_release_artists,
 )
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
@@ -2402,6 +2403,7 @@ class PostgresScanCacheAdapter:
         file_cache = _without_nul_file_entries(file_cache)
         committed_relation_state: dict[str, object] | None = None
         repaired_cover_entries: dict[str, dict[str, object]] = {}
+        deferred_missing_job = None
         with self._connect_to_database() as connection:
             prepared_cover_mutation_revision = expected_cover_mutation_revision
             prepared_inventory_mutation_revision = expected_inventory_mutation_revision
@@ -2585,15 +2587,24 @@ class PostgresScanCacheAdapter:
                         "unreachable_root_ids": unreachable_root_ids,
                     },
                 ).fetchall()
-                _mark_missing_track_files(
-                    connection,
-                    missing_candidates,
-                    unreachable_root_ids=unreachable_root_ids,
-                    unreachable_paths=list((unreachable_scope or {}).get("paths") or []),
-                )
-                remove_untouched_deleted(
-                    connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
-                )
+                if deferred_missing_marks.defer(missing_candidates):
+                    # Owner, 2026-12-01: the scan publishes and finishes; these files are marked after it.
+                    deferred_missing_job = deferred_missing_marks.MissingMarkJob(
+                        candidates=tuple(dict(_row_mapping(row)) for row in missing_candidates),
+                        unreachable_root_ids=tuple(unreachable_root_ids),
+                        unreachable_paths=tuple((unreachable_scope or {}).get("paths") or ()),
+                        published_at=_first_row(connection.execute("select now() as published_at"))["published_at"],
+                    )
+                else:
+                    _mark_missing_track_files(
+                        connection,
+                        missing_candidates,
+                        unreachable_root_ids=unreachable_root_ids,
+                        unreachable_paths=list((unreachable_scope or {}).get("paths") or []),
+                    )
+                    remove_untouched_deleted(
+                        connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
+                    )
             connection.execute(_retire_placeholder_albums_sql(), {"album_ids": None})
             relation_source_rows = list(
                 connection.execute(load_relation_source_rows_sql()).fetchall()
@@ -2700,6 +2711,14 @@ class PostgresScanCacheAdapter:
             prepare_publication_commit()
             if publication_commit_guard is not None:
                 publication_commit_guard(connection.commit)
+        if deferred_missing_job is not None:
+            from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+            deferred_missing_marks.queue(
+                self._config, deferred_missing_job, connect=self._connect_to_database,
+                # The marks journal their albums; the drain publishes them by key.
+                after_batches=lambda: queue_journaled_relation_drain(self._config, connect=self._connect),
+            )
         if repaired_cover_entries:
             committed_relation_state = dict(committed_relation_state or {})
             committed_relation_state["repaired_cover_entries"] = repaired_cover_entries
@@ -4275,6 +4294,21 @@ def _targeted_preferred_paths(
     return preferred_paths
 
 
+def _track_order_single_artists(album: object) -> list[str | None]:
+    """The album's tracks' artists in disc and track order: the track's one credited artist, else None."""
+    tracks = sorted(
+        getattr(album, "tracks", []) or [],
+        key=lambda track: (safe_int(getattr(track, "disc_number", None)) or 1,
+                           safe_int(getattr(track, "track_number", None)) or 0,
+                           str(getattr(track, "path", "") or "")),
+    )
+    artists: list[str | None] = []
+    for track in tracks:
+        members = track_artist_credit_members(getattr(track, "artist", None), None)
+        artists.append(members[0] if len(members) == 1 else None)
+    return artists
+
+
 def _follow_existing_year_split_album_keys(
     connection: Any,
     *,
@@ -4721,6 +4755,14 @@ def _inventory_rows_from_albums(
             if owner_name is not None:
                 member_artist_names = [owner_name]
         member_artist_keys = {_key(name) for name in member_artist_names}
+        # Owner, 2026-12-01: two consecutive blocks of about half the tracks, one artist each, make a split
+        # release; its header and family credit both ("A / B"), with no artist of that name (ID-009). "Split
+        # wins": the split holds even when the files name a single album artist.
+        split_artists = split_release_artists(_track_order_single_artists(album))
+        if split_artists is not None:
+            owner_name = persisted_album_artist = " / ".join(split_artists)
+            member_artist_names = list(split_artists)
+            member_artist_keys = {_key(name) for name in member_artist_names}
         has_structured_shared_credit = bool(
             owner_name
             and len(member_artist_keys) >= 2
@@ -4774,14 +4816,17 @@ def _inventory_rows_from_albums(
                 split_track_member_keys = []
                 break
             split_track_member_keys.extend(track_member_keys)
+        tagged_split = str(getattr(album, "release_type", "") or "").strip().casefold() == "split"
         is_split_release = (
-            str(getattr(album, "release_type", "") or "").strip().casefold()
-            == "split"
+            tagged_split
             or has_structured_shared_credit
             and bool(split_track_member_keys)
             and set(split_track_member_keys) == member_artist_keys
             and len(member_artist_keys) >= 2
         )
+        # The family heading's split (consecutive halves) is stricter than the per-track ownership above.
+        is_block_split_release = tagged_split or (
+            split_artists is not None and _key(owner_name) == _key(" / ".join(split_artists)))
         album_rows.append(
             {
                 "artist_key": album_artist_key,
@@ -4801,6 +4846,7 @@ def _inventory_rows_from_albums(
                         "edition": getattr(album, "edition", None),
                         "release_type": getattr(album, "release_type", None) or "ALBUM",
                         "is_split_album": is_split_release,
+                        "split_release": is_block_split_release,
                         "cover_revision": getattr(album, "cover_revision", None),
                         **_album_cover_authority_metadata(album),
                         "root_provenance": getattr(album, "root_provenance", None),
@@ -4926,6 +4972,7 @@ def _inventory_rows_from_albums(
                 "edition": getattr(album, "edition", None),
                 "release_type": getattr(album, "release_type", None) or "ALBUM",
                 "is_split_album": is_split_release,
+                "split_release": is_block_split_release,
                 "cover_revision": getattr(album, "cover_revision", None),
                 **_album_cover_authority_metadata(album),
                 "root_provenance": getattr(album, "root_provenance", None),
@@ -9198,6 +9245,9 @@ def _mark_missing_track_files_sql() -> str:
               or library.local_track_files.metadata #>> '{scan_cache,missing_reason}'
                  is distinct from reasons.missing_reason
             )
+            -- A deferred mark (deferred_missing_marks) skips a file whose row a later publication wrote.
+            and (%(published_at)s::timestamptz is null
+              or library.local_track_files.last_seen_at < %(published_at)s::timestamptz)
           returning library.local_track_files.track_id
         )
         select distinct library.local_albums.album_key as affected_album_key
@@ -9215,6 +9265,7 @@ def _mark_missing_track_files(
     *,
     unreachable_root_ids: Iterable[str] = (),
     unreachable_paths: Iterable[str] = (),
+    published_at: datetime | None = None,
 ) -> list[object]:
     """Decide each candidate's reason on disk (once per folder), then mark them in one update."""
     rows = [_row_mapping(row) for row in candidates]
@@ -9228,8 +9279,22 @@ def _mark_missing_track_files(
     )
     return connection.execute(
         _mark_missing_track_files_sql(),
-        {"ids": [int(row["id"]) for row in rows], "reasons": reasons, "source": _SOURCE},
+        {"ids": [int(row["id"]) for row in rows], "reasons": reasons, "source": _SOURCE,
+         "published_at": published_at},
     ).fetchall()
+
+
+def mark_deferred_missing_batch(connection: Any, batch: Iterable[Mapping[str, object]], job: Any) -> None:
+    """One batch of a scan's deferred missing marks (deferred_missing_marks), as the scan's publication marked
+    them: under the inventory publication lock, then the auto-removal of files deleted and never touched."""
+    rows = list(batch)
+    connection.execute(_inventory_publication_advisory_lock_sql())
+    _mark_missing_track_files(
+        connection, rows,
+        unreachable_root_ids=job.unreachable_root_ids, unreachable_paths=job.unreachable_paths,
+        published_at=job.published_at,
+    )
+    remove_untouched_deleted(connection, (int(_row_mapping(row)["id"]) for row in rows))
 
 
 def _try_inventory_publication_advisory_lock_sql() -> str:

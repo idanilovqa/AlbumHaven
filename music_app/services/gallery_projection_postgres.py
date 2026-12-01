@@ -840,8 +840,13 @@ def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_me
     return _queue(config, key, build, trailing=True, allow_shared=incremental_membership)
 
 
-def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):
-    """Share one background preparation across startup and queued refreshes."""
+def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
+                                    recheck_after_join=False):
+    """Share one background preparation across startup and queued refreshes.
+
+    ``recheck_after_join`` (startup, the scopes' owner): a preparation this call joins may have run while the
+    relations were not yet servable and published nothing (a scan that began before startup's build, FTC-OPS-016).
+    After it ends, startup checks again and builds any scope still missing; the check is keyed header reads."""
     from music_app.services.relation_projection_postgres import _raise_if_projection_cancelled
 
     if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
@@ -860,10 +865,17 @@ def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=No
         while True:
             _raise_if_projection_cancelled(cancel_requested)
             try:
-                return future.result(timeout=0.1)
+                joined = future.result(timeout=0.1)
+                break
             except FutureTimeoutError:
                 if future.done():
                     raise
+        if not recheck_after_join:
+            return joined
+        return ensure_gallery_projection_ready(
+            config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
+            recheck_after_join=True,
+        )
     try:
         result = _ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,

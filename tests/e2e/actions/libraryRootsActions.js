@@ -55,10 +55,10 @@ export class LibraryRootsActions {
   }
 
   /** Save the draft and wait for the indexing it starts to finish. */
-  async saveAndIndex() {
+  async saveAndIndex(options = {}) {
     const result = await this.settings.saveResult();
     expect(result.status).toBe(200);
-    await this.appBarActions.waitForIncrementalScanComplete({ timeout: 180000 });
+    await this.appBarActions.waitForIncrementalScanComplete({ timeout: options.timeout || 180000 });
     return result;
   }
 

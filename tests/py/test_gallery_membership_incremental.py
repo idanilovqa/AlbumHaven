@@ -513,3 +513,88 @@ def test_stray_ownership_returns_only_its_input_albums_and_those_it_changed():
     final_select = captured[0].rsplit(")", 1)[-1]
     assert "scoped_albums" not in final_select, final_select
     assert "select unnest(%(album_ids)s::bigint[]) as id union select id from changed" in captured[0]
+
+
+def _joining_future(monkeypatch):
+    """Preparations whose result() signals that a second caller is waiting on them."""
+    import threading
+    from concurrent.futures import Future
+
+    joined = threading.Event()
+
+    class JoinedFuture(Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout)
+
+    monkeypatch.setattr(gallery, "Future", JoinedFuture)
+    return joined
+
+
+def test_startup_rechecks_after_joining_a_refresh_that_published_nothing(monkeypatch):
+    # FTC-OPS-016: a scan that began before startup built the scopes queues the post-snapshot refresh while the
+    # relations are not servable, so it publishes nothing. Startup joins that preparation, then, as the scopes'
+    # owner, checks again and builds what is still missing in its own background preparation.
+    import threading
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated-race"}
+    refresh_started, release_refresh = threading.Event(), threading.Event()
+    published = {"scopes": 0}
+    calls = []
+
+    def prepare(*_args, **_kwargs):
+        calls.append(threading.current_thread().name)
+        if threading.current_thread().name == "refresh":
+            refresh_started.set()
+            release_refresh.wait(5)
+            return {"built": 0}  # the relations were stale: nothing published
+        published["scopes"] = 8
+        return {"built": 8}
+
+    monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready", prepare)
+    joined = _joining_future(monkeypatch)
+    refresh = threading.Thread(target=gallery.ensure_gallery_projection_ready, args=(config,), name="refresh")
+    refresh.start()
+    assert refresh_started.wait(5)
+    results = []
+    startup = threading.Thread(name="startup", target=lambda: results.append(
+        gallery.ensure_gallery_projection_ready(config, recheck_after_join=True)))
+    startup.start()
+    assert joined.wait(5)  # startup is waiting on the refresh's preparation
+    release_refresh.set()
+    refresh.join(5)
+    startup.join(5)
+
+    assert results == [{"built": 8}]
+    assert calls == ["refresh", "startup"]
+    assert published["scopes"] == 8
+
+
+def test_a_queued_refresh_that_joins_startup_takes_its_result(monkeypatch):
+    # Only startup re-checks: any other joiner takes the shared preparation's result as before.
+    import threading
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated-join"}
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def prepare(*_args, **_kwargs):
+        calls.append(threading.current_thread().name)
+        started.set()
+        release.wait(5)
+        return {"built": 8}
+
+    monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready", prepare)
+    joined = _joining_future(monkeypatch)
+    owner = threading.Thread(target=gallery.ensure_gallery_projection_ready, args=(config,), name="startup")
+    owner.start()
+    assert started.wait(5)
+    results = []
+    joiner = threading.Thread(name="refresh", target=lambda: results.append(gallery.ensure_gallery_projection_ready(config)))
+    joiner.start()
+    assert joined.wait(5)
+    release.set()
+    owner.join(5)
+    joiner.join(5)
+
+    assert results == [{"built": 8}] and calls == ["startup"]

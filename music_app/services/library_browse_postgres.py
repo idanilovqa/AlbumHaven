@@ -7112,6 +7112,17 @@ def _missing_album_detail_payload(album: Mapping[str, object]) -> dict[str, obje
     return payload
 
 
+def _album_is_split_release(metadata: Mapping[str, Any]) -> bool:
+    """A split release for its header and family credit (owner, 2026-12-01): two consecutive blocks of about
+    half the tracks, one artist each, as the scan records in ``split_release``. A row from a scan before
+    that rule keeps its own split flag's answer only when that scan predates split detection as well."""
+    if "split_release" in metadata:
+        return bool(metadata.get("split_release"))
+    if "is_split_album" in metadata:
+        return any(str(metadata.get(field) or "").strip().casefold() == "split" for field in ("release_type", "edition"))
+    return _album_is_split(metadata)
+
+
 def _album_is_split(metadata: Mapping[str, Any]) -> bool:
     """Split releases: two or more equally main artists, each on their own tracks.
 
@@ -10252,6 +10263,8 @@ def _root_album_browse_album_payloads(
             "year": row_payload.get("album_release_year"),
             "edition": metadata.get("edition"),
             "is_split_album": _album_is_split(metadata),
+            # Sent only for a split release: grouping reads it, and every other album would only grow the payload.
+            **({"is_split_release": True} if _album_is_split_release(metadata) else {}),
             "root_provenance": dict(_row_json_mapping(metadata.get("root_provenance"))),
             "library_root_category": metadata.get("library_root_category"),
             "track_count_preview": _coerce_int(row_payload.get("track_count")),

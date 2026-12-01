@@ -985,7 +985,7 @@ def ensure_runtime_relation_projection_ready(
         from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
         try:
             _wait_between_requests(yield_to_requests, cancel_requested)
-            ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested)
+            ensure_gallery_projection_ready(app.config, cancel_requested=cancel_requested, recheck_after_join=True)
         except InterruptedError:
             raise
         except Exception:

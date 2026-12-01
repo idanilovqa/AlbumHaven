@@ -17847,6 +17847,38 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "py:services/deferred_missing_marks.py#run",
+      "action": "Mark a full scan's missing files after it published, in committed batches of BATCH_FILES under the inventory lock",
+      "entrypoints": [
+        "py:music_app/services/deferred_missing_marks.py#run:background:executor"
+      ],
+      "owners": [
+        "music_app/services/deferred_missing_marks.py",
+        "music_app/services/scan_cache_persistence.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 50,
+        "production": 5000
+      },
+      "budgets": {
+        "sql_statements": 3,
+        "stat_calls": 11
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_deferred_missing_marks_bounded_contracts.py::test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
+      "testIdentity": "test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
+      "rollback": "Revert the deferral: the scan's publication marks every missing file in one statement again, holding the inventory lock for the whole set."
     }
   ]
 }

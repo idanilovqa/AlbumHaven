@@ -223,6 +223,23 @@ test('the list reads ahead exactly to its read-ahead extent and no further', () 
   }
 });
 
+// FTC-UTIL-PROBLEMS-016: a list sized by its rows (an empty "Searching..." list is short) showed eight of nine
+// search matches for a frame, then all nine once it had grown. The render mounts the settled window at once.
+test('a list that grows as its rows mount shows every row that fits in the same render', () => {
+  const { api } = loadVirtualList();
+  const list = createList();
+  Object.defineProperty(list, 'clientHeight', {
+    // As tall as its mounted rows, up to the 612 px the panel gives it; an empty list is two rows tall.
+    get() { return Math.min(612, Math.max(136, 68 * list.children.filter((child) => child.getAttribute('data-problematic-album-key')).length)); },
+  });
+  const rows = [];
+  api.create({ list, renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>` })
+    .render(makeItems(9), '');
+  for (const child of list.children) if (child.getAttribute('data-problematic-album-key')) rows.push(child.getAttribute('data-problematic-album-key'));
+  assert.deepEqual(rows, makeItems(9).map((item) => item.key));
+  assert.equal(list.dataset.problematicMountedCount, '9');
+});
+
 test('reveal scrolls an offscreen selected row into the mounted range', () => {
   const { api, frames } = loadVirtualList();
   const list = createList();

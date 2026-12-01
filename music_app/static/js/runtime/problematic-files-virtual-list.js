@@ -82,7 +82,10 @@
       return { offset: Math.max(0, -list.getBoundingClientRect().top), viewport: Number(global.innerHeight) };
     };
 
-    const renderNow = () => {
+    // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
+    // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
+    const renderNow = () => renderPass(2);
+    const renderPass = (remeasures) => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
       if (disposed) return;
@@ -145,6 +148,13 @@
       };
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
+      }
+      if (remeasures > 0) {
+        const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
+        if (settled.start !== range.start || settled.end !== range.end) {
+          renderPass(remeasures - 1);
+          return;
+        }
       }
       if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
     };

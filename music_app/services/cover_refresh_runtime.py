@@ -109,6 +109,7 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
         "covers_completed": completed,
         "covers_total": total,
         "covers_downloaded": 0 if pending_handoff else int(library_state.get("covers_downloaded") or 0),
+        "covers_change_revision": int(library_state.get("covers_change_revision") or 0),
         "covers_current_folder": current_folder,
         # Anyone may see the folder's name; its location only actors who may read paths.
         "covers_current_folder_name": current_folder.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1],
@@ -133,7 +134,14 @@ def _reset_cover_refresh_progress(library_state: dict[str, object], *, in_progre
     library_state["covers_current_folder"] = ""
 
 
+def record_cover_change(library_state: dict[str, object]) -> None:
+    """Advance the revision open pages compare to decide whether covers changed."""
+    library_state["covers_change_revision"] = int(library_state.get("covers_change_revision") or 0) + 1
+
+
 def _handle_cover_refresh_failure(library_state: dict[str, object], exc: Exception) -> None:
+    # A failed run may have changed covers before it stopped.
+    record_cover_change(library_state)
     library_state["last_error"] = str(exc)
     library_state["covers_in_progress"] = False
     library_state["covers_finished_monotonic"] = time.monotonic()
@@ -338,6 +346,9 @@ def execute_cover_refresh_request(
                 context.library_state["covers_finished_monotonic"] = time.monotonic()
                 context.library_state["covers_in_progress"] = False
                 context.library_state["covers_outcome"] = "completed" if result is not None else "failed"
+                if result is None:
+                    # A failed run may have changed covers before it stopped.
+                    record_cover_change(context.library_state)
     log_cover_refresh_completion(
         config=config,
         logger=logger,

@@ -574,7 +574,11 @@ class PostgresScanCacheAdapter:
                 ),
                 excluded_paths=stale_context_paths,
             )
-            _execute_semantic_local_album_key_adoptions(connection, album_rows)
+            _execute_semantic_local_album_key_adoptions(
+                connection,
+                album_rows,
+                dependent_rows=(featured_artist_rows, track_rows),
+            )
             affected_album_keys = {
                 str(row.get("album_key") or "").strip()
                 for row in (*album_rows, *existing_memberships)
@@ -1933,6 +1937,7 @@ class PostgresScanCacheAdapter:
             _execute_semantic_local_album_key_adoptions(
                 connection,
                 album_rows,
+                dependent_rows=(featured_artist_rows, track_rows),
             )
             _execute_pipeline_batches(
                 connection,
@@ -2277,49 +2282,174 @@ def _jsonb_compatible(value: object) -> object:
 def _execute_semantic_local_album_key_adoptions(
     connection: Any,
     album_rows: list[dict[str, object]],
+    *,
+    dependent_rows: tuple[list[dict[str, object]], ...] = (),
 ) -> None:
-    incoming_albums = []
-    for album_row in album_rows:
-        metadata = _jsonb_compatible(album_row.get("metadata"))
-        incoming_albums.append(
-            {
-                "artist_key": album_row.get("artist_key"),
-                "album_key": album_row.get("album_key"),
-                "title": album_row.get("title"),
-                "release_year": album_row.get("release_year"),
-                "edition": (
-                    metadata.get("edition")
-                    if isinstance(metadata, dict)
-                    else None
-                ),
-            }
-        )
-    if not incoming_albums:
+    """Give each incoming album the persisted album that holds its identity.
+
+    An unowned incoming key is adopted by the identity holder. With
+    `dependent_rows`, an incoming key owned by another album is redirected to
+    the holder instead, so its upsert cannot move that album onto a held
+    identity.
+    """
+    def incoming_albums() -> list[dict[str, object]]:
+        incoming = []
+        for album_row in album_rows:
+            metadata = _jsonb_compatible(album_row.get("metadata"))
+            metadata = metadata if isinstance(metadata, dict) else {}
+            incoming.append(
+                {
+                    "artist_key": album_row.get("artist_key"),
+                    "album_key": album_row.get("album_key"),
+                    "title": album_row.get("title"),
+                    "release_year": album_row.get("release_year"),
+                    "edition": metadata.get("edition"),
+                    "album_artist": metadata.get("album_artist"),
+                }
+            )
+        return incoming
+
+    if not album_rows:
         return
+    if dependent_rows:
+        redirects = {
+            str(row["incoming_album_key"]): str(row["holder_album_key"])
+            for row in map(
+                _row_mapping,
+                connection.execute(
+                    _semantic_identity_holder_redirect_sql(),
+                    {"incoming_albums": _jsonb(incoming_albums())},
+                ).fetchall(),
+            )
+        }
+        if redirects:
+            kept_keys = {str(row.get("album_key") or "") for row in album_rows} - set(redirects)
+            redirected_rows = []
+            for album_row in album_rows:
+                holder_key = redirects.get(str(album_row.get("album_key") or ""))
+                if holder_key is None:
+                    redirected_rows.append(album_row)
+                elif holder_key not in kept_keys:
+                    kept_keys.add(holder_key)
+                    redirected_rows.append({**album_row, "album_key": holder_key})
+            album_rows[:] = redirected_rows
+            for rows in dependent_rows:
+                for row in rows:
+                    holder_key = redirects.get(str(row.get("album_key") or ""))
+                    if holder_key is not None:
+                        row["album_key"] = holder_key
 
     for statement in _semantic_local_album_key_adoption_sql():
         if "%(incoming_albums)s" in statement:
-            connection.execute(
+            adopted = connection.execute(
                 statement,
-                {"incoming_albums": _jsonb(incoming_albums)},
+                {"incoming_albums": _jsonb(incoming_albums())},
             )
-            adoption_row = _first_row(
-                connection.execute(
-                    """
-                    select exists (
-                      select 1
-                      from pg_temp.semantic_album_key_adoptions
-                    ) as has_adoptions
-                    """
-                )
-            )
-            if not bool(_row_mapping(adoption_row).get("has_adoptions")):
+            if adopted.rowcount < 1:
                 connection.execute(
                     "drop table if exists pg_temp.semantic_album_key_adoptions"
                 )
                 return
         else:
             connection.execute(statement)
+
+
+def _semantic_identity_holder_redirect_sql() -> str:
+    """Pair incoming keys owned by another album with their identity holder.
+
+    The identity is the one `_upsert_local_album_sql` would give the owner
+    (its year survives a stored release date) and the semantic discriminator
+    trigger would leave empty (not a separate release), matching
+    `local_albums_semantic_identity_key`. A holder that is itself an incoming
+    row with another identity is moving away and is left alone.
+    """
+    return """
+        with bootstrap_context as materialized (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id =
+               app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        ),
+        incoming_albums as materialized (
+          select
+            incoming.artist_key,
+            incoming.album_key,
+            lower(btrim(incoming.title)) as normalized_title,
+            incoming.release_year,
+            lower(btrim(coalesce(incoming.edition, ''))) as normalized_edition,
+            incoming.album_artist
+          from jsonb_to_recordset(%(incoming_albums)s::jsonb) as incoming(
+            artist_key text,
+            album_key text,
+            title text,
+            release_year integer,
+            edition text,
+            album_artist text
+          )
+          where nullif(btrim(incoming.album_key), '') is not null
+            and nullif(btrim(incoming.title), '') is not null
+        )
+        select distinct
+          incoming_albums.album_key as incoming_album_key,
+          holder.album_key as holder_album_key
+        from bootstrap_context
+        join library.local_artists as artists
+          on artists.library_id = bootstrap_context.library_id
+        join incoming_albums
+          on incoming_albums.artist_key = artists.artist_key
+        join library.local_albums as owner
+          on owner.library_id = bootstrap_context.library_id
+         and owner.album_key = incoming_albums.album_key
+        join library.local_albums as holder
+          on holder.library_id = bootstrap_context.library_id
+         and holder.id <> owner.id
+         and holder.artist_id = artists.id
+         and lower(btrim(holder.title)) = incoming_albums.normalized_title
+         and holder.release_year is not distinct from case
+               when nullif(owner.metadata ->> 'release_date', '') is not null
+               then owner.release_year
+               else incoming_albums.release_year
+             end
+         and lower(btrim(coalesce(holder.metadata ->> 'edition', ''))) =
+             incoming_albums.normalized_edition
+         and holder.semantic_identity_discriminator = ''
+        where not exists (
+            select 1
+            from library.separate_releases
+            where separate_releases.library_id = bootstrap_context.library_id
+              and separate_releases.release_key = concat_ws(
+                    '::',
+                    lower(btrim(coalesce(
+                      nullif(btrim(incoming_albums.album_artist), ''),
+                      artists.name,
+                      ''
+                    ))),
+                    incoming_albums.normalized_title,
+                    nullif(incoming_albums.normalized_edition, '')
+                  )
+          )
+          and not exists (
+            select 1
+            from incoming_albums as moving_holder
+            where moving_holder.album_key = holder.album_key
+              and (
+                moving_holder.artist_key,
+                moving_holder.normalized_title,
+                moving_holder.release_year,
+                moving_holder.normalized_edition
+              ) is distinct from (
+                incoming_albums.artist_key,
+                incoming_albums.normalized_title,
+                incoming_albums.release_year,
+                incoming_albums.normalized_edition
+              )
+          );
+    """
 
 
 def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
@@ -6817,14 +6947,28 @@ def _inherited_cover_repair_guard_sql(existing_album: str, incoming_metadata: st
     ), false)"""
 
 
+def _kept_user_cover_path_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
+    """A kept user choice whose path was lost takes back the very file it recorded.
+
+    The album's own recorded cover revision must match the incoming cover's, which
+    proves the incoming file is the one the user chose; nothing else is inferred.
+    """
+    return f"""coalesce({existing_album}.cover_path, case
+                when nullif({existing_album}.metadata ->> 'remote_cover_url', '') is null
+                 and nullif({existing_album}.metadata ->> 'cover_revision', '') = {incoming_metadata} ->> 'cover_revision'
+                then {incoming_cover_path}
+              end)"""
+
+
 def _upsert_local_album_sql(
     *, preserve_existing_cover_authority: bool = True
 ) -> str:
     inherited_repair_guard = _inherited_cover_repair_guard_sql("library.local_albums", "excluded.metadata")
+    kept_user_cover_path = _kept_user_cover_path_sql("library.local_albums", "excluded.cover_path", "excluded.metadata")
     cover_path_update = (
         f"""case
                 when library.local_albums.metadata ->> 'cover_selection_origin' = 'user' and not {inherited_repair_guard}
-                then library.local_albums.cover_path
+                then {kept_user_cover_path}
                 else excluded.cover_path
               end"""
         if preserve_existing_cover_authority
@@ -6885,6 +7029,7 @@ def _upsert_local_album_sql(
 
 def _update_targeted_album_aggregate_sql() -> str:
     inherited_repair_guard = _inherited_cover_repair_guard_sql("album", "(%(cover_metadata)s::jsonb)")
+    kept_user_cover_path = _kept_user_cover_path_sql("album", "%(cover_path)s", "(%(cover_metadata)s::jsonb)")
     return f"""
         update library.local_albums as album
         set release_year = case
@@ -6892,7 +7037,7 @@ def _update_targeted_album_aggregate_sql() -> str:
               then album.release_year else %(release_year)s end,
             cover_path = case
               when album.metadata ->> 'cover_selection_origin' = 'user' and not {inherited_repair_guard}
-              then album.cover_path else %(cover_path)s end,
+              then {kept_user_cover_path} else %(cover_path)s end,
             metadata = album.metadata || %(metadata)s || case
               when album.metadata ->> 'cover_selection_origin' = 'user' and not {inherited_repair_guard}
               then '{{}}'::jsonb else %(cover_metadata)s::jsonb end

@@ -638,6 +638,7 @@ test('new cover run explicit zero discards previous completed count', () => {
     covers_completed: 0,
     covers_total: 0,
     covers_downloaded: 0,
+    covers_change_revision: null,
     covers_current_folder: '42',
     covers_current_folder_name: '',
     pending_cover_refresh_after_scan: false,

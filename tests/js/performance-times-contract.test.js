@@ -95,9 +95,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
+    // Owner-approved (2026-12-01, "slightly increase"): cold first artwork measured 673-1168 ms on
+    // hosted focused runs of ff234082f; 1000 ms target, 400 ms grace, 1400 ms ceiling.
     'gallery-artwork-diversity.firstVisibleDecodedMs': {
-      local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
     },
     'gallery-artwork-diversity.windowRecoveryMs': {
       local: [800, 400, 1200],

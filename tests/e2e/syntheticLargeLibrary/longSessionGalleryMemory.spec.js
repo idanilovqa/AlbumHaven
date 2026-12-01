@@ -7,6 +7,7 @@ import {
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
 
+// Owner-approved (2026-12-01, "slightly increase"): 1000 ms target, 400 ms grace, 1400 ms ceiling.
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
   'gallery-artwork-diversity.firstVisibleDecodedMs',
 );

@@ -1497,19 +1497,31 @@ function handleGalleryMainClick(event) {
     const explicitArtist = Boolean(String(state.view?.selected_artist || '').trim())
       && String(state.view?.search_context?.selected_artist_source || '').trim() !== 'auto_top_match';
     if (!libraryWide && !explicitArtist) return true;
-    const artistScopeAvailable = libraryWide || (
-      typeof hasHydratedArtistNonAlbumAvailability === 'function'
-      && hasHydratedArtistNonAlbumAvailability()
-      && Number(state.view?.non_album_track_count) > 0
-    );
-    if (!nonAlbum.disabled && nonAlbum.getAttribute('aria-disabled') !== 'true' && artistScopeAvailable) {
+    if (nonAlbum.disabled || nonAlbum.getAttribute('aria-disabled') === 'true') return true;
+    const open = () => {
       openNonAlbumModal({
         libraryWide,
       });
       // Choosing the tree item is the navigation: the phone drawer gives way to the page.
       if (libraryWide && typeof closeArtistsDrawer === 'function' && typeof usesMobilePageLayout === 'function'
         && usesMobilePageLayout()) closeArtistsDrawer();
+    };
+    const availabilityCurrent = libraryWide || (
+      typeof hasHydratedArtistNonAlbumAvailability === 'function' && hasHydratedArtistNonAlbumAvailability()
+    );
+    if (availabilityCurrent) {
+      if (libraryWide || Number(state.view?.non_album_track_count) > 0) open();
+      return true;
     }
+    // The enabled item's count was answered for an earlier inventory revision (a save or the status poll moved
+    // it): the click is never dropped. The count is read again for the current revision, then the page opens.
+    const artist = String(state.view?.selected_artist || '').trim();
+    Promise.resolve(typeof hydrateArtistNonAlbumAvailability === 'function' ? hydrateArtistNonAlbumAvailability() : 0)
+      .then((count) => {
+        if (Number(count) > 0 && String(state.view?.selected_artist || '').trim() === artist) open();
+        else if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+      })
+      .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read the loose track count.', error));
     return true;
   }
   if (event.target.closest?.('[data-gallery-customize-preview]')) { event.preventDefault(); return true; }

@@ -6832,3 +6832,36 @@ test('BI all-artists cover resume waits for the pending view request with consta
     return counts;
   });
 });
+
+test('reselecting the artist shown keeps its gallery only when that gallery is what is mounted (FTC-ALBUM-DETAILS-023)', () => {
+  // After Album Details closed, the view state named the artist while an all-artists copy stayed on screen with
+  // its transition pending; reselecting the artist reused the mounted (wrong) gallery and read nothing.
+  const { context, calls } = createContext();
+  const albums = ['Real Album', 'Real Album Deluxe', 'Mixed', 'Orphan', 'Unrelated Album']
+    .map((name, index) => ({ key: `owner::${index}`, name, album_artist: 'Owner' }));
+  context.state.view = {
+    ...context.state.view, selected_artist: 'Owner', related_filter_artists: [], primary_filter_active: false,
+    primary_artist_groups: [{ artist: 'Owner', albums }], family_artist_groups: [], related_artists: [],
+    artist_groups: [{ artist: 'Owner', albums }], artists_sidebar: [{ artist: 'Owner', count: 5 }], payload_tier: 'full',
+  };
+  context.state.gallery.sidebarArtistsOverride = [{ artist: 'Owner', count: 5 }];
+  let mounted = ['!!!', 'Agents Of Mercy'];
+  const gallery = { querySelectorAll: (selector) => (selector === '.artist-section .artist-name'
+    ? mounted.map((textContent) => ({ textContent })) : []) };
+  const getElementById = context.document.getElementById;
+  context.document.getElementById = (id) => (id === 'artist-groups' ? gallery : getElementById(id));
+
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, false,
+    'another artist is mounted: the gallery is read again');
+  context.handleSidebarArtistSelectionClick(createSidebarArtistEvent('Owner').event);
+  assert.equal(calls.fetchAndRender.length, 1, 'reselecting reloads the artist gallery');
+  assert.equal(calls.fetchAndRender[0].runtimeOptions.pushViewNow.selected_artist, 'Owner');
+
+  mounted = ['Owner'];
+  context.state.ui.pendingViewTransition = true;
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, false,
+    'a pending transition means the mounted gallery is not the view yet');
+  context.state.ui.pendingViewTransition = false;
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, true,
+    "the artist's own gallery on screen is kept (owner, 11-18: no reload of the view on screen)");
+});

@@ -13,9 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 # Module-level executors that keep running after the request that queued their
-# work: cover preview renders, the admission step that queues them, and cache
-# writes such as a queued gallery projection refresh.
+# work: cover preview renders, the admission step that queues them, a finished
+# lookup's card-preview preparation, and cache writes such as a queued gallery
+# projection refresh.
 _BACKGROUND_EXECUTORS = (
+    ("music_app.services.cover_lookup_runtime", ("_REMOTE_PREVIEW_PREPARATION_EXECUTOR",)),
     ("music_app.services.covers", (
         "_COVER_VARIANT_ADMISSION_EXECUTOR",
         "_COVER_VARIANT_PREWARM_EXECUTOR",

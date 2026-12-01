@@ -624,9 +624,12 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await stepLogger.step('Clearing returns to the paged list and scrolling loads page after page ahead of the user', async () => {
         const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await utilityProblematicFilesActions.clearSearch();
+        // The list has already read ahead of its first page (as far as its read-ahead extent): the scroll crosses
+        // three more page boundaries at normal speed, then three more fast.
+        const loaded = await utilityProblematicFilesActions.readVisibleResultCount();
         const frames = await startProblematicFrameRecorder(tab);
-        await utilityProblematicFilesActions.wheelListUntilRowCount(PAGE_SIZE * 4, { speed: 'normal' });
-        await utilityProblematicFilesActions.wheelListUntilRowCount(PAGE_SIZE * 7, { speed: 'fast' });
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 3), { speed: 'normal' });
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 6), { speed: 'fast' });
         const recorded = await frames.finish();
         const { summary, summaryResponses } = requests.stop();
         expect(summary.filter((url) => !url.searchParams.has('limit')).map(String), 'never the complete list').toEqual([]);
@@ -641,7 +644,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
           return params.has('cursor') && !params.has('q') && !params.has('artists');
         });
         expect(pages.length).toBeGreaterThanOrEqual(3);
-        timings.push(['page 4 fetch', evaluateTimingBudget(await readCompletedResponseDurationMs(pages[2]), READY_BUDGET)]);
+        timings.push(['third page fetched while scrolling', evaluateTimingBudget(await readCompletedResponseDurationMs(pages[2]), READY_BUDGET)]);
       });
 
       await stepLogger.step('Rules to Problematic Files never shows a Rules frame and reloads nothing', async () => {

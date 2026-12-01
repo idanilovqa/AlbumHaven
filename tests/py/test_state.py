@@ -3117,6 +3117,7 @@ def test_run_cover_jobs_updates_cache_and_state(config, logger, library_state, m
     assert library_state["file_cache"][str(track_path)]["cover_revision"] == cover_refresh_execution.cover_revision_for_path(cover_path)
     assert library_state["albums"] == [{"key": "album-1", "cover_path": str(cover_path)}]
     assert library_state["covers_in_progress"] is False
+    assert library_state["covers_change_revision"] == 1
     assert len(recovery_commits) == int(not downloaded)
 
 
@@ -3212,6 +3213,8 @@ def test_missing_cover_file_keeps_the_saved_selection_and_reports_it(recovered_c
     result = cover_refresh_execution.run_cover_jobs(**case.kwargs)
 
     assert result["changed"] is False
+    # Open pages compare this revision from /status and keep their view as it is.
+    assert case.state.get("covers_change_revision", 0) == 0
     assert case.state["file_cache"] == baseline
     (job_result,) = result["job_results"]
     assert job_result["reason"] == "selected_cover_file_missing"

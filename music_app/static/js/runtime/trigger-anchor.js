@@ -29,6 +29,11 @@ function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
   const ring = { left: snap(anchor.left), right: snap(anchor.right), top: snap(anchor.top), bottom: snap(anchor.bottom) };
   const lineLeft = surface.left + border('surface', 'left') + line.left;
   const lineRight = surface.right - border('surface', 'right') - line.right;
+  // On a shared side the joining line starts at the ring's outer edge, even when the panel sits a fraction off it.
+  const lineBox = {
+    left: alignedLeft ? ring.left : snap(lineLeft),
+    right: alignedRight ? ring.right : snap(lineRight),
+  };
   // The joining line's near edge: its top below the trigger, its bottom above it.
   const lineEdge = edge === 'top'
     ? surface.top + border('surface', 'top') + line.top
@@ -38,8 +43,8 @@ function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
     side: alignedLeft && alignedRight ? 'none'
       : alignedLeft ? 'left' : alignedRight ? 'right' : 'none',
     line: thickness,
-    left: Math.max(0, ring.left + thickness - snap(lineLeft)),
-    right: Math.max(0, snap(lineRight) - (ring.right - thickness)),
+    left: Math.max(0, ring.left + thickness - lineBox.left),
+    right: Math.max(0, lineBox.right - (ring.right - thickness)),
     width: ring.right - ring.left - 2 * thickness,
     gap: Math.max(0, edge === 'top' ? surface.top - anchor.bottom : anchor.top - surface.bottom),
     reach: edge === 'top'
@@ -47,8 +52,8 @@ function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
       : anchor.top + border('anchor', 'top') - snap(lineEdge),
     'side-left': ring.left - (surface.left + border('surface', 'left')),
     'side-right': surface.right - border('surface', 'right') - ring.right,
-    'line-shift-left': snap(lineLeft) - lineLeft,
-    'line-shift-right': lineRight - snap(lineRight),
+    'line-shift-left': lineBox.left - lineLeft,
+    'line-shift-right': lineRight - lineBox.right,
     'line-shift-y': snap(lineEdge) - lineEdge,
     'inset-left': ring.left - (anchor.left + border('anchor', 'left')),
     'inset-right': anchor.right - border('anchor', 'right') - ring.right,

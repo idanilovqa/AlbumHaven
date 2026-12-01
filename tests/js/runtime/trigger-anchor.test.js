@@ -65,6 +65,10 @@ test('the joined outline lands every edge on a whole device pixel at fractional 
     { scale: 2, anchor: { left: 509, right: 677.25, top: 300, bottom: 334, width: 168.25 },
       surface: { left: 509, right: 789, top: 338, bottom: 457 },
       frame: { anchor: { top: 1, right: 1, bottom: 1, left: 1 }, surface: { right: 1, bottom: 1, left: 1 } } },
+    // A calendar button 0.4px right of its panel's left edge at DPR 1.25, the panel's border 0.8px.
+    { scale: 1.25, anchor: { left: 557.4, right: 591.4, top: 210.8, bottom: 244.8, width: 34 },
+      surface: { left: 557, right: 849, top: 248, bottom: 495.2 },
+      frame: { anchor: { top: 0.8, right: 0.8, bottom: 0.8, left: 0.8 }, surface: { right: 0.8, bottom: 0.8, left: 0.8 } } },
     // A phone dropdown at DPR 3 on a fractional panel top.
     { scale: 3, anchor: { left: 218.2, right: 378, top: 58.1, bottom: 94.1, width: 159.8 },
       surface: { left: 128.4, right: 378, top: 93.3, bottom: 310 }, frame: {} },
@@ -79,9 +83,15 @@ test('the joined outline lands every edge on a whole device pixel at fractional 
     assert.ok(Math.abs(edges.openRight - edges.ringInnerRight) < 1e-9);
     assert.ok(Math.abs(edges.rightSegment - edges.ringInnerRight) < 1e-9);
     assert.ok(Math.abs(edges.ringFar - edges.lineFar) < 1e-9);
-    // A shared side's panel line is the ring's outer column.
-    if (g.side === 'left') assert.ok(Math.abs(edges.sideLeft - edges.ringLeft) < 1e-9);
-    if (g.side === 'right') assert.ok(Math.abs(edges.sideRight - edges.ringRight) < 1e-9);
+    // A shared side's panel line and joining line both start on the ring's outer column.
+    if (g.side === 'left') {
+      assert.ok(Math.abs(edges.sideLeft - edges.ringLeft) < 1e-9);
+      assert.ok(Math.abs(edges.lineLeft - edges.ringLeft) < 1e-9);
+    }
+    if (g.side === 'right') {
+      assert.ok(Math.abs(edges.sideRight - edges.ringRight) < 1e-9);
+      assert.ok(Math.abs(edges.lineRight - edges.ringRight) < 1e-9);
+    }
   }
 });
 

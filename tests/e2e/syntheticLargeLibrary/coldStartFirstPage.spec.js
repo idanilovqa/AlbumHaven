@@ -116,9 +116,9 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
     const progressSamples = status.samples.filter((sample) => sample.relationsInProgress);
     await stepLogger.step('The first page did not wait for the one-time build, which showed its progress', async () => {
       expect(
-        timings.firstPageReadyMs,
-        `The first artist opened (${Math.round(timings.firstPageReadyMs)} ms) before the relationship build finished`,
-      ).toBeLessThan(relationsReadyAtMs);
+        relationsReadyAtMs,
+        `The relationship build finished after the first artist opened (${Math.round(timings.firstPageReadyMs)} ms)`,
+      ).toBeGreaterThan(timings.firstPageReadyMs);
       expect(progressSamples.length, 'The relationship build reported its progress in /status').toBeGreaterThan(0);
       expect(progressSamples.every((sample) => sample.relationsTotal > 0 && sample.relationsPhase)).toBe(true);
     });

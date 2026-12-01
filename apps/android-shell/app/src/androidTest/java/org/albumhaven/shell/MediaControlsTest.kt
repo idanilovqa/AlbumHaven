@@ -73,14 +73,17 @@ class MediaControlsTest {
             (phone.player(app).shownSeconds ?: 0) >= (shownAtPause ?: 0) + 2
         }
 
-        // A wired headset's play/pause button with the screen off: Android hands the key to the session.
+        // A wired headset's play/pause button with the screen off. With the screen off Android's window
+        // policy hands a hardware media key straight to the media session service, which `cmd
+        // media_session dispatch` does from the shell. (An injected `input keyevent` instead waits
+        // for a focused window, and with the screen off there is none.)
         phone.screenOff()
-        phone.shell("input keyevent KEYCODE_MEDIA_PLAY_PAUSE")
+        phone.shell("cmd media_session dispatch play-pause")
         waitUntil("paused by the headset key", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PAUSED }
         waitUntil("the media card shows the song paused") { phone.mediaCard() == MediaCard(LONG_TRACK, PlaybackState.STATE_PAUSED) }
         assertHeld(app = null, "paused by the headset key")
         val heldByHeadset = phone.playback().positionMs
-        phone.shell("input keyevent KEYCODE_MEDIA_PLAY_PAUSE")
+        phone.shell("cmd media_session dispatch play-pause")
         waitUntil("playing again from the headset key", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PLAYING }
         waitUntil("output past where the headset key paused it") { phone.playback().positionMs >= heldByHeadset + 2_000 }
         waitUntil("the media card shows the song playing") { phone.mediaCard() == MediaCard(LONG_TRACK, PlaybackState.STATE_PLAYING) }
@@ -164,8 +167,13 @@ class MediaControlsTest {
                 (device.hasObject(By.descContains(label)) || device.hasObject(By.textContains(label)))
         }
         device.waitForIdle()
-        // The app's card is the one Recents centres; a fling up dismisses it.
-        assertTrue(device.swipe(device.displayWidth / 2, device.displayHeight / 2, device.displayWidth / 2, device.displayHeight / 10, 8))
+        // A fling up from the app's card dismisses it. The card is not always at the display's centre
+        // (a touch there can miss every card), so the fling starts on the card Recents labels with the app.
+        val card = checkNotNull(device.findObject(By.descContains(label)) ?: device.findObject(By.textContains(label))) {
+            "the app's card in Recents"
+        }
+        val from = card.visibleCenter
+        assertTrue("a fling up from the card at $from", device.swipe(from.x, from.y, from.x, 0, 8))
         // ActivityScenario starts the app's screen from a bootstrap activity of the test, so the task
         // is told by the screen it shows, not by being the app's only one.
         val tasks = phone.context.getSystemService(ActivityManager::class.java)
@@ -222,6 +230,11 @@ class MediaControlsTest {
         phone.unbindPlayback()
         phone.context.stopService(Intent(phone.context, PlaybackService::class.java))
         waitUntil("the playback service gone", SERVICE_WAIT_MS) { !phone.playbackServiceRunning() }
+        // The service leaves the running list before its onDestroy releases the session; a key sent
+        // in between reaches the closing session and is lost.
+        waitUntil({ "Android has no media session of the app left; ${mediaButtonRouting()}" }, SERVICE_WAIT_MS) {
+            "media button session is null" in mediaButtonRouting().lowercase()
+        }
 
         // Injected as a key reaches Android from a keyboard or headset, so the system routes it to the
         // last media session's button receiver; the app's own process has no session left to send it.

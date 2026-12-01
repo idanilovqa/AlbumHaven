@@ -78,6 +78,7 @@ from music_app.services.client_surfaces import resolve_client_surface_class
 from music_app.services.playlist_read_seams import build_view_surface_payload
 from music_app.services.recent_listen_read_seams import build_recent_listen_payloads
 from music_app.services.shell_layout_seams import build_shell_layout_payload
+from music_app.services.track_references import track_path_for_actor
 from music_app.services.database_identity import load_database_identity_status
 from config import PERSISTENCE_BACKEND_POSTGRES
 
@@ -90,7 +91,9 @@ _ALBUM_DETAIL_QUERY_PARAMS = frozenset(
         "client_surface",
         "client_surface_class",
         "resolve_lineage",
-        # The player knows only the file it plays; the album is found by that file.
+        # The player knows only the file it plays; the album is found by that file
+        # (by its opaque reference, or by its path from pages loaded before references).
+        "track",
         "track_path",
     }
 )
@@ -1224,6 +1227,21 @@ async def album_details(request: Request) -> JSONResponse:
     if album_id is not None and album_id <= 0:
         return JSONResponse({"ok": False, "error": "Invalid album_id"}, status_code=400)
     track_path = str(request.query_params.get("track_path") or "").strip()
+    track_reference = str(request.query_params.get("track") or "").strip()
+    if track_reference and track_path:
+        return JSONResponse({"ok": False, "error": "Provide either track or track_path"}, status_code=400)
+    if not album_key and album_id is None and track_reference:
+        track_path = await run_in_threadpool(
+            track_path_for_actor,
+            getattr(request.app.state, "track_reference_store", None),
+            getattr(request.state, "current_actor", None),
+            track_reference,
+        ) or ""
+        if not track_path:
+            return JSONResponse(
+                {"ok": False, "error": "The playing track's album isn't in the library."},
+                status_code=404,
+            )
     if not album_key and album_id is None and track_path:
         try:
             album_id = await run_in_threadpool(
@@ -1421,8 +1439,8 @@ def _should_use_postgres_album_detail_path(
         return False
     album_key = str(request.query_params.get("album_key") or "").strip()
     album_id = str(request.query_params.get("album_id") or "").strip()
-    track_path = str(request.query_params.get("track_path") or "").strip()
-    if (not album_key and not album_id and not track_path) or album_key.startswith("non-album::"):
+    track = str(request.query_params.get("track_path") or request.query_params.get("track") or "").strip()
+    if (not album_key and not album_id and not track) or album_key.startswith("non-album::"):
         return False
     resolved_state = (
         browse_state

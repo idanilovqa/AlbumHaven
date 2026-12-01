@@ -3671,6 +3671,53 @@ test('pollStatus does not refresh the populated root browse when cover work fini
   assert.deepEqual(calls.showToast, []);
 });
 
+for (const coversChanged of [false, true]) {
+  test(`pollStatus ${coversChanged ? 'refreshes' : 'leaves'} the open artist view when a cover run that ${coversChanged ? 'changed' : 'changed no'} cover finishes`, async () => {
+    const { context, calls, pendingRequests } = createContext();
+    context.scheduleBrowserTimeout = () => {};
+    context.state.view = {
+      ...context.state.view,
+      query: 'flower kings',
+      selected_artist: 'The Flower Kings',
+      artist_groups: [{ artist: 'The Flower Kings', albums: [{ key: 'islands' }] }],
+    };
+    context.buildApiUrl = () => '/view-data?surface=albums&q=flower+kings&artist=The+Flower+Kings';
+    context.state.wasCoverPollingBusy = true;
+    context.state.wasPollingBusy = false;
+    context.state.coverChangeRevisionAtIdle = 4;
+
+    const statusPromise = context.pollStatus();
+    pendingRequests[0].resolveWith({
+      covers_in_progress: false,
+      covers_outcome: 'completed',
+      covers_change_revision: coversChanged ? 5 : 4,
+      scan_in_progress: false,
+      relations_in_progress: false,
+    });
+    for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+      await flushMicrotasks();
+    }
+    if (coversChanged) {
+      pendingRequests[1].resolveWith({
+        selected_artist: 'The Flower Kings',
+        artist_groups: [{ artist: 'The Flower Kings', albums: [{ key: 'islands' }] }],
+        album_count: 1,
+      });
+    }
+    await statusPromise;
+    await flushMicrotasks();
+
+    assert.deepEqual(
+      calls.fetchRequests.map((request) => request.url),
+      coversChanged
+        ? ['/status', '/view-data?surface=albums&q=flower+kings&artist=The+Flower+Kings']
+        : ['/status'],
+    );
+    assert.equal(context.state.coverChangeRevisionAtIdle, coversChanged ? 5 : 4);
+    assert.deepEqual(calls.showToast, []);
+  });
+}
+
 test('pollStatus reports an interrupted cover run without claiming covers were updated', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.scheduleBrowserTimeout = () => {};

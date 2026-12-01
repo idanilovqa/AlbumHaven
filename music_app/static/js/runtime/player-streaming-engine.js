@@ -3090,17 +3090,23 @@ function requestStreamingSampleRate(track) {
   engine.nextSampleRateProbeId = (Number(engine.nextSampleRateProbeId) || 0) + 1;
   const requestId = engine.nextSampleRateProbeId;
   return new Promise((resolve) => {
-    const probe = { path: String(track?.path || ''), resolve, socket: null };
+    const probe = { path: String(track?.path || ''), name: streamingTrackName(track), resolve, socket: null };
     engine.sampleRateProbes.set(requestId, probe);
     if (!sendStreamingProbe(requestId, probe)) settleStreamingSampleRateProbe(requestId, 0);
   });
+}
+
+// How a control names its song: by the opaque reference the server gave it, else by its path.
+function streamingTrackName(track) {
+  const trackId = String(track?.trackId || '');
+  return trackId ? { track: trackId } : { path: String(track?.path || '') };
 }
 
 // A probe sent to a socket that died without closing (a press on another song after the
 // network returned waited forever) goes again on the socket that replaces it.
 function sendStreamingProbe(requestId, probe) {
   probe.socket = streamingEngineState().socket;
-  return sendStreamingControl({ type: 'probe', requestId, path: probe.path });
+  return sendStreamingControl({ type: 'probe', requestId, ...probe.name });
 }
 
 /** Probes still waiting that went to another socket go again on [socket], now open. */
@@ -3402,7 +3408,7 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
     generation: roleState.generation,
     streamId: roleState.streamId,
     role,
-    path: track.path,
+    ...streamingTrackName(track),
     startFrame,
     sampleRate: engine.sampleRate,
     durationSeconds: Number(track.durationSeconds) || 0,
@@ -3665,7 +3671,7 @@ function requestPreparedStreamingAuthority(prepared) {
   engine.authorityCheck = { requestId, prepared };
   followStreamingPress(prepared, true);
   return sendStreamingControl({
-    type: 'probe', requestId, path: String(prepared.track.path), authorityOnly: true, ...streamingClientSendTime(),
+    type: 'probe', requestId, ...streamingTrackName(prepared.track), authorityOnly: true, ...streamingClientSendTime(),
   });
 }
 

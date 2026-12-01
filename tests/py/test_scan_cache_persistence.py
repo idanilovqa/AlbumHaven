@@ -848,7 +848,7 @@ def test_targeted_album_upsert_preserves_existing_user_cover_authority():
     )
 
     assert "cover_selection_origin" in sql
-    assert "then library.local_albums.cover_path" in sql
+    assert "then coalesce(library.local_albums.cover_path, case" in sql
     assert "cover_revision" in sql
 
 
@@ -1842,7 +1842,12 @@ def test_scan_album_upsert_preserves_existing_cover_selection_origin():
 
     assert "metadata = library.local_albums.metadata || case" in sql
     assert "cover_selection_origin' = 'user' and not coalesce((" in sql
-    assert "then library.local_albums.cover_path else excluded.cover_path" in sql
+    # A kept user choice keeps its path, or takes back the file its recorded revision proves.
+    assert (
+        "then coalesce(library.local_albums.cover_path, case when nullif(library.local_albums.metadata ->> "
+        "'remote_cover_url', '') is null and nullif(library.local_albums.metadata ->> 'cover_revision', '') "
+        "= excluded.metadata ->> 'cover_revision' then excluded.cover_path end) else excluded.cover_path end"
+    ) in sql
     assert "cover_selection_provenance', '') <> 'explicit'" in sql
     assert "cover_selection_repair_previous,cover_path" in sql
     assert "cover_selection_repair_previous,cover_revision" in sql

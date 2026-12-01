@@ -222,11 +222,13 @@ test('shared browse changes retain every search gate in focused CI', () => {
   }
 });
 
-test('cover reference owners require the search, Problematic Files and HTML reload gates', () => {
+test('cover and track reference owners require the search, Problematic Files and HTML reload gates', () => {
   for (const changedPath of [
     'music_app/services/cover_reference_boundary.py',
     'music_app/services/cover_references.py',
     'migrations/postgres/0201_backfill_cover_references.sql',
+    'music_app/services/track_references.py',
+    'migrations/postgres/0204_backfill_track_references.sql',
   ]) {
     assert.ok(contract.requiredPaths.includes(changedPath), `${changedPath} must remain an explicit performance owner`);
     const targets = resolveRequiredPerformanceTargets(contract, [changedPath]);

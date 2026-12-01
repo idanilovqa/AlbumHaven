@@ -116,6 +116,8 @@ def test_executor_terminal_paths_freeze_timing(fails):
     assert state["covers_finished_monotonic"] > 0
     assert state["covers_outcome"] == ("failed" if fails else "completed")
     assert build_cover_progress_status(state)["covers_estimated_remaining_seconds"] is None
+    # An empty run changed nothing; a failed run may have, so open pages refresh.
+    assert build_cover_progress_status(state)["covers_change_revision"] == int(fails)
 
 
 def test_failure_preserves_completed_counters_and_reports_failed():

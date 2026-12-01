@@ -2475,8 +2475,14 @@ async function pollStatus() {
     }
     state.wasPollingBusy = busyNow;
     state.ui.pendingScanCompletionViewRefreshPromise = null;
+    // Cover runs that changed nothing (a watcher pass over a folder still downloading)
+    // leave the open gallery and album details as they are. A server without the
+    // revision counts every run as a change.
+    const coverChangeRevision = normalizedStatus.covers_change_revision;
+    const coversChangedSinceIdle = !Number.isSafeInteger(coverChangeRevision)
+      || coverChangeRevision !== state.coverChangeRevisionAtIdle;
     if (wasCoverPollingBusy && !coverBusyNow) {
-      if (shouldAutoRefreshViewAfterCoverCompletion()) {
+      if (coversChangedSinceIdle && shouldAutoRefreshViewAfterCoverCompletion()) {
         if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
           clearPendingCoverCompletionViewRefresh();
           state.ui.pendingCoverCompletionViewRefresh = true;
@@ -2494,6 +2500,7 @@ async function pollStatus() {
       }
     }
     state.wasCoverPollingBusy = coverBusyNow;
+    if (!coverBusyNow) state.coverChangeRevisionAtIdle = coverChangeRevision;
     state.ui.pendingCoverCompletionViewRefreshPromise = null;
     const staleProjectionViewRefreshDueAt = Number(state.ui.staleProjectionViewRefreshDueAt);
     if (staleProjectionViewRefreshDueAt > 0 && Date.now() >= staleProjectionViewRefreshDueAt) {

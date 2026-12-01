@@ -136,7 +136,7 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
       if (before) {
         // A failed step can leave a menu or the Sources panel open over the app bar; start the restore from the
         // gallery itself so the Settings dialog opens (FTC-GALLERY-SOURCES-004 cleanup, PR Gates 46624529079).
-        await page.keyboard.press('Escape').catch(() => {});
+        await page.keyboard.press('Escape');
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady({ timeout: 60000 });
         await libraryRootsActions.restore(before);

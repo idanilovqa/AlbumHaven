@@ -183,10 +183,11 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   for (const target of [page, await page.context().newPage()]) {
     const targetStarted = Date.now();
     await target.goto(unseenUrl.href, { waitUntil: 'load' });
-    console.log(`[long-task-trace] unseen ${target === page ? 'same tab' : 'new tab'} ${Date.now() - targetStarted} ms`);
-    await printLongTaskTrace(traced, `W10 unseen ${target === page ? 'same tab' : 'new tab'}`);
+    const loadedMs = Date.now() - targetStarted;
+    console.log(`[long-task-trace] unseen ${target === page ? 'same tab' : 'new tab'} ${loadedMs} ms`);
+    await printLongTaskTrace(traced, `W10 unseen ${target === page ? 'same tab' : 'new tab'}`, 50);
     if (target === page) await startLongTaskTrace(target);
-    expectTimingBudget(expect, Date.now() - targetStarted, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
+    expectTimingBudget(expect, loadedMs, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
     const targetGallery = new GalleryPage(target, testInfo);
     await expect(targetGallery.unreachable).toBeVisible();
     await expect(targetGallery.galleryContextName).toHaveText(unseen);

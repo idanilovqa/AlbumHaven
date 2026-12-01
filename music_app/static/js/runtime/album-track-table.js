@@ -169,13 +169,71 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
+// One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
+// when a long table appends them after its first paint (buildAlbumTrackTableSectionRowsHtml).
+function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
+  const showPath = Boolean(config.showPath);
+  const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
+  const idPrefix = String(config.idPrefix || 'album-track-table').trim() || 'album-track-table';
+  const label = albumTrackGroupLabel(group);
+  // Column priority: number, title and length always fit; the Problematic Files slot exists only when a
+  // listed track needs it (or the caller, rendering part of a list, says one does); File path is optional and
+  // yields first when the table narrows (see CSS).
+  const hasProblemColumn = albumTrackTableHasProblemColumn(config, groups);
+  const tracks = Array.isArray(group?.tracks) ? group.tracks : [];
+  const rowOffset = Number(group?.rowOffset) || 0;
+  return {
+    id: `${idPrefix}-tracks-${groupIndex + 1}`,
+    ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
+    // Collapsible sections each carry their own column headers so any section can be read alone.
+    headers: groupIndex === 0 || config.collapsibleGroups ? 'visible' : 'absent',
+    columns: 'var(--album-track-table-columns)',
+    columnsConfig: [
+      { key: 'number', label: '#' },
+      { key: 'title', label: 'Track' },
+      ...(showPath ? [{ key: 'path', label: 'File path' }] : []),
+      ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
+      { key: 'duration', label: 'Length', action: true },
+    ],
+    // A named section (provider tracklist heading) is a shaded full-span row before its first track.
+    rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
+      const row = buildAlbumTrackTableRow(track, rowOffset + index, config);
+      const sectionTitle = String(track?.sectionTitle || '').trim();
+      return sectionTitle ? [{
+        key: `section:${row.key}`,
+        className: 'album-track-table__section-row',
+        ariaLabel: sectionTitle,
+        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
+      }, row] : [row];
+    }),
+    density: config.density === 'default' ? 'default' : 'compact',
+    frame: 'outline',
+    overflow: 'none',
+    mobile: 'preserve',
+  };
+}
+
+function albumTrackGroupLabel(group) {
+  return String(group?.discLabel || (group?.discNumber ? `CD ${group.discNumber}` : '')).trim();
+}
+
+function albumTrackTableHasProblemColumn(config, groups) {
+  return typeof config.problemColumn === 'boolean'
+    ? config.problemColumn
+    : groups.some((group) => (Array.isArray(group?.tracks) ? group.tracks : []).some((track) => Boolean(track?.isProblematic)));
+}
+
+// Rows appended to section `groupIndex` of a table built with the same config (Loose Tracks, INT-033).
+function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
+  const groups = Array.isArray(config.groups) ? config.groups : [];
+  return buildCompactDataTableRowsHtml(albumTrackSectionTableConfig(config, groups, group, groupIndex));
+}
+
 function buildAlbumTrackTableHtml(config = {}) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   const showPath = Boolean(config.showPath);
   const forceGroupLabels = Boolean(config.forceGroupLabels);
   const collapsibleGroups = Boolean(config.collapsibleGroups);
-  const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
-  const idPrefix = String(config.idPrefix || 'album-track-table').trim() || 'album-track-table';
   // Album Details keeps the approved compact rows; a page of loose tracks asks for the roomier default density.
   const density = config.density === 'default' ? 'default' : 'compact';
   const multiDisc = Boolean(config.multiDisc) || groups.length > 1;
@@ -190,11 +248,8 @@ function buildAlbumTrackTableHtml(config = {}) {
     const html = lines.filter(Boolean).join('');
     return html ? `<div class="album-track-table__total">${html}</div>` : '';
   };
-  // Column priority: number, title and length always fit; the Problematic Files slot exists only when a
-  // listed track needs it; File path is optional and yields first when the table narrows (see CSS).
-  const hasProblemColumn = groups.some((group) => (Array.isArray(group?.tracks) ? group.tracks : [])
-    .some((track) => Boolean(track?.isProblematic)));
-  const groupLabel = (group) => String(group?.discLabel || (group?.discNumber ? `CD ${group.discNumber}` : '')).trim();
+  const hasProblemColumn = albumTrackTableHasProblemColumn(config, groups);
+  const groupLabel = albumTrackGroupLabel;
   // The main-album total closes the last main disc; bonus discs then end with their own length and the album total.
   const bonusGroups = groups.filter((group) => group?.isBonus);
   const lastMainIndex = groups.reduce((last, group, index) => (group?.isBonus ? last : index), -1);
@@ -219,43 +274,13 @@ function buildAlbumTrackTableHtml(config = {}) {
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
   ]);
   const tableSections = groups.map((group, groupIndex) => {
-    const tracks = Array.isArray(group?.tracks) ? group.tracks : [];
     const label = groupLabel(group);
     const showLabel = Boolean(label) && (
       forceGroupLabels
       || groups.length > 1
       || (multiDisc && Boolean(group?.isBonus))
     );
-    const columnsConfig = [
-      { key: 'number', label: '#' },
-      { key: 'title', label: 'Track' },
-      ...(showPath ? [{ key: 'path', label: 'File path' }] : []),
-      ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
-      { key: 'duration', label: 'Length', action: true },
-    ];
-    const table = buildCompactDataTable({
-      id: `${idPrefix}-tracks-${groupIndex + 1}`,
-      ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
-      // Collapsible sections each carry their own column headers so any section can be read alone.
-      headers: groupIndex === 0 || collapsibleGroups ? 'visible' : 'absent',
-      columns: 'var(--album-track-table-columns)',
-      columnsConfig,
-      // A named section (provider tracklist heading) is a shaded full-span row before its first track.
-      rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
-        const row = buildAlbumTrackTableRow(track, index, config);
-        const sectionTitle = String(track?.sectionTitle || '').trim();
-        return sectionTitle ? [{
-          key: `section:${row.key}`,
-          className: 'album-track-table__section-row',
-          ariaLabel: sectionTitle,
-          fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
-        }, row] : [row];
-      }),
-      density,
-      frame: 'outline',
-      overflow: 'none',
-      mobile: 'preserve',
-    });
+    const table = buildCompactDataTable(albumTrackSectionTableConfig(config, groups, group, groupIndex));
     const summaryHtml = perDiscLengths ? discSummaryHtml(group, groupIndex) : '';
     // A CD whose name the search matched; Album Details opens scrolled to it.
     const searchMatchAttribute = group?.discMatchesSearch && showLabel ? ' data-disc-search-match="true"' : '';

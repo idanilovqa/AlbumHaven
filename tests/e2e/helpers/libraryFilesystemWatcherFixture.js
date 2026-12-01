@@ -20,6 +20,7 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'problematic-files-missing-album',
   'watcher-problematic-live',
   'auto-apply-first-cover',
+  'problematic-files-owner-defects',
 ];
 
 function resolveWatcherFixtureMediaRoot(environment = process.env) {
@@ -40,10 +41,10 @@ for frame in ("TALB", "TCMP", "TDRC", "TIT2", "TPE1", "TPE2", "TPOS", "TRCK", "T
     tags.delall(frame)
 if sys.argv[8] == "1":
     tags.delall("APIC")
-tags.add(TPE1(encoding=3, text=[sys.argv[2]]))
-tags.add(TPE2(encoding=3, text=[sys.argv[3]]))
-tags.add(TALB(encoding=3, text=[sys.argv[4]]))
-tags.add(TDRC(encoding=3, text=[sys.argv[5]]))
+# An empty value leaves its tag out: a file without artist, album or year tags.
+for frame, value in ((TPE1, sys.argv[2]), (TPE2, sys.argv[3]), (TALB, sys.argv[4]), (TDRC, sys.argv[5])):
+    if value:
+        tags.add(frame(encoding=3, text=[value]))
 tags.add(TIT2(encoding=3, text=[sys.argv[6]]))
 tags.add(TRCK(encoding=3, text=[sys.argv[7]]))
 tags.add(TPOS(encoding=3, text=[sys.argv[9]]))
@@ -254,6 +255,8 @@ async function buildWatchedAlbumFixture({
   trackArtists = null,
   discNumbers = null,
   discSubtitles = null,
+  trackAlbums = null,
+  trackNumbers = null,
   isCompilation = false,
   removeEmbeddedArtwork = false,
   createLocalArt = false,
@@ -279,6 +282,8 @@ async function buildWatchedAlbumFixture({
     discSubtitles: albumDiscSubtitles = discSubtitles,
     // Per-track album tags: a disc folder can belong to another album (an album holding only some discs).
     trackAlbums: albumTrackAlbums = null,
+    // Per-track number tags; by default the tracks are numbered 1..N in order.
+    trackNumbers: albumTrackNumbers = null,
     // Disc folders are "CD1", "CD2"... unless an album names them otherwise ("Часть 1", "Part 2").
     discFolderPrefix = 'CD',
     isCompilation: albumCompilation = false,
@@ -326,7 +331,7 @@ async function buildWatchedAlbumFixture({
                 album: albumTrackAlbums?.[index] || albumName,
                 year: albumYear,
                 title,
-                trackNumber: index + 1,
+                trackNumber: albumTrackNumbers?.[index] ?? index + 1,
                 discTag: `${discNumber}/${discTotal}`,
                 discSubtitle: albumDiscSubtitles?.[index] || '',
                 removeEmbeddedArtwork,
@@ -353,6 +358,8 @@ async function buildWatchedAlbumFixture({
     trackArtists,
     discNumbers,
     discSubtitles,
+    trackAlbums,
+    trackNumbers,
     isCompilation,
   });
   const albumDirectory = target.albumDirectory;
@@ -393,6 +400,12 @@ async function buildWatchedAlbumFixture({
     },
     deleteAlbum() {
       fs.rmSync(albumDirectory, { recursive: true });
+    },
+    // Removes this album and every sibling created beside it (the artist's whole owned folder).
+    deleteArtistFolder() {
+      const artistDirectory = assertOwnedPath(mediaRoot, path.join(ownedRoot, artist), normalizedOwnedDirectoryName);
+      if (artistDirectory === ownedRoot) throw new Error('An artist folder needs an artist name.');
+      fs.rmSync(artistDirectory, { recursive: true });
     },
     cleanup(options) {
       return cleanupWatchedAlbumFixture({

@@ -55,7 +55,7 @@ export function expectProblematicRenderedIdentity(actual, summaryItem, projectio
     exactUnique(actual.albumReasons, projection.albumReasons, 'Album-level problems');
   }
   if (projection.hasEncodingRepairs) {
-    assert.equal(actual.convertedText, 'Converted tags');
+    assert.equal(actual.convertedText, 'Displaying: converted tags');
     assert.equal(actual.convertedPressed, 'true');
   }
 }

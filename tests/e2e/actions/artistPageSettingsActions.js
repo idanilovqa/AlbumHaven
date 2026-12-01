@@ -107,6 +107,18 @@ export class ArtistPageSettingsActions {
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeHidden();
   }
 
+  // Hovers a Loose Tracks row's "!" and returns what its tooltip says.
+  async readLooseTrackProblemTooltip(trackTitle) {
+    const button = this.artistPageSettings.looseTrackProblemButton(trackTitle);
+    await expect(button).toBeVisible();
+    await button.hover();
+    return String(await button.getAttribute('title') || '');
+  }
+
+  async openLooseTrackInProblematicFiles(trackTitle) {
+    await this.artistPageSettings.looseTrackProblemButton(trackTitle).click();
+  }
+
   async closeNonAlbumTracks(options = {}) {
     // The Loose Tracks page has no close button; Escape leaves it like any open surface.
     await this.artistPageSettings.page.keyboard.press('Escape');

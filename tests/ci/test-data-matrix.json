@@ -4640,7 +4640,9 @@
       "populated-problem-summary",
       "automatic-problem-detail",
       "selected-problem-detail-readiness",
-      "missing-albums-readiness-and-selection-stability"
+      "missing-albums-readiness-and-selection-stability",
+      "missing-albums-selection-survives-refresh",
+      "missing-album-remove-rightmost"
     ],
     "ownerApproval": "approved"
   },
@@ -17103,6 +17105,178 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "integrations-section-headings"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filtered and unselected and in place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "watcher:missing-year-albums-fixed-under-filter"
+    ],
+    "filesystemScenarios": [
+      "media-copy:problematic-files-owner-defects/PF New Problems Artist"
+    ],
+    "expectedContracts": [
+      "filter-stays-applied-after-fix",
+      "no-unfiltered-frame",
+      "no-auto-selection",
+      "list-scroll-kept",
+      "no-partial-rerender"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:problematic-files-owner-defects/PF New Problems Artist",
+      "filesystemCopy": "media/cases/problematic-files-owner-defects/PF New Problems Artist"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "watcher:mixed-album-folder-and-two-disc-folder"
+    ],
+    "filesystemScenarios": [
+      "media-copy:problematic-files-owner-defects/PF Mixed Folder Artist"
+    ],
+    "expectedContracts": [
+      "mixed-folder-one-table-own-first",
+      "mixed-folder-current-values",
+      "two-disc-folder-not-mixed"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:problematic-files-owner-defects/PF Mixed Folder Artist",
+      "filesystemCopy": "media/cases/problematic-files-owner-defects/PF Mixed Folder Artist"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "problematic-files:file-rating-mismatch-tracks"
+    ],
+    "filesystemScenarios": [
+      "media:album-rating-contract"
+    ],
+    "expectedContracts": [
+      "rating-mismatch-per-track-values"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "watcher:untagged-loose-tracks",
+      "problematic-files:exact-track-navigation"
+    ],
+    "filesystemScenarios": [
+      "media-copy:problematic-files-owner-defects/loose-track-folders"
+    ],
+    "expectedContracts": [
+      "problem-icon-hover-reason",
+      "problem-icon-open-within-budget",
+      "loose-track-problem-icon",
+      "loose-track-folder-cards"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:problematic-files-owner-defects/loose-track-folders",
+      "filesystemCopy": "media/cases/problematic-files-owner-defects/loose-track-folders"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-021 a search shows why each entry matched and the detail controls match Album Details",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "problematic-files:search-visible-matches"
+    ],
+    "filesystemScenarios": [
+      "media:exact-problematic-track"
+    ],
+    "expectedContracts": [
+      "search-matches-visible",
+      "track-match-highlight",
+      "unselected-prompt",
+      "edit-tags-icon-parity",
+      "tag-display-toggle"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-022 the phone Problematic Files list scrolls by touch past its first screen",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "problematic-files:phone-list"
+    ],
+    "filesystemScenarios": [
+      "media:utility-problematic-files-list"
+    ],
+    "expectedContracts": [
+      "phone-list-touch-scroll"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.utility-problematic-files.config.cjs",
+    "project": "utility-problematic-files",
+    "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing",
+    "profile": "utility-problematic-files",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "utility-problematic-files:postgres-problematic-files-summary"
+    ],
+    "filesystemScenarios": [
+      "media:utility-problematic-files"
+    ],
+    "expectedContracts": [
+      "off-page-search-before-complete-list",
+      "no-partial-search-render",
+      "no-match-says-nothing-found",
+      "paged-list-never-complete-download",
+      "pages-load-ahead-of-scrolling",
+      "rules-reentry-reloads-nothing",
+      "filter-click-next-frame",
+      "filters-respected-by-search",
+      "filter-click-no-list-request",
+      "search-paging-beyond-first-page",
+      "per-type-actionable-detail"
     ],
     "ownerApproval": "approved"
   }

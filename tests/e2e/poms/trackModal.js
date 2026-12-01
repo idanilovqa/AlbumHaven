@@ -47,6 +47,7 @@ export class TrackModal extends BasePage {
     this.releaseTabs = page.locator('#track-modal-tabs [data-track-tab-index]');
     this.duplicateSourceTabs = page.locator('#track-modal-duplicate-tabs [data-track-duplicate-source-index]');
     this.editTagsButton = page.getByRole('button', { name: 'Edit album tags', exact: true });
+    this.editTagsIcon = this.editTagsButton.locator('.album-details-header__action-icon');
     this.coverLightboxButton = page.locator(this.coverLightboxButtonSelector);
     this.lightbox = page.locator(this.lightboxSelector);
     this.lightboxLoading = page.locator(this.lightboxLoadingSelector);

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.11.60 - 2026-12-01
+
+- On Android, losing the network no longer stops playback with "Playback could not connect.": the player waits, shown as buffering with "Waiting for connection" on the media card, and plays on once the network returns. Reconnects retry at once, then after 0.5, 1, 2, 4, 8 and 15 seconds, then every 30 seconds; a returning network, a Play or a seek retries at once. Audio that runs out while offline waits silently where it stopped instead of moving the bar over silence. Only refusals (sign-in, forbidden, missing media) still stop with an error.
+
+## 0.11.59 - 2026-12-01
+
+- On Android, returning to the app no longer reloads a page that is still waiting on a slow server ("Loading selection"): a page that draws counts as alive, so the app keeps it instead of showing a black screen and then Connecting. A request to a server that stops answering already gives itself up after a few seconds.
+- Songs now carry an opaque ID next to their file path in the app's answers, and the player, the waveform and album details can name a song by that ID instead of its path. Each library's songs get IDs once; new songs get one when the app first shows them.
+
+## 0.11.58 - 2026-12-01
+
+- A cover you chose for an album whose file path was lost comes back when the album is saved again (by a library scan or a watcher update), as long as the album's recorded cover matches that file. Nothing else is guessed: an album whose recorded cover does not match keeps no cover.
+- Opening album details no longer makes the view reload again and again. The library watcher checks covers about once a minute, and each check used to refresh the open view even when it changed nothing; now the view refreshes only when a cover check changed or failed something.
+- The watcher's cover check waits for a running scan to finish instead of skipping newly added folders.
+- The watcher saves folders whose tags contain NUL characters, or whose album is held by another identity, instead of failing on them.
+
 ## 0.11.57 - 2026-11-30
 
 - Opening a Problematic Files detail whose separate-release key matches no album no longer reads the whole library's duplicate index on that request; it reads no duplicate candidates, so the detail opens without the library-wide read.

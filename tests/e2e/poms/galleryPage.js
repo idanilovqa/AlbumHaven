@@ -308,6 +308,13 @@ export class GalleryPage extends BasePage {
     return album.isVisible();
   }
 
+  // Whether the Offline notice is in the document shown right now. Unlike the locator, it never waits
+  // for a navigation still being held to commit.
+  async readAppCopyOfflineNoticePresentNow() {
+    // parity-check: allow-read-only-measurement-evaluate -- reads whether the notice is in the current document
+    return this.page.evaluate(() => document.getElementById('app-copy-offline-notice') !== null);
+  }
+
   async readScrollTop() {
     // parity-check: allow-read-only-measurement-evaluate -- read the production gallery scroll position
     return this.galleryScroll.evaluate((element) => element.scrollTop);

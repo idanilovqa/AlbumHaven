@@ -264,7 +264,9 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the O
     // Before the wait ends the tab is still waiting for the server: no copy, no Offline line.
     await expect.poll(() => Date.now() - started, { timeout: NO_ANSWER_WAIT_MS }).toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 1500);
     expect(tab.url(), 'nothing shown before the wait ends').toBe('about:blank');
-    await expect(galleryPage.appCopyOfflineNotice).toHaveCount(0);
+    // Read in the blank tab as it is: a locator would first wait for the held navigation to commit
+    // (owner-approved 2026-11-30).
+    expect(await galleryPage.readAppCopyOfflineNoticePresentNow(), 'no Offline line before the wait ends').toBe(false);
 
     await navigation;
     const shownAfter = Date.now() - started;

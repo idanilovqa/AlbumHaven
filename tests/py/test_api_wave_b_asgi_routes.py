@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import time
 from uuid import uuid4
 
 import pytest
@@ -2411,8 +2412,9 @@ def test_lastfm_total_answers_from_memory_and_only_a_refresh_contacts_lastfm(mon
         # A scrobble recorded since the total was read makes it stale at once.
         assert read(False, scrobbled=6) == (1234, False)
         assert len(calls) == 1
-        # An expired total is still shown at once; a failed refresh keeps it.
-        routes._LASTFM_TOTAL_CACHE[987] = (0.0, 5, 1234)
+        # An expired total is still shown at once; a failed refresh keeps it. Read one window before now: a
+        # just-booted runner's monotonic clock can be younger than the window, so 0.0 is no expired time.
+        routes._LASTFM_TOTAL_CACHE[987] = (time.monotonic() - routes._LASTFM_TOTAL_TTL_SECONDS - 1, 5, 1234)
         assert read(False) == (1234, False)
         assert len(calls) == 1
         assert read(True) == (1234, False)

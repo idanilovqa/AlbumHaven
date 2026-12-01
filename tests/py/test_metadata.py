@@ -118,6 +118,27 @@ def test_scan_reads_separate_disc_total_and_title(monkeypatch, tmp_path):
     assert entry["disc_subtitle"] == "Bonus"
 
 
+def test_scan_drops_nul_from_tag_text(monkeypatch, tmp_path):
+    path = tmp_path / "nul.mp3"
+    path.touch()
+    tags = {
+        "album": ["Fixture Album\x00"],
+        "albumartist": ["Fixture Artist"],
+        "artist": ["First\x00", "Second"],
+        "title": ["Song"],
+        "musicbrainz_albumtype": ["album\x00compilation\x00"],
+    }
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert entry["album"] == "Fixture Album"
+    assert entry["album_type"] == "album; compilation"
+    assert entry["artists"] == ["First", "Second"]
+    assert entry["artist"] == "First & Second"
+    assert not any("\x00" in str(value) for value in entry.values())
+
+
 @pytest.mark.parametrize(
     ("album_artist", "album_name", "track_frames"),
     [
@@ -836,6 +857,10 @@ def test_unknown_reader_versions_are_replaced_by_a_fresh_read(version):
         pytest.param("\u00e5\u00a4\u00a9\u00e9\u2013\u20ac", "\u00e5\u00a4\u00a9\u00e9\u2013\u20ac", id="not-latin-1-bytes"),
         pytest.param("\u00c3\u00a9milie Simon", "\u00e9milie Simon", id="utf-8-in-latin-1-frame"),
         pytest.param("\u00e5\u00a4\u00a9\u00e9\u0096\u0080", "\u5929\u9580", id="japanese-utf-8-in-latin-1-frame"),
+        # NUL-separated tag values arrive joined with "; "; a lost value among them is dropped.
+        pytest.param("??; \u5929\u9580", "\u5929\u9580", id="lost-value-before-nul-separated-name"),
+        pytest.param("\u5929\u9580; ??", "\u5929\u9580", id="lost-value-after-nul-separated-name"),
+        pytest.param("Air;  Beck", "Air;  Beck", id="separated-names-unchanged"),
     ],
 )
 def test_repair_artist_text_recovers_or_rejects_damaged_credits(raw, expected):
@@ -860,6 +885,31 @@ def test_lost_character_track_artist_uses_the_album_artist(tmp_path):
     assert entry["artist"] == "\u5929\u9580"
     assert entry["artists"] == ["\u5929\u9580"]
     assert entry["text_corrections"] == {"artist": {"original": "??", "corrected": "\u5929\u9580", "kind": "lost_characters"}}
+
+
+def test_a_lost_value_beside_a_nul_separated_name_is_never_an_artist(monkeypatch, tmp_path):
+    path = tmp_path / "01 - Main Theme.mp3"
+    path.touch()
+    tags = {"albumartist": ["??\x00天門"], "artist": ["??\x00天門"], "title": ["Main Theme"]}
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert (entry["album_artist"], entry["artist"], entry["artists"]) == ("天門", "天門", ["天門"])
+    assert entry["text_corrections"] == {
+        "artist": {"original": "??; 天門", "corrected": "天門", "kind": "lost_characters"},
+        "album_artist": {"original": "??; 天門", "corrected": "天門", "kind": "lost_characters"},
+    }
+
+
+def test_stored_v6_nul_joined_lost_credits_upgrade_to_the_readable_name():
+    # Reader version 6 with NUL handling (main #161) stored NUL-separated values joined with "; ".
+    stored = {
+        "album_artist": "??; 天門", "artist": "??; 天門", "artists": ["??; 天門"],
+        "title": "Main Theme", "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+    }
+    upgraded = metadata.upgrade_stored_file_entry(stored)
+    assert (upgraded["album_artist"], upgraded["artist"], upgraded["artists"]) == ("天門", "天門", ["天門"])
 
 
 def test_stored_v6_lost_character_credits_upgrade_without_reading_the_file():

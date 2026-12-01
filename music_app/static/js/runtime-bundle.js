@@ -3028,7 +3028,10 @@ function showAppFormDialog(options = {}) {
       const joinedTop = searchRect ? searchRect.bottom - 1 : rect.bottom + 4;
       const boundary = boundaryElement?.getBoundingClientRect();
       const left = Math.max(8, Math.min(window.innerWidth - 16, Number(boundary?.left || 0) + 8));
-      const right = Math.max(left + 1, Math.min(window.innerWidth - 8, Number(boundary?.right || window.innerWidth) - 8));
+      // A panel joined to a search field reaches at least its trigger's right edge, so it continues the trigger's
+      // ring instead of ending inside it (a phone's dialog inset is narrower than the field's).
+      const right = Math.max(left + 1, Math.min(window.innerWidth - 8,
+        Math.max(Number(boundary?.right || window.innerWidth) - 8, searchField ? rect.right : 0)));
       const pageBottom = boundaryElement?.closest?.('.is-mobile-page')
         ? document.querySelector('.global-player')?.getBoundingClientRect().top || window.innerHeight
         : boundary?.bottom || window.innerHeight;
@@ -7325,6 +7328,10 @@ function renderSidebar() {
       const activeRect = activeLink.getBoundingClientRect();
       // Folded trees have zero-size rows; keep the reveal for their visible layout.
       if (el.hidden || !(activeRect.width > 0) || !(activeRect.height > 0)) return;
+      // A closed phone drawer still lays out its rows off-screen, and later renders can reset that
+      // scroll. Keep the reveal for openArtistsDrawer (MOBILE-EMPTY-SEARCH, FTC-MOBILE-HOME-006).
+      if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()
+        && !state.ui.artistsDrawerOpen) return;
       const pendingRevealArtist = String(state.ui.pendingSidebarRevealArtist || '');
       if (pendingRevealArtist && pendingRevealArtist === String(state.view.selected_artist || '')) {
         const containerRect = scrollContainer.getBoundingClientRect();
@@ -7732,28 +7739,57 @@ function getTriggerAnchorEdge(anchor, surface) {
 // stays open across the trigger's interior (`left`, `width`, `right`, in that line box).
 // `reach` runs the trigger's ring from its padding box to that line, so both lines
 // end on the same pixel row. `frame` holds the trigger's (`anchor`) and panel's
-// (`surface`) border widths and the panel's line-box insets (`line`).
+// (`surface`) border widths, the panel's line-box insets (`line`) and the device
+// pixel ratio (`scale`).
+//
+// Every edge lands on a whole device pixel, whatever the ratio or a trigger's
+// fractional width: the line is 2px rounded to device pixels (`line`), the ring's
+// box is the trigger's border box rounded to device pixels (`inset-*`, from the
+// trigger's padding box), and the joining line's box is moved onto device pixels
+// (`line-shift-*`). A rasterised edge between device pixels would blend the line
+// into its neighbours.
 function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
   const border = (owner, side) => frame[owner]?.[side] || 0;
   const line = { left: -1, right: -1, top: 0, bottom: 0, ...frame.line };
+  const scale = frame.scale > 0 ? frame.scale : 1;
+  const snap = value => Math.round(value * scale) / scale;
+  const thickness = Math.max(1, Math.round(2 * scale)) / scale;
   const edge = getTriggerAnchorEdge(anchor, surface);
   const alignedLeft = Math.abs(anchor.left - surface.left) <= 2;
   const alignedRight = Math.abs(surface.right - anchor.right) <= 2;
+  const ring = { left: snap(anchor.left), right: snap(anchor.right), top: snap(anchor.top), bottom: snap(anchor.bottom) };
   const lineLeft = surface.left + border('surface', 'left') + line.left;
   const lineRight = surface.right - border('surface', 'right') - line.right;
+  // On a shared side the joining line starts at the ring's outer edge, even when the panel sits a fraction off it.
+  const lineBox = {
+    left: alignedLeft ? ring.left : snap(lineLeft),
+    right: alignedRight ? ring.right : snap(lineRight),
+  };
+  // The joining line's near edge: its top below the trigger, its bottom above it.
+  const lineEdge = edge === 'top'
+    ? surface.top + border('surface', 'top') + line.top
+    : surface.bottom - border('surface', 'bottom') - line.bottom;
   return {
     edge,
     side: alignedLeft && alignedRight ? 'none'
       : alignedLeft ? 'left' : alignedRight ? 'right' : 'none',
-    left: Math.max(0, anchor.left + 2 - lineLeft),
-    right: Math.max(0, lineRight - (anchor.right - 2)),
-    width: anchor.width - 4,
+    line: thickness,
+    left: Math.max(0, ring.left + thickness - lineBox.left),
+    right: Math.max(0, lineBox.right - (ring.right - thickness)),
+    width: ring.right - ring.left - 2 * thickness,
     gap: Math.max(0, edge === 'top' ? surface.top - anchor.bottom : anchor.top - surface.bottom),
     reach: edge === 'top'
-      ? surface.top + border('surface', 'top') + line.top - (anchor.bottom - border('anchor', 'bottom'))
-      : anchor.top + border('anchor', 'top') - (surface.bottom - border('surface', 'bottom') - line.bottom),
-    'side-left': anchor.left - (surface.left + border('surface', 'left')),
-    'side-right': surface.right - border('surface', 'right') - anchor.right,
+      ? snap(lineEdge) - (anchor.bottom - border('anchor', 'bottom'))
+      : anchor.top + border('anchor', 'top') - snap(lineEdge),
+    'side-left': ring.left - (surface.left + border('surface', 'left')),
+    'side-right': surface.right - border('surface', 'right') - ring.right,
+    'line-shift-left': lineBox.left - lineLeft,
+    'line-shift-right': lineRight - lineBox.right,
+    'line-shift-y': snap(lineEdge) - lineEdge,
+    'inset-left': ring.left - (anchor.left + border('anchor', 'left')),
+    'inset-right': anchor.right - border('anchor', 'right') - ring.right,
+    'inset-top': ring.top - (anchor.top + border('anchor', 'top')),
+    'inset-bottom': anchor.bottom - border('anchor', 'bottom') - ring.bottom,
   };
 }
 
@@ -7858,9 +7894,14 @@ function syncTriggerAnchor(surface, anchor) {
   };
   const borderWidths = { top: 'borderTopWidth', right: 'borderRightWidth', bottom: 'borderBottomWidth', left: 'borderLeftWidth' };
   const anchorBorders = lengths(anchorStyle, borderWidths);
+  // The line box's computed sides include the device-pixel shift this sync wrote last time.
+  const line = lengths(lineStyle, { top: 'top', right: 'right', bottom: 'bottom', left: 'left' });
+  for (const side of ['left', 'right']) {
+    if (side in line) line[side] -= Number.parseFloat(surface.style.getPropertyValue?.(`--trigger-anchor-line-shift-${side}`)) || 0;
+  }
   const geometry = getTriggerAnchorGeometry(anchorBounds, bounds, {
-    anchor: anchorBorders, surface: lengths(surfaceStyle, borderWidths),
-    line: lengths(lineStyle, { top: 'top', right: 'right', bottom: 'bottom', left: 'left' }),
+    anchor: anchorBorders, surface: lengths(surfaceStyle, borderWidths), line,
+    scale: globalThis.devicePixelRatio,
   });
   const renderedBackground = surfaceStyle?.backgroundColor?.trim();
   const surfaceBackground = renderedBackground
@@ -7888,10 +7929,13 @@ function syncTriggerAnchor(surface, anchor) {
       element.style.setProperty(`--trigger-anchor-${name}`, value);
     }
   };
-  for (const name of ['left', 'right', 'width', 'gap', 'side-left', 'side-right']) write(surface, name, geometry[name]);
-  // The trigger's ring sits on its border box and reaches the panel's joining line.
+  for (const name of ['line', 'left', 'right', 'width', 'gap', 'side-left', 'side-right', 'line-shift-left', 'line-shift-right', 'line-shift-y']) {
+    write(surface, name, geometry[name]);
+  }
+  // The trigger's ring sits on its border box, on device pixels, and reaches the panel's joining line.
+  write(visualAnchor, 'line', geometry.line);
   write(visualAnchor, 'gap', geometry.reach);
-  for (const side of Object.keys(borderWidths)) write(visualAnchor, `inset-${side}`, -(anchorBorders[side] || 0));
+  for (const side of Object.keys(borderWidths)) write(visualAnchor, `inset-${side}`, geometry[`inset-${side}`]);
   if (previous?.anchor === anchor) return;
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => {
     if (surface.hidden || surface.getAttribute('aria-hidden') === 'true') clearTriggerAnchor(surface);
@@ -15016,6 +15060,9 @@ function openArtistsDrawer() {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(rail, () => closeArtistsDrawer({ restoreFocus: false }), { anchor: document.getElementById('mobile-library-button') || document.getElementById('artists-drawer-button') });
   state.ui.artistsDrawerOpen = true;
   syncArtistsDrawerVisibility();
+  // REC-007 / MOBILE-EMPTY-SEARCH: a selection the closed drawer could not reveal (an empty search kept
+  // the band) is centred once the drawer lays out, as the unfolded desktop tree does.
+  if (state.ui.pendingSidebarRevealArtist && typeof renderSidebar === 'function') renderSidebar();
   document.querySelector?.('#artist-tree-expanded [data-close-artists-drawer]')?.focus?.({ preventScroll: true });
   return true;
 }
@@ -15071,6 +15118,12 @@ function handleArtistsDrawerClick(event) {
 
   const { button, rail } = getArtistsDrawerElements();
   if (rail?.contains?.(event.target) || button?.contains?.(event.target)) {
+    return false;
+  }
+  // The app bar stays visible above the drawer: its controls (the logo's Home, Search, Settings) close the
+  // drawer and still do their own job. Only a tap on the dimmed background is consumed (SMALL-19).
+  if (event.target.closest('.app-bar a, .app-bar button')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 
@@ -18947,7 +19000,15 @@ function isLibraryLooseTracksSearchPending(view = state.view || {}) {
   if (!String(view.query || '').trim()) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
   return view.library_non_album_tracks_hydrated_scope !== scopeKey
-    && view.library_non_album_search_probe_scope !== scopeKey;
+    && view.library_non_album_search_probe_scope !== scopeKey
+    // A wait for a store still being prepared that ran out settles the search as well.
+    && !libraryNonAlbumWaitExhausted();
+}
+
+// The gallery's loader shows "Searching" while a search's loose tracks are unknown; each answer that settles them
+// redraws it, or it would spin on under (and after closing) the Loose Tracks page a loose-only match opened.
+function renderLooseTracksSearchSettled() {
+  if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
 }
 
 // While the server still builds Loose Tracks, the rows it stored so far are shown (owner, 2026-11-22).
@@ -19111,22 +19172,26 @@ function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
   if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
   looseOnlySearchOpenedScope = scopeKey;
   openNonAlbumModal({ libraryWide: true });
-  // After the page's own two-frame enhancement, which lays out its sections.
-  scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => {
+  // Once every row is in the page (a long list adds its rows over several frames), in the frame after.
+  return whenNonAlbumRowsRendered().then(() => scheduleBrowserAnimationFrame(() => {
     const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
     const section = match?.closest('.album-track-table__disc');
     if (section) revealAlbumTrackTableDisc(section);
     else match?.scrollIntoView({ block: 'center' });
-  })));
+  }));
 }
 
 function hasNonAlbumSearchMatches(options = {}) {
   const view = state.view || {};
   if (!String(view.query || '').trim()) return false;
   if (options.libraryWide) {
-    return hasHydratedLibraryNonAlbumTracks()
-      && view.library_non_album_tracks_search_matched === true
-      && getVisibleNonAlbumTracks(options).length > 0;
+    if (hasHydratedLibraryNonAlbumTracks()) {
+      return view.library_non_album_tracks_search_matched === true
+        && getVisibleNonAlbumTracks(options).length > 0;
+    }
+    // Decision A (owner, 2026-11-29): the search answer says whether a loose track matches, so the dot shows
+    // with its first results frame; the Loose Tracks read's own answer replaces it once hydrated.
+    return view.library_non_album_search_match === true;
   }
   if (view.non_album_tracks_deferred) return false;
   return getVisibleNonAlbumTracks(options).length > 0;
@@ -19164,7 +19229,10 @@ function scheduleDeferredNonAlbumRetry(kind, scopeKey, isCurrentScope, retry) {
   const delay = DEFERRED_NON_ALBUM_RETRY_DELAYS_MS[attempt];
   if (delay === undefined) {
     deferredNonAlbumRetries.set(kind, { scopeKey, attempt, timer: 0, exhausted: true });
-    if (kind === 'library') rerenderOpenLibraryNonAlbumModal();
+    if (kind === 'library') {
+      rerenderOpenLibraryNonAlbumModal();
+      renderLooseTracksSearchSettled();
+    }
     return;
   }
   const entry = { scopeKey, attempt, timer: 0, retrying: false };
@@ -19322,8 +19390,9 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
+      state.view.library_non_album_search_match = false;  // the read's answer replaces the search answer's
       // The search is settled: an empty gallery may now say "Nothing found".
-      if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
+      renderLooseTracksSearchSettled();
       if (!resolveLibrary) {
         if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
         return [];
@@ -19341,9 +19410,9 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
-    // Whether the search found only loose tracks decides the empty gallery's "Nothing found".
-    if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
     if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
+    // After the page opens over it, so a loose-only match never shows a "Nothing found" frame (FTC-LOOSE-OWNER-003).
+    if (searching) renderLooseTracksSearchSettled();
     return tracks;
   })().finally(() => {
     if (libraryNonAlbumHydrationRequest !== request) return;
@@ -19559,6 +19628,15 @@ function syncLibraryNavigationMode(mode) {
 }
 
 function buildNonAlbumTrackSectionsMarkup(items) {
+  return planNonAlbumTrackSections(items).html;
+}
+
+// Up to this many rows paint with the page; the rest follow this many per frame, so a library-wide list of
+// ~1,000 rows never builds and lays out in one frozen task (FTC-LOOSE-PERF-001P). Sections, counts and
+// totals are whole from the first paint; only rows arrive later.
+const LOOSE_TRACKS_ROWS_PER_CHUNK = 100;
+
+function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
   const exceptionType = (item) => String(
     Object.prototype.hasOwnProperty.call(item || {}, 'exception_type')
       ? item.exception_type
@@ -19590,6 +19668,8 @@ function buildNonAlbumTrackSectionsMarkup(items) {
     { key: 'other', title: 'Other', exceptionType: '' },
   ];
   let runningIndex = 0;
+  let rowsLeft = firstRows;
+  const later = [];
   const problematicIndex = buildProblematicAlbumTrackPathIndex();
   const groups = sectionDefinitions.map((section) => {
     const sectionItems = items.filter((item) => (
@@ -19600,7 +19680,13 @@ function buildNonAlbumTrackSectionsMarkup(items) {
       )
     ));
     if (!sectionItems.length) return null;
-    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems, runningIndex, problematicIndex);
+    const shown = Math.max(0, Math.min(sectionItems.length, rowsLeft));
+    rowsLeft -= shown;
+    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex);
+    for (let offset = shown; offset < sectionItems.length; offset += LOOSE_TRACKS_ROWS_PER_CHUNK) {
+      later.push({ section: section.key, items: sectionItems.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK),
+        startingIndex: runningIndex + offset, rowOffset: offset });
+    }
     runningIndex += sectionItems.length;
     const sectionSeconds = sectionItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
     return {
@@ -19612,8 +19698,11 @@ function buildNonAlbumTrackSectionsMarkup(items) {
     };
   }).filter(Boolean);
   const totalSeconds = items.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
-  return buildAlbumTrackTableHtml({
+  const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
+  const config = {
     groups,
+    // Decided over every row, so rows appended later fit the columns the first paint drew.
+    problemColumn: items.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic)),
     // The server sends display paths only to viewers allowed to read library paths.
     showPath: items.some((item) => String(item?.display_path || '').trim()),
     forceGroupLabels: true,
@@ -19623,7 +19712,45 @@ function buildNonAlbumTrackSectionsMarkup(items) {
     density: 'default',
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
-  });
+  };
+  return {
+    html: buildAlbumTrackTableHtml(config),
+    config,
+    problematicIndex,
+    later: later.map(({ section, ...chunk }) => ({ ...chunk, groupIndex: groupIndexes.get(section) })),
+  };
+}
+
+// The rows of one later chunk, built when they are added so they show the playback state of that moment.
+function appendNonAlbumTrackChunk(table, plan, chunk) {
+  const tableId = `${plan.config.idPrefix}-tracks-${chunk.groupIndex + 1}`;
+  const section = table.querySelector(`[id="${tableId}"]`);
+  const body = section?.querySelector('.compact-data-table-body');
+  if (!body) return false;
+  section.querySelector('[data-cdt-empty]')?.remove();
+  body.insertAdjacentHTML('beforeend', buildAlbumTrackTableSectionRowsHtml(plan.config, chunk.groupIndex, {
+    tracks: buildNonAlbumTrackRowsMarkup(chunk.items, chunk.startingIndex, plan.problematicIndex),
+    rowOffset: chunk.rowOffset,
+  }));
+  return true;
+}
+
+// The open list's row rendering. A waiter (a search opening Loose Tracks at its match) follows a newer render.
+let nonAlbumRowsRender = null;
+
+function beginNonAlbumRowsRender() {
+  nonAlbumRowsRender?.settle();
+  let settle;
+  const done = new Promise((resolve) => { settle = resolve; });
+  nonAlbumRowsRender = { done, settle };
+  return nonAlbumRowsRender;
+}
+
+async function whenNonAlbumRowsRendered() {
+  for (let render = nonAlbumRowsRender; render; render = nonAlbumRowsRender) {
+    await render.done;
+    if (render === nonAlbumRowsRender) return;
+  }
 }
 
 const LIBRARY_CATEGORY_LABELS = Object.freeze({
@@ -19744,24 +19871,47 @@ function openNonAlbumModal(options = {}) {
       { syncNavigation: options.syncNavigation !== false });
   }
   const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
+  const plan = !hydrationPending && looseTracks.length
+    ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK })
+    : null;
+  const rowsRender = beginNonAlbumRowsRender();
   els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (waitExhausted
     ? `<div class="utility-empty-state">${escapeHtml(LOOSE_TRACKS_STILL_PREPARING)}</div>`
     : hydrationPending
     ? buildNonAlbumTrackLoadingMarkup()
-    : looseTracks.length
-      ? `${buildNonAlbumTrackSectionsMarkup(looseTracks)}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
+    : plan
+      ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
       : '<div class="utility-empty-state">No non-album tracks found in this view.</div>');
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
   if (!setNonAlbumPagePresentation(els.overlay, true, true, options.syncNavigation !== false)
       && !els.overlay.classList.contains('is-mobile-page')) document.body.classList.add('modal-open');
+  const current = () => !els.overlay.hidden && els.table.dataset.enhancementRevision === enhancementRevision;
+  const finishRows = () => {
+    if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
+    rowsRender.settle();
+  };
+  const later = plan?.later || [];
+  const appendLater = (index) => scheduleBrowserAnimationFrame(() => {
+    if (!current() || !appendNonAlbumTrackChunk(els.table, plan, later[index])) {
+      rowsRender.settle();
+      return;
+    }
+    attachSharedPlayer();
+    if (index + 1 < later.length) appendLater(index + 1);
+    else finishRows();
+  });
   scheduleBrowserAnimationFrame(() => {
     scheduleBrowserAnimationFrame(() => {
-      if (els.overlay.hidden || els.table.dataset.enhancementRevision !== enhancementRevision) return;
-      if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
+      if (!current()) {
+        rowsRender.settle();
+        return;
+      }
+      if (!later.length) finishRows();
       syncAlbumTrackTableSections(els.table);
       attachSharedPlayer();
+      if (later.length) appendLater(0);
     });
   });
   // A partial list reopened after leaving (which cancelled its retry) asks once more, then backs off again.
@@ -20349,6 +20499,12 @@ function albumHasDisplayCover(album) {
   );
 }
 
+// A cover URL's revision: the saved cover_revision, else the hash the local cover inventory published for the
+// album's current cover file. Only image addresses use the hash; it never identifies a saved art choice.
+function albumCoverUrlRevision(album) {
+  return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
+}
+
 function buildAlbumDisplayCoverUrl(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
@@ -20359,7 +20515,7 @@ function buildAlbumDisplayCoverUrl(album) {
   const canonicalPreviewUrl = String(album?.cover_preview_url || '').trim();
   if (!localCoverRef && canonicalPreviewUrl) return canonicalPreviewUrl;
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    const coverRevision = String(album?.cover_revision || '').trim();
+    const coverRevision = albumCoverUrlRevision(album);
     const rememberedStartupUrls = globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__ instanceof Map
       ? globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__
       : new Map();
@@ -20395,7 +20551,7 @@ function buildAlbumLightboxCoverUrl(album) {
   }
   const localCoverRef = String(album?.cover_ref || '').trim();
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    return buildCoverUrl(localCoverRef, { revision: String(album?.cover_revision || '').trim() });
+    return buildCoverUrl(localCoverRef, { revision: albumCoverUrlRevision(album) });
   }
   if (String(album?.remote_cover_url || '').trim() || String(album?.remote_cover_thumbnail_url || '').trim()) {
     return buildAlbumRemoteCoverUrl(album, { preferThumbnail: false });
@@ -21731,6 +21887,28 @@ function openTrackModal(album, options = {}) {
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
   revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
+  completeTrackModalTrackRows(albumWithPlaybackContext);
+}
+
+// INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
+// gallery payload small. An album opened from one still renders at once, and its keyed, shared
+// /album-details request adds the rows in place when it answers.
+function completeTrackModalTrackRows(album) {
+  if (Array.isArray(album?.track_rows)) return;
+  const albumKey = String(getAlbumRequestKey(album) || '').trim();
+  // A shared key alone can name several releases: only a copy that carries its own album id asks.
+  const albumId = Number(album?.album_id || album?.id || 0);
+  if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  loadTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
+    const els = getTrackModalElements();
+    const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
+    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+      || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
+    state.modalReleases[state.modalReleaseIndex] = { ...openAlbum, track_rows: details.track_rows };
+    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(els.list, details.track_rows);
+  }).catch((error) => {
+    console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
+  });
 }
 
 // A search that matched a CD name opens Album Details on that CD, once per album and query.
@@ -27366,24 +27544,12 @@ async function handleUtilityLogHistoryAction(action) {
 
 // BEGIN js/runtime/compact-data-table.js
 
-function buildCompactDataTable(config = {}) {
+function compactDataTableShape(config = {}) {
   const columns = Array.isArray(config.columnsConfig) ? config.columnsConfig : [];
-  const rows = Array.isArray(config.rows) ? config.rows : [];
   const headerMode = ['visible', 'screen-reader', 'absent'].includes(config.headers)
     ? config.headers
     : 'visible';
-  const density = config.density === 'default' ? 'default' : 'compact';
-  const overflow = config.overflow === 'local' ? 'local' : 'none';
-  const mobile = config.mobile === 'stack' ? 'stack' : 'preserve';
-  const frame = ['outline', 'inset', 'none'].includes(config.frame) ? config.frame : 'inset';
-  const gridColumns = String(config.columns || '').trim();
-  const actionTrack = String(config.actionTrackWidth || '').trim();
-  const styleParts = [];
-  if (gridColumns) styleParts.push(`--cdt-columns: ${gridColumns}`);
-  if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
-  const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
   const ariaLabel = String(config.ariaLabel || '').trim();
-  const selection = config.selection === 'single' ? 'single' : 'none';
   const fallbackIdSeed = ariaLabel || columns.map((column) => column.key || '').filter(Boolean).join('-') || 'table';
   const tableId = String(config.id || fallbackIdSeed)
     .trim()
@@ -27415,17 +27581,14 @@ function buildCompactDataTable(config = {}) {
       : '';
     return `<div role="${role}" data-cdt-column="${escapeHtml(column.key || '')}"${headerIdentity}${actionAttribute}${headerClass}${selected}${disabled}${ariaLabel}${headerAssociation}>${content}</div>`;
   };
+  return { columns, headerMode, ariaLabel, tableId, buildCell };
+}
 
-  const header = headerMode === 'absent'
-    ? ''
-    : `<div role="row" class="compact-data-table-header">${columns
-      .map((column) => (
-        column.header === 'absent'
-          ? `<div data-cdt-column="${escapeHtml(column.key || '')}"${column.action ? ' data-cdt-action' : ''} aria-hidden="true"></div>`
-          : buildCell(column, escapeHtml(column.label || ''), 'columnheader')
-      ))
-      .join('')}</div>`;
-  const body = rows.map((row) => {
+// The body rows of a table, as buildCompactDataTable writes them; a long table appends later rows with it.
+function buildCompactDataTableRowsHtml(config = {}) {
+  const { columns, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  return rows.map((row) => {
     const rowClassName = String(row?.className || '')
       .split(/\s+/)
       .map((value) => value.trim())
@@ -27448,7 +27611,33 @@ function buildCompactDataTable(config = {}) {
       buildCell(column, row?.cells?.[column.key] || '', 'cell')
     )).join('')}</div>`;
   }).join('');
+}
 
+function buildCompactDataTable(config = {}) {
+  const { columns, headerMode, ariaLabel, tableId, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  const density = config.density === 'default' ? 'default' : 'compact';
+  const overflow = config.overflow === 'local' ? 'local' : 'none';
+  const mobile = config.mobile === 'stack' ? 'stack' : 'preserve';
+  const frame = ['outline', 'inset', 'none'].includes(config.frame) ? config.frame : 'inset';
+  const gridColumns = String(config.columns || '').trim();
+  const actionTrack = String(config.actionTrackWidth || '').trim();
+  const styleParts = [];
+  if (gridColumns) styleParts.push(`--cdt-columns: ${gridColumns}`);
+  if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
+  const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
+  const selection = config.selection === 'single' ? 'single' : 'none';
+
+  const header = headerMode === 'absent'
+    ? ''
+    : `<div role="row" class="compact-data-table-header">${columns
+      .map((column) => (
+        column.header === 'absent'
+          ? `<div data-cdt-column="${escapeHtml(column.key || '')}"${column.action ? ' data-cdt-action' : ''} aria-hidden="true"></div>`
+          : buildCell(column, escapeHtml(column.label || ''), 'columnheader')
+      ))
+      .join('')}</div>`;
+  const body = buildCompactDataTableRowsHtml(config);
   const empty = !rows.length
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';
@@ -27542,6 +27731,32 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
+function buildAlbumTrackCreditHtml(credit) {
+  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+}
+
+// Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
+// written into the rendered rows, so every row keeps its element, order and place (a compact row's
+// credit shares its Play button's height; album-track-table.css).
+function applyAlbumTrackRows(root, trackRows) {
+  if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
+  const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
+  let credited = false;
+  for (const row of root.querySelectorAll('[data-track-row-path]')) {
+    const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
+    const title = row.querySelector('.album-track-table__title');
+    if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
+    const displayTitle = String(trackRow.title || '').trim();
+    if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    const credit = String(trackRow.secondary_artist || '').trim();
+    if (!credit) continue;
+    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
+    row.classList.add('album-track-table__row--secondary');
+    credited = true;
+  }
+  if (credited) syncAlbumTrackCreditMotion(root);
+}
+
 // Only a playing row carries the perimeter spectrum (album-track-table.css).
 const ALBUM_TRACK_SPECTRUM_HTML = '<span class="album-track-table__spectrum" aria-hidden="true"></span>';
 
@@ -27556,7 +27771,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (secondary) classes.push('album-track-table__row--secondary');
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${secondary ? `<span class="album-track-table__secondary" title="${escapeHtml(secondary)}"><span>${escapeHtml(secondary)}</span></span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -27631,13 +27846,71 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
+// One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
+// when a long table appends them after its first paint (buildAlbumTrackTableSectionRowsHtml).
+function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
+  const showPath = Boolean(config.showPath);
+  const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
+  const idPrefix = String(config.idPrefix || 'album-track-table').trim() || 'album-track-table';
+  const label = albumTrackGroupLabel(group);
+  // Column priority: number, title and length always fit; the Problematic Files slot exists only when a
+  // listed track needs it (or the caller, rendering part of a list, says one does); File path is optional and
+  // yields first when the table narrows (see CSS).
+  const hasProblemColumn = albumTrackTableHasProblemColumn(config, groups);
+  const tracks = Array.isArray(group?.tracks) ? group.tracks : [];
+  const rowOffset = Number(group?.rowOffset) || 0;
+  return {
+    id: `${idPrefix}-tracks-${groupIndex + 1}`,
+    ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
+    // Collapsible sections each carry their own column headers so any section can be read alone.
+    headers: groupIndex === 0 || config.collapsibleGroups ? 'visible' : 'absent',
+    columns: 'var(--album-track-table-columns)',
+    columnsConfig: [
+      { key: 'number', label: '#' },
+      { key: 'title', label: 'Track' },
+      ...(showPath ? [{ key: 'path', label: 'File path' }] : []),
+      ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
+      { key: 'duration', label: 'Length', action: true },
+    ],
+    // A named section (provider tracklist heading) is a shaded full-span row before its first track.
+    rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
+      const row = buildAlbumTrackTableRow(track, rowOffset + index, config);
+      const sectionTitle = String(track?.sectionTitle || '').trim();
+      return sectionTitle ? [{
+        key: `section:${row.key}`,
+        className: 'album-track-table__section-row',
+        ariaLabel: sectionTitle,
+        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
+      }, row] : [row];
+    }),
+    density: config.density === 'default' ? 'default' : 'compact',
+    frame: 'outline',
+    overflow: 'none',
+    mobile: 'preserve',
+  };
+}
+
+function albumTrackGroupLabel(group) {
+  return String(group?.discLabel || (group?.discNumber ? `CD ${group.discNumber}` : '')).trim();
+}
+
+function albumTrackTableHasProblemColumn(config, groups) {
+  return typeof config.problemColumn === 'boolean'
+    ? config.problemColumn
+    : groups.some((group) => (Array.isArray(group?.tracks) ? group.tracks : []).some((track) => Boolean(track?.isProblematic)));
+}
+
+// Rows appended to section `groupIndex` of a table built with the same config (Loose Tracks, INT-033).
+function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
+  const groups = Array.isArray(config.groups) ? config.groups : [];
+  return buildCompactDataTableRowsHtml(albumTrackSectionTableConfig(config, groups, group, groupIndex));
+}
+
 function buildAlbumTrackTableHtml(config = {}) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   const showPath = Boolean(config.showPath);
   const forceGroupLabels = Boolean(config.forceGroupLabels);
   const collapsibleGroups = Boolean(config.collapsibleGroups);
-  const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
-  const idPrefix = String(config.idPrefix || 'album-track-table').trim() || 'album-track-table';
   // Album Details keeps the approved compact rows; a page of loose tracks asks for the roomier default density.
   const density = config.density === 'default' ? 'default' : 'compact';
   const multiDisc = Boolean(config.multiDisc) || groups.length > 1;
@@ -27652,11 +27925,8 @@ function buildAlbumTrackTableHtml(config = {}) {
     const html = lines.filter(Boolean).join('');
     return html ? `<div class="album-track-table__total">${html}</div>` : '';
   };
-  // Column priority: number, title and length always fit; the Problematic Files slot exists only when a
-  // listed track needs it; File path is optional and yields first when the table narrows (see CSS).
-  const hasProblemColumn = groups.some((group) => (Array.isArray(group?.tracks) ? group.tracks : [])
-    .some((track) => Boolean(track?.isProblematic)));
-  const groupLabel = (group) => String(group?.discLabel || (group?.discNumber ? `CD ${group.discNumber}` : '')).trim();
+  const hasProblemColumn = albumTrackTableHasProblemColumn(config, groups);
+  const groupLabel = albumTrackGroupLabel;
   // The main-album total closes the last main disc; bonus discs then end with their own length and the album total.
   const bonusGroups = groups.filter((group) => group?.isBonus);
   const lastMainIndex = groups.reduce((last, group, index) => (group?.isBonus ? last : index), -1);
@@ -27681,43 +27951,13 @@ function buildAlbumTrackTableHtml(config = {}) {
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
   ]);
   const tableSections = groups.map((group, groupIndex) => {
-    const tracks = Array.isArray(group?.tracks) ? group.tracks : [];
     const label = groupLabel(group);
     const showLabel = Boolean(label) && (
       forceGroupLabels
       || groups.length > 1
       || (multiDisc && Boolean(group?.isBonus))
     );
-    const columnsConfig = [
-      { key: 'number', label: '#' },
-      { key: 'title', label: 'Track' },
-      ...(showPath ? [{ key: 'path', label: 'File path' }] : []),
-      ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
-      { key: 'duration', label: 'Length', action: true },
-    ];
-    const table = buildCompactDataTable({
-      id: `${idPrefix}-tracks-${groupIndex + 1}`,
-      ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
-      // Collapsible sections each carry their own column headers so any section can be read alone.
-      headers: groupIndex === 0 || collapsibleGroups ? 'visible' : 'absent',
-      columns: 'var(--album-track-table-columns)',
-      columnsConfig,
-      // A named section (provider tracklist heading) is a shaded full-span row before its first track.
-      rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
-        const row = buildAlbumTrackTableRow(track, index, config);
-        const sectionTitle = String(track?.sectionTitle || '').trim();
-        return sectionTitle ? [{
-          key: `section:${row.key}`,
-          className: 'album-track-table__section-row',
-          ariaLabel: sectionTitle,
-          fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
-        }, row] : [row];
-      }),
-      density,
-      frame: 'outline',
-      overflow: 'none',
-      mobile: 'preserve',
-    });
+    const table = buildCompactDataTable(albumTrackSectionTableConfig(config, groups, group, groupIndex));
     const summaryHtml = perDiscLengths ? discSummaryHtml(group, groupIndex) : '';
     // A CD whose name the search matched; Album Details opens scrolled to it.
     const searchMatchAttribute = group?.discMatchesSearch && showLabel ? ' data-disc-search-match="true"' : '';
@@ -33581,7 +33821,8 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
   const menu = document.createElement('div');
   menu.className = 'gallery-anchored-menu settings-foobar-format-menu'; menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', label);
-  menu.innerHTML = choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('');
+  // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
+  menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('')}</div>`;
   document.body.append(menu);
   let closed = false;
   const close = () => {
@@ -41836,9 +42077,16 @@ function applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers = sta
   const signature = getAlbumPathSignature(album)
     || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   if (!signature) return;
+  // The chosen card's own address (its content hash when known, as buildCoverLookupCard names it), so the
+  // already-open Album Details shows the picture the card already decoded instead of fetching it again. A
+  // non-square image is chosen from the other-art section, which the cover listing does not hold.
+  const shownCard = selectedCandidate || (state.coverLookup.modal.otherArt || []).find((candidate) => (
+    String(candidate?.candidate_cover_ref || '').trim() === normalizedSourceRef
+  ));
   const src = buildCoverUrl(normalizedSourceRef, {
     size: 480,
-    revision: selectedCandidate?.cover_revision,
+    revision: localCardImageRevision(shownCard),
+    preferRevision: true,
   });
   // A listed card keeps the picture address it already showed (its file does not change), so the reopened
   // lookup paints its loaded image at once; only a card the listing never had borrows the cover's address.
@@ -43233,7 +43481,7 @@ function formatCoverLookupImageCount(count) {
 // that picture at once while the rest are still placeholders.
 function buildCoverLookupSelectedCoverPreviewUrl(album) {
   const coverRef = String(album?.cover_ref || '').trim();
-  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: album?.cover_revision }) : '';
+  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) }) : '';
 }
 
 function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '') {
@@ -44281,11 +44529,6 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
     else if (confirmLocalInventory) mutation.deletedPaths.delete(path);
   });
   const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
-  if (confirmLocalInventory && mutation.selectedPath
-      && hasIncomingPath(mutation.selectedPath)
-      && coverLookupLocalPathMatches(selectedPath, mutation.selectedPath)) {
-    mutation.selectedPath = '';
-  }
   // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
   const confirms = (cover, path) => confirmLocalInventory && hasIncomingPath(path) && !cover?.pending_save
     && (!cover?.cover_revision || localCovers.some((incoming) => {
@@ -44317,6 +44560,14 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
     }
     localCovers = [cover, ...localCovers.filter((item) => !coverLookupLocalPathMatches(item?.candidate_cover_ref, path))];
   });
+  // The listing confirms the selection only once no unconfirmed card of this page's own sits at that path: a
+  // save in flight over cover.jpg is not confirmed by a listing that still names the replaced cover.jpg.
+  if (confirmLocalInventory && mutation.selectedPath
+      && hasIncomingPath(mutation.selectedPath)
+      && coverLookupLocalPathMatches(selectedPath, mutation.selectedPath)
+      && ![...mutation.addedCovers.keys()].some((path) => coverLookupLocalPathMatches(path, mutation.selectedPath))) {
+    mutation.selectedPath = '';
+  }
   const optimisticSelectedPath = mutation.selectedPath;
   const selectedInventoryPath = optimisticSelectedPath || selectedPath;
   if (selectedInventoryPath || mutation.addedCovers.size) {
@@ -44355,8 +44606,12 @@ function cacheOptimisticLocalCoverGallery(album, selectedCover) {
   const mutation = coverLookupLocalInventoryMutations.get(key)
     || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
   mutation.selectedPath = path;
-  if (!existing) {
+  // A save in flight also replaces a listed card (a pasted image saved over cover.jpg) until the server lists
+  // the saved file: a reopen before it lands shows the new picture, selected (FTC-COVERS-028).
+  if (!existing || selectedCover?.pending_save) {
+    const { sha256: _listedSha, cover_revision: _listedRevision, ...listed } = existing || {};
     mutation.addedCovers.set(path, {
+      ...listed,
       ...selectedCover,
       path,
       is_active: true,
@@ -45393,9 +45648,9 @@ async function openCoverLookupModal(album, options = {}) {
   // tracks now belong to two or more albums (the summary's possible_split) stays invisible until the gallery
   // answers, so a split goes straight to the release chooser without a flash of the lookup; that wait has no
   // timeout, because showing the lookup and then removing it is the flash. A split known here never opens it.
+  // A gallery cached before the split (an earlier opening) does not show the album is still one (FTC-COVERS-046).
   const awaitIdentity = Boolean(requestedTaskId)
     && matchingTask?.possible_split === true
-    && !cachedGallery
     && album.identity_resolution !== 'album_split_choice';
   els.overlay.toggleAttribute?.('data-awaiting-identity', awaitIdentity);
   const openSession = coverLookupModalSession;
@@ -53062,6 +53317,7 @@ function albumCardHtml(album, options = {}) {
     cover_ref: String(album?.cover_ref || ''),
     cover_preview_url: String(album?.cover_preview_url || ''),
     cover_revision: String(album?.cover_revision || ''),
+    cover_file_sha256: String(album?.cover_file_sha256 || ''),
     remote_cover_url: String(album?.remote_cover_url || ''),
     remote_cover_thumbnail_url: String(album?.remote_cover_thumbnail_url || ''),
     inventory_status: String(album?.inventory_status || ''),
@@ -61750,11 +62006,21 @@ function revealArtistTreeForSearch() {
   }
 }
 
-// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot.
+// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
+// Loose Tracks tab's search-match dot in the same frame (INT-016/INT-021).
 function clearMobileSearchResultsMarker() {
   const button = document?.getElementById?.('mobile-library-button');
   button?.removeAttribute('data-search-results');
   button?.removeAttribute('aria-description');
+  // The ended search's loose-track answers go with it, so no later control update shows its dot again.
+  for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
+    if (state.view?.[key]) state.view[key] = false;
+  }
+  const looseTracks = document?.querySelector?.('.mobile-artists-mode-button[data-navigation-mode="collections"]');
+  if (looseTracks) {
+    looseTracks.dataset.searchMatch = 'false';
+    looseTracks.setAttribute('aria-description', '');
+  }
 }
 
 function handleGalleryBootstrapSearchSubmit(event) {
@@ -62425,7 +62691,16 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
     && state.view?.search_context?.artist_name_match_artists?.includes(selectedArtist)
     && Array.isArray(selectedAlbums)
     && selectedAlbums.length === expectedAlbumCount
-  ) return true;
+  ) {
+    // The gallery already shows exactly this artist's matches, so it stays mounted; only the selection becomes
+    // the user's own, which offers the artist's own controls (Non-album tracks) a search's top match does not.
+    if (nextView.search_context?.selected_artist_source === 'requested_artist'
+      && state.view.search_context?.selected_artist_source === 'auto_top_match') {
+      state.view.search_context = { ...state.view.search_context, selected_artist_source: 'requested_artist' };
+      if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+    }
+    return true;
+  }
   const reusableSelectedArtistBrowseView = query
     && (!optimisticGroups || optimisticGroups.skipFetch)
     && typeof getReusableSelectedArtistBrowseView === 'function'
@@ -64446,8 +64721,9 @@ function shouldShowMobileHome() {
 function renderMobileHome() {
   const host = document.getElementById('mobile-home');
   if (!host || !shouldShowMobileHome() || host.dataset.homeMounted === 'true') return;
-  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums'], ['artists', 'Top Artists']]
-    .map(([key, label]) => ({ key, label, panelId: `mobile-home-${key}` }));
+  // NEW-001 (owner, 11-04): Top albums and Top Artists stay disabled; only Top tracks is usable.
+  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums', true], ['artists', 'Top Artists', true]]
+    .map(([key, label, disabled = false]) => ({ key, label, disabled, panelId: `mobile-home-${key}` }));
   host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildInPageTabsHtml({ id: 'mobile-home-tabs', label: 'Recent listening', tabs, selectedKey: 'tracks' })
     + tabs.map(tab => `<section class="mobile-home-empty" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-home-tabs-${tab.key}" tabindex="0"${tab.key === 'tracks' ? '' : ' hidden'}><p>Nothing to show yet. Work in progress.</p></section>`).join('') + '</div>';
   mountInPageTabs(host.querySelector('[role="tablist"]'));

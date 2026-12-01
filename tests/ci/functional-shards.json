@@ -217,6 +217,27 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-042 on a phone the main-album total follows the last main disc and every length keeps its label and number on one line",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-043 after switching browser tabs one backdrop click closes Album Details",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-044 on a phone the tapped track looks exactly like an idle track once playback moves on",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/albumTrackCredits.spec.js",
               "case": "FTC-ALBUM-DETAILS-005 ignores a sole bonus-labeled group",
               "area": "album-details"
@@ -827,6 +848,55 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-HOME-005 phone search shows its results dot with the first results frame and Home after the search clears it at once within budget",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-HOME-006 phone empty search submit restores the full Artists tree and keeps the selected band instead of going Home",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-HOME-007 a phone search with loose-track matches shows the Loose Tracks dot with the first results frame and Home clears both dots at once",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-SEARCH-001 phone search reopens with the query intact and the caret at its end every time",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-MOBILE-DISMISS-001 a phone tap over an album behind an open drawer or dropdown only closes it and never opens or frames the album",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
               "case": "FTC-SEARCH-NAV-003 a reloaded exact-artist search shows the same tree as the typed search when only another artist's file name matches",
               "area": "gallery-search"
@@ -969,6 +1039,13 @@
               "project": "functional",
               "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
               "case": "FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in release order and an old search clears after a restart",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-055 a Japanese artist whose tags lost characters or hold NUL-separated values keeps its name in the artist tree and is never question marks after a watcher reconcile and a full scan",
               "area": "gallery-search"
             },
             {
@@ -1273,6 +1350,13 @@
               "project": "functional",
               "test": "tests/e2e/specs/coverLookup.spec.js",
               "case": "FTC-COVERS-036 notification cards keep independent album identity after cover save",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneCoverLookupSheet.functional.spec.js",
+              "case": "FTC-COVERS-061 on a phone Cover Look Up opened from a notification slides up as a bottom sheet and slides down on X, a backdrop tap and a drag",
               "area": "cover-providers"
             },
             {
@@ -1802,6 +1886,20 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsOwnedDiscs.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/loops.functional.spec.js",
               "case": "FTC-UTIL-LOOPS-021 / FTC-UTIL-LOOPS-023 / FTC-UTIL-LOOPS-024 / FTC-UTIL-LOOPS-026 / FTC-PLAYER-017 / FTC-PLAYER-011 fake-data bottom-player loop save and Utility Loops playback stay grouped under one track",
               "area": "loops"
@@ -2316,6 +2414,20 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/pathVisibilityByRole.functional.spec.js",
+              "case": "FTC-PATH-VIS-001 the owner sees library paths as one indented Paths list in Problematic Files and in Loose Tracks and Album Details",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/pathVisibilityByRole.functional.spec.js",
+              "case": "FTC-PATH-VIS-002 a Listener reads and receives no library path on Loose Tracks or Album Details or Settings and still plays music",
+              "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/settingsIntegrations.functional.spec.js",
               "case": "FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import",
               "area": "integrations"
@@ -2375,6 +2487,13 @@
               "test": "tests/e2e/specs/appearanceControls.spec.js",
               "case": "FTC-APPEARANCE-001 applies every Appearance control family to real UI and preserves it across reload",
               "area": "responsive-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+              "case": "FTC-APPEARANCE-ANCHOR-001 the phone Appearance section picker joins its menu with square corners and no grey or rounded bits",
+              "area": "settings"
             },
             {
               "config": "playwright.config.js",

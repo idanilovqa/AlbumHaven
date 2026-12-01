@@ -115,6 +115,8 @@
   .mobile-bar-action[hidden], .mobile-page-header [hidden], .global-player [hidden] { display: none !important; }
   #mobile-page-title:focus, #mobile-album-identity-title:focus { outline: none; }
   .gallery-bar svg, .mobile-drawer-heading svg, .settings-nav-heading svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  /* The action button's icon box takes the header's 22px icon, so the icon sits centred in its 40px button. */
+  .gallery-bar .action-button__content { width: 22px; height: 22px; }
   .shell-layout .shell-navigation-rail { top: var(--app-bar-height); bottom: var(--player-height); width: min(320px, 75vw); max-width: 75vw; padding: 0; border-radius: 0 16px 16px 0; }
   #artist-tree-expanded { min-height: 0; flex: 1; display: flex; flex-direction: column; }
   #artist-tree-expanded[hidden] { display: none; }
@@ -294,6 +296,9 @@
   .mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
   .mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; }
   .mobile-home #mobile-home-tabs { justify-content: space-between; gap: 12px; }
+  /* Owner (2026-11-30): Top tracks and the sections beside it line up under the Recent tab, at the bar's edge, so
+     this row leaves the 2 px inset Home gives its other content. */
+  .mobile-home #mobile-home-tabs { margin-inline-start: -2px; }
   .mobile-home-empty { padding: 34px 12px; font-size: 14px; color: var(--muted, currentColor); }
   .mobile-home [hidden] { display: none !important; }
   .mobile-album-identity:not([hidden]) { display: block; min-width: 0; }
@@ -694,12 +699,13 @@
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genre::before { margin: 0 6px 0 0; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below > .gallery-bar__actions { grid-row: 2; block-size: auto; align-self: center; margin: 0; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below .gallery-bar__artist-mobile-summary { align-self: center; margin-top: 0; margin-inline-end: 4px; }
-  :root #mobile-library-button {
+  /* Every phone header hamburger is the Gallery hamburger: no border, fill or ring, hovered or not. */
+  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]) {
     border: 0 !important; background: transparent !important; box-shadow: none !important;
     color: inherit;
   }
-  :root #mobile-library-button:not(:focus-visible) { outline: none !important; }
-  :root #mobile-library-button:focus-visible { outline: 1px solid currentColor !important; outline-offset: -3px; }
+  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]):not(:focus-visible) { outline: none !important; }
+  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]):focus-visible { outline: 1px solid currentColor !important; outline-offset: -3px; }
   :root .gallery-bar .gallery-action-button:focus {
     outline: 1px solid var(--appearance-ink, var(--text)); outline-offset: -1px;
   }
@@ -822,6 +828,8 @@
     color: var(--appearance-ink, var(--text)); font-weight: 600;
     min-height: 36px; padding-inline: 12px; box-shadow: none;
   }
+  /* One row, one height: Cancel and Save match Find Better Art, so the row's buttons share a top edge. */
+  :root #cover-lookup-modal.is-mobile-page .cover-lookup-modal-actions-right .button { min-height: 36px; }
   :root #cover-lookup-modal.is-mobile-page #cover-lookup-find-better-button:not(:disabled):hover {
     background: var(--appearance-hover, var(--panel));
   }
@@ -874,14 +882,13 @@
     :root[data-library-source-icons="false"] .album-card .gallery-card-info .album-length { grid-column: 1 / -1; }
   }
 
-  /* Keep gutter width stable; only its initial paint is hidden. Touch devices use overlay scrollbars. */
-  @media (hover: hover) and (pointer: fine) {
-    #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"]) {
-      scrollbar-color: transparent transparent;
-    }
-    #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"])::-webkit-scrollbar-thumb {
-      background: transparent;
-    }
+  /* Keep gutter width stable; only its initial paint is hidden, for touch and mouse alike, until the first touch,
+     press, wheel or scroll key (owner, 2026-11-30). */
+  #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"]) {
+    scrollbar-color: transparent transparent;
+  }
+  #mobile-page-outlet[data-mobile-page-kind="album"]:not([data-page-interacted="true"])::-webkit-scrollbar-thumb {
+    background: transparent;
   }
 }
 @media (max-width: 900px) and (forced-colors: active) {

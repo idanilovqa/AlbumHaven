@@ -1,5 +1,6 @@
 from __future__ import annotations
 from collections import Counter
+from collections.abc import Iterable
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -8,6 +9,7 @@ import os
 import time
 import unicodedata
 from music_app.models.library import Album, Track
+from music_app.services import foreground_requests
 from music_app.services.move_planner import build_move_availability_payload
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
 from music_app.services.client_surfaces import resolve_client_surface_class
@@ -118,6 +120,39 @@ def _is_collaboration_variant(value: object, base: object) -> bool:
 
 def _normalize_display_artist_name(value: object) -> str:
     return repair_display_text(str(value or "")) or str(value or "")
+
+
+# Owner, 2026-12-01: an album is a split when its tracks, in disc and track order, form two consecutive
+# blocks of one artist each, and each block holds at least this share of the album's tracks ("half or so")
+# and at least two tracks (a two-track single by two artists is no split release).
+SPLIT_RELEASE_MIN_BLOCK_SHARE = 0.4
+SPLIT_RELEASE_MIN_BLOCK_TRACKS = 2
+
+
+def split_release_artists(ordered_track_artists: Iterable[object]) -> tuple[str, str] | None:
+    """The two artists of a split release, in track order, or None.
+
+    ``ordered_track_artists`` is the album's track artists in disc and track order (one artist per track;
+    a track with no single artist, a third artist, interleaved blocks or a block under
+    ``SPLIT_RELEASE_MIN_BLOCK_SHARE`` of the tracks makes the album no split)."""
+    keys: list[str] = []
+    names: dict[str, str] = {}
+    for value in ordered_track_artists:
+        name = _normalize_display_artist_name(value).strip()
+        key = _normalize_artist_key(name)
+        if not key or _is_various_artist(name):
+            return None
+        names.setdefault(key, name)
+        keys.append(key)
+    if len(names) != 2:
+        return None
+    boundary = next(index for index, key in enumerate(keys) if key != keys[0])
+    if any(key == keys[0] for key in keys[boundary:]):
+        return None  # the artists interleave
+    smaller_block = min(boundary, len(keys) - boundary)
+    if smaller_block < max(SPLIT_RELEASE_MIN_BLOCK_TRACKS, SPLIT_RELEASE_MIN_BLOCK_SHARE * len(keys)):
+        return None
+    return names[keys[0]], names[keys[boundary]]
 
 
 def split_album_artist_members(value: object) -> list[str]:
@@ -1837,6 +1872,7 @@ _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL = 250
 
 def _cooperative_album_build_yield(processed: int, *, enabled: bool) -> None:
     if enabled and processed > 0 and processed % _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL == 0:
+        foreground_requests.step_aside()
         time.sleep(0)
 
 

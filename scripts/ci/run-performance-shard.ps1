@@ -91,7 +91,11 @@ $databaseMutatingTargets = @(
     'edit-tags-split-merge',
     'edit-tags-api-consecutive',
     # The cold-start target restores the deploy step's state for itself.
-    'cold-start'
+    'cold-start',
+    # Seeds its loose tracks before its app starts (Add-PerformanceFixtureScenario).
+    'loose-tracks-open',
+    # A full rescan of the logical-only fixture marks its unmaterialized files missing.
+    'search-during-scan'
 )
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0
@@ -240,6 +244,18 @@ function Prepare-PerformanceFixture {
     $env:ALBUM_HAVEN_E2E_REUSE_STATE = '1'
 }
 
+# Seeds the product rows a user's own edits would have written (tests/ci/fixture-scenarios.json), before the
+# target's app starts; the target is database-mutating, so the next target gets the prepared database back.
+function Add-PerformanceFixtureScenario([string]$Scenario) {
+    $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
+    & $PythonPath $loader `
+        --fixture-root $env:ALBUM_HAVEN_FIXTURE_ROOT `
+        --profile $FixtureProfile `
+        --database-url $env:DATABASE_MIGRATOR_URL `
+        --scenario $Scenario
+    if ($LASTEXITCODE -ne 0) { throw "Fixture scenario $Scenario failed for $FixtureProfile." }
+}
+
 function Restore-PerformanceDatabase {
     $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
     & $PythonPath $loader `
@@ -328,6 +344,9 @@ try {
             $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
             if ($target -eq 'edit-tags-post-edit') {
                 Prepare-EditTagsWritableMedia
+            }
+            if ($target -eq 'loose-tracks-open') {
+                Add-PerformanceFixtureScenario 'looseTracksLargeLibrary'
             }
             $env:PLAYWRIGHT_PORT = [string]$targetPort
             $env:PLAYWRIGHT_REAL_APP_PORT = [string]$targetPort

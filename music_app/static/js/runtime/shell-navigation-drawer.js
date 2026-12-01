@@ -209,6 +209,9 @@ function openArtistsDrawer() {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(rail, () => closeArtistsDrawer({ restoreFocus: false }), { anchor: document.getElementById('mobile-library-button') || document.getElementById('artists-drawer-button') });
   state.ui.artistsDrawerOpen = true;
   syncArtistsDrawerVisibility();
+  // REC-007 / MOBILE-EMPTY-SEARCH: a selection the closed drawer could not reveal (an empty search kept
+  // the band) is centred once the drawer lays out, as the unfolded desktop tree does.
+  if (state.ui.pendingSidebarRevealArtist && typeof renderSidebar === 'function') renderSidebar();
   document.querySelector?.('#artist-tree-expanded [data-close-artists-drawer]')?.focus?.({ preventScroll: true });
   return true;
 }
@@ -264,6 +267,12 @@ function handleArtistsDrawerClick(event) {
 
   const { button, rail } = getArtistsDrawerElements();
   if (rail?.contains?.(event.target) || button?.contains?.(event.target)) {
+    return false;
+  }
+  // The app bar stays visible above the drawer: its controls (the logo's Home, Search, Settings) close the
+  // drawer and still do their own job. Only a tap on the dimmed background is consumed (SMALL-19).
+  if (event.target.closest('.app-bar a, .app-bar button')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 

@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, NoReturn
 
+from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
@@ -1351,12 +1352,25 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
     if not wanted:
         return {}
     with repository._browse_connection_context() as connection:
-        rows = connection.execute(
-            f"""select item from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item -> 'track_paths' ?| %(paths)s::text[]
-                order by sort_name, sort_artist, sort_year, sort_key""",
+        # One lookup per path through 0310's GIN index (0317 keeps it free of a pending list). As one `?|` array
+        # the planner costed the index per key and read every item instead: 1.4 s for 926 loose tracks (11-29).
+        # The lookups drive the read and sequential scans are off, so a table without fresh statistics after
+        # a rebuild cannot turn them into a scan per path.
+        rows = read_without_sequential_scans(connection, lambda: connection.execute(
+            f"""with hits as materialized (
+                  select distinct hit.library_id, hit.item_key
+                  from unnest(%(paths)s::text[]) as wanted(path)
+                  cross join lateral (
+                    select item_key, library_id from library.problematic_index_items
+                    where item -> 'track_paths' ? wanted.path) hit)
+                select items.item
+                from hits
+                join library.problematic_index_items items
+                  on items.library_id = hits.library_id and items.item_key = hits.item_key
+                where hits.library_id = ({_LIBRARY_SQL})
+                order by items.sort_name, items.sort_artist, items.sort_year, items.sort_key""",
             {"paths": sorted(wanted)},
-        ).fetchall()
+        ).fetchall())
         items = _with_pending_ignores(repository, connection, [
             json.loads(item) if isinstance(item, str) else dict(item) for row in rows if (item := _value(row, "item"))
         ])

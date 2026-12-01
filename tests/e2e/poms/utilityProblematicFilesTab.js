@@ -383,13 +383,22 @@ export class UtilityProblematicFilesTab extends BasePage {
     const rendered = await this.detailFolderRows.evaluateAll(rows => Object.fromEntries(rows.map(row => {
       const label = row.firstElementChild;
       const values = Array.from(row.querySelectorAll('[data-problematic-detail-folder]'));
-      const labelLeft = label?.getBoundingClientRect().left ?? 0;
+      // Where the drawn text starts: an indent may be the value's padding, which leaves its box where the label's is.
+      const textLeft = (node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().left;
+      };
+      const labelLeft = label ? textLeft(label) : 0;
       return [row.getAttribute('data-problematic-detail-folders'), {
         label: String(label?.textContent || '').trim(),
         folders: values.map(folder => String(folder.textContent || '')),
         valuesIndented: values.length > 0 && values.every(folder => (
-          folder.getBoundingClientRect().left > labelLeft
+          textLeft(folder) > labelLeft
           && folder.getBoundingClientRect().top >= (label?.getBoundingClientRect().bottom ?? 0) - 1)),
+        // Each folder starts below the one before it.
+        onOwnLines: values.every((folder, index) => index === 0
+          || folder.getBoundingClientRect().top >= values[index - 1].getBoundingClientRect().bottom - 1),
       }];
     })));
     // parity-check: allow-read-only-measurement-evaluate -- the selected entry's payload as the server sent it

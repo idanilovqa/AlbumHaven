@@ -807,3 +807,66 @@ def test_the_work_slot_holds_its_session_lock_on_a_session_lease_and_releases_it
     unlocks = [sql for sql in leases[0].statements if "pg_advisory_unlock" in sql]
     assert unlocks == (["select pg_advisory_unlock(hashtextextended('albumhaven-local-cover-inventory', 0))"]
                        if acquired else [])
+
+
+
+class _RecordingConnection:
+    """Answers the inventory publish; every other statement is only recorded."""
+
+    def __init__(self, published):
+        self.statements = []
+        self._published = published
+        self.committed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.statements.append((" ".join(sql.split()), params))
+        rows = [{"root_path": "album"}] if self._published and "local_cover_inventories" in sql else []
+        return SimpleNamespace(fetchone=lambda: rows[0] if rows else None, fetchall=lambda: rows)
+
+    def commit(self):
+        self.committed = True
+
+
+def _publish(tmp_path, connection, candidates):
+    repository = inventory.LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://inventory.invalid/unit"}, connect=lambda _url: connection,
+    )
+    return repository.publish(tmp_path / "Album", 4, candidates)
+
+
+def test_publish_records_each_hashed_image_beside_the_albums_it_covers(tmp_path):
+    cover, back = str(tmp_path / "Album" / "cover.jpg"), str(tmp_path / "Album" / "Art" / "Back.jpg")
+    connection = _RecordingConnection(published=True)
+
+    assert _publish(tmp_path, connection, [
+        {"path": cover, "sha256": "a" * 64}, {"path": back, "sha256": "b" * 64}, {"path": str(tmp_path / "x.jpg")},
+    ])
+
+    (_, _), (album_sql, album_params) = connection.statements
+    assert album_params == {"paths": [cover, back], "hashes": ["a" * 64, "b" * 64]}, "only hashed images are recorded"
+    assert "albums.cover_path = published.path" in album_sql, "an album matches only by its exact cover path"
+    assert "jsonb_build_object('cover_file_hash', published.recorded)" in album_sql
+    assert "jsonb_build_object('path', path, 'sha256', sha256)" in album_sql, "the hash keeps the path it describes"
+    assert "is distinct from published.recorded" in album_sql, "an unchanged record is not rewritten"
+    for authority_field in ("cover_revision", "cover_selection", "selected_local_cover_source_path"):
+        assert authority_field not in album_sql, f"{authority_field} is never written from the inventory"
+    assert connection.committed
+
+
+@pytest.mark.parametrize("published, candidates", [
+    (False, [{"path": "cover.jpg", "sha256": "a" * 64}]),
+    (True, [{"path": "cover.jpg"}]),
+    (True, []),
+])
+def test_publish_touches_no_album_for_a_superseded_listing_or_unhashed_images(tmp_path, published, candidates):
+    connection = _RecordingConnection(published=published)
+
+    assert _publish(tmp_path, connection, candidates) is published
+
+    assert len(connection.statements) == 1, "only the listing itself is written"

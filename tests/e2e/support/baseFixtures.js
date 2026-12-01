@@ -412,13 +412,15 @@ export const test = base.extend({
       await use({
         // [browser]: a browser the case launched itself (one it can kill); [tabOf]: a session whose browser
         // context, already guarded, gets another tab. [phone] emulates a real phone browser: phone user agent,
-        // touch and a phone-sized screen.
-        async create({ userAgent, browser = fixtureBrowser, tabOf = null, phone = false } = {}) {
+        // touch and a phone-sized screen. [deviceScaleFactor] sets the context's ratio, for a browser launched at
+        // that real device scale.
+        async create({ userAgent, browser = fixtureBrowser, tabOf = null, phone = false, deviceScaleFactor = null } = {}) {
           const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
           const context = tabOf ? tabOf.context : await browser.newContext({
             baseURL: configuredBaseUrl,
             ...(userAgent ? { userAgent } : {}),
             ...(phone ? { userAgent: PHONE_USER_AGENT, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } : {}),
+            ...(deviceScaleFactor ? { deviceScaleFactor } : {}),
             viewport: phone ? { width: 390, height: 844 } : testInfo.project.use?.viewport || { width: 1440, height: 960 },
             storageState: authenticateFreshBrowserSession ? storageState : withArtistTreePreference(
               { cookies: [], origins: [] }, configuredBaseUrl, initialArtistTreeFolded,
@@ -614,6 +616,36 @@ export const test = base.extend({
       session?.playbackEvidence.stop();
       await session?.listenJourney.stop();
       await server.kill();
+    }
+  },
+
+  // A browser launched at a real device scale (Chrome's --force-device-scale-factor), signed in as the other
+  // sessions are, as the component seam fixture does. An emulated fractional deviceScaleFactor lays boxes out on
+  // whole CSS pixels and then scales them, so no line can sit on whole device pixels; a real scale lays them out
+  // on device pixels, as a 125% display does.
+  nativeDeviceScaleSession: async ({ playwright, browserName, channel, launchOptions, headless, freshBrowserSession }, use, testInfo) => {
+    const browsers = [];
+    try {
+      await use({
+        async create(deviceScaleFactor) {
+          const browser = await playwright[browserName].launch({
+            ...launchOptions, channel, headless,
+            args: [...(launchOptions?.args || []), `--force-device-scale-factor=${deviceScaleFactor}`],
+          });
+          browsers.push(browser);
+          const session = await freshBrowserSession.create({ browser, deviceScaleFactor });
+          return {
+            ...session,
+            settingsModalAppBarActions: new SettingsModalAppBarActions(new SettingsModalAppBar(session.page, testInfo)),
+            utilityTabBarActions: new UtilityTabBarActions(new UtilityTabBar(session.page, testInfo)),
+            utilityProblematicFilesActions: new UtilityProblematicFilesActions(new UtilityProblematicFilesTab(session.page, testInfo)),
+            utilityLogHistoryActions: new UtilityLogHistoryActions(new UtilityLogHistoryTab(session.page, testInfo)),
+            utilityIntegrationsActions: new UtilityIntegrationsActions(new UtilityIntegrationsTab(session.page, testInfo)),
+          };
+        },
+      });
+    } finally {
+      await Promise.allSettled(browsers.map(browser => browser.close()));
     }
   },
 

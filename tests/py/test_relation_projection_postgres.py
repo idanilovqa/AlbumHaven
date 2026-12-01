@@ -2027,6 +2027,8 @@ def test_start_up_projection_read_steps_aside_for_a_request_and_reads_again_afte
     """11-30 (FIRST-SEARCH-AFTER-LOAD): the start-up read of the stored projection (the whole library's
     relation views) slowed a first search beside it. A request arriving mid-read cancels the read; it runs
     again only once the request has finished."""
+    import contextvars
+
     from music_app.services import foreground_requests
 
     stop = Event()
@@ -2047,12 +2049,14 @@ def test_start_up_projection_read_steps_aside_for_a_request_and_reads_again_afte
             executions.append({"request_finished": request_finished.is_set()})
             if len(executions) == 1:
                 request = foreground_requests.foreground_request()
-                request.__enter__()  # the first search arrives mid-read
+                # The request's own context (as its ASGI task has): it starts and ends there.
+                request_context = contextvars.copy_context()
+                request_context.run(request.__enter__)  # the first search arrives mid-read
 
                 def finish_request():
                     assert self.cancelled.wait(timeout=5), "the read is cancelled for the request"
                     request_finished.set()
-                    request.__exit__(None, None, None)
+                    request_context.run(request.__exit__, None, None, None)
 
                 Thread(target=finish_request, daemon=True).start()
                 assert self.cancelled.wait(timeout=5)

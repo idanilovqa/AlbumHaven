@@ -559,15 +559,20 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
               '{stray_duplicate_of}', desired.ownership, true
             ) end
           from desired
+            join library.local_albums previous on previous.id=desired.id
           where albums.id=desired.id
             and albums.library_id=%(library_id)s
             and albums.metadata -> 'stray_duplicate_of' is distinct from desired.ownership
-          returning albums.id
+          returning albums.id,
+            (desired.ownership ->> 'album_id')::bigint as owner_id,
+            (previous.metadata #>> '{stray_duplicate_of,album_id}')::bigint as previous_owner_id
         )
-        -- The input albums and those whose ownership changed: an unchanged same-title album needs no
-        -- republication.
+        -- The input albums, those whose ownership changed, and the owners a stray joined or left (their
+        -- duplicates changed, SMALL-SOUNDTRACK-GUEST): an unchanged same-title album needs no republication.
         select unnest(%(album_ids)s::bigint[]) as id
         union select id from changed
+        union select owner_id from changed where owner_id is not null
+        union select previous_owner_id from changed where previous_owner_id is not null
     """, {
         'library_id': library_id,
         'album_ids': album_ids,

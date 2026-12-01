@@ -786,6 +786,7 @@ def test_watcher_cover_refresh_waits_for_a_scan_that_starts_during_lookup(
     assert len(submissions) == 1
     assert library_state["_watcher_cover_refresh_attempts_by_track_path"]["track-a"] == 0
     assert library_state["_watcher_cover_refresh_pending_track_paths"] == {"track-a"}
+    assert library_state["_watcher_cover_refresh_attempts_by_track_path"] == {"track-a": 0}
     assert library_state["_watcher_cover_refresh_album_keys_by_track_path"] == {
         "track-a": {"artist::album"}
     }
@@ -847,6 +848,116 @@ def test_watcher_cover_refresh_outlasts_an_album_that_is_still_being_copied(
     assert len(refreshes) == 6, "the lookup runs again once the copied album settles"
     assert library_state["_watcher_cover_refresh_pending_track_paths"] == set()
     assert library_state["_watcher_cover_refresh_settle_retries"] == 0
+
+
+def test_watcher_cover_refresh_waits_out_a_long_scan_and_runs_when_it_ends(
+    config,
+    logger,
+    monkeypatch,
+):
+    # Production: a full rescan ran for over an hour; every watcher cover
+    # refresh failed as stale three times in a row within milliseconds and the
+    # new folders were dropped, keeping their 200 px download covers.
+    library_state = {"scan_in_progress": True, "scan_generation": 4}
+    submissions = []
+    refreshed = []
+
+    class ExecutorStub:
+        @staticmethod
+        def submit(callback):
+            submissions.append(callback)
+
+    class RepositoryStub:
+        def __init__(self, _config):
+            pass
+
+        def build_track_file_entries_by_paths(self, track_paths):
+            return {path: {"path": path} for path in track_paths}
+
+        def build_album_payloads_by_track_paths(self, _track_paths):
+            return []
+
+    def refresh(**kwargs):
+        refreshed.append(set(kwargs["get_state"]()["file_cache"]))
+        return {"changed": False, "failed": 0}
+
+    def finish_scan(state, _config, _logger, *, force):
+        state["scan_in_progress"] = False
+        state["scan_generation"] = 5
+
+    monkeypatch.setattr(state_module, "_COVER_EXECUTOR", ExecutorStub())
+    monkeypatch.setattr(state_module, "PostgresLibraryBrowseRepository", RepositoryStub)
+    monkeypatch.setattr(state_module, "refresh_cover_artwork_request", refresh)
+    monkeypatch.setattr(state_module, "refresh_library_for_state", finish_scan)
+
+    state_module.queue_watcher_cover_refresh_for_track_paths_for_state(
+        library_state, config, logger, {"track-a"},
+    )
+    for _ in range(state_module._WATCHER_COVER_REFRESH_MAX_ATTEMPTS + 1):
+        if submissions:
+            submissions.pop(0)()
+
+    assert refreshed == []
+    assert submissions == []
+    assert library_state["_watcher_cover_refresh_pending_track_paths"] == {"track-a"}
+    assert library_state["_watcher_cover_refresh_attempts_by_track_path"] == {"track-a": 0}
+
+    state_module._refresh_library_worker(library_state, config, logger, False)
+
+    assert len(submissions) == 1
+    submissions.pop(0)()
+    assert refreshed == [{"track-a"}]
+    assert library_state["_watcher_cover_refresh_pending_track_paths"] == set()
+    assert library_state["_watcher_cover_refresh_scheduled"] is False
+
+
+def test_watcher_cover_refresh_retries_a_changed_inventory_without_spending_attempts(
+    config,
+    logger,
+    monkeypatch,
+):
+    library_state = {"inventory_mutation_revision": 11}
+    submissions = []
+    refreshed = []
+    concurrent_saves = state_module._WATCHER_COVER_REFRESH_MAX_ATTEMPTS + 2
+
+    class ExecutorStub:
+        @staticmethod
+        def submit(callback):
+            submissions.append(callback)
+
+    class RepositoryStub:
+        def __init__(self, _config):
+            pass
+
+        def build_track_file_entries_by_paths(self, track_paths):
+            return {path: {"path": path} for path in track_paths}
+
+        def build_album_payloads_by_track_paths(self, _track_paths):
+            return []
+
+    def refresh(**kwargs):
+        refreshed.append(kwargs["get_state"]()["inventory_mutation_revision"])
+        if len(refreshed) <= concurrent_saves:
+            library_state["inventory_mutation_revision"] += 1
+        return {"changed": False, "failed": 0}
+
+    monkeypatch.setattr(state_module, "_COVER_EXECUTOR", ExecutorStub())
+    monkeypatch.setattr(state_module, "PostgresLibraryBrowseRepository", RepositoryStub)
+    monkeypatch.setattr(state_module, "refresh_cover_artwork_request", refresh)
+    # Each reread waits one settle interval (the candidate's case-65 retry), run at once here.
+    monkeypatch.setattr(state_module, "_schedule_watcher_cover_refresh_retry", lambda _delay, callback: callback())
+
+    state_module.queue_watcher_cover_refresh_for_track_paths_for_state(
+        library_state, config, logger, {"track-a"},
+    )
+    while submissions:
+        submissions.pop(0)()
+
+    assert refreshed == list(range(11, 11 + concurrent_saves + 1))
+    assert library_state["_watcher_cover_refresh_pending_track_paths"] == set()
+    assert library_state.get("_watcher_cover_refresh_attempts_by_track_path", {}) == {}
+    assert not logger.exception_messages
 
 
 def test_watcher_cover_refresh_retries_failed_provider_work(
@@ -4342,6 +4453,30 @@ def test_recovered_cover_direct_guard_rejects_mixed_album_ids(recovered_cover_ca
     assert case.cover.read_bytes() == b"recovered-cover-bytes"
 
 
+def test_recovered_cover_is_refused_when_the_folder_holds_another_album(recovered_cover_case, monkeypatch):
+    # A targeted run (the rescan's missing-art pass) knows only its own album's files; the folder's other album
+    # is read under the publication lock, and its artwork stays off this album (FTC-COVERS-025).
+    case = recovered_cover_case
+    baseline = {path: dict(entry) for path, entry in case.entries.items()}
+    requested = []
+
+    def persist(_config, _paths, _selected, **options):
+        requested.append(options.get("reject_if_mixed_album_folder"))
+        return {"album_rows_updated": 0, "track_file_rows_updated": 0, "blocked_by_mixed_album_folder": True}
+
+    monkeypatch.setattr(cover_refresh_execution, "persist_cover_selection_in_shared_transaction", persist)
+
+    result = cover_refresh_execution._recover_existing_cover_selection(
+        config=case.kwargs["config"], job=case.job, cover_path=case.cover,
+        file_cache=case.entries, get_state=case.kwargs["get_state"], library_state=case.state,
+        cache_lock=case.kwargs["cache_lock"], scan_generation=None, cover_generation=None,
+    )
+
+    assert requested == [True]
+    assert result == (False, True)
+    assert case.entries == baseline
+
+
 def test_recovered_cover_heterogeneous_baseline_reports_conflict(recovered_cover_case, monkeypatch):
     case = recovered_cover_case
     # Distinct persisted revisions cannot share one exact expected-state guard.
@@ -6204,3 +6339,39 @@ def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new
 
     assert calls == [{"a/track.flac"}, {"a/track.flac"}], "the overtaken batch runs again; the new scan ends the pass"
     assert ttls == [True, False], "the rerun reuses what the first search just found"
+
+
+def test_rescan_cover_pass_reports_itself_as_the_cover_phase_and_stops_when_cancelled(config, logger, monkeypatch):
+    """FTC-OPS-003C: the pass a user-started rescan runs over the albums whose art is missing or poor is the
+    scan's cover phase: the status shows cover work, cancellable, for its whole length, without holding the
+    cover-run slot (a background refresh the scan starts still runs), and Cancel Album Cover Scan ends it."""
+    from music_app.services.cover_refresh_runtime import build_cover_progress_status, cancel_cover_refresh
+
+    paths_by_album = {key: {f"{key}/track.flac"} for key in ("a", "b", "c")}
+    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
+    seen = []
+    cancel_at = [2]
+
+    def refresh(**kwargs):
+        status = build_cover_progress_status(library_state)
+        seen.append((status["covers_in_progress"], status["covers_cancelable"], library_state.get("covers_in_progress")))
+        if cancel_at and len(seen) == cancel_at[0]:
+            cancel_at.clear()
+            cancel_cover_refresh(lambda: library_state)  # the user cancels during the second album
+        return {"changed": False, "failed": 0}
+
+    submissions, _reads, _stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
+    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+
+    assert seen == [(True, True, None), (True, True, None)], "cover work shown; the cancelled pass searches no further"
+    assert build_cover_progress_status(library_state)["covers_in_progress"] is False
+
+    library_state.update({"scan_generation": 3})
+    seen.clear()
+    submissions.clear()
+    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+    submissions[0]()
+    assert [entry[:2] for entry in seen] == [(True, True)] * 3
+    assert build_cover_progress_status(library_state)["covers_in_progress"] is False

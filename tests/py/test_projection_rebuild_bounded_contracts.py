@@ -184,6 +184,13 @@ def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at
         return prepare(*args, **kwargs)
 
     monkeypatch.setattr(projection, "_ensure_gallery_projection_ready", counted_prepare)
+    # Startup and every refresh own each Sources scope (6e6b25199, owner-approved). The registered budgets are
+    # the per-scope ones times this count, so a regression within one scope still fails; builder_calls is flat.
+    scopes = len(projection.common_gallery_scope_params())
+    registered = _registered(interaction_id)
+    assert registered["budgets"] == {
+        "builder_calls": 7, "generation_changes": 2 * scopes, "unrelated_reads": 3 * scopes,
+    }
 
     def run(trigger_count: int) -> OperationCounts:
         store = _GalleryProjectionStore()
@@ -211,18 +218,18 @@ def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at
             executor.run_all()
             assert not projection._PENDING
             publications_after_wave.append(store.publications)
-        # Both common scopes publish once; unchanged generations publish nothing.
-        assert publications_after_wave[0] == 2
+        # Every scope publishes once; unchanged generations publish nothing.
+        assert publications_after_wave[0] == scopes
         assert_plateau(publications_after_wave, warmup_samples=1, label="gallery publications")
         # A new source generation publishes each scope once more.
         store.generation += 1
         projection._schedule_gallery_projection_refresh(config)
         executor.run_all()
-        assert store.publications == 4
+        assert store.publications == 2 * scopes
         # Two rebuilds load the library's alias maps, once before and once for
-        # each scope; the passes that find both scopes published load none.
+        # each scope; the passes that find every scope published load none.
         loads = alias_loads[0]
-        assert loads == 6
+        assert loads == 2 * (1 + scopes)
         # Published scopes don't hide a relation rebuild that is still due.
         store.relations_stale = True
         projection.ensure_gallery_projection_ready(config)
@@ -231,7 +238,7 @@ def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at
             builder_calls=passes[0] - 1, generation_changes=store.publications, unrelated_reads=loads,
         )
 
-    measure_scale_pair(run=run, **_registered(interaction_id))
+    measure_scale_pair(run=run, **registered)
 
 
 def test_in_memory_relation_build_contract_runs_once_across_production_hydration_triggers(tmp_path, monkeypatch):

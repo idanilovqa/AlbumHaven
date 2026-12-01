@@ -1668,6 +1668,54 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
     assert library_state["scan_progressive_publication"]["batches"] == 2
 
 
+@pytest.mark.parametrize("retry_fails", [False, True])
+def test_a_failed_progressive_batch_is_published_again_and_a_second_failure_fails_the_scan(
+    runtime_config, runtime_logger, library_state, monkeypatch, retry_fails,
+):
+    # FTC-OPS-003G: a batch that could not write (a revoked privilege) was only logged, and the final publication,
+    # which writes what differs from the stored rows, wrote nothing for unchanged files: the scan said completed.
+    library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
+    adapter = _install_scan_cache_adapter(monkeypatch)
+    adapter.load_inventory_mutation_revision = lambda: 7
+    attempts = []
+
+    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock):
+        attempts.append(sorted(active_file_entries))
+        if len(attempts) == 1 or retry_fails:
+            raise RuntimeError("permission denied for table local_track_files")
+        return {"inventory_mutation_revision": 8}
+
+    adapter.persist_targeted_inventory_mutation = persist_targeted_inventory_mutation
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [SimpleNamespace(key="a")])
+    entries = {"C:/m/A/01.flac": {"path": "C:/m/A/01.flac"}}
+    final_publications = []
+
+    def scan_music_incremental(*, on_entries_ready, **_kwargs):
+        on_entries_ready("root-1", {"A": entries}, True, frozenset(entries))
+        return dict(entries), 55.0
+
+    def run():
+        scan_state.refresh_library_state(
+            library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+            scan_music_incremental=scan_music_incremental,
+            refresh_relation_views=lambda **kwargs: final_publications.append(kwargs.get("expected_inventory_mutation_revision")),
+            start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+            start_background_cover_refresh=lambda: None,
+        )
+
+    if retry_fails:
+        with pytest.raises(RuntimeError, match="permission denied"):
+            run()
+        assert library_state["scan_outcome"] == "failed"
+        assert "local_track_files" in library_state["last_error"]
+        assert final_publications == []
+    else:
+        run()
+        assert final_publications == [8], "the retried batch's revision is the scan's own"
+    assert attempts == [["C:/m/A/01.flac"], ["C:/m/A/01.flac"]]
+
+
 def test_progressive_batch_keeps_a_tag_edit_saved_after_the_scan_read_the_folder():
     # FTC-TAGS-061 (owner, INT-018): a batch publishes a folder seconds after reading it. A save in between wrote
     # newer tags and a later mtime; under the inventory lock the batch keeps the save and publishes the rest.

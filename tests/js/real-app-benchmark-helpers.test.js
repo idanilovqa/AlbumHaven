@@ -311,6 +311,10 @@ test('startup runtime failure guard rejects console and network failures', async
   ], 'startup benchmark'));
 });
 
+function pagedRootCursor(revision, offset, key = ['name:beta', 'beta::first']) {
+  return Buffer.from(JSON.stringify([1, revision, offset, key])).toString('base64url');
+}
+
 function buildPagedPostgresRootView() {
   return {
     ...buildPostgresRootView('gallery_page'),
@@ -322,7 +326,7 @@ function buildPagedPostgresRootView() {
     gallery_page: {
       page_size: 1,
       has_more: true,
-      next_cursor: Buffer.from(JSON.stringify([1, 'a'.repeat(64), 1])).toString('base64url'),
+      next_cursor: pagedRootCursor('a'.repeat(64), 1),
       revision: 'a'.repeat(64),
     },
   };
@@ -361,6 +365,10 @@ test('paged startup authority rejects partial pages, incomplete metadata and unb
     (view) => { view.gallery_page.page_size = 101; },
     (view) => { view.gallery_page.next_cursor = null; },
     (view) => { view.gallery_page.next_cursor = 'invalid'; },
+    (view) => { view.gallery_page.next_cursor = Buffer.from(JSON.stringify([1, 'a'.repeat(64), 1])).toString('base64url'); },
+    (view) => { view.gallery_page.next_cursor = pagedRootCursor('a'.repeat(64), 1, ['name:beta']); },
+    (view) => { view.gallery_page.next_cursor = pagedRootCursor('a'.repeat(64), 1, ['name:beta', '']); },
+    (view) => { view.gallery_page.next_cursor = pagedRootCursor('a'.repeat(64), 1, ['name:alpha', 'alpha/first']); },
     (view) => { view.gallery_page.revision = ''; },
     (view) => { view.artist_groups[0].albums.push({ key: 'extra' }); },
   ]) {
@@ -414,10 +422,10 @@ test('paged authority distinguishes an accumulated runtime from one bounded resp
   const { expectPagedRootBrowseAuthority } = await import('../../tests/e2e/helpers/realAppBenchmarkHelpers.js');
   const payload = buildPagedPostgresRootView();
   payload.artist_groups[0].albums.push({ key: 'alpha/second', preview_only: true });
-  payload.gallery_page.next_cursor = Buffer.from(JSON.stringify([1, payload.gallery_page.revision, 2])).toString('base64url');
+  payload.gallery_page.next_cursor = pagedRootCursor(payload.gallery_page.revision, 2);
   assert.throws(() => expectPagedRootBrowseAuthority(payload));
   assert.doesNotThrow(() => expectPagedRootBrowseAuthority(payload, { accumulated: true }));
-  payload.gallery_page.next_cursor = Buffer.from(JSON.stringify([1, payload.gallery_page.revision, 3])).toString('base64url');
+  payload.gallery_page.next_cursor = pagedRootCursor(payload.gallery_page.revision, 3);
   assert.throws(() => expectPagedRootBrowseAuthority(payload, { accumulated: true }));
 });
 
@@ -467,7 +475,7 @@ test('embedded root previews allow empty tracks without relaxing page bounds', a
   }
   payload.artist_groups[0].albums[0].tracks = [];
   payload.artist_groups[0].albums.push({ key: 'unexpected-second', preview_only: true, tracks: [] });
-  payload.gallery_page.next_cursor = Buffer.from(JSON.stringify([1, payload.gallery_page.revision, 2])).toString('base64url');
+  payload.gallery_page.next_cursor = pagedRootCursor(payload.gallery_page.revision, 2);
   assert.throws(check);
 });
 

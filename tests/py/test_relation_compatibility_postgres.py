@@ -468,5 +468,7 @@ def test_a_root_first_native_scan_keeps_the_library_relation_publication(watcher
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         actual = contracts(connection)
         assert 'First Artist' in actual['current']['artists']
-        assert actual['shared'] == actual['legacy']
+        # 0312: the legacy contract is served from its indexed entries; the library row keeps no copy.
+        assert 'First Artist' in actual['legacy']['artists']
+        assert actual['shared'] is None
         assert connection.execute('select pending_scan_receipt from library.local_relation_compatibility_state').fetchone()['pending_scan_receipt'] is None

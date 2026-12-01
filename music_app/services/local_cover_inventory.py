@@ -612,6 +612,8 @@ class LocalCoverInventoryRepository:
                     and revision = %(revision)s returning root_path""",
                 {"root": root_key(root), "revision": revision, "candidates": Jsonb(candidates)},
             ).fetchone()
+            if row is not None:
+                _record_published_cover_hashes(connection, candidates)
             connection.commit()
         return row is not None
 
@@ -625,6 +627,35 @@ class LocalCoverInventoryRepository:
                 {"root": root_key(root), "revision": revision, "delay": delay_seconds},
             )
             connection.commit()
+
+
+def _record_published_cover_hashes(connection, candidates):
+    """Record, beside each album whose cover_path is one of the published images, that file's hash.
+
+    An album row an older scan wrote may carry no cover_revision; its gallery card then names its cover by
+    this hash, as Cover Look Up does, instead of a per-process token. The hash is kept apart from
+    cover_revision (metadata.cover_file_hash, with the path it describes) because a stored revision is how
+    a saved art choice is recognized; cover ownership and selection never read it. Only the published
+    folder's albums are matched, by exact cover path (index 0319).
+    """
+    hashes = {
+        str(candidate["path"]): str(candidate["sha256"])
+        for candidate in candidates
+        if candidate.get("path") and candidate.get("sha256")
+    }
+    if not hashes:
+        return
+    connection.execute(
+        f"""update library.local_albums as albums
+            set metadata = albums.metadata || jsonb_build_object('cover_file_hash', published.recorded)
+            from (
+              select path, jsonb_build_object('path', path, 'sha256', sha256) as recorded
+              from unnest(%(paths)s::text[], %(hashes)s::text[]) as hashed(path, sha256)
+            ) as published
+            where albums.library_id = ({_LIBRARY}) and albums.cover_path = published.path
+              and albums.metadata -> 'cover_file_hash' is distinct from published.recorded""",
+        {"paths": list(hashes), "hashes": list(hashes.values())},
+    )
 
 
 def discover_local_cover_inventory(root, config, *, cancel_requested=None):

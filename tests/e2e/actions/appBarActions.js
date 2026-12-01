@@ -141,6 +141,11 @@ export class AppBarActions {
     }, { timeout: 10000 }, this.appBar.scanIndicatorSelector);
   }
 
+  // What the user sees: the scan indicator spins while a scan runs.
+  async isScanIndicatorBusy() {
+    return /(?:^|\s)is-busy(?:\s|$)/u.test(String(await this.appBar.scanIndicator.getAttribute('class') || ''));
+  }
+
   async waitForIncrementalScanComplete(options = {}) {
     const timeout = options.timeout || 120000;
     let lastStatus = null;

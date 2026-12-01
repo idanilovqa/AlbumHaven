@@ -86,6 +86,7 @@ def test_cancel_drops_queued_folders_and_a_failed_batch_does_not_stop_the_scan()
     publisher.close()
     assert len(failing.calls) == 2
     assert publisher.failed_batches == 1
+    assert publisher.failed == [("root-1", _folder("first"))], "the failed batch is kept for the scan to publish again"
     assert publisher.revisions == [11]
 
 

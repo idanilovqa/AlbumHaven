@@ -2061,7 +2061,6 @@ test('FTC-LIBROOTS-025 a retag that drops one file year keeps one album card wit
 }) => {
   test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
   test.setTimeout(240000);
-  const { albumCard } = galleryActions.galleryPage;
   let fixture;
   let originalFailure;
   try {
@@ -2083,6 +2082,7 @@ test('FTC-LIBROOTS-025 a retag that drops one file year keeps one album card wit
     });
 
     await stepLogger.step('Dropping the year from one file keeps one card, with its year and both tracks', async () => {
+      const { albumCard } = galleryActions.galleryPage;
       const recording = await recordAlbumCardFrames(albumCard, YEAR_IDENTITY_TARGET.album);
       let frames;
       try {

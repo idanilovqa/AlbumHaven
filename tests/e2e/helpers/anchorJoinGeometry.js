@@ -36,8 +36,8 @@ async function readPair(anchor, surface) {
       trigger: box(visual),
       panel: box(panel),
       open: visual.classList.contains('trigger-anchor-open'),
-      // The panel's own side line (display: none) carries the resolved accent colour.
-      accent: getComputedStyle(panel, '::before').borderLeftColor,
+      // The open ring's fill starts at its cap, which is the accent while the trigger is open.
+      accent: getComputedStyle(visual, '::after').backgroundImage.match(/rgba?\([^)]*\)|color\(srgb [^)]*\)/u)?.[0] || '',
       fill: panelStyle.backgroundColor,
       triggerJoinRadius: [visualStyle, getComputedStyle(visual, '::after'), getComputedStyle(visual, '::before')].map(joinRadius),
       panelJoinRadius: below
@@ -45,6 +45,12 @@ async function readPair(anchor, surface) {
         : { left: panelStyle.borderBottomLeftRadius, right: panelStyle.borderBottomRightRadius },
     };
   }, await surface.elementHandle());
+}
+
+// A computed colour as 0-255 channels: rgb() as is, color(srgb …) scaled from 0-1.
+function colorChannels(value) {
+  const srgb = /^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)/u.exec(value);
+  return srgb ? srgb.slice(1, 4).map(channel => Math.round(Number(channel) * 255)) : parseCssRgb(value);
 }
 
 async function capture(page, anchor, surface, { hover } = {}) {
@@ -66,7 +72,7 @@ async function capture(page, anchor, surface, { hover } = {}) {
 // panel, no row of the outline is missing, and a wider panel's top line meets the trigger.
 async function measureAnchorJoin(page, anchor, surface, options = {}) {
   const { trigger, panel, scale, near, px, open, ...colors } = await capture(page, anchor, surface, options);
-  const accent = parseCssRgb(colors.accent);
+  const accent = colorChannels(colors.accent);
   const fill = parseCssRgb(colors.fill);
   const isAccent = (x, y) => near(x, y, accent, 48);
   const isStroke = (x, y) => !near(x, y, fill, 12);
@@ -140,7 +146,7 @@ function expectContinuousJoin(result, { label }) {
 async function measureAnchorCorners(page, anchor, surface, options = {}) {
   const shot = await capture(page, anchor, surface, options);
   const { trigger, panel, scale, near, px } = shot;
-  const accent = parseCssRgb(shot.accent);
+  const accent = colorChannels(shot.accent);
   const interior = parseCssRgb(shot.fill);
   const isAccent = (x, y) => near(x, y, accent, 48);
   const run = (side, y) => {

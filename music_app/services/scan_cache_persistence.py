@@ -14,6 +14,7 @@ import threading
 from typing import Any, Protocol
 
 from config import PERSISTENCE_BACKEND_POSTGRES
+from music_app.services import deferred_missing_marks, foreground_requests
 from music_app.services.album_local_cover_integrity import (
     inferred_local_cover_belongs_to_track,
     split_folder_covers,
@@ -42,6 +43,7 @@ from music_app.services.library import (
     build_albums_from_file_cache,
     safe_int,
     split_album_artist_members,
+    split_release_artists,
 )
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
@@ -84,6 +86,8 @@ ScanCacheSnapshot = tuple[dict[str, dict[str, object]], float, dict[str, object]
 _LOGGER = logging.getLogger(__name__)
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
+# A full rescan reads its file cache this many entries a page, stepping aside for requests between pages.
+_SNAPSHOT_PAGE_ROWS = 5_000
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -873,7 +877,11 @@ class PostgresScanCacheAdapter:
                 featured_artist_rows=featured_artist_rows,
                 track_rows=track_rows,
             )
-            _execute_semantic_local_album_key_adoptions(connection, album_rows)
+            _execute_semantic_local_album_key_adoptions(
+                connection,
+                album_rows,
+                dependent_rows=(featured_artist_rows, track_rows),
+            )
             affected_album_keys = {
                 str(row.get("album_key") or "").strip()
                 for row in (*album_rows, *existing_memberships)
@@ -985,7 +993,13 @@ class PostgresScanCacheAdapter:
             }
 
     def load_snapshot_strict(self, root_identity: object) -> ScanCacheSnapshot:
+        """The scan cache a full rescan starts from. Its file entries are read in keyed pages of
+        _SNAPSHOT_PAGE_ROWS (by private path, the unique index's order) inside one repeatable-read
+        transaction, so every page sees the same snapshot: nothing is missed or read twice. Between pages
+        the scan steps aside for requests in flight: read whole, the library's 160,000 entries held the
+        database and the interpreter away from searches and /status (SEARCH-DURING-SCAN, owner 11-30)."""
         with self._connect_to_database() as connection:
+            connection.execute("set transaction isolation level repeatable read, read only")
             _ensure_bootstrap_context(connection)
             snapshot_row = _first_row(connection.execute(_load_scan_snapshot_sql()))
             snapshot_payload = _row_mapping(snapshot_row).get("scan_cache") if snapshot_row is not None else None
@@ -993,13 +1007,26 @@ class PostgresScanCacheAdapter:
                 return {}, 0.0, {}, 0.0, None
             if not self._root_identity_matches(snapshot_payload.get("library_root_identity"), root_identity):
                 return {}, 0.0, {}, 0.0, None
-            file_rows = list(connection.execute(_load_file_entries_sql(), {"source": _SOURCE}).fetchall())
-
-        file_cache = dict(
-            hydrated
-            for row in file_rows
-            if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
-        )
+            # Each page walks the private-path index from where the last one stopped.
+            connection.execute("set local enable_seqscan = off")
+            file_cache: dict[str, dict[str, object]] = {}
+            after = ""
+            started, pages, paused = perf_counter(), 0, 0.0
+            while True:
+                pages += 1
+                rows = connection.execute(_load_file_entry_page_sql(), {
+                    "source": _SOURCE, "after": after, "limit": _SNAPSHOT_PAGE_ROWS,
+                }).fetchall()
+                for row in rows:
+                    mapped = _row_mapping(row)
+                    if (hydrated := _hydrated_file_entry(mapped)) is not None:
+                        file_cache[hydrated[0]] = hydrated[1]
+                if len(rows) < _SNAPSHOT_PAGE_ROWS:
+                    break
+                after = str(_row_mapping(rows[-1]).get("private_path") or "")
+                paused += foreground_requests.step_aside()
+            _LOGGER.info("Scan cache read pages=%d entries=%d paused_ms=%.0f elapsed_ms=%.0f",
+                         pages, len(file_cache), paused * 1000, (perf_counter() - started) * 1000)
 
         relation_views = deserialize_relation_views(snapshot_payload.get("relation_views"))
         return (
@@ -2376,6 +2403,7 @@ class PostgresScanCacheAdapter:
         file_cache = _without_nul_file_entries(file_cache)
         committed_relation_state: dict[str, object] | None = None
         repaired_cover_entries: dict[str, dict[str, object]] = {}
+        deferred_missing_job = None
         with self._connect_to_database() as connection:
             prepared_cover_mutation_revision = expected_cover_mutation_revision
             prepared_inventory_mutation_revision = expected_inventory_mutation_revision
@@ -2488,6 +2516,7 @@ class PostgresScanCacheAdapter:
             _execute_semantic_local_album_key_adoptions(
                 connection,
                 album_rows,
+                dependent_rows=(featured_artist_rows, track_rows),
             )
             _withhold_semantic_identity_conflicts(
                 connection,
@@ -2558,15 +2587,24 @@ class PostgresScanCacheAdapter:
                         "unreachable_root_ids": unreachable_root_ids,
                     },
                 ).fetchall()
-                _mark_missing_track_files(
-                    connection,
-                    missing_candidates,
-                    unreachable_root_ids=unreachable_root_ids,
-                    unreachable_paths=list((unreachable_scope or {}).get("paths") or []),
-                )
-                remove_untouched_deleted(
-                    connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
-                )
+                if deferred_missing_marks.defer(missing_candidates):
+                    # Owner, 2026-12-01: the scan publishes and finishes; these files are marked after it.
+                    deferred_missing_job = deferred_missing_marks.MissingMarkJob(
+                        candidates=tuple(dict(_row_mapping(row)) for row in missing_candidates),
+                        unreachable_root_ids=tuple(unreachable_root_ids),
+                        unreachable_paths=tuple((unreachable_scope or {}).get("paths") or ()),
+                        published_at=_first_row(connection.execute("select now() as published_at"))["published_at"],
+                    )
+                else:
+                    _mark_missing_track_files(
+                        connection,
+                        missing_candidates,
+                        unreachable_root_ids=unreachable_root_ids,
+                        unreachable_paths=list((unreachable_scope or {}).get("paths") or []),
+                    )
+                    remove_untouched_deleted(
+                        connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
+                    )
             connection.execute(_retire_placeholder_albums_sql(), {"album_ids": None})
             relation_source_rows = list(
                 connection.execute(load_relation_source_rows_sql()).fetchall()
@@ -2673,6 +2711,14 @@ class PostgresScanCacheAdapter:
             prepare_publication_commit()
             if publication_commit_guard is not None:
                 publication_commit_guard(connection.commit)
+        if deferred_missing_job is not None:
+            from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+            deferred_missing_marks.queue(
+                self._config, deferred_missing_job, connect=self._connect_to_database,
+                # The marks journal their albums; the drain publishes them by key.
+                after_batches=lambda: queue_journaled_relation_drain(self._config, connect=self._connect),
+            )
         if repaired_cover_entries:
             committed_relation_state = dict(committed_relation_state or {})
             committed_relation_state["repaired_cover_entries"] = repaired_cover_entries
@@ -3026,49 +3072,174 @@ def _withhold_semantic_identity_conflicts(
 def _execute_semantic_local_album_key_adoptions(
     connection: Any,
     album_rows: list[dict[str, object]],
+    *,
+    dependent_rows: tuple[list[dict[str, object]], ...] = (),
 ) -> None:
-    incoming_albums = []
-    for album_row in album_rows:
-        metadata = _jsonb_compatible(album_row.get("metadata"))
-        incoming_albums.append(
-            {
-                "artist_key": album_row.get("artist_key"),
-                "album_key": album_row.get("album_key"),
-                "title": album_row.get("title"),
-                "release_year": album_row.get("release_year"),
-                "edition": (
-                    metadata.get("edition")
-                    if isinstance(metadata, dict)
-                    else None
-                ),
-            }
-        )
-    if not incoming_albums:
+    """Give each incoming album the persisted album that holds its identity.
+
+    An unowned incoming key is adopted by the identity holder. With
+    `dependent_rows`, an incoming key owned by another album is redirected to
+    the holder instead, so its upsert cannot move that album onto a held
+    identity.
+    """
+    def incoming_albums() -> list[dict[str, object]]:
+        incoming = []
+        for album_row in album_rows:
+            metadata = _jsonb_compatible(album_row.get("metadata"))
+            metadata = metadata if isinstance(metadata, dict) else {}
+            incoming.append(
+                {
+                    "artist_key": album_row.get("artist_key"),
+                    "album_key": album_row.get("album_key"),
+                    "title": album_row.get("title"),
+                    "release_year": album_row.get("release_year"),
+                    "edition": metadata.get("edition"),
+                    "album_artist": metadata.get("album_artist"),
+                }
+            )
+        return incoming
+
+    if not album_rows:
         return
+    if dependent_rows:
+        redirects = {
+            str(row["incoming_album_key"]): str(row["holder_album_key"])
+            for row in map(
+                _row_mapping,
+                connection.execute(
+                    _semantic_identity_holder_redirect_sql(),
+                    {"incoming_albums": _jsonb(incoming_albums())},
+                ).fetchall(),
+            )
+        }
+        if redirects:
+            kept_keys = {str(row.get("album_key") or "") for row in album_rows} - set(redirects)
+            redirected_rows = []
+            for album_row in album_rows:
+                holder_key = redirects.get(str(album_row.get("album_key") or ""))
+                if holder_key is None:
+                    redirected_rows.append(album_row)
+                elif holder_key not in kept_keys:
+                    kept_keys.add(holder_key)
+                    redirected_rows.append({**album_row, "album_key": holder_key})
+            album_rows[:] = redirected_rows
+            for rows in dependent_rows:
+                for row in rows:
+                    holder_key = redirects.get(str(row.get("album_key") or ""))
+                    if holder_key is not None:
+                        row["album_key"] = holder_key
 
     for statement in _semantic_local_album_key_adoption_sql():
         if "%(incoming_albums)s" in statement:
-            connection.execute(
+            adopted = connection.execute(
                 statement,
-                {"incoming_albums": _jsonb(incoming_albums)},
+                {"incoming_albums": _jsonb(incoming_albums())},
             )
-            adoption_row = _first_row(
-                connection.execute(
-                    """
-                    select exists (
-                      select 1
-                      from pg_temp.semantic_album_key_adoptions
-                    ) as has_adoptions
-                    """
-                )
-            )
-            if not bool(_row_mapping(adoption_row).get("has_adoptions")):
+            if adopted.rowcount < 1:
                 connection.execute(
                     "drop table if exists pg_temp.semantic_album_key_adoptions"
                 )
                 return
         else:
             connection.execute(statement)
+
+
+def _semantic_identity_holder_redirect_sql() -> str:
+    """Pair incoming keys owned by another album with their identity holder.
+
+    The identity is the one `_upsert_local_album_sql` would give the owner
+    (its year survives a stored release date) and the semantic discriminator
+    trigger would leave empty (not a separate release), matching
+    `local_albums_semantic_identity_key`. A holder that is itself an incoming
+    row with another identity is moving away and is left alone.
+    """
+    return """
+        with bootstrap_context as materialized (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id =
+               app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        ),
+        incoming_albums as materialized (
+          select
+            incoming.artist_key,
+            incoming.album_key,
+            lower(btrim(incoming.title)) as normalized_title,
+            incoming.release_year,
+            lower(btrim(coalesce(incoming.edition, ''))) as normalized_edition,
+            incoming.album_artist
+          from jsonb_to_recordset(%(incoming_albums)s::jsonb) as incoming(
+            artist_key text,
+            album_key text,
+            title text,
+            release_year integer,
+            edition text,
+            album_artist text
+          )
+          where nullif(btrim(incoming.album_key), '') is not null
+            and nullif(btrim(incoming.title), '') is not null
+        )
+        select distinct
+          incoming_albums.album_key as incoming_album_key,
+          holder.album_key as holder_album_key
+        from bootstrap_context
+        join library.local_artists as artists
+          on artists.library_id = bootstrap_context.library_id
+        join incoming_albums
+          on incoming_albums.artist_key = artists.artist_key
+        join library.local_albums as owner
+          on owner.library_id = bootstrap_context.library_id
+         and owner.album_key = incoming_albums.album_key
+        join library.local_albums as holder
+          on holder.library_id = bootstrap_context.library_id
+         and holder.id <> owner.id
+         and holder.artist_id = artists.id
+         and lower(btrim(holder.title)) = incoming_albums.normalized_title
+         and holder.release_year is not distinct from case
+               when nullif(owner.metadata ->> 'release_date', '') is not null
+               then owner.release_year
+               else incoming_albums.release_year
+             end
+         and lower(btrim(coalesce(holder.metadata ->> 'edition', ''))) =
+             incoming_albums.normalized_edition
+         and holder.semantic_identity_discriminator = ''
+        where not exists (
+            select 1
+            from library.separate_releases
+            where separate_releases.library_id = bootstrap_context.library_id
+              and separate_releases.release_key = concat_ws(
+                    '::',
+                    lower(btrim(coalesce(
+                      nullif(btrim(incoming_albums.album_artist), ''),
+                      artists.name,
+                      ''
+                    ))),
+                    incoming_albums.normalized_title,
+                    nullif(incoming_albums.normalized_edition, '')
+                  )
+          )
+          and not exists (
+            select 1
+            from incoming_albums as moving_holder
+            where moving_holder.album_key = holder.album_key
+              and (
+                moving_holder.artist_key,
+                moving_holder.normalized_title,
+                moving_holder.release_year,
+                moving_holder.normalized_edition
+              ) is distinct from (
+                incoming_albums.artist_key,
+                incoming_albums.normalized_title,
+                incoming_albums.release_year,
+                incoming_albums.normalized_edition
+              )
+          );
+    """
 
 
 def _semantic_local_album_key_adoption_sql() -> tuple[str, ...]:
@@ -4123,6 +4294,21 @@ def _targeted_preferred_paths(
     return preferred_paths
 
 
+def _track_order_single_artists(album: object) -> list[str | None]:
+    """The album's tracks' artists in disc and track order: the track's one credited artist, else None."""
+    tracks = sorted(
+        getattr(album, "tracks", []) or [],
+        key=lambda track: (safe_int(getattr(track, "disc_number", None)) or 1,
+                           safe_int(getattr(track, "track_number", None)) or 0,
+                           str(getattr(track, "path", "") or "")),
+    )
+    artists: list[str | None] = []
+    for track in tracks:
+        members = track_artist_credit_members(getattr(track, "artist", None), None)
+        artists.append(members[0] if len(members) == 1 else None)
+    return artists
+
+
 def _follow_existing_year_split_album_keys(
     connection: Any,
     *,
@@ -4569,6 +4755,14 @@ def _inventory_rows_from_albums(
             if owner_name is not None:
                 member_artist_names = [owner_name]
         member_artist_keys = {_key(name) for name in member_artist_names}
+        # Owner, 2026-12-01: two consecutive blocks of about half the tracks, one artist each, make a split
+        # release; its header and family credit both ("A / B"), with no artist of that name (ID-009). "Split
+        # wins": the split holds even when the files name a single album artist.
+        split_artists = split_release_artists(_track_order_single_artists(album))
+        if split_artists is not None:
+            owner_name = persisted_album_artist = " / ".join(split_artists)
+            member_artist_names = list(split_artists)
+            member_artist_keys = {_key(name) for name in member_artist_names}
         has_structured_shared_credit = bool(
             owner_name
             and len(member_artist_keys) >= 2
@@ -4622,14 +4816,17 @@ def _inventory_rows_from_albums(
                 split_track_member_keys = []
                 break
             split_track_member_keys.extend(track_member_keys)
+        tagged_split = str(getattr(album, "release_type", "") or "").strip().casefold() == "split"
         is_split_release = (
-            str(getattr(album, "release_type", "") or "").strip().casefold()
-            == "split"
+            tagged_split
             or has_structured_shared_credit
             and bool(split_track_member_keys)
             and set(split_track_member_keys) == member_artist_keys
             and len(member_artist_keys) >= 2
         )
+        # The family heading's split (consecutive halves) is stricter than the per-track ownership above.
+        is_block_split_release = tagged_split or (
+            split_artists is not None and _key(owner_name) == _key(" / ".join(split_artists)))
         album_rows.append(
             {
                 "artist_key": album_artist_key,
@@ -4649,6 +4846,7 @@ def _inventory_rows_from_albums(
                         "edition": getattr(album, "edition", None),
                         "release_type": getattr(album, "release_type", None) or "ALBUM",
                         "is_split_album": is_split_release,
+                        "split_release": is_block_split_release,
                         "cover_revision": getattr(album, "cover_revision", None),
                         **_album_cover_authority_metadata(album),
                         "root_provenance": getattr(album, "root_provenance", None),
@@ -4774,6 +4972,7 @@ def _inventory_rows_from_albums(
                 "edition": getattr(album, "edition", None),
                 "release_type": getattr(album, "release_type", None) or "ALBUM",
                 "is_split_album": is_split_release,
+                "split_release": is_block_split_release,
                 "cover_revision": getattr(album, "cover_revision", None),
                 **_album_cover_authority_metadata(album),
                 "root_provenance": getattr(album, "root_provenance", None),
@@ -8053,6 +8252,15 @@ def _targeted_membership_context_sql() -> str:
     )
 
 
+def _load_file_entry_page_sql() -> str:
+    """One keyed page of the full scan cache, after %(after)s in private-path order."""
+    return _load_file_entries_sql().replace(
+        "order by library.local_track_files.private_path;",
+        "and library.local_track_files.private_path > %(after)s "
+        "order by library.local_track_files.private_path limit %(limit)s;",
+    )
+
+
 def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: bool = False) -> str:
     album_filter = (
         "and library.local_albums.album_key = any(%(album_keys)s::text[]) __TARGETED_FILES__"
@@ -8134,32 +8342,39 @@ def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: boo
     )
     if not targeted_albums:
         return sql
-    # A targeted read starts from the named albums' files, found by key (album, then its tracks, then their
-    # files), and joins the rest in the written order, without sequential scans (_load_targeted_album_file_rows).
-    # Left to the planner, a library without statistics was read from its root: every file of that root.
+    # A targeted read starts from the named albums' files, found by key: each album, then each of its tracks,
+    # then each track's files, and then reads each file's row by its id. Every step is a lateral subquery that
+    # cannot be flattened (offset 0), so it runs once per outer row through its key, and no plan can trade it
+    # for a scan, whatever the tables' statistics. Left to the planner, a library without statistics was
+    # read from its root: every file of that root.
+    select_start = sql.index("        select\n")
+    order_start = sql.index("        order by library.local_track_files.private_path;")
+    sql = (
+        sql[:select_start]
+        + "        select targeted.* from targeted_files cross join lateral (\n"
+        + sql[select_start:order_start]
+        + "        offset 0) as targeted\n        order by targeted.private_path;\n"
+    )
     return sql.replace("""        with bootstrap_context as (""", """        with targeted_files as materialized (
-          select files.id from library.local_track_files files
-          where files.track_id = any(array(
-            select tracks.id from library.local_tracks tracks
-            where tracks.album_id = any(array(
-              select albums.id from library.local_albums albums
-              where albums.library_id = """ + _BOOTSTRAP_LIBRARY_ID_SQL + """
-                and albums.album_key = any(%(album_keys)s::text[])))))
+          select files.id
+          from library.local_albums albums
+          cross join lateral (
+            select tracks.id from library.local_tracks tracks where tracks.album_id = albums.id offset 0
+          ) tracks
+          cross join lateral (
+            select files.id from library.local_track_files files where files.track_id = tracks.id offset 0
+          ) files
+          where albums.library_id = """ + _BOOTSTRAP_LIBRARY_ID_SQL + """
+            and albums.album_key = any(%(album_keys)s::text[])
         ), bootstrap_context as (""", 1).replace(
-        "__TARGETED_FILES__", "and library.local_track_files.id = any(array(select id from targeted_files))", 1)
+        "__TARGETED_FILES__", "and library.local_track_files.id = targeted_files.id", 1)
 
 
 def _load_targeted_album_file_rows(connection, album_keys) -> list[object]:
     """Every retained file row of the named albums, read by key whatever the tables' statistics."""
-    connection.execute("set local join_collapse_limit = 1")
-    connection.execute("set local enable_seqscan = off")
-    try:
-        return connection.execute(
-            _load_file_entries_sql(targeted_albums=True), {"source": _SOURCE, "album_keys": sorted(album_keys)},
-        ).fetchall()
-    finally:
-        connection.execute("set local enable_seqscan to default")
-        connection.execute("set local join_collapse_limit to default")
+    return connection.execute(
+        _load_file_entries_sql(targeted_albums=True), {"source": _SOURCE, "album_keys": sorted(album_keys)},
+    ).fetchall()
 
 
 _BOOTSTRAP_LIBRARY_ID_SQL = """(
@@ -9037,6 +9252,9 @@ def _mark_missing_track_files_sql() -> str:
               or library.local_track_files.metadata #>> '{scan_cache,missing_reason}'
                  is distinct from reasons.missing_reason
             )
+            -- A deferred mark (deferred_missing_marks) skips a file whose row a later publication wrote.
+            and (%(published_at)s::timestamptz is null
+              or library.local_track_files.last_seen_at < %(published_at)s::timestamptz)
           returning library.local_track_files.track_id
         )
         select distinct library.local_albums.album_key as affected_album_key
@@ -9054,6 +9272,7 @@ def _mark_missing_track_files(
     *,
     unreachable_root_ids: Iterable[str] = (),
     unreachable_paths: Iterable[str] = (),
+    published_at: datetime | None = None,
 ) -> list[object]:
     """Decide each candidate's reason on disk (once per folder), then mark them in one update."""
     rows = [_row_mapping(row) for row in candidates]
@@ -9067,8 +9286,22 @@ def _mark_missing_track_files(
     )
     return connection.execute(
         _mark_missing_track_files_sql(),
-        {"ids": [int(row["id"]) for row in rows], "reasons": reasons, "source": _SOURCE},
+        {"ids": [int(row["id"]) for row in rows], "reasons": reasons, "source": _SOURCE,
+         "published_at": published_at},
     ).fetchall()
+
+
+def mark_deferred_missing_batch(connection: Any, batch: Iterable[Mapping[str, object]], job: Any) -> None:
+    """One batch of a scan's deferred missing marks (deferred_missing_marks), as the scan's publication marked
+    them: under the inventory publication lock, then the auto-removal of files deleted and never touched."""
+    rows = list(batch)
+    connection.execute(_inventory_publication_advisory_lock_sql())
+    _mark_missing_track_files(
+        connection, rows,
+        unreachable_root_ids=job.unreachable_root_ids, unreachable_paths=job.unreachable_paths,
+        published_at=job.published_at,
+    )
+    remove_untouched_deleted(connection, (int(_row_mapping(row)["id"]) for row in rows))
 
 
 def _try_inventory_publication_advisory_lock_sql() -> str:

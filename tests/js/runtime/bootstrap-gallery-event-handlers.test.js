@@ -1698,6 +1698,30 @@ test('mobile Home removes the Artists search-results dot left by an earlier sear
   assert.equal(context.document.getElementById('search-input').value, '');
 });
 
+test('mobile Home removes the Loose Tracks search-match dot and its search answers in the same click', () => {
+  const { context } = createContext({ useProductionBuildApiUrl: true });
+  const looseTracks = {
+    dataset: { searchMatch: 'true' },
+    attributes: { 'aria-description': 'Contains tracks matching your search' },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
+  const querySelector = context.document.querySelector?.bind(context.document);
+  context.document.querySelector = selector => (
+    selector === '.mobile-artists-mode-button[data-navigation-mode="collections"]' ? looseTracks : querySelector?.(selector)
+  );
+  context.usesMobilePageLayout = () => true;
+  context.state.view.query = 'Rarity';
+  context.state.view.library_non_album_search_match = true;
+  context.state.view.library_non_album_tracks_search_matched = true;
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(looseTracks.dataset.searchMatch, 'false');
+  assert.equal(looseTracks.attributes['aria-description'], '');
+  assert.equal(context.state.view.library_non_album_search_match, false);
+  assert.equal(context.state.view.library_non_album_tracks_search_matched, false);
+});
+
 test('mobile Home invalidates an earlier search response and its remembered query', () => {
   const { context, calls } = createContext({ useProductionBuildApiUrl: true });
   context.usesMobilePageLayout = () => true;
@@ -2577,6 +2601,8 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
     ],
   };
   const { event } = createSidebarArtistEvent('Transatlantic');
+  let galleryControlRefreshes = 0;
+  context.updateGalleryMainControls = () => { galleryControlRefreshes += 1; };
 
   context.handleSidebarArtistSelectionClick(event);
 
@@ -2584,6 +2610,11 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
   assert.deepEqual(calls.applyViewPayload, []);
   assert.deepEqual(calls.renderView, []);
   assert.deepEqual(calls.fetchAndRender, []);
+  // Choosing the artist in the tree makes the search's top match the user's own selection, which offers the
+  // artist's Non-album tracks (FTC-LOOSE-PERF-001P).
+  assert.equal(context.state.view.search_context.selected_artist_source, 'requested_artist');
+  assert.deepEqual(context.state.view.search_context.artist_name_match_artists, ['Transatlantic']);
+  assert.equal(galleryControlRefreshes, 1);
 });
 
 test('handleSidebarArtistSelectionClick ignores a complete cached family view for a content-only search match', () => {
@@ -6612,6 +6643,77 @@ test('request capture: history steps request the restored view once, Home throug
         ['/view-data', null, null, null, 'Broadcast'],
       ]);
       assertRequestOwnership(urls.slice(0, 1), { allowed: ['/home-data'], forbidden: ['/view-data'] }, 'Home');
+      return { requests: urls };
+    },
+  });
+});
+
+// The gallery with every source loaded: its own source totals answer /home-data?source_totals=1.
+const SOURCE_TOTAL_SCOPES = [
+  '', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+  'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals',
+];
+function sourcesGallery(albums) {
+  const categories = ['main_library', 'new_arrivals', 'hoard'];
+  const groups = [{
+    artist: 'Broadcast',
+    albums: Array.from({ length: albums }, (_, index) => ({ key: `broadcast-${index}`, library_root_category: categories[index % 3] })),
+  }];
+  const respond = url => (new URL(url, 'http://localhost').searchParams.get('source_totals') === '1'
+    ? { inventory_mutation_revision: 0,
+      source_totals_by_scope: Object.fromEntries(SOURCE_TOTAL_SCOPES.map(key => [key, { artist_count: 1, album_count: albums }])) }
+    : { ...JSON.parse(JSON.stringify(ROOT_GALLERY)), artist_groups: groups });
+  const handlers = freshlyLoadedGallery('http://localhost/', {
+    ...ROOT_GALLERY, artist_groups: groups, visible_library_categories: categories, loaded_library_categories: categories,
+    inventory_mutation_revision: 0,
+  }, respond);
+  const { context } = handlers;
+  vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
+  context.state.gallery.mainState = context.createGalleryMainState({});
+  Object.assign(context, { persistCurrentGalleryDisplayPreferences() {}, renderArtistGroups() {} });
+  const pushed = [];
+  context.window.history = {
+    state: null,
+    pushState(_state, _title, href) { pushed.push(href); context.window.location.href = href; },
+  };
+  return { ...handlers, pushed };
+}
+
+test('request capture: a Sources toggle writes the address and reloads its sources once; controls set to the shown view send nothing', async () => {
+  const id = 'js:runtime/gallery-main-interactions.js#transitionGalleryMain';
+  await measureInteractionContract(id, {
+    // A Sources toggle always changes the selection, so the gallery controls that can name the view
+    // already shown are the view picker and Split albums: picked again from a fresh page they load nothing.
+    async alreadyShown(albums) {
+      const { context, capture, pushed } = sourcesGallery(albums);
+      const { view, splitAlbums } = context.state.gallery.mainState;
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        context.transitionGalleryMain({ type: 'set-view', view });
+        context.transitionGalleryMain({ type: 'set-split-albums', mode: splitAlbums });
+      }
+      await settleGallery();
+      assert.deepEqual(pushed, [], 'the shown view keeps its address');
+      return { requests: capture.urls() };
+    },
+    setup: albums => sourcesGallery(albums),
+    async act({ context, capture, pushed }) {
+      const before = capture.requests.length;
+      const pushedBefore = pushed.length;
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      assert.deepEqual(pushed.slice(pushedBefore).map(href => new URL(href).searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
+      const urls = capture.urls().slice(before);
+      const sourceLoads = urls.map(url => new URL(url, 'http://localhost')).filter(url => url.pathname === '/view-data');
+      assert.deepEqual(sourceLoads.map(url => url.searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
       return { requests: urls };
     },
   });

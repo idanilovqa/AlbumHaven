@@ -375,6 +375,30 @@ tracks through indexes (0045, 0294 and this one) and reads only those, never eve
 It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
 the index and columns can stay unused.
 
+Migration `0321_mark_track_file_updates_per_statement.sql` runs four `library.local_track_files` UPDATE
+triggers once per statement over transition tables instead of once per row: the relation journal
+(`local_files_relation_dirty_update`), the gallery invalidation (`gallery_source_update`), the loose-track
+marks (`local_track_files_loose_track_updated`) and the text-correction mirror
+(`local_track_files_sync_text_corrections_update`). Each compares the changed rows column by column and marks
+each album, loose track or library once, writing the same marks the per-row triggers wrote. A rescan that
+marks a removed root's files missing no longer rewrites one album's journal row once per file. Inserts and
+deletes keep their per-row triggers. It changes no rows. For rollback, run the per-row trigger definitions
+from 0086, 0108, 0116 and 0295 again.
+
+Migration `0319_index_album_cover_paths.sql` adds the partial index `local_albums_cover_path_idx` on
+`library.local_albums (library_id, cover_path)`. When the local cover inventory publishes a folder's images
+with their hashes, the application records `metadata.cover_file_hash` (the image's path and hash) on the
+albums whose `cover_path` is one of those images, found through this index. Gallery and Album Details cover
+addresses use it as their revision when `cover_revision` is empty; it is not a cover revision, and cover
+ownership and selection never read it. The migration changes no rows. For rollback, roll back the
+application first; the index can stay unused and the recorded hashes are ignored.
+
+Migration `0317_keep_problematic_track_paths_index_without_pending_list.sql` turns GIN fast update off
+for `library.problematic_index_items_track_paths_idx` (0310) and flushes its pending list once. Loose Tracks
+looks up each listed track path through that index; with fast update, entries written since the last vacuum
+waited in a pending list every lookup scanned whole, so a library-wide page right after a Problematic Files
+rebuild took seconds. It changes no rows. For rollback, the setting can stay.
+
 Migration `0313_index_remote_cover_previews_by_age.sql` adds an index on
 `library.remote_cover_previews (updated_at)`. Before storing a Cover Look Up card preview, the application
 deletes at most 100 previews written more than 30 days earlier, found through this index; a deleted preview

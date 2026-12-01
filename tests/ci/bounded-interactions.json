@@ -3514,7 +3514,7 @@
     },
     {
       "id": "js:runtime/gallery-main-interactions.js#transitionGalleryMain",
-      "action": "fetchAndRender requests installed by transitionGalleryMain",
+      "action": "Hide and show a source, each repeated; from a fresh page, pick the gallery view and Split albums mode already shown",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-main-interactions.js#transitionGalleryMain:request:fetchAndRender"
       ],
@@ -3526,14 +3526,30 @@
         "BI-13"
       ],
       "workClass": "constant",
-      "proof": "static",
+      "proof": "contract",
       "requestOwnership": {
         "allowed": [
           "/home-data",
           "/view-data"
         ],
         "forbidden": []
-      }
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 1000
+      },
+      "budgets": {
+        "requests": 3
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/bootstrap-gallery-event-handlers.test.js",
+      "testIdentity": "request capture: a Sources toggle writes the address and reloads its sources once; controls set to the shown view send nothing",
+      "performanceTargets": [],
+      "rollback": "Test-only request-capture contract; gallery transitions are unchanged. Reverting returns the entry to a static proof, which the guard rejects for a navigation entrypoint.",
+      "alreadyShown": true
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#browseScannedLibrarySnapshot",
@@ -4671,6 +4687,40 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/modal-and-overlay-helpers.js#appendLater",
+      "action": "Add a long Loose Tracks list's later rows one chunk per animation frame, in list order, after its first rows paint",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#appendLater:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 250,
+        "production": 5000
+      },
+      "budgets": {
+        "nodesCreated": 100,
+        "animationFrames": 1,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "nodesCreated",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/modal-and-overlay-helpers.test.js",
+      "testIdentity": "bounded interaction: each later Loose Tracks frame adds one chunk of rows, whatever the list length",
+      "performanceTargets": [
+        "loose-tracks-open"
+      ],
+      "rollback": "Paint every Loose Tracks row in the first render again (drop the chunk plan and appendLater); the page then renders the whole list in one frame, with no data or API change."
     },
     {
       "id": "js:runtime/modal-and-overlay-helpers.js#bindOverlayPointerOrigin",
@@ -6838,7 +6888,7 @@
     },
     {
       "id": "js:runtime/track-modal-lightbox-helpers.js#fetchTrackModalAlbumDetails",
-      "action": "Open the same album repeatedly, then an album whose album_id an older server rejects",
+      "action": "Open the same album repeatedly, then an album whose album_id an older server rejects; an album opened from a complete gallery copy joins the same keyed, shared request in the background for its track rows (INT-036)",
       "entrypoints": [
         "js:music_app/static/js/runtime/track-modal-lightbox-helpers.js#fetchTrackModalAlbumDetails:request:fetchRetryingPendingProjection"
       ],
@@ -13608,6 +13658,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/track_path_references.py#TrackPathReferenceBoundary.__call__",
+      "action": "For an actor who may not read paths, rewrite library paths to track references in each JSON/HTML response; resolve references in each query string, JSON body and WebSocket text frame (no database work)",
+      "entrypoints": [
+        "py:music_app/services/track_path_references.py#TrackPathReferenceBoundary.__call__:middleware:MIDDLEWARE asgi"
+      ],
+      "owners": [
+        "music_app/services/track_path_references.py"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/track_path_references.py#publish_track_references",
+      "action": "Replace every library path in one response body with its track reference, in memory (called per response by the boundary, not a background job)",
+      "entrypoints": [
+        "py:music_app/services/track_path_references.py#publish_track_references:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/track_path_references.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_refresh_execution.py#execute_cover_job",
       "action": "Execute one album's cover refresh job",
       "entrypoints": [
@@ -13931,6 +14013,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_refresh_runtime.py#is_cover_refresh_cancelable",
+      "action": "Answer whether a cover refresh can be cancelled from two in-memory status flags",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_runtime.py#is_cover_refresh_cancelable:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -14332,8 +14430,8 @@
       },
       "budgets": {
         "builder_calls": 7,
-        "generation_changes": 4,
-        "unrelated_reads": 6
+        "generation_changes": 16,
+        "unrelated_reads": 24
       },
       "growth": {
         "metric": "builder_calls",
@@ -14931,6 +15029,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/local_cover_inventory.py#_record_published_cover_hashes",
+      "action": "Record each published cover image's hash beside the albums whose cover path it is, in one keyed update for the published folder (index 0319)",
+      "entrypoints": [
+        "py:music_app/services/local_cover_inventory.py#_record_published_cover_hashes:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/local_cover_inventory.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "affected-set",
       "proof": "static"
     },
     {
@@ -17733,6 +17847,38 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "py:services/deferred_missing_marks.py#run",
+      "action": "Mark a full scan's missing files after it published, in committed batches of BATCH_FILES under the inventory lock",
+      "entrypoints": [
+        "py:music_app/services/deferred_missing_marks.py#run:background:executor"
+      ],
+      "owners": [
+        "music_app/services/deferred_missing_marks.py",
+        "music_app/services/scan_cache_persistence.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 50,
+        "production": 5000
+      },
+      "budgets": {
+        "sql_statements": 3,
+        "stat_calls": 11
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_deferred_missing_marks_bounded_contracts.py::test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
+      "testIdentity": "test_each_deferred_batch_runs_flat_statements_and_probes_each_folder_once",
+      "rollback": "Revert the deferral: the scan's publication marks every missing file in one statement again, holding the inventory lock for the whole set."
     }
   ]
 }

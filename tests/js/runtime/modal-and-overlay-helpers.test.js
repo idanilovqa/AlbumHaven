@@ -391,6 +391,168 @@ test('an artist Loose Tracks Back takes the shared page Back slot, not a header 
   assert.match(header.innerHTML, /class="[^"]*\bnon-album-modal-back page-gallery-bar__back\b/);
 });
 
+// A library-wide Loose Tracks page whose table records the rows each section receives: those of the first paint
+// (its innerHTML) and those appended to the section's body afterwards, in page order.
+function openChunkedLooseTracksPage(context, tracks) {
+  loadLooseTracksHeaderOwners(context);
+  const overlay = new FakeElement('non-album-modal');
+  const header = new FakeElement('non-album-modal-header');
+  const table = new FakeElement('non-album-modal-table');
+  overlay.addEventListener = () => {};
+  overlay.querySelector = () => null;
+  overlay.classList.toggle = () => {};
+  const appended = new Map();
+  const sections = new Map();
+  const sectionIds = () => [...table.innerHTML.matchAll(/id="(loose-track-table-tracks-\d+)"/g)].map((match) => match[1]);
+  const sectionHtml = (id) => {
+    const start = table.innerHTML.indexOf(`id="${id}"`);
+    const next = sectionIds().map((other) => table.innerHTML.indexOf(`id="${other}"`)).filter((at) => at > start);
+    return table.innerHTML.slice(start, next.length ? Math.min(...next) : undefined) + (appended.get(id) || []).join('');
+  };
+  const pageHtml = () => sectionIds().map(sectionHtml).join('');
+  const section = (id) => {
+    if (!sections.has(id)) {
+      const element = new FakeElement(id);
+      const body = new FakeElement(`${id}-body`);
+      body.insertAdjacentHTML = (position, html) => {
+        assert.equal(position, 'beforeend');
+        appended.set(id, [...(appended.get(id) || []), html]);
+      };
+      element.querySelector = (selector) => (selector === '.compact-data-table-body' ? body : null);
+      sections.set(id, element);
+    }
+    return sections.get(id);
+  };
+  table.querySelector = (selector) => {
+    const id = /^\[id="([^"]+)"\]$/.exec(selector)?.[1];
+    if (id) return sectionIds().includes(id) ? section(id) : null;
+    if (selector === '[data-track-search-match="true"]') {
+      const id = sectionIds().find((candidate) => sectionHtml(candidate).includes('data-track-search-match="true"'));
+      if (!id) return null;
+      const match = new FakeElement('match');
+      match.closest = (closest) => (closest === '.album-track-table__disc' ? section(id) : null);
+      return match;
+    }
+    return null;
+  };
+  table.querySelectorAll = () => [];
+  context.document.querySelectorAll = () => [];
+  context.document.addEventListener = () => {};
+  context.document.removeEventListener = () => {};
+  context.document.body.appendChild(overlay);
+  context.document.body.appendChild(header);
+  context.document.body.appendChild(table);
+  context.buildLooseTracksHeaderActionsHtml = () => '';
+  context.syncAlbumTrackCreditMotion = () => {};
+  context.attachSharedPlayer = () => {};
+  context.URL = URL;
+  context.state.view.library_non_album_tracks = tracks;
+  context.state.view.library_non_album_tracks_hydrated_scope = context.getLibraryNonAlbumScopeKey();
+  const rows = () => [...pageHtml().matchAll(/<div role="row" class="([^"]*album-track-table__row[^"]*)"[^>]*data-track-row-path="([^"]*)"[\s\S]*?album-track-table__number">([^<]*)</g)]
+    .map(([, className, trackPath, number]) => ({ className, trackPath, number }));
+  return { table, pageHtml, rows, section };
+}
+
+function looseTrackList(count, { match = -1 } = {}) {
+  return Array.from({ length: count }, (_, index) => ({
+    path: `D:/Music/Loose/${String(index).padStart(3, '0')}.flac`,
+    title: index === match ? 'Needle song' : `Loose ${index}`,
+    artist: 'Artist',
+    duration_seconds: 60,
+    // 150 Interviews, then 100 in Other: the first paint ends inside the Interviews section.
+    exception_type: index < 150 ? 'Interview' : '',
+  }));
+}
+
+async function flushLooseTracksFrames(flushAnimationFrame) {
+  for (let frame = 0; frame < 20; frame += 1) {
+    flushAnimationFrame();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test('a long Loose Tracks list paints its first rows, then adds the rest a chunk per frame in list order', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const tracks = looseTrackList(250);
+  context.state.player.current = { path: tracks[120].path };
+  const page = openChunkedLooseTracksPage(context, tracks);
+
+  context.openNonAlbumModal({ libraryWide: true });
+
+  assert.equal(page.rows().length, 100);
+  // Counts and totals describe every row from the first paint.
+  assert.match(page.table.innerHTML, /Interviews<\/span><span class="album-track-table__disc-count">150 tracks/);
+  assert.match(page.table.innerHTML, /Other<\/span><span class="album-track-table__disc-count">100 tracks/);
+  assert.match(page.table.innerHTML, /Total Length: 250:00/);
+
+  await flushLooseTracksFrames(flushAnimationFrame);
+
+  const rows = page.rows();
+  assert.deepEqual(rows.map((row) => row.trackPath), tracks.map((track) => track.path));
+  assert.deepEqual(rows.map((row) => row.number), tracks.map((_, index) => String(index + 1)));
+  // A row added later shows the playback state of the moment it is added.
+  assert.deepEqual(rows.filter((row) => row.className.includes('album-track-table__row--current')).map((row) => row.trackPath),
+    [tracks[120].path]);
+});
+
+test('bounded interaction: each later Loose Tracks frame adds one chunk of rows, whatever the list length', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const laterFrame = async (trackCount) => {
+    const { context, flushAnimationFrame } = loadHelper();
+    const counter = createInteractionCounter();
+    const page = openChunkedLooseTracksPage(context, looseTrackList(trackCount));
+    context.fetch = async () => {
+      counter.count('requests');
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    context.openNonAlbumModal({ libraryWide: true });
+    flushAnimationFrame();
+    flushAnimationFrame(); // the first rows settle and the first later chunk is scheduled
+    flushAnimationFrame(); // the rest of the Interviews section
+    const schedule = context.scheduleBrowserAnimationFrame;
+    context.scheduleBrowserAnimationFrame = (callback) => {
+      counter.count('animationFrames');
+      return schedule(callback);
+    };
+    const before = page.rows().length;
+    const counts = await counter.measure(() => {
+      flushAnimationFrame(); // the first chunk of the long Other section
+      counter.count('nodesCreated', page.rows().length - before);
+    });
+    assert.equal(page.rows().length, 250, 'the frame added a whole chunk after the 150 Interviews');
+    return counts;
+  };
+  await measureScalePair({
+    id: 'js:runtime/modal-and-overlay-helpers.js#appendLater',
+    small: 250,
+    large: 5000,
+    run: laterFrame,
+    budgets: { nodesCreated: 100, animationFrames: 1, requests: 0 },
+    growth: { metric: 'nodesCreated', largeMinusSmallMax: 0 },
+  });
+});
+
+test('a search opening Loose Tracks reveals a match that only a later chunk adds', async () => {
+  const { context, flushAnimationFrame } = loadHelper();
+  const tracks = looseTrackList(250, { match: 240 });
+  context.buildApiUrl = () => '/view-data?surface=albums&query=needle';
+  context.state.view.query = 'needle';
+  context.state.view.album_count = 0;
+  context.state.view.artist_groups = [];
+  const page = openChunkedLooseTracksPage(context, tracks);
+  const revealed = [];
+  context.revealAlbumTrackTableDisc = (section) => revealed.push(section);
+
+  const opened = context.openLooseTracksForLooseOnlySearch('loose-only-search');
+
+  assert.doesNotMatch(page.pageHtml(), /Needle song/);
+  await flushLooseTracksFrames(flushAnimationFrame);
+  await opened;
+
+  assert.match(page.pageHtml(), /album-track-table__row--search-match[^"]*" data-cdt-row-key="D:\/Music\/Loose\/240\.flac"/);
+  assert.deepEqual(revealed, [page.section('loose-track-table-tracks-2')]);
+});
+
 test('empty Loose Tracks does not offer Edit Tags', () => {
   const { context } = loadHelper();
   loadLooseTracksHeaderOwners(context);
@@ -762,6 +924,24 @@ test('loose-track search indicator follows confirmed custom-collection results a
   context.state.view.query = 'Another artist';
   assert.equal(context.hasHydratedLibraryNonAlbumTracks(), false);
   assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
+  context.state.view.query = '';
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
+});
+
+test('decision A: the search answer drives the loose-track dot until the Loose Tracks read answers', async () => {
+  const { context } = loadHelper();
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.buildApiUrl = view => `/view-data?q=${encodeURIComponent(view.query || '')}`;
+  context.state.view = { query: 'Rarity', library_non_album_search_match: true };
+  assert.equal(context.hasHydratedLibraryNonAlbumTracks(), false);
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), true, 'the dot shows with the first results frame');
+  context.state.view.library_non_album_search_match = null;
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false, 'an unknown answer waits for the read');
+  context.state.view.library_non_album_search_match = true;
+  context.fetch = async () => ({ ok: true, json: async () => ({ non_album_tracks: [], library_non_album_tracks: [] }) });
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+  assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false, 'the hydrated read decides');
   context.state.view.query = '';
   assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
 });
@@ -1167,6 +1347,45 @@ test('library-wide Loose Tracks keep the whole library when a search found no lo
   assert.equal(new URL(requested[1], 'http://localhost').pathname, '/library/loose-tracks');
   assert.deepEqual(Array.from(context.getVisibleNonAlbumTracks({ libraryWide: true }), (track) => track.title), ['Тебя ждала']);
   assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
+});
+
+test('a loose-only search match redraws the searching loader after Loose Tracks opens over it', async () => {
+  // FTC-LOOSE-SEARCH-001: the loader kept "Searching" forever once a search's loose tracks matched.
+  const { context } = loadHelper();
+  const calls = [];
+  context.updateGalleryMainControls = () => {};
+  context.URL = URL;
+  context.buildApiUrl = (view) => `/view-data?surface=albums&q=${encodeURIComponent(view.query || '')}&category=main_library`;
+  context.fetch = async () => ({ ok: true, status: 200, json: async () => ({
+    library_non_album_tracks: [{ path: 'C:/Music/Rarity/01.mp3', title: 'Apply Rarity Here' }],
+  }) });
+  context.openLooseTracksForLooseOnlySearch = () => calls.push('open Loose Tracks');
+  context.renderLibraryLoader = () => calls.push(['loader', context.isLibraryLooseTracksSearchPending()]);
+  context.state.view = { query: 'Apply Rarity Here', selected_artist: '' };
+  assert.equal(context.isLibraryLooseTracksSearchPending(), true);
+
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+
+  assert.deepEqual(calls, ['open Loose Tracks', ['loader', false]]);
+});
+
+test('a search whose Loose Tracks wait runs out stops searching', () => {
+  const { context } = loadHelper();
+  const loaders = [];
+  context.URL = URL;
+  context.buildApiUrl = (view) => `/view-data?surface=albums&q=${encodeURIComponent(view.query || '')}`;
+  context.renderLibraryLoader = () => loaders.push(context.isLibraryLooseTracksSearchPending());
+  context.state.view = { query: 'still preparing', selected_artist: '' };
+  const scopeKey = context.getLibraryNonAlbumScopeKey();
+  const timers = [];
+  context.scheduleBrowserTimeout = (callback) => timers.push(callback);
+  // Every back-off step is taken; the last one finds no step left.
+  const retry = () => context.scheduleDeferredNonAlbumRetry('library', scopeKey, () => true, retry);
+  retry();
+  while (timers.length) timers.shift()();
+
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false);
+  assert.deepEqual(loaders, [false]);
 });
 
 test('a search starts its Loose Tracks request with the search and the indicator reuses it', async () => {
@@ -3666,4 +3885,26 @@ test('the edited loose rows are read again once the Problematic Files index is i
   assert.equal(reads, 2);
   assert.equal(context.state.view.non_album_tracks[0].is_problematic, true);
   assert.equal(context.refreshLooseTrackProblemFlagsOnIndexIdle({ problematic_index_in_progress: false }), false, 'read once');
+});
+
+test('album cover URLs are versioned by cover_revision, then the published file hash, then the process token', () => {
+  // FTC-COVERS-011: an album stored without a cover revision names its cover.jpg by the hash the local cover
+  // inventory published for it, as Cover Look Up's card does, instead of a per-process token.
+  const readVersion = (url) => new URL(url, 'http://127.0.0.1').searchParams.get('v');
+  const album = (fields) => ({
+    key: 'mastodon::crack the skye::2009', name: 'Crack The Skye', album_artist: 'Mastodon',
+    cover_ref: 'cover-ref-1', ...fields,
+  });
+  const cases = [
+    [{ cover_revision: 'saved-revision', cover_file_sha256: 'file-hash' }, 'saved-revision'],
+    [{ cover_file_sha256: 'file-hash' }, 'file-hash'],
+    [{}, 'process-process-a'],
+  ];
+  for (const [fields, expected] of cases) {
+    const { context } = loadHelper();
+    context.window = context;
+    context.__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__ = { bootstrap: { coverCacheToken: 'process-a' } };
+    assert.equal(readVersion(context.buildAlbumDisplayCoverUrl(album(fields))), expected, JSON.stringify(fields));
+    assert.equal(readVersion(context.buildAlbumLightboxCoverUrl(album(fields))), expected, JSON.stringify(fields));
+  }
 });

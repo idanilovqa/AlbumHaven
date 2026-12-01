@@ -32,7 +32,7 @@ from music_app.services.covers import (
     normalize_cover_variant_size,
     resolve_cover_display_variant,
 )
-from music_app.services.cover_refresh_runtime import is_cover_refresh_busy
+from music_app.services.cover_refresh_runtime import is_cover_refresh_busy, is_cover_refresh_cancelable
 from music_app.services.gallery_display import (
     DEFAULT_GALLERY_DISPLAY_MODE,
     DEFAULT_GALLERY_SCALE_PERCENT,
@@ -893,7 +893,7 @@ def _build_bootstrap_payload(
                 "durationMs": float(library_state.get("relation_projection_duration_ms") or 0.0),
             },
             "coversInProgress": is_cover_refresh_busy(library_state),
-            "coversCancelable": bool(library_state.get("covers_in_progress")),
+            "coversCancelable": is_cover_refresh_cancelable(library_state),
             "inventoryMutationRevision": inventory_mutation_revision,
             "partialView": initial_view_partial,
             "startupPreview": {
@@ -1231,7 +1231,7 @@ async def news_center(request: Request) -> Response:
             "scanMode": str(library_state.get("scan_mode") or "idle"),
             "relationsInProgress": bool(library_state.get("relations_in_progress")),
             "coversInProgress": is_cover_refresh_busy(library_state),
-            "coversCancelable": bool(library_state.get("covers_in_progress")),
+            "coversCancelable": is_cover_refresh_cancelable(library_state),
             "refreshed": False,
             "statusApiUrl": "/status",
             "startupHydration": {

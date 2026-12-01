@@ -395,7 +395,7 @@ def test_intents_a_drain_keeps_failing_to_apply_are_failed_after_its_last_attemp
     def broken(_connection):
         raise RuntimeError("the drain cannot run")
 
-    monkeypatch.setattr(rule_state_postgres, "apply_pending_ignored_repair_intents", broken)
+    monkeypatch.setattr(rule_state_postgres, "apply_pending_intents", broken)
     with caplog.at_level("WARNING"):
         for attempt in range(ignored_repair_intents.DRAIN_ATTEMPTS):
             assert _failed(library) == {}, f"failed early, at attempt {attempt}"
@@ -455,7 +455,7 @@ def test_an_intent_a_drain_could_not_apply_once_the_lock_was_free_is_stuck_after
     def broken(_connection):
         raise RuntimeError("the drain cannot run")
 
-    monkeypatch.setattr(rule_state_postgres, "apply_pending_ignored_repair_intents", broken)
+    monkeypatch.setattr(rule_state_postgres, "apply_pending_intents", broken)
     # The lock is free and the drain is due, but it fails: the clock starts now.
     ignored_repair_intents._drain_queued(config, config["ALBUM_HAVEN_APP_DATABASE_URL"])
     assert _failed(library) == {}

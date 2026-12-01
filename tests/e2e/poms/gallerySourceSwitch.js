@@ -27,6 +27,8 @@ export class GallerySourceSwitch {
     this.loader = page.locator('#library-loader');
     this.emptySelection = page.locator('#albums-scroll [data-gallery-empty-selection]');
     this.cards = page.locator('#albums-scroll .album-card');
+    // Album artboxes the gallery shows as missing (files absent from disk).
+    this.missingArtboxes = page.locator('#albums-scroll [data-album-artbox-state="missing"]');
   }
 
   source(label) { return this.sourcesMenu.getByRole('switch', { name: label, exact: true }); }

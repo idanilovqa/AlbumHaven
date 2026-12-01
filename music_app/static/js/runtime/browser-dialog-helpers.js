@@ -67,7 +67,10 @@ function showAppFormDialog(options = {}) {
       const joinedTop = searchRect ? searchRect.bottom - 1 : rect.bottom + 4;
       const boundary = boundaryElement?.getBoundingClientRect();
       const left = Math.max(8, Math.min(window.innerWidth - 16, Number(boundary?.left || 0) + 8));
-      const right = Math.max(left + 1, Math.min(window.innerWidth - 8, Number(boundary?.right || window.innerWidth) - 8));
+      // A panel joined to a search field reaches at least its trigger's right edge, so it continues the trigger's
+      // ring instead of ending inside it (a phone's dialog inset is narrower than the field's).
+      const right = Math.max(left + 1, Math.min(window.innerWidth - 8,
+        Math.max(Number(boundary?.right || window.innerWidth) - 8, searchField ? rect.right : 0)));
       const pageBottom = boundaryElement?.closest?.('.is-mobile-page')
         ? document.querySelector('.global-player')?.getBoundingClientRect().top || window.innerHeight
         : boundary?.bottom || window.innerHeight;

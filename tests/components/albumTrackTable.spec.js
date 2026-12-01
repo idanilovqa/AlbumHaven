@@ -113,6 +113,40 @@ for (const width of [390, 960]) {
   });
 }
 
+test('INT-036: credits that arrive after the rows render join those same rows in place', async ({ page }) => {
+  await mountAlbumDetailsComponents(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/runtime/running-line.css') });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/running-line.js') });
+  const longCredit = `feat. ${'Featured guest artist and orchestra with a very long complete credit '.repeat(3).trim()}`;
+  await page.evaluate(() => {
+    document.getElementById('table-host').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+      { path: 'one.flac', title: 'Credit One', duration: '3:42' },
+      { path: 'two.flac', title: 'Credit Two', duration: '2:10' },
+      { path: 'three.flac', title: 'Plain Three', duration: '2:10' },
+    ] }] });
+    document.querySelectorAll('[data-track-row-path]').forEach((row, index) => { row.dataset.renderedRow = String(index); });
+  });
+  const rows = page.locator('[data-track-row-path]');
+  const before = await rows.evaluateAll(nodes => nodes.map(node => ({ path: node.dataset.trackRowPath, top: node.getBoundingClientRect().top, height: node.getBoundingClientRect().height })));
+  await page.evaluate(credit => applyAlbumTrackRows(document.getElementById('table-host'), [
+    { path: 'one.flac', title: 'Credit One', secondary_artist: credit },
+    { path: 'two.flac', title: 'Credit Two', secondary_artist: 'feat. Kim' },
+    { path: 'three.flac', title: 'Plain Three', secondary_artist: null },
+  ]), longCredit);
+  const after = await rows.evaluateAll(nodes => nodes.map(node => ({ path: node.dataset.trackRowPath, rendered: node.dataset.renderedRow, top: node.getBoundingClientRect().top, height: node.getBoundingClientRect().height })));
+  // The same row elements, in the same order and place; only the credit lines are new.
+  expect(after.map(row => [row.path, row.rendered])).toEqual([['one.flac', '0'], ['two.flac', '1'], ['three.flac', '2']]);
+  after.forEach((row, index) => {
+    expect(Math.abs(row.top - before[index].top), `${row.path} top (px)`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(row.height - before[index].height), `${row.path} height (px)`).toBeLessThanOrEqual(0.5);
+  });
+  await expect(rows.nth(0).locator('.album-track-table__title')).toHaveText(`Credit One${longCredit}`);
+  await expect(rows.nth(0).locator('.album-track-table__secondary > span')).toHaveCSS('animation-name', 'running-line-pan');
+  await expect(rows.nth(1).locator('.album-track-table__secondary > span')).toHaveCSS('animation-name', 'none');
+  await expect(rows.nth(2).locator('.album-track-table__secondary')).toHaveCount(0);
+});
+
 async function mountAlbumTrackTable(page) {
   await page.route(componentUrl, (route) => route.fulfill({
     contentType: 'text/html; charset=utf-8',

@@ -839,6 +839,26 @@ def test_asgi_loose_tracks_page_sends_readable_paths_only_to_path_readers(app, a
     assert track["path"] == "D:/Music/A/one.flac" and track["title"] == "One"
 
 
+@pytest.mark.parametrize("can_read_paths", [False, True])
+def test_gallery_album_folders_reach_only_path_readers(monkeypatch, can_read_paths):
+    """COL-07 (2026-11-29): a member's gallery payload names no album folder; the owner's keeps them."""
+    from types import SimpleNamespace
+
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    monkeypatch.setattr(asgi_read_routes, "allowed_actions_for_request",
+                        lambda *args: SimpleNamespace(as_payload=lambda: {"library.paths.read": can_read_paths}))
+    album = {"key": "a", "title": "A", "open_directory_paths": ["D:/Music/A"]}
+    payload = {"primary_artist_groups": [{"albums": [album], "sections": [{"albums": [dict(album)]}]}]}
+
+    asgi_read_routes._project_missing_album_actions_for_request(object(), payload)
+
+    group = payload["primary_artist_groups"][0]
+    for projected in (group["albums"][0], group["sections"][0]["albums"][0]):
+        assert ("open_directory_paths" in projected) is can_read_paths
+        assert projected["title"] == "A"
+
+
 def test_asgi_search_preview_uses_postgres_without_file_backed_hydration(
     app,
     asgi_app,

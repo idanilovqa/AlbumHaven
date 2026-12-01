@@ -15,6 +15,17 @@ from music_app.services.utils import artist_collation_key
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
+@pytest.fixture(autouse=True)
+def _search_answers_without_the_loose_tracks_store(monkeypatch):
+    """This module's fake connections do not model the Loose Tracks store, so a search answer here carries no
+    loose-match flag; test_loose_track_search_match_postgres.py proves that flag on a real store."""
+    from music_app.services import library_browse_postgres as browse
+
+    monkeypatch.setattr(
+        browse.PostgresLibraryBrowseRepository, "_library_loose_tracks_search_match", lambda *_args: None,
+    )
+
+
 def test_duplicate_reconstruction_reuses_cover_paths_without_changing_payloads(monkeypatch, tmp_path):
     from copy import deepcopy
     from music_app.services import library_browse_postgres as browse
@@ -703,6 +714,14 @@ def test_postgres_selected_full_and_preview_payloads_use_owned_precedence():
     )[0]["artist_relationship"] == "owned"
 
 
+def test_selected_artist_full_album_payload_names_its_release_by_album_id():
+    """INT-036: a full gallery album asks Album Details for its own track rows by its release id."""
+    from music_app.services import library_browse_postgres as browse
+
+    row = _browse_album_row(artist="Solo One", album_id=82, album_key="shared-release", title="Shared Release")
+    assert browse._selected_artist_album_payloads([row], "Solo One")[0]["album_id"] == 82
+
+
 @pytest.mark.parametrize("preview", [False, True])
 @pytest.mark.parametrize("guest_owner", ["Various Artists", "Other Composer / Guest Composer"])
 def test_spirit_explicit_joint_owner_is_not_featured_and_distinct_score_remains(preview, guest_owner):
@@ -1123,8 +1142,9 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
     metadata_sql = """
         select
           coalesce((metadata ->> 'inventory_mutation_revision')::bigint, 0) as revision,
+          metadata #> '{scan_cache,relation_views}' is null as relation_views_copy_absent,
           encode(convert_to(coalesce(
-            (metadata #> '{scan_cache,relation_views}')::text, 'null'
+            library.local_relation_views(id, true)::text, 'null'
           ), 'UTF8'), 'hex') as relation_views_bytes,
           encode(convert_to(coalesce(
             (metadata #> '{scan_cache,relation_projection}')::text, 'null'
@@ -1171,6 +1191,8 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
         before = connection.execute(metadata_sql).fetchone()
 
     assert before["readiness_status"] == "ready"
+    # 0312: the relation views live in their indexed rows; the library row keeps no copy of them.
+    assert before["relation_views_copy_absent"] is True
     assert before["relation_views_bytes"] != "6e756c6c"
     assert before["relation_projection_bytes"] != "6e756c6c"
 
@@ -1238,6 +1260,7 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
     assert removed["removed_album_count"] == 1
     assert remaining == {"albums": 0, "tracks": 0, "files": 0}
     assert after["revision"] == before["revision"] + 1
+    assert after["relation_views_copy_absent"] is True
     assert after["relation_views_bytes"] == before["relation_views_bytes"]
     assert after["relation_projection_bytes"] == before["relation_projection_bytes"]
     assert after["relations_last_built_bytes"] == before["relations_last_built_bytes"]
@@ -11981,6 +12004,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
             "key": "split artist::split album::year::1999",
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
+            "album_id": 501,
             "name": "Split Album",
             "album_artist": "Split Artist",
             "artists": ["Split Artist"],
@@ -12152,6 +12176,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
             "key": "exception-artist-exception-album",
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
+            "album_id": 601,
             "name": "Exception Album",
             "is_split_album": False,
             "album_artist": "Exception Artist",
@@ -20864,3 +20889,20 @@ def test_problematic_files_never_lists_an_album_for_its_exception_tracks_alone()
     listed = browse._problematic_album_summary_payload(album(cover_path=None))
     assert listed["problem_reasons"] == ["Missing cover art"]
     assert listed["track_paths"] == ["/m/01.mp3"]
+
+
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ({"split_release": True, "is_split_album": True}, True),
+    ({"split_release": False, "is_split_album": True}, False),
+    # A scan before the consecutive-halves rule recorded per-track ownership only: no split release.
+    ({"is_split_album": True, "album_artist": "Odric Vale / Senna Hollis",
+      "artists": ["Odric Vale", "Senna Hollis"], "is_compilation": True}, False),
+    ({"is_split_album": False, "release_type": "split"}, True),
+    # A row from before split detection (the IR8 / Sexoturica fixture): a compilation credited "A / B" to
+    # exactly its two artists.
+    ({"album_artist": "IR8 / Sexoturica", "artists": ["IR8", "Sexoturica"], "is_compilation": True}, True),
+])
+def test_split_release_flag_for_the_family_heading(metadata, expected):
+    from music_app.services.library_browse_postgres import _album_is_split_release
+
+    assert _album_is_split_release(metadata) is expected

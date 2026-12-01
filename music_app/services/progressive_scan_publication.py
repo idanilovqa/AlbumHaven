@@ -44,6 +44,8 @@ class ProgressiveScanPublisher:
         self.revisions: list[int] = []
         self.batches: list[dict[str, float | int]] = []  # files and lock-hold seconds per call
         self.failed_batches = 0
+        # Each failed batch's root and files, for the scan to publish again once the publisher has stopped.
+        self.failed: list[tuple[str, dict[str, dict[str, object]]]] = []
         self.first_published_at: float | None = None
 
     def start(self) -> "ProgressiveScanPublisher":
@@ -103,9 +105,10 @@ class ProgressiveScanPublisher:
             started = self._clock()
             try:
                 result = self._publish_batch(root_id, entries)
-            except Exception:  # the final publication still writes these files
+            except Exception:  # the scan publishes these files again before its final publication
                 self.failed_batches += 1
-                self._logger.exception("Progressive scan publication batch failed; the final publication will retry it")
+                self.failed.append((root_id, entries))
+                self._logger.exception("Progressive scan publication batch failed; the scan will publish it again")
                 continue
             revision = int(result.get("inventory_mutation_revision") or 0)
             if revision:

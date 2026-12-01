@@ -6969,6 +6969,36 @@ require('node:test')('local cover selection updates the cached active card befor
   assert.equal(cached.local_covers[0].preview_url, undefined);
 });
 
+require('node:test')('local cover selection shows the listed card decoded address in Album Details', () => {
+  // FTC-COVERS-011: Cover Look Up names a listed card by its content hash (buildCoverLookupCard), so the
+  // optimistic Album Details image must ask for that same address, already decoded, not a new token address.
+  const album = { key: 'mastodon', tracks: [{ path: 'N:/Mastodon/01.flac' }] };
+  const calls = [];
+  const context = loadHelper({
+    getAlbumPathSignature: () => 'mastodon',
+    getAlbumRequestKey: value => String(value?.key || ''),
+    buildCoverUrl: (ref, options) => {
+      calls.push({ ref, ...options });
+      return `/cover/${ref.split('/').pop()}?v=${options?.revision || 'token'}`;
+    },
+  });
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.modal.localCovers = [
+    { candidate_cover_ref: 'N:/Mastodon/cover.jpg', is_active: true, sha256: 'a'.repeat(64) },
+    { candidate_cover_ref: 'N:/Mastodon/Art/Front.jpg', is_active: false, sha256: 'b'.repeat(64) },
+  ];
+
+  const src = context.applyOptimisticLocalCoverSelection(album, 'N:/Mastodon/Art/Front.jpg');
+
+  assert.equal(src, `/cover/Front.jpg?v=${'b'.repeat(64)}`);
+  assert.equal(context.state.coverLookup.optimisticAlbumCovers.mastodon.src, src);
+  const optimisticCall = calls.find(call => call.ref === 'N:/Mastodon/Art/Front.jpg');
+  assert.deepEqual(
+    { size: optimisticCall.size, revision: optimisticCall.revision, preferRevision: optimisticCall.preferRevision },
+    { size: 480, revision: 'b'.repeat(64), preferRevision: true },
+  );
+});
+
 require('node:test')('successful pasted cover seeds the cached LOCAL card before notification reopen', async () => {
   const album = {
     key: 'fleet-foxes',

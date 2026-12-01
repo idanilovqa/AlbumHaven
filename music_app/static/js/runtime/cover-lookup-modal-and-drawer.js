@@ -1651,9 +1651,12 @@ function applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers = sta
   const signature = getAlbumPathSignature(album)
     || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   if (!signature) return;
+  // The listed card's own address (its content hash when known, as buildCoverLookupCard names it), so the
+  // already-open Album Details shows the picture the card already decoded instead of fetching it again.
   const src = buildCoverUrl(normalizedSourceRef, {
     size: 480,
-    revision: selectedCandidate?.cover_revision,
+    revision: localCardImageRevision(selectedCandidate),
+    preferRevision: true,
   });
   // A listed card keeps the picture address it already showed (its file does not change), so the reopened
   // lookup paints its loaded image at once; only a card the listing never had borrows the cover's address.

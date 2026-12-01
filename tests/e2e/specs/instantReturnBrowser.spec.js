@@ -10,7 +10,6 @@ import {
   slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
-import { printLongTaskTrace, startLongTaskTrace } from '../helpers/longTaskTraceDiagnostic.js';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -165,11 +164,9 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   unseenUrl.searchParams.set('artist', unseen);
 
   await context.setOffline(true);
-  const traced = await startLongTaskTrace(page);
   const started = Date.now();
   // The whole page finishes loading, not only its first paint: nothing it asks for may hang.
   await page.reload({ waitUntil: 'load' });
-  console.log(`[long-task-trace] reload ${Date.now() - started} ms`);
   expectTimingBudget(expect, Date.now() - started, UNREACHABLE_VIEW_BUDGET, `page load after reloading ${artist} offline`);
   await expect(page).toHaveURL(artistUrl.href);
   await expect(galleryPage.galleryContextName).toHaveText(artist);
@@ -183,8 +180,6 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   for (const target of [page, await page.context().newPage()]) {
     const targetStarted = Date.now();
     await target.goto(unseenUrl.href, { waitUntil: 'load' });
-    console.log(`[long-task-trace] unseen ${target === page ? 'same tab' : 'new tab'} ${Date.now() - targetStarted} ms`);
-    if (target === page) await printLongTaskTrace(traced, 'W10 reload and unseen same-tab load');
     expectTimingBudget(expect, Date.now() - targetStarted, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
     const targetGallery = new GalleryPage(target, testInfo);
     await expect(targetGallery.unreachable).toBeVisible();

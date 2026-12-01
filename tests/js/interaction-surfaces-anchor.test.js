@@ -14,11 +14,17 @@ async function observeFrames({ correctedOffset = 0, deliverResize = true, hidden
   let frameCount = 0;
   let disconnected = false;
   let clicks = 0;
-  const trigger = { getBoundingClientRect: () => ({ left: offset }), parentElement: {} };
+  // `offset` is the join's error: the line opens at x=0 and the trigger's ring is 2px wide, so the trigger's left
+  // edge sits 2px before the opening when the join is right.
+  const trigger = { getBoundingClientRect: () => ({ left: offset - 2 }), parentElement: {} };
   const panel = { get hidden() { return hidden; }, getBoundingClientRect: () => ({ left: 0, width: 100, height: 100 }) };
   const browser = {
     document: { querySelector: () => trigger },
-    getComputedStyle: () => ({ visibility: 'visible', getPropertyValue: () => '0' }),
+    devicePixelRatio: 1,
+    getComputedStyle: () => ({
+      visibility: 'visible', borderLeftWidth: '0px', left: '0px',
+      getPropertyValue: name => (name === '--trigger-anchor-line' ? '2px' : '0px'),
+    }),
     requestAnimationFrame: callback => frames.push(callback),
     ResizeObserver: class {
       constructor(callback) { resizeCallback = callback; }

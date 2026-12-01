@@ -10,7 +10,8 @@ import { writeOwnedSourceAlbum } from '../helpers/librarySourceAlbums.js';
 // hover or keyboard focus without a grey background; on a phone it sits at the artwork's bottom-left and a tap
 // expands it without moving the title or the track table.
 // Enough tracks for Album Details to scroll under its sticky header.
-const TRACK_TITLES = Array.from({ length: 16 }, (_, index) => `Signal ${index + 1}`);
+// Enough tracks that the Album Details track list scrolls at 1440 x 960 (16 rows fill it exactly), for SOURCE-01.
+const TRACK_TITLES = Array.from({ length: 32 }, (_, index) => `Signal ${index + 1}`);
 const SOURCES = [
   { category: 'hoard', folder: 'Hoard source markers', artist: 'Source Marker Hoard Artist', album: 'Source Marker Hoard Album', name: 'Hoard' },
   { category: 'new_arrivals', folder: 'New Arrivals source markers', artist: 'Source Marker Arrivals Artist', album: 'Source Marker Arrivals Album', name: 'New Arrivals' },
@@ -66,7 +67,9 @@ test('FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are
         await expect.poll(async () => (await markers.readBox(marker)).width).toBe(collapsed);
         expectSmoothResize(await closing.finish(), { from: expanded, to: collapsed, resting: galleryBadge.colors, label: `${source.name} closing` });
 
-        // UI-1: keyboard focus expands the marker to its name as well.
+        // UI-1: keyboard focus expands the marker to its name as well. The marker widens on :focus-visible, which a
+        // focus after mouse use only matches once the person is using the keyboard (a key press, as a Tab is).
+        await page.keyboard.press('Shift');
         await marker.focus();
         await expect.poll(async () => (await markers.readBox(marker)).width).toBeGreaterThan(collapsed + 30);
 

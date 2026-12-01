@@ -75,9 +75,6 @@ from music_app.services.view_payloads import (
     project_missing_album_actions,
 )
 from music_app.services.client_surfaces import resolve_client_surface_class
-from music_app.services.playlist_read_seams import build_view_surface_payload
-from music_app.services.recent_listen_read_seams import build_recent_listen_payloads
-from music_app.services.shell_layout_seams import build_shell_layout_payload
 from music_app.services.database_identity import load_database_identity_status
 from config import PERSISTENCE_BACKEND_POSTGRES
 
@@ -1056,13 +1053,6 @@ def _query_requires_file_backed_search_semantics(query: str) -> bool:
     return False
 
 
-_HOME_POSTGRES_PARAMS = frozenset({
-    "gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent",
-    "category", "omit_sidebar", "include_non_album", "include_library_wide_non_album",
-    "client_surface", "client_surface_class", "source_totals",
-})
-
-
 @router.get("/home-data")
 async def home_data(request: Request) -> JSONResponse:
     # Every builder below is synchronous library work. Running it on the event
@@ -1132,67 +1122,17 @@ def _build_postgres_home_payload(request: Request) -> dict[str, object]:
     The legacy builder computed every root artist group and every loose-track
     candidate (over two minutes at library scale) only to discard the groups.
     """
-    from starlette.datastructures import QueryParams
-
-    config = _app_config(request)
-    repository = PostgresLibraryBrowseRepository(config)
+    library_state = _library_state(request)
+    # Read before the payload, so a change during the request still marks it stale.
+    inventory_mutation_revision = int(library_state.get("inventory_mutation_revision") or 0)
+    repository = PostgresLibraryBrowseRepository(_app_config(request))
     if _request_flag_value(request.query_params.get("source_totals")):
-        inventory_mutation_revision = int(
-            _library_state(request).get("inventory_mutation_revision") or 0
-        )
         payload = repository.build_root_source_totals_payload()
-        payload["inventory_mutation_revision"] = inventory_mutation_revision
-        return payload
-    omit_sidebar = _request_flag_value(request.query_params.get("omit_sidebar"))
-    root_params = QueryParams([
-        ("surface", "albums"),
-        ("gallery_page_size", "1"),
-        *(
-            (key, value)
-            for key, value in request.query_params.multi_items()
-            if key in _HOME_POSTGRES_PARAMS and key not in {"client_surface", "client_surface_class"}
-        ),
-    ])
-    payload = repository.build_root_startup_preview_payload(
-        query_params=root_params,
-        library_state=_postgres_browse_library_state(request),
-    )
-    payload.pop("gallery_page", None)
-    payload.update({
-        "surface": build_view_surface_payload("home"),
-        "shell_layout": build_shell_layout_payload(
-            active_surface="home", selected_artist="", local_tree_submode="",
-        ),
-        "artist_groups": [],
-        "primary_artist_groups": [],
-        "family_artist_groups": [],
-        "selected_artist": "",
-        "all_artists_active": False,
-        "payload_tier": "full",
-        "initial_view_partial": False,
-    })
-    if omit_sidebar and _request_flag_value(request.query_params.get("include_non_album")):
-        # Loose Tracks reads only its tracks from this follow-up. Counts,
-        # hydration and recent-listen matching over every track froze it.
-        payload.pop("artists_sidebar", None)
-        return payload
-    sidebar_payload = (
-        repository.build_root_counts_payload(query_params=request.query_params)
-        if omit_sidebar
-        else repository.build_root_sidebar_payload(query_params=request.query_params)
-    )
-    for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link"):
-        if field in sidebar_payload and (field != "artists_sidebar" or not omit_sidebar):
-            payload[field] = sidebar_payload[field]
-    if omit_sidebar:
-        payload.pop("artists_sidebar", None)
-    # Recent listens match the in-memory albums; an unpublished inventory only
-    # queues the background hydration owner, never hydrates on this request.
-    _library_hydration_pending_for_asgi(request)
-    payload.update(build_recent_listen_payloads(config, _library_state(request).get("albums", []) or []))
-    payload["inventory_mutation_revision"] = int(
-        _library_state(request).get("inventory_mutation_revision") or 0
-    )
+    else:
+        payload = repository.build_home_payload(
+            query_params=request.query_params, library_state=_postgres_browse_library_state(request),
+        )
+    payload["inventory_mutation_revision"] = inventory_mutation_revision
     return payload
 
 

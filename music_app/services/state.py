@@ -1570,34 +1570,6 @@ def _queue_utility_rules_prewarm_for_state(library_state, config, logger) -> Non
     )
 
 
-def _prewarm_root_browse_payload_for_state(library_state, config, logger) -> None:
-    if not library_state.get("albums"):
-        return
-
-    class _RootBrowseQueryArgs:
-        def get(self, key, default=None, type=None):
-            value = "albums" if key == "surface" else ("1" if key == "omit_sidebar" else default)
-            if type is None:
-                return value
-            try:
-                return type(value)
-            except (TypeError, ValueError):
-                return default
-
-        def getlist(self, key):
-            return []
-
-    __import__(
-        "music_app.services.view_payloads",
-        fromlist=["build_view_payload"],
-    ).build_view_payload(
-        query_args=_RootBrowseQueryArgs(),
-        config=config,
-        logger=logger,
-        library_state=library_state,
-    )
-
-
 def refresh_library_for_state(
     library_state: dict[str, object],
     config: dict[str, object],
@@ -1945,14 +1917,6 @@ def _hydrate_library_state_worker(
             if settled:
                 library_state["hydration_settled"] = True
             library_state["hydrate_in_progress"] = False
-    if hydrated and not enable_prewarm:
-        # The inventory is already published; a failed prewarm only leaves the
-        # first browse to build its payload, so it is not a hydration failure.
-        try:
-            _prewarm_root_browse_payload_for_state(library_state, config, logger)
-        except Exception:
-            if logger is not None:
-                logger.exception("Root browse prewarm failed after library hydration")
 
 
 def _run_mbid_assertion_follow_up(logger, kwargs: dict[str, object], config: dict[str, object] | None = None) -> None:

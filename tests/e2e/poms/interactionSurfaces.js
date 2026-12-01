@@ -264,8 +264,16 @@ export async function expectAnchorFollowsUnfold(page, surfaces) {
     const read = () => {
       const box = panel.getBoundingClientRect();
       const style = getComputedStyle(panel);
-      const left = parseFloat(style.getPropertyValue('--trigger-anchor-left'));
-      return { offset: Math.abs(box.left + left - trigger.getBoundingClientRect().left),
+      // Where the joining line opens across the trigger, as trigger-anchor.css places it: the line box starts at
+      // the panel's padding edge plus the ::after's left, and opens at --trigger-anchor-left inside that box.
+      // It must stay on the inner edge of the trigger's painted ring (the ring's ::after box plus its line) while
+      // the bar unfolds.
+      const lineBoxLeft = box.left + parseFloat(style.borderLeftWidth) + parseFloat(getComputedStyle(panel, '::after').left);
+      const openLeft = lineBoxLeft + parseFloat(style.getPropertyValue('--trigger-anchor-left'));
+      const triggerStyle = getComputedStyle(trigger);
+      const ringInner = trigger.getBoundingClientRect().left + parseFloat(triggerStyle.borderLeftWidth)
+        + parseFloat(getComputedStyle(trigger, '::after').left) + (parseFloat(style.getPropertyValue('--trigger-anchor-line')) || 2);
+      return { offset: Math.abs(openLeft - ringInner), devicePixelRatio: window.devicePixelRatio,
         visible: !panel.hidden && style.visibility !== 'hidden' && box.width > 0 && box.height > 0 };
     };
     // Production registered its observer when the panel opened. This observer
@@ -293,6 +301,9 @@ export async function expectAnchorFollowsUnfold(page, surfaces) {
   await surfaces.viewTrigger.click();
   const samples = await measurement;
   expect(samples.every(sample => sample.visible)).toBe(true);
-  expect(Math.max(...samples.map(sample => sample.offset))).toBeLessThanOrEqual(2);
+  // Measure corrected, strictness kept: the join may differ from the ring only by the one-device-pixel rounding
+  // trigger-anchor.js applies, so any lag while the bar unfolds still fails.
+  const devicePixel = 1 / samples[0].devicePixelRatio;
+  expect(Math.max(...samples.map(sample => sample.offset)), `join offset (allowed ${devicePixel}px)`).toBeLessThanOrEqual(devicePixel);
   await surfaces.viewTrigger.click();
 }

@@ -51,6 +51,8 @@ test('FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are
         expect(await markers.readBadge(marker), `${source.name}: the Album Details marker is the Gallery badge`).toEqual(galleryBadge);
         const collapsed = (await markers.readBox(marker)).width;
 
+        // Web shows the markers while the artwork is hovered (INT-040): the pointer reaches the art, then its marker.
+        await markers.detailsArtwork.hover();
         const opening = await markers.startFrames(marker);
         await marker.hover();
         await expect(marker).toContainText(source.name);

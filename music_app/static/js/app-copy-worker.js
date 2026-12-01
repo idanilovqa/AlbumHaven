@@ -104,11 +104,11 @@
       return false;
     }
   };
-  // Busy paths the copy will never keep (audio, playback, server checks, downloads): Chrome sends
+  // Busy paths the copy will never keep (playback, server checks, downloads): Chrome sends
   // them straight to the network. Never route "everything but what this version keeps" there:
   // a tab keeps the routes of the version it started under, so a later version could not keep a
   // new path in tabs already open until they reload.
-  const NETWORK_PATHS = ['/track', '/playback/*', '/health', '/status', '/downloads/*'];
+  const NETWORK_PATHS = ['/playback/*', '/health', '/status', '/downloads/*'];
 
   const noStore = response => /(?:^|,)\s*no-store\b/i.test(response.headers.get('Cache-Control') || '');
   const immutable = response => /\bimmutable\b/i.test(response.headers.get('Cache-Control') || '');

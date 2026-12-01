@@ -421,6 +421,10 @@ export class TrackModalActions {
     };
   }
 
+  async readTrackIdAt(index) {
+    return String(await this.trackModal.playButtonAt(index).getAttribute('data-track-id') || '');
+  }
+
   async readTrackTitles() {
     // parity-check: allow-read-only-measurement-evaluate -- one atomic read of production modal track titles
     return this.trackModal.playButtons.evaluateAll((buttons) => (

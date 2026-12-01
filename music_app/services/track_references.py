@@ -119,24 +119,6 @@ class TrackReferenceStore:
                     resolved[row["reference"]] = row["private_path"]
         return resolved
 
-    def is_track_file(self, library_id: int, path: str) -> bool:
-        """Whether `path` is a track file of this library's inventory (legacy `/track?path=`).
-        A named file answers from memory; anything else asks the inventory itself, never a miss."""
-        with self._lock:
-            if (library_id, path) in self._by_path:
-                return True
-        try:
-            with self._lease() as connection:
-                return connection.execute(
-                    """select 1 from library.local_track_files f
-                       join library.local_tracks t on t.id = f.track_id
-                       where t.library_id = %s and f.private_path = %s""",
-                    (library_id, path),
-                ).fetchone() is not None
-        except psycopg.Error as error:
-            _LOGGER.warning("track references: inventory check failed (%s); answered not found", type(error).__name__)
-            return False
-
     def _remember(self, library_id: int, path: str, reference: str) -> None:
         with self._lock:
             self._misses.pop((library_id, path), None)

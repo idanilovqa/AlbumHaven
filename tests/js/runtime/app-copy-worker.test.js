@@ -844,7 +844,7 @@ test('in Chrome, only busy paths the copy never keeps skip the worker, so a late
   assert.equal(added[0].source, 'network');
   assert.equal(added[0].condition.not, undefined, 'never "everything but what this version keeps"');
   const network = added[0].condition.or.map(rule => rule.urlPattern.pathname);
-  assert.deepEqual(network, ['/track', '/playback/*', '/health', '/status', '/downloads/*']);
+  assert.deepEqual(network, ['/playback/*', '/health', '/status', '/downloads/*']);
 });
 
 // ---- Browsers: the server first, the copy when it does not answer (IAR-W01, IAR-W05) ----

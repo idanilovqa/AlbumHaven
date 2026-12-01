@@ -1343,20 +1343,6 @@ async def refresh(request: Request) -> RedirectResponse:
     return RedirectResponse(location, status_code=302)
 
 
-@router.get("/track")
-def track(request: Request, path: str = "") -> FileResponse:
-    # Only track files of the actor's library: any other file under a root (a cover, a booklet)
-    # is not a track (design: opaque track references).
-    store = getattr(request.app.state, "track_reference_store", None)
-    library_id = cover_library_id(getattr(request.state, "current_actor", None))
-    if not path or store is None or library_id is None or not store.is_track_file(library_id, path):
-        return _not_found()
-    resolved = resolve_configured_media_path(_app_config(request), path)
-    if resolved is None:
-        return _not_found()
-    return _conditional_file_response(request, resolved)
-
-
 @router.get("/loops/media/{loop_id}")
 async def saved_loop_media(request: Request, loop_id: str) -> FileResponse:
     resolved = await run_in_threadpool(resolve_loop_media_path, _app_config(request), loop_id, **(await saved_loop_scope(request)))

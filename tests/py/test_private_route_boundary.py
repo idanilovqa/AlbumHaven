@@ -76,7 +76,7 @@ def test_private_routes_have_explicit_action_classification():
     [
         ("GET", "/status", "app.status.read"),
         ("GET", "/", "app.shell.read"),
-        ("GET", "/track", "library.media.read"),
+        ("GET", "/playback/waveform", "library.media.read"),
         ("POST", "/refresh-api", "library.refresh"),
         ("POST", "/utilities/edit-tags", "library.files.edit_tags"),
         ("POST", "/playback/session/scrobble", "integration.lastfm.scrobble"),
@@ -175,8 +175,8 @@ def _app(actor):
     async def status():
         return {"private": True}
 
-    @app.get("/track")
-    async def track():
+    @app.get("/playback/waveform")
+    async def waveform():
         return {"media": True}
 
     @app.post("/mutation")
@@ -560,7 +560,7 @@ def test_media_resource_is_privacy_minimized_before_policy_and_resolved_after_au
 
     status, _ = _request(
         app,
-        "/track",
+        "/playback/waveform",
         query="path=C%3A%5CMusic%5Cprivate.mp3",
     )
 
@@ -684,7 +684,7 @@ def test_authenticated_get_refreshes_stale_session_csrf_cookie_after_key_rotatio
 
 @pytest.mark.parametrize("authenticated", [False, True])
 @pytest.mark.parametrize("path, query", [
-    ("/track", "path=C%3A%5CMusic%5Cprivate.mp3"),
+    ("/playback/waveform", "path=C%3A%5CMusic%5Cprivate.mp3"),
     ("/utilities/cover-lookup/remote-image", "url=https%3A%2F%2Fprivate.test%2Fcover.jpg"),
 ])
 def test_cold_private_resource_initializes_auth_before_hashing(monkeypatch, authenticated, path, query):
@@ -745,7 +745,7 @@ def test_loop_resource_reference_uses_policy_grammar(reference, route):
     app.state.policy_constraint_resolver = lambda context: (
         contexts.append(context) or PolicyEvaluationConstraints()
     )
-    path = "/track" if route == "query" else f"/loops/media/{reference}"
+    path = "/playback/waveform" if route == "query" else f"/loops/media/{reference}"
     query = f"loop_id={quote(reference)}" if route == "query" else ""
 
     status, _ = _request(app, path, query=query)
@@ -782,7 +782,6 @@ def test_saved_loop_waveform_uses_practice_authority_without_granting_track_wave
     app, _ = _app(CurrentActor(state=ActorState.ACTIVE, account_id=7, session_id=11,
         current_library_id=41, library_relationships=(LibraryRelationship(41, "member", False),),
         capability_grants=(CapabilityGrant(key, "library", 41),)))
-    app.add_api_route("/playback/waveform", lambda: {"waveform": True})
     status, _ = _request(app, "/playback/waveform", query=query)
     assert status == expected
 

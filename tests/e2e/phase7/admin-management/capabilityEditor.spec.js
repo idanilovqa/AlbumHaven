@@ -106,6 +106,8 @@ test('FTC-CAP-AUDIT-013 Practice retains owned loop artwork waveform and playbac
   await settingsModalAppBarActions.closeSettings();
   await openCapabilityFixtureAlbum(galleryActions);
   const track = await trackModalActions.playTrackAt(0);
+  const trackId = await trackModalActions.readTrackIdAt(0);
+  expect(trackId).not.toBe('');
   await globalPlayerActions.waitForCurrentTrack({ path: track.path, trackTitle: track.title });
   await globalPlayerActions.waitForFullTrackTiming();
   await globalPlayerActions.pauseIfPlaying();
@@ -131,7 +133,7 @@ test('FTC-CAP-AUDIT-013 Practice retains owned loop artwork waveform and playbac
   expect(evidence.nonZeroSamples).toBeGreaterThan(0);
   expect(evidence.frameCount).toBeGreaterThan(0);
   await expect(ui.player).toBeHidden();
-  const denied = await authenticatedPageGet(page, `/track?path=${encodeURIComponent(track.path)}`);
+  const denied = await authenticatedPageGet(page, `/playback/waveform?track=${encodeURIComponent(trackId)}`);
   expect(denied.status()).toBe(403);
   expect(await denied.json()).toEqual({ detail: 'Action not permitted.' });
   await assertOwnedLoopControls(page, utilityLoopsActions, { visible: ['practice'] }, loopName);

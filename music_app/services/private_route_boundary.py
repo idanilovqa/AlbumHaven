@@ -110,7 +110,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/virtual-artists/recent"): "library.virtual_discography.read",
     ("GET", "/virtual-artists/{virtual_artist_ref}"): "library.virtual_discography.read",
     ("GET", "/virtual-releases/{virtual_release_ref}"): "library.virtual_discography.read",
-    ("GET", "/track"): "library.media.read",
     ("GET", "/cover"): "library.artwork.read",
     ("GET", "/cover/{reference}"): "library.artwork.read",
     ("GET", "/loops/media/{loop_id}"): "library.loops.media.read",
@@ -457,7 +456,7 @@ def _matched_route_path(app: FastAPI, request: Request) -> str:
 
 
 def _private_resource(request: Request, route_path: str) -> ResourceScope | None:
-    if route_path in {"/track", "/cover", "/playback/waveform"}:
+    if route_path in {"/cover", "/playback/waveform"}:
         loop_id = str(request.query_params.get("loop_id") or "").strip()
         if loop_id:
             return ResourceScope("loop", _safe_reference(loop_id, request))

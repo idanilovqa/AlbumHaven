@@ -220,7 +220,7 @@ test('FTC-PERMISSIONS-007 rejects expired sessions across HTML, API, and media w
   const api = await page.request.get('/status');
   expect(api.status()).toBe(401);
   const privatePath = 'C:\\Private Music\\secret.flac';
-  const media = await page.request.get(`/track?path=${encodeURIComponent(privatePath)}`);
+  const media = await page.request.get(`/playback/waveform?track=${encodeURIComponent(privatePath)}`);
   expect(media.status()).toBe(401);
   expect(await media.text()).not.toContain(privatePath);
 });

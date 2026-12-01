@@ -1779,7 +1779,7 @@ def test_asgi_cover_route_records_only_revisioned_generated_previews(
     assert observed_recorders == [recorder, None, None]
 
 
-def test_asgi_track_and_loop_media_routes_preserve_private_file_policy(app, asgi_app, monkeypatch):
+def test_asgi_loop_media_routes_preserve_private_file_policy_and_track_paths_are_gone(app, asgi_app, monkeypatch):
     persisted_loops: list[dict[str, object]] = []
 
     class FakeSavedLoopsPostgresAdapter:
@@ -1813,17 +1813,12 @@ def test_asgi_track_and_loop_media_routes_preserve_private_file_policy(app, asgi
     preview_path = (loop_previews_dir(app.config, account_id=1, library_id=1) / "loop-1_pplus1.mp3").resolve()
     preview_path.write_bytes(b"preview-bytes")
 
+    # The retired `/track?path=` serves nothing, not even a named track file.
     track_status, _track_headers, track_body = run_asgi_request(
         asgi_app,
         "GET",
         "/track",
         query={"path": str(track_path)},
-    )
-    outside_status, _outside_headers, _outside_body = run_asgi_request(
-        asgi_app,
-        "GET",
-        "/track",
-        query={"path": str(track_path.parent.parent.parent / "outside.mp3")},
     )
     loop_status, _loop_headers, loop_body = run_asgi_request(asgi_app, "GET", "/loops/media/loop-1")
     preview_status, _preview_headers, preview_body = run_asgi_request(
@@ -1832,9 +1827,8 @@ def test_asgi_track_and_loop_media_routes_preserve_private_file_policy(app, asgi
         "/loops/pitch-preview/loop-1_pplus1",
     )
 
-    assert track_status == 200
-    assert track_body == b"track-bytes"
-    assert outside_status == 404
+    assert track_status == 404
+    assert b"track-bytes" not in track_body and str(track_path).encode() not in track_body
     assert loop_status == 200
     assert loop_body == b"loop-bytes"
     assert preview_status == 200

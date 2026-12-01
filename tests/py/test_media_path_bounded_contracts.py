@@ -16,7 +16,7 @@ import pytest
 
 from music_app.services import library_roots as library_roots_module
 from music_app.services.library_roots import normalize_library_root_settings
-from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file, run_asgi_request
+from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
@@ -81,28 +81,6 @@ def _measure_request(monkeypatch, request) -> OperationCounts:
         _CountingRootSettingsStore.counts = None
     assert status in {200, 204}
     return counts
-
-
-def test_track_route_contract_probes_only_the_requested_file_at_production_library_size(
-    asgi_app, tmp_path, monkeypatch,
-):
-    def run(album_count: int) -> OperationCounts:
-        music_dir = tmp_path / f"library-{album_count}"
-        _use_library(asgi_app, music_dir)
-        track = _seed_library(music_dir, album_count)[0]
-        name_track_file(asgi_app, track)
-        return _measure_request(monkeypatch, lambda: run_asgi_request(
-            asgi_app, "GET", "/track", query={"path": str(track)},
-        )[0])
-
-    measure_scale_pair(
-        interaction_id="py:routes/web_asgi.py#track",
-        small=20,
-        large=1_000,
-        run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 6, "open_calls": 1, "sql_statements": 1},
-        growth=("stat_calls", 0),
-    )
 
 
 def test_loop_create_route_contract_resolves_only_the_posted_source_at_production_library_size(

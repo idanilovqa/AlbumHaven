@@ -257,10 +257,14 @@ def _scan(monkeypatch, library, checked_at: dict[str, float], *, full_rescan=Fal
             publication_state=publication_state, **options,
         )
 
+    logged: list[str] = []
     scan_state.refresh_library_state(
         state,
         config={**library.config, "_LOCAL_COVER_INVENTORY": library.worker},
-        logger=SimpleNamespace(exception=lambda *_args: None, warning=lambda *_args: None),
+        logger=SimpleNamespace(
+            exception=lambda *_args: None, warning=lambda *_args: None,
+            info=lambda message, *_args: logged.append(message),
+        ),
         force=True,
         cache_lock=threading.Lock(),
         scan_music_incremental=scan,
@@ -269,6 +273,7 @@ def _scan(monkeypatch, library, checked_at: dict[str, float], *, full_rescan=Fal
         start_background_cover_refresh=lambda: None,
     )
     assert state["scan_outcome"] == "completed"
+    assert logged.count("Library scan cache loaded file_count=%d elapsed_ms=%.1f") == 1
 
 
 def _change_roots(monkeypatch, library, roots: list[dict[str, object]]) -> None:
@@ -428,6 +433,7 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
         for root_id, name in zip(root_ids, ("main", "extra"))
     ]
     rescanned = []
+    logged: list[str] = []
 
     class Adapter:
         def load_snapshot(self, _identity):
@@ -463,7 +469,10 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
                 rescan=lambda readable, *, configured: rescanned.append((readable, configured)),
             ),
         },
-        logger=SimpleNamespace(exception=lambda *_args: None, warning=lambda *_args: None),
+        logger=SimpleNamespace(
+            exception=lambda *_args: None, warning=lambda *_args: None,
+            info=lambda message, *_args: logged.append(message),
+        ),
         force=True,
         cache_lock=threading.Lock(),
         scan_music_incremental=scan,
@@ -476,6 +485,7 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
     assert rescanned == [([roots[0]["path"]], [root["path"] for root in roots])], (
         "exactly the readable root's folders are rebuilt, beside the scan's own pinned roots"
     )
+    assert logged.count("Library scan cache loaded file_count=%d elapsed_ms=%.1f") == 1
 
 
 @pytest.mark.parametrize("unreadable", ["away", "incomplete"])

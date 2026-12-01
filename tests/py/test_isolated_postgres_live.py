@@ -1795,21 +1795,15 @@ def test_live_problematic_files_retains_source_album_after_rarity_override(watch
     first = fixture.entry("Owner/Rarity Source/01.flac", album="Rarity Source")
     second = fixture.entry("Owner/Rarity Source/02.flac", album="Rarity Source")
     first["track_number"] = 2
-    cover = Path(first["path"]).with_name("cover.jpg")
-    cover.write_bytes(b"existing-test-cover")
-    for entry in (first, second):
-        entry.update(
-            cover_path=str(cover),
-            local_cover_width=1200,
-            local_cover_height=1200,
-        )
+    # An exception alone never lists an album (owner, 2026-11-30): this one is listed for its missing cover.
     fixture.seed(first, second)
     repository = PostgresLibraryBrowseRepository(
         fixture.config,
         connect=isolatedPostgres._connect,
     )
 
-    assert all(item["name"] != "Rarity Source" for item in repository.build_problematic_files_payload()["items"])
+    [listed] = [item for item in repository.build_problematic_files_payload()["items"] if item["name"] == "Rarity Source"]
+    assert listed["problem_reasons"] == ["Missing cover art"]
 
     set_track_exception_override(fixture.config, first["path"], "Non-album rarity")
     persist_structural_tag_edit_for_config(
@@ -1827,6 +1821,7 @@ def test_live_problematic_files_retains_source_album_after_rarity_override(watch
         for item in repository.build_problematic_files_payload()["items"]
         if item["name"] == "Rarity Source"
     )
+    assert item["problem_reasons"] == ["Missing cover art"]
     detail = repository.build_problematic_file_detail_payload(item["key"])
     assert detail is not None
     assert first["path"] in detail["track_paths"]
@@ -1886,6 +1881,12 @@ def _rate_live_album(fixture, album_key, rating=5):
                where albums.album_key = %s""",
             (rating, album_key),
         )
+
+
+def freeze_legacy_copy(connection):
+    """A database prepared before 0312 kept a copy of the legacy contract in the library row."""
+    connection.execute("""update library.libraries set metadata=jsonb_set(metadata,'{scan_cache,relation_views}',
+        library.local_relation_compatibility_views(id)) where library_kind='local'""")
 
 
 def _live_album_rows(fixture):
@@ -2286,13 +2287,14 @@ def test_live_one_album_identity_collision_does_not_roll_back_its_root(watcher_r
             "select id, library_id from library.local_artists where artist_key = 'owner'"
         ).fetchone()
         # A row keyed from another owner spelling already holds Owner / Demo Album / 2021.
-        connection.execute(
+        holder = connection.execute(
             """
             insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)
             values (%s, %s, 'owner (legacy)::demo album', 'Demo Album', 2021, '{"source": "legacy"}'::jsonb)
+            returning id
             """,
             (owner["library_id"], owner["id"]),
-        )
+        ).fetchone()
     retagged = {**retagged, "year": 2021}
     clean = {**fixture.entry("Owner/Clean Album/01.flac", album="Clean Album"), "year": 2021}
 
@@ -2304,9 +2306,14 @@ def test_live_one_album_identity_collision_does_not_roll_back_its_root(watcher_r
     assert result.revision > 0, "the rest of the root still publishes"
     albums, members = _live_album_rows(fixture)
     assert members[clean["path"]] == "owner::clean album"
-    assert albums["owner (legacy)::demo album"]["source"] == "legacy", "existing rows are untouched"
-    assert albums["owner::demo album"]["release_year"] == 2020, "the colliding album is withheld, not merged"
-    assert members[retagged["path"]] == "owner::demo album"
+    # The retag joins the album holding its identity, the one a full scan matches (29cb0e7b7).
+    assert members[retagged["path"]] == "owner (legacy)::demo album"
+    assert albums["owner (legacy)::demo album"]["release_year"] == 2021
+    assert "owner::demo album" not in albums, "the emptied album does not linger beside its holder"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select id from library.local_albums where album_key = 'owner (legacy)::demo album'"
+        ).fetchone()["id"] == holder["id"], "the holder keeps its identity"
 
 
 def test_live_nul_in_one_files_tags_does_not_block_its_root(watcher_repair_inventory):
@@ -9136,6 +9143,7 @@ def test_live_reconciliation_owner_replays_journaled_albums_so_tag_edits_resume(
         fixture.entry("Guest/Album Two/01.flac", artist="Guest", album="Album Two"),
     )
     with isolatedPostgres._connect(fixture.setup_url) as connection:
+        freeze_legacy_copy(connection)
         connection.execute("delete from library.local_relation_compatibility_state")
         connection.execute("""
             update library.local_albums albums set artist_id = other.id
@@ -9272,6 +9280,10 @@ def test_live_relation_snapshot_decodes_stay_on_start_up_and_saves_never_rebuild
 
     # Missing evidence runs the backfill once for that evidence state: a failure parks it, and neither a retry
     # nor a restarted owner runs it again; its phases show in /status.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        freeze_legacy_copy(connection)
+    # A database from before 0312 held that copy all along; the gallery catches up with the write that put it there.
+    gallery.ensure_gallery_projection_ready(fixture.config)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("delete from library.local_relation_compatibility_state")
     preparations, reported = [], []

@@ -2029,6 +2029,50 @@ test('latest optimistic local cover remains selected across stale gallery reconc
   );
 });
 
+// FTC-COVERS-028 (owner 2026-11-15): a reopen while a pasted save over cover.jpg is still in flight shows the
+// new picture as the selected cover.jpg card, even though the listing still names the replaced cover.jpg and
+// the album's earlier linked remote cover.
+test('a pasted save in flight over cover.jpg stays the selected card until the saved file is listed', () => {
+  const context = vm.createContext({
+    document: { getElementById: () => null },
+    state: { coverLookup: { modal: { album: null } } },
+    console,
+    getAlbumRequestKey: album => album.key,
+  });
+  vm.runInContext(helperSource, context, { filename: helperPath });
+
+  const album = { key: 'pasted-over-cover-jpg' };
+  const stale = {
+    local_covers: [
+      { candidate_cover_ref: '/a/cover.png', is_active: false },
+      { candidate_cover_ref: '/a/cover.jpg', sha256: 'OLD', cover_revision: 'old', width: 245, height: 230, is_active: false },
+    ],
+    active_cover_ref: '/a/cover.jpg',
+    selected_source_cover_ref: '',
+    remote_cover: { id: 'saved-remote:x', url: 'https://example.test/x.jpg' },
+  };
+  context.cacheCoverLookupGalleryPayload(album, stale);
+  context.cacheOptimisticLocalCoverGallery(album, {
+    candidate_cover_ref: '/a/cover.jpg',
+    preview_url: 'data:image/png;base64,NEW',
+    filename: 'cover.jpg',
+    width: 512,
+    height: 512,
+    pending_save: true,
+  });
+
+  const held = context.reconcileCoverLookupLocalInventory(album, stale, true);
+  const card = held.local_covers.find(cover => cover.candidate_cover_ref === '/a/cover.jpg');
+  assert.equal(held.selected_source_cover_ref, '/a/cover.jpg');
+  assert.equal(held.remote_cover, null);
+  assert.equal(card.is_active, true);
+  assert.equal(card.preview_url, 'data:image/png;base64,NEW');
+  assert.equal(card.sha256, undefined, 'the hash of the replaced file never names the new picture');
+  assert.equal(held.local_covers.filter(cover => cover.candidate_cover_ref === '/a/cover.jpg').length, 1);
+  // A second reopen while the save is still held is not confirmed by the same stale listing either.
+  assert.equal(context.reconcileCoverLookupLocalInventory(album, stale, true).selected_source_cover_ref, '/a/cover.jpg');
+});
+
 test('authoritative latest cover stays selected while an older addition remains pending', () => {
   const context = vm.createContext({
     document: { getElementById: () => null },

@@ -44252,11 +44252,6 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
     else if (confirmLocalInventory) mutation.deletedPaths.delete(path);
   });
   const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
-  if (confirmLocalInventory && mutation.selectedPath
-      && hasIncomingPath(mutation.selectedPath)
-      && coverLookupLocalPathMatches(selectedPath, mutation.selectedPath)) {
-    mutation.selectedPath = '';
-  }
   // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
   const confirms = (cover, path) => confirmLocalInventory && hasIncomingPath(path) && !cover?.pending_save
     && (!cover?.cover_revision || localCovers.some((incoming) => {
@@ -44288,6 +44283,14 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
     }
     localCovers = [cover, ...localCovers.filter((item) => !coverLookupLocalPathMatches(item?.candidate_cover_ref, path))];
   });
+  // The listing confirms the selection only once no unconfirmed card of this page's own sits at that path: a
+  // save in flight over cover.jpg is not confirmed by a listing that still names the replaced cover.jpg.
+  if (confirmLocalInventory && mutation.selectedPath
+      && hasIncomingPath(mutation.selectedPath)
+      && coverLookupLocalPathMatches(selectedPath, mutation.selectedPath)
+      && ![...mutation.addedCovers.keys()].some((path) => coverLookupLocalPathMatches(path, mutation.selectedPath))) {
+    mutation.selectedPath = '';
+  }
   const optimisticSelectedPath = mutation.selectedPath;
   const selectedInventoryPath = optimisticSelectedPath || selectedPath;
   if (selectedInventoryPath || mutation.addedCovers.size) {
@@ -44326,8 +44329,12 @@ function cacheOptimisticLocalCoverGallery(album, selectedCover) {
   const mutation = coverLookupLocalInventoryMutations.get(key)
     || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
   mutation.selectedPath = path;
-  if (!existing) {
+  // A save in flight also replaces a listed card (a pasted image saved over cover.jpg) until the server lists
+  // the saved file: a reopen before it lands shows the new picture, selected (FTC-COVERS-028).
+  if (!existing || selectedCover?.pending_save) {
+    const { sha256: _listedSha, cover_revision: _listedRevision, ...listed } = existing || {};
     mutation.addedCovers.set(path, {
+      ...listed,
       ...selectedCover,
       path,
       is_active: true,

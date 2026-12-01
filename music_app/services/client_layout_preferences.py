@@ -44,6 +44,29 @@ def default_preferences(profile: str) -> dict[str, object]:
     return result
 
 
+_SOURCE_ORDER = ("main_library", "new_arrivals", "hoard")
+_MOBILE_USER_AGENT = re.compile(r"Android|iPhone|iPad|iPod", re.IGNORECASE)
+
+
+def request_client_profile(user_agent: object, client_surface_class: object) -> str:
+    """The profile a page request reads, as client-device-preferences.js classifies it before it knows the viewport."""
+    if client_surface_class == "tv":
+        return "tv"
+    if client_surface_class == "mobile" or _MOBILE_USER_AGENT.search(str(user_agent or "")):
+        return "mobile"
+    return "web_desktop"
+
+
+def saved_gallery_categories(layout_context: Mapping[str, object], profile: str) -> list[str]:
+    """The Sources selection the account saved for this profile; empty when it shows every source or none."""
+    profiles = layout_context.get("profiles")
+    saved = (profiles.get(profile) or {}).get("gallerySources") if isinstance(profiles, Mapping) else None
+    if not isinstance(saved, Mapping):
+        return []
+    active = [source for source in _SOURCE_ORDER if saved.get(source) is not False]
+    return active if 0 < len(active) < len(_SOURCE_ORDER) else []
+
+
 def _choice(value: object, allowed: tuple[str, ...]) -> str:
     if not isinstance(value, str) or value not in allowed:
         raise ValueError("Invalid preference choice.")

@@ -969,7 +969,7 @@ def test_stale_projection_page_drops_an_album_deleted_since_publication(gallery_
     fixture = gallery_inventory
     repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
     params = {"gallery_page_size": "50"}
-    before = repository.build_root_startup_preview_payload(query_params=params, queue_projection_refresh=False)
+    before = repository.build_root_startup_preview_payload(query_params=params)
     second_key = next(
         album["key"] for group in before["artist_groups"] for album in group["albums"]
         if album.get("name") == "Second"
@@ -981,7 +981,7 @@ def test_stale_projection_page_drops_an_album_deleted_since_publication(gallery_
     assert page[3].get("projection_stale") is True
     assert second_key in {row["album_key"] for row in page[0]}, "the stale page still lists the deleted album"
 
-    after = repository.build_root_startup_preview_payload(query_params=params, queue_projection_refresh=False)
+    after = repository.build_root_startup_preview_payload(query_params=params)
 
     keys = {album["key"] for group in after["artist_groups"] for album in group["albums"]}
     assert second_key not in keys

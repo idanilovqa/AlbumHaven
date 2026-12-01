@@ -5,8 +5,8 @@ const { PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
 const { validatePerformanceChangeImpact } = require('./performance-change-impact.cjs');
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 
-const EXPECTED_TARGET_COUNT = 32;
-const EXPECTED_CASE_COUNT = 65;
+const EXPECTED_TARGET_COUNT = 33;
+const EXPECTED_CASE_COUNT = 66;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({
@@ -25,7 +25,7 @@ const CALIBRATION_POLICY = Object.freeze({
   exceptionsRequireOwnerApproval: true,
 });
 const SHARD_DEFINITIONS = Object.freeze([
-  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration' },
+  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
   { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },

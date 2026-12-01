@@ -40,12 +40,12 @@ test('sensitive browse, sidebar, modal, status, and mobile changes select their 
     ['music_app/static/js/app-copy.js', ['app-open-all-artists', 'artist-tree-scroll-navigation']],
     ['music_app/services/http_compression.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
     // Every HTML document render reads the account's layout preferences.
-    ['music_app/services/client_layout_preferences.py', ['app-open-all-artists', 'artist-tree-scroll-navigation']],
+    ['music_app/services/client_layout_preferences.py', ['app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-source-switch']],
     ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup']],
     ['music_app/static/js/runtime/cover-lookup-modal-and-drawer.js', ['cover-lookup']],
     ['music_app/services/cover_lookup_runtime.py', ['cover-lookup']],
     ['music_app/services/album_release_candidates.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
-    ['music_app/static/js/runtime/virtual-artist-grid.js', ['all-artists', 'selected-artist', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-artwork-diversity']],
+    ['music_app/static/js/runtime/virtual-artist-grid.js', ['all-artists', 'selected-artist', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-artwork-diversity', 'gallery-source-switch']],
     ['music_app/static/js/runtime/bootstrap-init.js', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity']],
     ['music_app/static/js/runtime/track-modal-lightbox-helpers.js', ['selected-artist', 'all-artists', 'gapless-playback', 'utility-problematic-files', 'problematic-files-focused']],
     ['music_app/static/js/runtime/status-ui-helpers.js', ['idle-memory', 'selected-artist', 'artist-tree-scroll-navigation']],
@@ -87,7 +87,7 @@ test('focused CI automatically includes required performance targets and shards'
   }, ['music_app/static/js/runtime/virtual-artist-grid.js'], contract);
   assert.deepEqual(result.focusedPerformanceTargets, [
     'scan-cached', 'all-artists', 'selected-artist', 'app-open-all-artists', 'artist-tree-scroll-navigation',
-    'gallery-artwork-diversity',
+    'gallery-artwork-diversity', 'gallery-source-switch',
   ]);
   assert.deepEqual(result.focusedPerformanceShards, [
     'synthetic-large-library', 'synthetic-production-library', 'scan-library', 'gallery-artwork-diversity',

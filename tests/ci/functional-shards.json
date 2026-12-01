@@ -799,6 +799,20 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+              "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+              "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
               "case": "FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits soundtrack guests accents and folder names apart",
               "area": "gallery-search"
@@ -1658,6 +1672,34 @@
               "test": "tests/e2e/specs/problemExclusionHeldPublication.spec.js",
               "case": "FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies",
               "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+              "case": "FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+              "case": "FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryRootsLifecycle.functional.spec.js",
+              "case": "FTC-LIBROOTS-024 a root used by another category or nested in one is refused and roots saved together index once",
+              "area": "integrations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year",
+              "area": "album-details"
             },
             {
               "config": "playwright.config.js",

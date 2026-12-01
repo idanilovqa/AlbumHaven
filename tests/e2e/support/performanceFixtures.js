@@ -530,6 +530,16 @@ function buildSearchBrowseFocusedLocalSummaryCards(_checkpoints, metricsPayload)
   ];
 }
 
+function buildGallerySourceSwitchSummaryCards(_checkpoints, metricsPayload) {
+  return [
+    {
+      label: 'Slowest Switch',
+      value: `${Math.round(Number(metricsPayload?.maximumSelectionReadyMs || 0))} ms`,
+      note: `${Number(metricsPayload?.sampleCount || 0)} switches from click to a ready gallery`,
+    },
+  ];
+}
+
 function buildRootAlbumBrowseFocusedLocalSummaryCards(_checkpoints, metricsPayload) {
   return [
     {
@@ -1373,6 +1383,18 @@ export const test = base.extend({
       intro: 'This synthetic performance report captures the visible root All Artists gallery flow through the selected library_browse repository. It is a focused seam checkpoint inside the broader synthetic performance suite.',
       buildSummaryCards: buildRootAlbumBrowseFocusedLocalSummaryCards,
       expectedTimingMetricIds: ['root-album-browse.rootAlbumBrowseApiMs'],
+    });
+  },
+
+  gallerySourceSwitchReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'gallery-source-switch',
+      reportId: 'gallerySourceSwitch',
+      caseId: 'FTC-GALLERY-SOURCES-004',
+      title: 'Gallery Sources Switch Benchmark',
+      intro: 'This synthetic performance report times each Sources switch on the large library, from the click to a settled gallery showing the selected sources.',
+      buildSummaryCards: buildGallerySourceSwitchSummaryCards,
+      expectedTimingMetricIds: ['gallery-source-switch.selectionReadyMs'],
     });
   },
 

@@ -527,6 +527,18 @@
         "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js"
       ],
       "targets": ["cold-start"]
+    },
+    {
+      "paths": [
+        "music_app/static/js/runtime/gallery-main-state.js",
+        "music_app/static/js/runtime/gallery-main-interactions.js",
+        "music_app/static/js/runtime/virtual-artist-grid.js",
+        "music_app/services/client_layout_preferences.py",
+        "music_app/routes/web_asgi.py"
+      ],
+      "targets": [
+        "gallery-source-switch"
+      ]
     }
   ]
 }

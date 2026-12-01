@@ -19,11 +19,11 @@ const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-1', 44],
-  ['gallery-search-visual-2', 64],
+  ['gallery-search-visual-2', 66],
   ['cover-providers-1', 30],
   ['cover-providers-2', 21],
   ['metadata-mutations', 36],
-  ['playback-utilities-1', 22],
+  ['playback-utilities-1', 26],
   ['playback-utilities-2', 24],
   ['playback-utilities-3', 24],
 ]);
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 265-case assignment', () => {
+test('functional shard contract pins the approved eight-way 271-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 265-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 265);
+  assert.equal(total, 271);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -932,6 +932,9 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     [
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
+      'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
+      'FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watcher warning stays dismissed until Full Rescan recovers it',
+      'FTC-LIBROOTS-024 a root used by another category or nested in one is refused and roots saved together index once',
       'FTC-UTIL-PROBLEMS-001 rolls back failed exclusion creation and reversion',
       'FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload',
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',
@@ -939,7 +942,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide',
     ].sort(),
   );
-  assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
+  assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
+    'FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year',
     'FTC-SETTINGS-I01 real folder picking preserves Cancel and validates saved root membership',
   ]);
   assert.deepEqual(waveInvocations(5).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
@@ -996,11 +1000,11 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
     ['gallery-search-visual-1', { cases: 44, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 64, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 66, waves: [1, 2, 3, 4] }],
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 21, waves: [1, 2] }],
     ['metadata-mutations', { cases: 36, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 22, waves: [1, 2, 3, 4] }],
+    ['playback-utilities-1', { cases: 26, waves: [1, 2, 3, 4] }],
     ['playback-utilities-2', { cases: 24, waves: [1, 2, 5] }],
     ['playback-utilities-3', { cases: 24, waves: [1, 2] }],
   ]);

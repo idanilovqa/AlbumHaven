@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 import hashlib
+from itertools import combinations
 from collections import defaultdict
 import json
 import logging
@@ -35,6 +36,17 @@ def gallery_projection_scope_key(view_state):
         if category in selected_categories
     ]
     return hashlib.sha256(json.dumps(scope, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def common_gallery_scope_params() -> tuple[dict[str, object], ...]:
+    """Every root scope a gallery request can name: each Sources combination and the New Arrivals page.
+
+    Startup builds them all; scans, the watcher and tag saves keep them current. No request builds a
+    scope (owner rule: no whole-library work on a request), so a first switch to a combination reads
+    a published scope like any other."""
+    slugs = library_category_slugs()
+    subsets = [list(subset) for size in range(1, len(slugs)) for subset in combinations(slugs, size)]
+    return ({}, {"gallery_scope": "new_arrivals"}, *({"category": subset} for subset in subsets))
 
 
 def projection_occurrences(snapshot):
@@ -778,60 +790,6 @@ def queue_gallery_projection_snapshot(config, context, view_state, snapshot, *, 
         config, context, view_state, snapshot, connect=connect), trailing=True, generation=context["generation"])
 
 
-def is_common_gallery_scope(view_state) -> bool:
-    """The two root scopes that startup builds and scans, the watcher and tag saves refresh."""
-    from music_app.services.library_browse_postgres import _root_sidebar_view_state
-
-    return gallery_projection_scope_key(view_state) in {
-        gallery_projection_scope_key(_root_sidebar_view_state(params))
-        for params in ({}, {"gallery_scope": "new_arrivals"})
-    }
-
-
-# (database URL, scope key) -> source generation at which a custom scope's first build failed.
-_FAILED_FIRST_BUILDS: dict[tuple[str, str], int] = {}
-# (database URL, scope key) -> source generation at which a first build waited for journaled relation changes.
-_DEFERRED_FIRST_BUILDS: dict[tuple[str, str], int] = {}
-
-
-def queue_gallery_scope_first_build(config, *, connect=None, view_state, generation, incremental_membership=False):
-    """A paged request's only build (6.5, option 1): the first build of a never-built custom scope, for that
-    scope alone and single-flight. After a failure, or while it waits for journaled relation changes, it is not
-    queued again until the source generation moves (or an owner drain ends the wait); once the scope has a
-    header, only its owners refresh it."""
-    if is_common_gallery_scope(view_state):
-        return None
-    key = (str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""), gallery_projection_scope_key(view_state))
-    with _PENDING_LOCK:
-        if generation in (_FAILED_FIRST_BUILDS.get(key), _DEFERRED_FIRST_BUILDS.get(key)):
-            return None
-    # Single-flight without a trailing rebuild: _queue decides under its own lock.
-    return _schedule_gallery_projection_refresh(
-        config, connect=connect, view_state=view_state, incremental_membership=incremental_membership,
-        first_build_generation=generation,
-    )
-
-
-def _first_build_ready(config, connect=None) -> bool:
-    """Whether a custom scope's first build may run now: read-only, with no advisory lock. False while any
-    relation change is journaled, including the album -1 / 0 rows that ask for a full rebuild (all belong to
-    their owners). Raises before startup initializes relations at the current builder version, so the failure
-    is recorded at its generation."""
-    from music_app.services.library_browse_postgres import _connect
-    from music_app.services.relation_projection_postgres import RELATION_PROJECTION_BUILDER_VERSION
-    from music_app.services.scoped_relation_projection import _CONTEXT
-
-    with (connect or _connect)(config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
-        context = _first(connection.execute(_CONTEXT))
-        if context is None or context.get("normalized_builder_version") != RELATION_PROJECTION_BUILDER_VERSION:
-            raise RuntimeError("Incremental gallery membership requires startup initialization.")
-        journaled = _first(connection.execute(
-            "select 1 as present from library.local_relation_dirty_albums where library_id = %s limit 1",
-            (context["library_id"],),
-        ))
-        return journaled is None
-
-
 def queue_journaled_relation_drain(config, *, connect=None):
     """The owner of a committed write's journaled albums (library.local_relation_dirty_albums) outside a scan,
     the watcher and startup: the keyed incremental drain, queued off the response path. It also retries the
@@ -851,73 +809,17 @@ def schedule_full_gallery_projection_refresh(config, *, connect=None):
     return _schedule_gallery_projection_refresh(config, connect=connect)
 
 
-def _schedule_gallery_projection_refresh(
-    config, *, connect=None, view_state=None, incremental_membership=False, first_build_generation=None,
-):
-    """``first_build_generation``: a request's first build of a custom scope (queue_gallery_scope_first_build)."""
-    first_build = first_build_generation is not None
+def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_membership=False):
     # The journal drain and the full refresh are separate single-flight slots: a trailing one never replaces
     # the other's queued run.
     key = "drain" if incremental_membership else "refresh"
     options = {"connect": connect}
-    if view_state is not None:
-        scope = {**view_state, "visible_library_categories": list(view_state.get("visible_library_categories") or [])}
-        scope_key = gallery_projection_scope_key(scope)
-        if not is_common_gallery_scope(scope):
-            key = ("refresh", scope_key)
-            options["view_state"] = scope
-
-    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
-
-    def refresh():
-        if not first_build:
-            return build()
-        first_build_key = (database_url, scope_key)
-        try:
-            result = build()
-        except Exception:
-            # Recorded before _queue releases the single-flight slot, so no request slips in between.
-            with _PENDING_LOCK:
-                _FAILED_FIRST_BUILDS[first_build_key] = first_build_generation
-            raise
-        with _PENDING_LOCK:
-            _FAILED_FIRST_BUILDS.pop(first_build_key, None)
-            if result.get("deferred"):
-                # The journaled changes and any full rebuild belong to their owners; the scope is built by a
-                # request after they move the generation or drain the journal. Nothing failed here.
-                _DEFERRED_FIRST_BUILDS[first_build_key] = first_build_generation
-            else:
-                _DEFERRED_FIRST_BUILDS.pop(first_build_key, None)
-        return result
-
-    def build_missing_custom_scope():
-        """The custom scope's membership, unless a header already exists; None when it does."""
-        from music_app.services.library_browse_postgres import _connect
-
-        with (connect or _connect)(config["ALBUM_HAVEN_APP_DATABASE_URL"]) as connection:
-            context = gallery_projection_context(connection)
-            header = _first(connection.execute("""
-                select 1 as present from library.gallery_membership_headers
-                where library_id = %(library_id)s and scope_key = %(scope_key)s
-                  and builder_version = %(builder_version)s
-            """, {"library_id": context["library_id"], "scope_key": scope_key,
-                    "builder_version": BUILDER_VERSION})) if context else None
-        if context and not header:
-            return _ensure_gallery_projection_ready(config, **options, allow_shared_seed=True)
-        return None
 
     def build():
         from music_app.services.relation_projection_postgres import RelationReconciliationRequired
         from music_app.services.relation_reconciliation import request_relation_reconciliation
         from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
 
-        if first_build:
-            if not incremental_membership:
-                return ensure_gallery_projection_ready(config, **options)  # options carry the one scope
-            # Read-only and lock-free (fix 3): a request never drains the journal or publishes relations.
-            if not _first_build_ready(config, connect):
-                return {"built": 0, "deferred": "relation_changes_pending"}
-            return build_missing_custom_scope() or {"built": 0}
         if not incremental_membership:
             return ensure_gallery_projection_ready(config, **options)
         try:
@@ -930,19 +832,12 @@ def _schedule_gallery_projection_refresh(
         if not result.get("initialized"):
             # Startup owns initialization; a write's owner has nothing to drain until then.
             return result
-        if result.get("updated"):
-            # Published: a first build waiting on these changes may run, whether or not the generation moved.
-            with _PENDING_LOCK:
-                for waiting in [entry for entry in _DEFERRED_FIRST_BUILDS if entry[0] == database_url]:
-                    del _DEFERRED_FIRST_BUILDS[waiting]
         if result.get("gallery_rebuild_required"):
             # The relations are published; membership is rebuilt from them in full.
             return ensure_gallery_projection_ready(config, connect=connect)
-        if "view_state" in options:
-            return build_missing_custom_scope() or result
         return result
 
-    return _queue(config, key, refresh, trailing=not first_build, allow_shared=incremental_membership)
+    return _queue(config, key, build, trailing=True, allow_shared=incremental_membership)
 
 
 def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):
@@ -1012,7 +907,7 @@ def initialize_gallery_membership(config, *, connect=None):
         context = gallery_projection_context(connection)
         if not context or any(
             not _ready_header(connection, context, _root_sidebar_view_state(params))
-            for params in ({}, {"gallery_scope": "new_arrivals"})
+            for params in common_gallery_scope_params()
         ):
             raise RuntimeError("Gallery membership changed during initial publication; startup is not ready.")
     return result
@@ -1056,7 +951,7 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
     )
     repository = browse.PostgresLibraryBrowseRepository(config, connect=connect)
     scopes = ([view_state] if view_state is not None else
-              [browse._root_sidebar_view_state(params) for params in ({}, {"gallery_scope": "new_arrivals"})])
+              [browse._root_sidebar_view_state(params) for params in common_gallery_scope_params()])
 
     def published_and_current():
         with repository._connect_to_database() as connection:

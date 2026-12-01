@@ -544,11 +544,9 @@ def test_postgres_root_startup_embedded_patch_preserves_preview_gallery(monkeypa
             *,
             query_params,
             library_state,
-            queue_projection_refresh=True,
         ):
             assert library_state is ready_library_state
             assert query_params.get("gallery_page_size") == "8"
-            assert queue_projection_refresh is False
             return preview_payload
 
         def build_root_sidebar_payload(self, *, query_params):

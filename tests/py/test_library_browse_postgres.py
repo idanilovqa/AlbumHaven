@@ -5261,16 +5261,8 @@ def test_root_startup_known_artist_prefix_keeps_bounded_balanced_preview(monkeyp
     })]
 
 
-@pytest.mark.parametrize(
-    ("queue_projection_refresh", "expected_refresh_count"),
-    # 6.5 (option 1): a bounded common preview never schedules a refresh, whatever the caller asks.
-    [(True, 0), (False, 0)],
-)
-def test_root_startup_bounded_preview_avoids_complete_sidebar_and_preserves_payload_semantics(
-    monkeypatch,
-    queue_projection_refresh,
-    expected_refresh_count,
-):
+# 6.5: a bounded preview never schedules a refresh.
+def test_root_startup_bounded_preview_avoids_complete_sidebar_and_preserves_payload_semantics(monkeypatch):
     from music_app.services import gallery_projection_postgres as gallery_projection
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -5362,7 +5354,6 @@ def test_root_startup_bounded_preview_avoids_complete_sidebar_and_preserves_payl
             },
         },
         bounded_gallery_only=True,
-        queue_projection_refresh=queue_projection_refresh,
     )
 
     assert [group["artist"] for group in payload["artist_groups"]] == ["Broadcast"]
@@ -5374,7 +5365,7 @@ def test_root_startup_bounded_preview_avoids_complete_sidebar_and_preserves_payl
     assert payload["artist_count"] == 1
     assert payload["initial_view_partial"] is True
     assert rating_calls and rating_calls[0][1][0]["artist_name"] == "Broadcast"
-    assert len(refresh_calls) == expected_refresh_count
+    assert refresh_calls == []
 
 
 def test_root_startup_preview_loads_relation_aliases_inside_repeatable_read_snapshot(monkeypatch):
@@ -19996,7 +19987,7 @@ def test_live_watcher_event_keeps_families_and_groups_the_found_artist_at_once(
         'Rhapsody of Fyre': 'Rhapsody of Fire', 'Rhapsody of Fira': 'Rhapsody of Fire',
     }
     assert _sidebar_counts(repository.build_root_startup_preview_payload(
-        query_params={}, sidebar_only=True, queue_projection_refresh=False,
+        query_params={}, sidebar_only=True,
     )) == {'Rhapsody of Fire': 4}
 
     # The queued background gallery refresh publishes the same families
@@ -20053,7 +20044,7 @@ def test_live_album_move_keeps_families_without_a_pending_rebuild(
     assert not patched['projection_stale_reason']
     assert patched['alias_to_canonical'].get('Rhapsody of Fyre') == 'Rhapsody of Fire'
     assert _sidebar_counts(repository.build_root_startup_preview_payload(
-        query_params={}, sidebar_only=True, queue_projection_refresh=False,
+        query_params={}, sidebar_only=True,
     )) == {'Rhapsody of Fire': 3}
 
 

@@ -5825,6 +5825,24 @@ function activeGallerySourceCategories(mainState) {
   return ['main_library', 'new_arrivals', 'hoard'].filter(source => mainState.sources?.[source] !== false);
 }
 
+// The address bar carries the Sources selection, so Back, Forward and reload return to it.
+function gallerySourcesLocationHref(href, mainState) {
+  const url = new URL(href);
+  url.searchParams.delete('category');
+  activeGallerySourceCategories(mainState).forEach((source) => url.searchParams.append('category', source));
+  return url.href === new URL(href).href ? null : url.href;
+}
+
+// Owner (2026-11-29): New Arrivals alone, loaded and holding no album, says so.
+function galleryEmptySourcesMessage({ mainState, view = {}, albumCount = 0, hydrationPending = false } = {}) {
+  const active = activeGallerySourceCategories(mainState);
+  if (!active.length) return 'Select at least one of the sources to see the Library';
+  if (active.length !== 1 || active[0] !== 'new_arrivals' || albumCount > 0 || hydrationPending) return '';
+  if (String(view.query || '').trim() || String(view.selected_artist || '').trim()) return '';
+  const loaded = view.loaded_library_categories || view.visible_library_categories || [];
+  return loaded.includes('new_arrivals') ? 'No new arrivals.' : '';
+}
+
 function gallerySourceScopesEqual(left = [], right = []) {
   return left.length === right.length && left.every(source => right.includes(source));
 }
@@ -9053,7 +9071,12 @@ function transitionGalleryMain(action, options = {}) {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
   }
-  if (action.type === 'toggle-source') window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+  if (action.type === 'toggle-source') {
+    window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+    const sourcesHref = window.location?.href && typeof window.history?.pushState === 'function'
+      ? gallerySourcesLocationHref(window.location.href, nextState) : null;
+    if (sourcesHref) window.history.pushState(window.history.state, '', sourcesHref);
+  }
   if (previousView !== state.gallery.mainState.view && virtualGrid) virtualGrid.lastKey = '';
   renderArtistGroups({ preserveScroll: true, preserveAbsoluteScroll: previousView === nextState.view });
   if (typeof syncMobileHome === 'function') syncMobileHome();
@@ -52446,6 +52469,11 @@ class VirtualArtistGrid {
   }
 
   patchRenderedSections(records, options = {}) {
+    // A Sources or Artist Family selection with nothing to show keeps its message through every repaint.
+    if (!records.length && this.emptySelectionMessage && this.containerEl) {
+      this.containerEl.innerHTML = buildGalleryEmptySelectionHtml(this.emptySelectionMessage);
+      return;
+    }
     // An uninitialized model must not clear the server-rendered startup preview.
     if (this._renderGeneration === 0 && !records.length) return;
     if (
@@ -52968,7 +52996,17 @@ function renderArtistGroups(options = {}) {
   // Home hides the gallery; restore its visibility before measuring virtual rows.
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const model = getFilteredGalleryMainModel();
-  const modeConfig = getGalleryModeConfig(state.gallery.mainState.view);
+  const mainState = state.gallery.mainState;
+  const modeConfig = getGalleryModeConfig(mainState.view);
+  const emptySelectionMessage = galleryEmptySourcesMessage({
+    mainState,
+    view: state.view,
+    albumCount: model.totals.albumCount,
+    hydrationPending: Boolean(state.gallery.pendingSourceHydrationCategories),
+  }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
+    ? 'Select at least one artist in Artist Family.'
+    : '');
+  if (virtualGrid) virtualGrid.emptySelectionMessage = emptySelectionMessage;
   const renderOptions = {
     ...options,
     showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
@@ -52979,12 +53017,6 @@ function renderArtistGroups(options = {}) {
     renderOptions,
     modeConfig.layoutConfig,
   );
-  const mainState = state.gallery.mainState;
-  const emptySelectionMessage = activeGallerySourceCategories(mainState).length === 0
-    ? 'Select at least one of the sources to see the Library'
-    : mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
-      ? 'Select at least one artist in Artist Family.'
-      : '';
   if (emptySelectionMessage && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
     virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml(emptySelectionMessage);

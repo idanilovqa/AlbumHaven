@@ -625,8 +625,9 @@ def test_gallery_preparation_cancellation_contract(monkeypatch, cancel_at):
             projection.ensure_gallery_projection_ready({}, cancel_requested=cancellation)
         published.assert_not_called()
     else:
-        assert projection.ensure_gallery_projection_ready({}, cancel_requested=cancellation) == {"built": 2}
-        assert published.call_count == 2
+        scopes = len(projection.common_gallery_scope_params())
+        assert projection.ensure_gallery_projection_ready({}, cancel_requested=cancellation) == {"built": scopes}
+        assert published.call_count == scopes
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -787,7 +788,6 @@ def test_startup_projection_probe_can_defer_refresh_work(monkeypatch):
     with pytest.raises(browse.GalleryProjectionPending):
         repository.build_root_startup_preview_payload(
             query_params={"gallery_page_size": "8"},
-            queue_projection_refresh=False,
         )
 
 
@@ -932,15 +932,16 @@ def test_pending_relation_rebuild_publishes_last_families_then_rebuilt_families(
 
     root_scope = gallery.gallery_projection_scope_key(browse._root_sidebar_view_state({}))
     grouped = [{"artist": "Кипелов", "artist_display": "Кипелов", "count": 3}]
+    every_scope = ["publish"] * len(gallery.common_gallery_scope_params())
     if relations == "ready":
-        assert store.events == ["publish", "publish"]
+        assert store.events == every_scope
         assert store.published[(root_scope, 1)] == grouped
     elif relations == "cold":
-        assert store.events == ["rebuild", "publish", "publish"]
+        assert store.events == ["rebuild", *every_scope]
         assert (root_scope, 1) not in store.published
         assert store.published[(root_scope, 2)] == grouped
     else:
-        assert store.events == ["publish", "publish", "rebuild", "publish", "publish"]
+        assert store.events == [*every_scope, "rebuild", *every_scope]
         # Before the rebuild: the family stays grouped and the new artist shows.
         assert sorted(store.published[(root_scope, 1)], key=lambda entry: entry["artist"]) == [
             {"artist": "Kipelov Live", "artist_display": "Kipelov Live", "count": 1},

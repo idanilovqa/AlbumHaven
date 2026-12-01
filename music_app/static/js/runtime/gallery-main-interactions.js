@@ -1258,7 +1258,12 @@ function transitionGalleryMain(action, options = {}) {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
   }
-  if (action.type === 'toggle-source') window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+  if (action.type === 'toggle-source') {
+    window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+    const sourcesHref = window.location?.href && typeof window.history?.pushState === 'function'
+      ? gallerySourcesLocationHref(window.location.href, nextState) : null;
+    if (sourcesHref) window.history.pushState(window.history.state, '', sourcesHref);
+  }
   if (previousView !== state.gallery.mainState.view && virtualGrid) virtualGrid.lastKey = '';
   renderArtistGroups({ preserveScroll: true, preserveAbsoluteScroll: previousView === nextState.view });
   if (typeof syncMobileHome === 'function') syncMobileHome();

@@ -42,7 +42,7 @@ const PERFORMANCE_SHARDS = Object.freeze({
     basePort: 4173,
     targets: [
       'idle-memory', 'all-artists', 'utility-rules', 'album-title-search', 'track-title-search',
-      'root-album-browse', 'app-open-all-artists', 'rules-focused', 'paired-search-calibration',
+      'root-album-browse', 'app-open-all-artists', 'rules-focused', 'paired-search-calibration', 'gallery-source-switch',
     ],
   },
   // The same profile released at the owner's library size (fixtures-v1.0.30-production-calibration).

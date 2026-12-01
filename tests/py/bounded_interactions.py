@@ -192,12 +192,16 @@ def _check_budgets(interaction_id: str, label: str, size: int, counts: Operation
         if metric not in values:
             violations.append(f"{interaction_id}: unknown budget metric {metric}")
         elif values[metric] > budget:
-            threads = getattr(counts, "by_thread", {}).get(metric)
-            breakdown = f" (by thread: {', '.join(f'{name}={count}' for name, count in sorted(threads.items()))})" if threads else ""
             violations.append(
-                f"{interaction_id}: {metric}={values[metric]} at cardinality {size} ({label}) exceeds budget {budget}{breakdown}"
+                f"{interaction_id}: {metric}={values[metric]} at cardinality {size} ({label}) exceeds budget {budget}"
+                f"{_thread_breakdown(counts, metric)}"
             )
     return violations
+
+
+def _thread_breakdown(counts: OperationCounts, metric: str) -> str:
+    threads = getattr(counts, "by_thread", {}).get(metric)
+    return f" (by thread: {', '.join(f'{name}={count}' for name, count in sorted(threads.items()))})" if threads else ""
 
 
 @functools.cache
@@ -282,7 +286,8 @@ def measure_scale_pair(
         if delta > allowed:
             violations.append(
                 f"{interaction_id}: {metric} grew from {getattr(small_counts, metric)} at {small} "
-                f"to {getattr(large_counts, metric)} at {large}; allowed growth {allowed}"
+                f"to {getattr(large_counts, metric)} at {large}{_thread_breakdown(large_counts, metric)}; "
+                f"allowed growth {allowed}"
             )
     if violations:
         raise AssertionError("\n".join(violations))

@@ -2362,11 +2362,62 @@ def load_fixture_profile(
         prepare_deploy_state(database_url)
 
 
+# Scenarios this repository owns, seeded before start like the pinned manifest's: product rows a user's own
+# edits would have written. Each names the fixture tracks by their portable key.
+REPOSITORY_SCENARIOS_PATH = Path(__file__).resolve().parents[2] / "tests" / "ci" / "fixture-scenarios.json"
+
+
+def load_repository_exception_override_scenario(
+    *, profile: str, definition: Mapping[str, Any], database_url: str,
+    connect: Callable[[str], Any],
+) -> None:
+    """Exception overrides, as Edit Tags saves them, for fixture tracks: a track the owner marked loose."""
+    if definition.get("profile") != profile:
+        raise ValueError("repository fixture scenario belongs to another profile")
+    overrides = definition.get("exceptionOverrides")
+    if not isinstance(overrides, list) or not overrides:
+        raise ValueError("repository fixture scenario requires exception overrides")
+    payloads: dict[str, str] = {}
+    for override in overrides:
+        ref = override.get("trackRef") if isinstance(override, dict) else None
+        exception_type = override.get("exceptionType") if isinstance(override, dict) else None
+        if not isinstance(ref, str) or not ref or not isinstance(exception_type, str) or not exception_type:
+            raise ValueError("repository fixture scenario overrides need a track reference and an exception type")
+        if ref in payloads:
+            raise ValueError("repository fixture scenario track references must be unique")
+        payloads[ref] = exception_type
+    with connect(database_url) as connection:
+        validate_connected_identity(connection, database_url)
+        libraries = connection.execute(
+            "select id from library.libraries where metadata->>'profile'=%s", (profile,),
+        ).fetchall()
+        if len(libraries) != 1:
+            raise ValueError("fixture scenario requires exactly one loaded profile library")
+        library_id = libraries[0][0]
+        tracks = connection.execute("""select t.metadata->>'fixture_track_key', t.id, t.track_key
+            from library.local_tracks t
+            where t.library_id=%s and t.metadata->>'fixture_track_key'=any(%s::text[])""",
+            (library_id, sorted(payloads))).fetchall()
+        if {row[0] for row in tracks} != set(payloads) or len(tracks) != len(payloads):
+            raise ValueError("fixture scenario track references are not fully loaded")
+        for ref, track_id, track_key in sorted(tracks):
+            connection.execute("""insert into library.exception_overrides
+                (library_id, track_id, track_key, override_payload) values (%s, %s, %s, %s::jsonb)""",
+                (library_id, track_id, track_key, json.dumps({"exception_type": payloads[ref]})))
+
+
 def load_fixture_scenario(
     *, fixture_root: Path, profile: str, scenario: str, database_url: str,
     connect: Callable[[str], Any] = psycopg.connect,
+    repository_scenarios_path: Path = REPOSITORY_SCENARIOS_PATH,
 ) -> None:
     validate_database_url(database_url)
+    repository_scenarios = json.loads(repository_scenarios_path.read_text(encoding="utf-8"))
+    if scenario in repository_scenarios:
+        load_repository_exception_override_scenario(
+            profile=profile, definition=repository_scenarios[scenario], database_url=database_url, connect=connect,
+        )
+        return
     fixture_root = fixture_root.resolve()
     definition = validate_manifest_profile(
         json.loads((fixture_root / "manifest.json").read_text(encoding="utf-8")), profile,

@@ -364,6 +364,33 @@ test('populated Loose Tracks paints before deferred table enhancements run', () 
   ]);
 });
 
+test('an artist Loose Tracks Back takes the shared page Back slot, not a header row of its own', () => {
+  const { context } = loadHelper();
+  loadLooseTracksHeaderOwners(context);
+  const overlay = new FakeElement('non-album-modal');
+  const header = new FakeElement('non-album-modal-header');
+  const table = new FakeElement('non-album-modal-table');
+  overlay.addEventListener = () => {};
+  overlay.querySelector = () => null;
+  overlay.classList.toggle = () => {};
+  table.querySelectorAll = () => [];
+  context.document.querySelectorAll = () => [];
+  context.document.addEventListener = () => {};
+  context.document.removeEventListener = () => {};
+  context.document.body.appendChild(overlay);
+  context.document.body.appendChild(header);
+  context.document.body.appendChild(table);
+  context.buildLooseTracksHeaderActionsHtml = () => '';
+  context.URL = URL;
+  context.state.view.selected_artist = 'E2E Rarity Artist';
+  context.state.view.non_album_tracks_deferred = false;
+  context.state.view.non_album_tracks = [{ path: 'D:/Music/Loose.flac', title: 'Loose', duration_seconds: 60 }];
+
+  context.openNonAlbumModal({ libraryWide: false });
+
+  assert.match(header.innerHTML, /class="[^"]*\bnon-album-modal-back page-gallery-bar__back\b/);
+});
+
 test('empty Loose Tracks does not offer Edit Tags', () => {
   const { context } = loadHelper();
   loadLooseTracksHeaderOwners(context);
@@ -614,6 +641,35 @@ test('library loose tracks automatically retry a deferred snapshot and follow in
   assert.equal(context.hasHydratedLibraryNonAlbumTracks(), true);
   context.state.status.inventory_mutation_revision = 8;
   assert.equal(context.hasHydratedLibraryNonAlbumTracks(), false);
+});
+
+test('an open library-wide Loose Tracks page asks again when the inventory moves (a file deleted on disk)', async () => {
+  const { context } = loadHelper();
+  const requested = [];
+  context.URL = URL;
+  context.updateGalleryMainControls = () => {};
+  context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
+  context.state.ui.nonAlbumLibraryWide = true;
+  context.state.status = { inventory_mutation_revision: 7 };
+  context.state.view = { visible_library_categories: ['main_library'], library_non_album_tracks: [
+    { path: '/music/one.flac', title: 'One' }, { path: '/music/two.flac', title: 'Two' }] };
+  context.state.view.library_non_album_tracks_hydrated_scope = context.getLibraryNonAlbumScopeKey();
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({ library_non_album_tracks: [{ path: '/music/one.flac', title: 'One' }] }) };
+  };
+
+  context.syncOpenLooseTracksToInventory();
+  assert.equal(requested.length, 0, 'the same inventory asks nothing');
+  context.state.status.inventory_mutation_revision = 8;
+  context.syncOpenLooseTracksToInventory();
+  context.syncOpenLooseTracksToInventory();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(requested.length, 1);
+  assert.equal(requested[0].searchParams.get('inventory_revision'), '8');
+  assert.deepEqual(context.state.view.library_non_album_tracks.map((track) => track.title), ['One']);
+  assert.equal(context.hasHydratedLibraryNonAlbumTracks(), true);
 });
 
 test('deferred non-album hydration accepts an equivalent reordered category scope', async () => {

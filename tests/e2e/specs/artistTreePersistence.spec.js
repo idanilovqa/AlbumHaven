@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { LIBRARY_WIDE_LOOSE_TRACKS } from '../helpers/looseTracksScenario.js';
 
 test('FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload', {
   tag: '@area:gallery-search',
@@ -70,7 +71,8 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
   await stepLogger.step('The side-bar button opens library-wide Loose Tracks', async () => {
     await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
     await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTracksModal).toBeVisible();
-    await expect(navigation.nonAlbumModalSubtitle).toHaveText(/^\d+ tracks?$/);
+    // The looseTracks scenario seeds real loose tracks: the page counts and lists exactly them.
+    await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE_LOOSE_TRACKS);
   });
   await stepLogger.step('NEW-005: a new search from Loose Tracks never flashes the previous search tree entry', async () => {
     // Owner (11-08 evening): after a Folkstone search, Loose Tracks, then a Devin search, Folkstone blinked as the
@@ -101,11 +103,13 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
     expect(firstMastodon, 'the new results render in the tree').toBeGreaterThanOrEqual(submitted);
     const whileSearching = frames.slice(submitted, firstMastodon);
     expect(whileSearching.filter((frame) => frame.metallica), JSON.stringify(frames.slice(0, firstMastodon + 1))).toEqual([]);
+    // NEW-005 (owner): while the search runs the library shows Loading instead of the previous results.
+    expect(whileSearching.some((frame) => frame.loading), JSON.stringify(frames.slice(0, firstMastodon + 1))).toBe(true);
     expect(frames.slice(firstMastodon).some((frame) => frame.metallica)).toBe(false);
   });
   await stepLogger.step('INT-033: on a phone the Loose Tracks page header shows "Loose Tracks / N tracks"', async () => {
-    const desktopCount = (await navigation.nonAlbumModalSubtitle.textContent()).trim();
-    const phone = new MobileLayoutPage((await freshBrowserSession.create({ phone: true })).page);
+    const phoneSession = await freshBrowserSession.create({ phone: true });
+    const phone = new MobileLayoutPage(phoneSession.page);
     await phone.page.goto('/');
     await phone.libraryButton.click();
     // The mode button only shows the Custom Collections tree; its Loose Tracks item opens the page.
@@ -116,10 +120,11 @@ test('FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons a
     await expect(title).toBeVisible();
     await expect(title).toHaveText('Loose Tracks');
     await expect(summary).toBeVisible();
-    await expect(summary).toHaveText(desktopCount);
+    await expect(summary).toHaveText(`${LIBRARY_WIDE_LOOSE_TRACKS.titles.length} tracks`);
     const header = await phone.readPageHeaderSummaryGeometry();
     expect(header).toMatchObject({ below: true, inView: true });
     expect(header.height).toBeGreaterThan(8);
+    await phoneSession.artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE_LOOSE_TRACKS);
   });
 });
 
@@ -175,8 +180,7 @@ for (const hydrationCase of [
       }
 
       await hydrationResponse;
-      await expect(navigation.nonAlbumModalSubtitle).toHaveText(/^\d+ tracks?$/);
-      await expect(artistPageSettingsActions.artistPageSettings.nonAlbumTracksModal).toBeVisible();
+      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE_LOOSE_TRACKS);
       await expect(navigation.artistTreeModeButton)
         .toHaveAttribute('aria-pressed', hydrationCase.expandArtistTree ? 'true' : 'false');
       await expect(navigation.libraryWideLooseTracksSideBarButton)

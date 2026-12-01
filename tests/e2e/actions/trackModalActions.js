@@ -418,6 +418,10 @@ export class TrackModalActions {
     return this.trackModal.readDetailedCoverImageCheckpoint();
   }
 
+  async readTrackRowGeometryAt(index) {
+    return this.trackModal.albumTrackTable.readRowGeometry(this.trackModal.trackRows.nth(index));
+  }
+
   async readTrackAt(index) {
     const row = this.trackModal.trackRowAt(index);
     const playButton = this.trackModal.playButtonAt(index);

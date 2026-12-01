@@ -1754,7 +1754,7 @@ def test_isolated_launcher_holds_database_lock_through_startup_and_teardown_clea
     monkeypatch.setattr(
         isolatedPostgres,
         "prepare_app_to_serve",
-        lambda _app: events.append("app.prepare-to-serve"),
+        lambda _app, _deploy_step="complete": events.append("app.prepare-to-serve"),
     )
     monkeypatch.setattr(isolatedLibraryApp, "ProviderFixtureService", RecordingProvider)
     monkeypatch.setattr(isolatedLibraryApp, "_runtime_config", lambda: {})
@@ -1998,7 +1998,7 @@ def test_isolated_launcher_preserves_and_reuses_runner_owned_restart_state(
     monkeypatch.setattr(
         isolatedPostgres,
         "prepare_app_to_serve",
-        lambda _app: events.append("app.prepare-to-serve"),
+        lambda _app, _deploy_step="complete": events.append("app.prepare-to-serve"),
     )
     monkeypatch.setattr(isolatedLibraryApp, "ProviderFixtureService", RecordingProvider)
     monkeypatch.setattr(isolatedLibraryApp, "_runtime_config", lambda: {})
@@ -6037,3 +6037,26 @@ def test_provider_port_resolves_from_base_url_or_port_environment():
         None,
         {"PLAYWRIGHT_PROVIDER_PORT": "4321"},
     ) == 4321
+
+
+def test_deploy_step_without_loose_tracks_prepares_problematic_files_only(monkeypatch):
+    """The deploy step skipped or interrupted after its Problematic Files part (FTC-LOOSE-PREP-001P): the app then
+    starts on the Loose Tracks store as it finds it; the complete step still runs the operator's script."""
+    import types
+
+    from music_app.services import library_browse_postgres, problematic_index
+    from scripts import prepare_duplicate_results
+    from tests.e2e.support import isolatedPostgres
+
+    calls = []
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", lambda config: ("repo", config))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository: calls.append(("pf", repository)))
+    monkeypatch.setattr(prepare_duplicate_results, "main",
+                        lambda argv, repository_factory: calls.append(("deploy", repository_factory())) or 0)
+    app = types.SimpleNamespace(state=types.SimpleNamespace(config={"k": "v"}))
+
+    isolatedPostgres.prepare_app_to_serve(app, "without-loose-tracks")
+    isolatedPostgres.prepare_app_to_serve(app)
+    assert calls == [("pf", ("repo", {"k": "v"})), ("deploy", ("repo", {"k": "v"}))]
+    with pytest.raises(ValueError):
+        isolatedPostgres.prepare_app_to_serve(app, "skip-everything")

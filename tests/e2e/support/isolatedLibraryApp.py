@@ -6033,7 +6033,7 @@ def main() -> None:
         # it serves (0188, 0268); tests then start on ready indexes, outside their own time limits.
         from tests.e2e.support.isolatedPostgres import prepare_app_to_serve
 
-        prepare_app_to_serve(app)
+        prepare_app_to_serve(app, os.environ.get("ALBUM_HAVEN_E2E_DEPLOY_STEP") or "complete")
         provider_service.gate_problematic_complete_list()
         provider_service.gate_cover_lookup_gallery()
         print(

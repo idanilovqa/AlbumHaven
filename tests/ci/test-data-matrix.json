@@ -740,17 +740,21 @@
     "test": "tests/e2e/specs/artistTreePersistence.spec.js",
     "case": "FTC-ARTIST-TREE-003 keeps the web navigation-tree header free of buttons and Loose Tracks as one side-bar button",
     "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
     "executionWave": 2,
     "databaseScenarios": [
-      "account-layout:artist-tree-side-bar"
+      "account-layout:artist-tree-side-bar",
+      "loose-tracks:seeded-owner-defects"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
       "navigation-tree-header-has-only-fold-control",
       "loose-tracks-single-side-bar-button-under-artist-tree",
-      "side-bar-buttons-draw-their-icons"
+      "side-bar-buttons-draw-their-icons",
+      "loose-tracks-page-lists-seeded-rows",
+      "search-shows-loading-while-it-runs"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:artist-tree-side-bar",
@@ -764,16 +768,19 @@
     "test": "tests/e2e/specs/artistTreePersistence.spec.js",
     "case": "FTC-ARTIST-TREE-004 keeps Loose Tracks selected after cold hydration without another navigation action",
     "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
     "executionWave": 2,
     "databaseScenarios": [
-      "account-layout:artist-tree-side-bar"
+      "account-layout:artist-tree-side-bar",
+      "loose-tracks:seeded-owner-defects"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
       "loose-tracks-selection-survives-cold-hydration",
-      "cold-hydration-does-not-trigger-a-second-navigation"
+      "cold-hydration-does-not-trigger-a-second-navigation",
+      "loose-tracks-page-lists-seeded-rows"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:artist-tree-cold-hydration-loose-tracks",
@@ -787,16 +794,19 @@
     "test": "tests/e2e/specs/artistTreePersistence.spec.js",
     "case": "FTC-ARTIST-TREE-005 keeps Artist Tree selected when expanded during cold Loose Tracks hydration",
     "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
     "executionWave": 2,
     "databaseScenarios": [
-      "account-layout:artist-tree-side-bar"
+      "account-layout:artist-tree-side-bar",
+      "loose-tracks:seeded-owner-defects"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-tree-selection-survives-cold-loose-tracks-hydration",
-      "cold-hydration-does-not-trigger-a-second-navigation"
+      "cold-hydration-does-not-trigger-a-second-navigation",
+      "loose-tracks-page-lists-seeded-rows"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:artist-tree-cold-hydration-artist-tree",
@@ -11387,20 +11397,25 @@
     "test": "tests/e2e/specs/mobileHomeReset.functional.spec.js",
     "case": "FTC-MOBILE-HOME-002 mobile Home closes Loose Tracks and renders Home",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:mobile-home-reset"
+      "search:mobile-home-reset",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "mobile-home-closes-loose-tracks",
       "mobile-home-restores-root-url",
-      "mobile-home-renders-without-retained-loose-tracks"
+      "mobile-home-renders-without-retained-loose-tracks",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-mobile-home-002",
+      "filesystemCopy": "media/cases/loose-mobile-home-002"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -11478,19 +11493,24 @@
     "test": "tests/e2e/specs/looseTracksNavigation.functional.spec.js",
     "case": "FTC-LOOSE-NAV-003 Loose Tracks opened from the drawer shows the hamburger that reopens the tree",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:loose-tracks-navigation"
+      "search:loose-tracks-navigation",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "loose-tracks-drawer-page-shows-hamburger-not-back",
-      "loose-tracks-page-hamburger-reopens-navigation-tree"
+      "loose-tracks-page-hamburger-reopens-navigation-tree",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-nav-drawer-hamburger",
+      "filesystemCopy": "media/cases/loose-nav-drawer-hamburger"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -11546,19 +11566,24 @@
     "test": "tests/e2e/specs/phoneHeaderSlots.functional.spec.js",
     "case": "FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 360px",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:phone-header-slots"
+      "search:phone-header-slots",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "phone-header-hamburger-one-slot-360",
-      "phone-header-main-text-one-slot-360"
+      "phone-header-main-text-one-slot-360",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-phone-header-slots-360",
+      "filesystemCopy": "media/cases/loose-phone-header-slots-360"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -11567,19 +11592,24 @@
     "test": "tests/e2e/specs/phoneHeaderSlots.functional.spec.js",
     "case": "FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 390px",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:phone-header-slots"
+      "search:phone-header-slots",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "phone-header-hamburger-one-slot-390",
-      "phone-header-main-text-one-slot-390"
+      "phone-header-main-text-one-slot-390",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-phone-header-slots-390",
+      "filesystemCopy": "media/cases/loose-phone-header-slots-390"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -11588,19 +11618,24 @@
     "test": "tests/e2e/specs/phoneHeaderSlots.functional.spec.js",
     "case": "FTC-PHONE-HEADER-SLOTS-001 the hamburger and main text keep one place on Home, an artist, Loose Tracks and Settings at 412px",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
     "databaseScenarios": [
-      "search:phone-header-slots"
+      "search:phone-header-slots",
+      "loose-tracks:seeded-owner-defects"
     ],
-    "filesystemScenarios": [
-      "media:synthetic-functional-core"
-    ],
+    "filesystemScenarios": [],
     "expectedContracts": [
       "phone-header-hamburger-one-slot-412",
-      "phone-header-main-text-one-slot-412"
+      "phone-header-main-text-one-slot-412",
+      "loose-tracks-page-lists-seeded-rows"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-phone-header-slots-412",
+      "filesystemCopy": "media/cases/loose-phone-header-slots-412"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -18405,6 +18440,195 @@
     "mutationOwnership": {
       "databaseIdentity": "case:gallery-source-switch-timing",
       "filesystemCopy": "settings-root-picker-fixture/Roots E2E Switch"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.synthetic-large-library.config.cjs",
+    "project": "synthetic-large-library",
+    "test": "tests/e2e/syntheticLargeLibrary/coldStartFirstPage.spec.js",
+    "case": "FTC-GALLERY-STARTUP-008P synthetic-large cold first start after a deploy › FTC-LOOSE-PREP-001P Loose Tracks shows its build progress while start-up rebuilds a store the deploy step skipped",
+    "profile": "synthetic-large-library",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "databaseScenarios": [
+      "large-library:loose-tracks-build-scale-outdated-store"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-large-library"
+    ],
+    "expectedContracts": [
+      "loose-tracks-preparation-note-percent-rises-never-decreases",
+      "loose-tracks-preparation-note-goes-when-build-ends-and-rows-show",
+      "loose-tracks-build-never-shows-empty-or-nothing-found",
+      "status-reports-loose-tracks-preparation-progress"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-loose-prep-001p"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-001 Non-album tracks is disabled in every frame without loose tracks and enabled with no dot with them",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "non-album-option-disabled-every-frame-without-loose-tracks",
+      "non-album-option-enabled-without-dot-every-frame-with-loose-tracks",
+      "library-wide-loose-tracks-enabled-every-frame",
+      "disabled-option-click-opens-nothing"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-001",
+      "filesystemCopy": "media/cases/loose-tracks-owner-001"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-002 library-wide Loose Tracks stays a page on its route with its rows and selected rail button through reload and Back and Forward and an artist round trip",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-tracks-route-and-page-not-dialog",
+      "loose-tracks-rows-after-reload",
+      "loose-tracks-back-forward-restore",
+      "loose-tracks-rail-button-drawn-selected",
+      "loose-tracks-section-header-has-no-length",
+      "loose-tracks-row-density-between-album-details-and-50px",
+      "loose-tracks-rows-after-artist-round-trip",
+      "desktop-logo-closes-loose-tracks-and-clears-url",
+      "section-collapse-hides-total-length",
+      "artist-loose-tracks-header-keeps-gallery-lines"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-002",
+      "filesystemCopy": "media/cases/loose-tracks-owner-002"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-003 a loose-only search opens Loose Tracks on its highlighted row during a scan and never shows Nothing found",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-only-search-opens-highlighted-row-during-scan",
+      "loose-only-search-never-shows-nothing-found",
+      "album-search-opens-no-loose-tracks",
+      "blur-clear-removes-loose-tracks-dots"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-003",
+      "filesystemCopy": "media/cases/loose-tracks-owner-003"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "exception-tracks-without-a-real-problem-are-not-listed",
+      "problem-mark-only-on-a-track-with-a-real-stated-problem",
+      "problem-mark-hover-names-real-reason",
+      "problem-mark-opens-its-problematic-files-entry"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-004",
+      "filesystemCopy": "media/cases/loose-tracks-owner-004"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-005 Loose Tracks redraws as a page through phone and desktop widths while a loose track plays",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-tracks-redraws-at-phone-width",
+      "loose-tracks-page-again-at-desktop-width",
+      "playback-continues-through-width-switches",
+      "player-art-reopens-loose-tracks",
+      "phone-columns-keep-number-track-length-and-path-only-in-landscape",
+      "phone-header-count-on-line-two"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-005",
+      "filesystemCopy": "media/cases/loose-tracks-owner-005"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+    "case": "FTC-LOOSE-OWNER-006 a loose track deleted on disk leaves the open Loose Tracks page and its count without a reload",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [
+      "media-copy:delete-seeded-loose-track"
+    ],
+    "expectedContracts": [
+      "deleted-loose-track-leaves-open-page-without-reload",
+      "loose-tracks-count-updates-after-watcher-deletion"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-tracks-owner-006",
+      "filesystemCopy": "media/cases/loose-tracks-owner-006"
     },
     "ownerApproval": "approved"
   }

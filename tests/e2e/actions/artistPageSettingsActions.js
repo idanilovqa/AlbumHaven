@@ -1,5 +1,11 @@
 import { expect } from '@playwright/test';
 
+import {
+  finishLooseTracksFrameRecording,
+  readHeaderGeometry,
+  startLooseTracksFrameRecording,
+} from '../helpers/looseTracksFrames.js';
+
 export class ArtistPageSettingsActions {
   async expectNonAlbumTrackPaths(paths) {
     for (const trackPath of paths) {
@@ -117,6 +123,101 @@ export class ArtistPageSettingsActions {
 
   async openLooseTrackInProblematicFiles(trackTitle) {
     await this.artistPageSettings.looseTrackProblemButton(trackTitle).click();
+  }
+
+  // Records every frame and DOM change from before `action` until `settle` resolves (helpers/looseTracksFrames.js).
+  async recordLooseTracksFrames(action, settle = async () => {}) {
+    const recording = await startLooseTracksFrameRecording(
+      this.artistPageSettings.page, this.artistPageSettings.looseTracksFrameSelectors);
+    let samples;
+    try {
+      await action();
+      await settle();
+    } finally {
+      // Stopping in finally keeps a failed step from leaving the recorder running.
+      samples = await finishLooseTracksFrameRecording(recording);
+    }
+    return samples;
+  }
+
+  // A disabled option takes no click: a real pointer click on it leaves the page and URL as they were.
+  async expectClickOnDisabledNonAlbumOptionOpensNothing() {
+    const { page, nonAlbumTracksButton, nonAlbumTracksModal } = this.artistPageSettings;
+    await expect(nonAlbumTracksButton).toBeDisabled();
+    const initialUrl = page.url();
+    const box = await nonAlbumTracksButton.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(nonAlbumTracksModal).toBeHidden();
+    expect(page.url()).toBe(initialUrl);
+  }
+
+  async readNonAlbumRowGeometry(trackTitle) {
+    return this.artistPageSettings.nonAlbumAlbumTrackTable.readRowGeometry(
+      this.artistPageSettings.nonAlbumTrackRowByTitle(trackTitle));
+  }
+
+  async openNonAlbumTracksFromOpenMenu(expectedCount, options = {}) {
+    await this.artistPageSettings.nonAlbumTracksButton.click({ noWaitAfter: true });
+    await this.expectNonAlbumTracksOpen(expectedCount, options);
+  }
+
+  // The Loose Tracks page as owner-approved: a page (not a dialog) whose header counts its tracks, whose rows are
+  // the expected tracks (never loading rows), and whose section headers carry a title and a count but no length.
+  async expectLooseTracksPage({ titles, sections }, options = {}) {
+    const timeout = options.timeout || 30000;
+    const page = this.artistPageSettings;
+    await expect(page.nonAlbumTracksModal).toBeVisible({ timeout });
+    await expect(page.nonAlbumTrackRows).toHaveCount(titles.length, { timeout });
+    await expect(page.nonAlbumLoadingRows).toHaveCount(0);
+    await expect(page.nonAlbumBusyTable).toHaveCount(0);
+    await expect(page.nonAlbumSubtitle).toHaveText(`${titles.length} ${titles.length === 1 ? 'track' : 'tracks'}`);
+    expect((await this.readNonAlbumTrackTitles()).sort()).toEqual([...titles].sort());
+    await expect(page.nonAlbumTrackSectionTitles).toHaveText(sections.map(({ title }) => title));
+    await expect(page.nonAlbumSectionHeadings).toHaveText(sections.map(({ title, count }) => (
+      new RegExp(`^\\s*${title}\\s*${count} tracks?\\s*$`, 'u'))));
+  }
+
+  async toggleNonAlbumSection(title) {
+    await this.artistPageSettings.nonAlbumSectionSummaryByTitle(title).click();
+  }
+
+  async readHeaderGeometry(header) {
+    return readHeaderGeometry(header, this.artistPageSettings.headerGeometrySelectors);
+  }
+
+  // UI-12: on a phone #, Track and Length stay whole in the table; File path shows only with room.
+  async expectPhoneLooseTrackColumns({ pathShown }) {
+    const page = this.artistPageSettings;
+    const viewport = page.page.viewportSize();
+    for (const cell of [page.nonAlbumNumberCells.first(), page.nonAlbumTrackCells.first(), page.nonAlbumDurationCells.first()]) {
+      await expect(cell).toBeVisible();
+      const box = await cell.boundingBox();
+      expect(box.x, 'the column starts on screen').toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, 'the column ends on screen').toBeLessThanOrEqual(viewport.width + 0.5);
+    }
+    if (pathShown) await expect(page.nonAlbumPathCells.first()).toBeVisible();
+    else await expect(page.nonAlbumPathCells.first()).toBeHidden();
+  }
+
+  // Plays a loose track from its row and returns its file path (the playback evidence's identity).
+  async playNonAlbumTrack(trackTitle) {
+    const row = this.artistPageSettings.nonAlbumTrackRowByTitle(trackTitle);
+    const path = String(await row.getAttribute('data-track-row-path') || '');
+    await row.hover();
+    await this.artistPageSettings.nonAlbumPlayButtonByTitle(trackTitle).click();
+    return path;
+  }
+
+  // Library-wide Loose Tracks on its own route (PERF-LOOSE-URL), as a page (CHAT-25), with its content.
+  async expectLibraryWideLooseTracksRoute(content, options = {}) {
+    await expect.poll(() => new URL(this.artistPageSettings.page.url()).pathname).toBe('/loose-tracks');
+    await this.expectLooseTracksPage(content, options);
+    await this.expectLooseTracksIsAPageNotADialog();
+  }
+
+  async expectLooseTracksIsAPageNotADialog() {
+    await expect(this.artistPageSettings.nonAlbumDialog).toHaveAttribute('role', 'region');
+    await expect(this.artistPageSettings.nonAlbumDialog).not.toHaveAttribute('aria-modal', /.*/);
   }
 
   async closeNonAlbumTracks(options = {}) {

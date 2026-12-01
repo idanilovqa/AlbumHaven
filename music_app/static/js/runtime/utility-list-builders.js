@@ -818,10 +818,16 @@ function resolveAlbumForPlayerTrack(track) {
 
 // The player's album opens on the first tap: from the albums this page already holds, else from
 // the server by the playing file. A miss says why instead of doing nothing.
+// The player's art and album link return to where the current track lives: its album, or the Loose Tracks it
+// was played from (owner SMALL-18).
 async function openPlayerTrackAlbum(track, modalOptions = {}) {
   const local = resolveAlbumForPlayerTrack(track);
   if (local) {
     openTrackModal(local, modalOptions);
+    return true;
+  }
+  if (track?.looseTracksOrigin && typeof openNonAlbumModal === 'function') {
+    openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
     return true;
   }
   const path = String(track?.path || '');

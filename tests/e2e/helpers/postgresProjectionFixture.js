@@ -130,3 +130,31 @@ export async function readFirstStartWork(options = {}) {
     .split(/\s+/).map((value) => Number.parseInt(value, 10));
   return { relationStates, galleryHeaders };
 }
+
+// Call only while the managed app is stopped (FTC-LOOSE-PREP-001P). Owner exceptions for many tracks, as Edit
+// Tags saves them, so the Loose Tracks store has tens of thousands of candidates, and the store as a builder
+// change leaves it: the next start rebuilds it while serving, long enough to watch its progress.
+export const LOOSE_TRACKS_BUILD_SCALE_TRACKS = 30000;
+const SEED_LOOSE_TRACKS_BUILD_SCALE_SQL = `
+with seeded as (
+  insert into library.exception_overrides (library_id, track_id, track_key, override_payload)
+  select t.library_id, t.id, t.track_key, '{"exception_type": "Interview"}'::jsonb
+  from library.local_tracks t
+  where not exists (select 1 from library.exception_overrides o where o.library_id = t.library_id and o.track_key = t.track_key)
+  order by t.id
+  limit ${LOOSE_TRACKS_BUILD_SCALE_TRACKS}
+  returning 1
+), outdated as (
+  update library.non_album_track_store_state set builder_version = 2 returning 1
+)
+select (select count(*) from seeded) || ' ' || (select count(*) from outdated);
+`;
+
+export async function seedLooseTracksBuildScale(options = {}) {
+  const [seeded, outdated] = (await runIsolatedSetupStatement(SEED_LOOSE_TRACKS_BUILD_SCALE_SQL, options))
+    .split(/\s+/).map((value) => Number.parseInt(value, 10));
+  if (seeded !== LOOSE_TRACKS_BUILD_SCALE_TRACKS || outdated !== 1) {
+    throw new Error(`Expected ${LOOSE_TRACKS_BUILD_SCALE_TRACKS} seeded loose tracks and one outdated store; got ${seeded} / ${outdated}.`);
+  }
+  return seeded;
+}

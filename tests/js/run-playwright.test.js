@@ -3937,6 +3937,37 @@ test('managed isolated restart request stops the old child and acknowledges only
   }
 });
 
+test('a managed restart without the Loose Tracks deploy step tells only the launcher, and unknown steps fail', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-deploy-step-'));
+  const deploySteps = [];
+  try {
+    const controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot, PLAYWRIGHT_PORT: '4330', PLAYWRIGHT_PROVIDER_PORT: '4332' },
+      ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(5670),
+      ports: [4330, 4332],
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv) {
+        deploySteps.push(activeEnv.ALBUM_HAVEN_E2E_DEPLOY_STEP);
+        return createFakeChildProcess(5671 + deploySteps.length);
+      },
+      autoStart: false,
+    });
+    const request = (body) => fs.writeFileSync(
+      path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body), 'utf8');
+    request({ nonce: 'deploy-step-1', deployStep: 'without-loose-tracks' });
+    await controller.processPendingRequest();
+    request({ nonce: 'deploy-step-2' });
+    await controller.processPendingRequest();
+    assert.deepEqual(deploySteps, ['without-loose-tracks', 'complete']);
+    request({ nonce: 'deploy-step-3', deployStep: 'skip-everything' });
+    await assert.rejects(controller.processPendingRequest(), /unknown deploy step/);
+    await controller.close().catch(() => {});
+  } finally {
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
 test('managed watcher cleanup derives its only path from runner media ownership', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-watcher-derived-'));
   const calls = [];

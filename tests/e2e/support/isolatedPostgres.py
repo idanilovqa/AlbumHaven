@@ -833,14 +833,26 @@ def _reset_owned_table_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def prepare_app_to_serve(app: Any) -> None:
-    """The deploy step itself, as an operator runs it: an app refuses to start without it."""
+DEPLOY_STEPS = ("complete", "without-loose-tracks")
+
+
+def prepare_app_to_serve(app: Any, deploy_step: str = "complete") -> None:
+    """The deploy step itself, as an operator runs it: an app refuses to start without it.
+
+    ``without-loose-tracks`` is the deploy step skipped or interrupted after its Problematic Files part: the app
+    starts on the Loose Tracks store as it finds it, and its start-up owner rebuilds an outdated one while serving."""
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from scripts import prepare_duplicate_results
 
-    if prepare_duplicate_results.main(
-        [], repository_factory=lambda: PostgresLibraryBrowseRepository(app.state.config),
-    ):
+    if deploy_step not in DEPLOY_STEPS:
+        raise ValueError(f"Unknown deploy step: {deploy_step!r}")
+    repository = PostgresLibraryBrowseRepository(app.state.config)
+    if deploy_step == "without-loose-tracks":
+        from music_app.services import problematic_index
+
+        problematic_index.prepare_for_serving(repository)
+        return
+    if prepare_duplicate_results.main([], repository_factory=lambda: repository):
         raise RuntimeError("scripts/prepare_duplicate_results.py failed; the E2E app must not serve.")
 
 

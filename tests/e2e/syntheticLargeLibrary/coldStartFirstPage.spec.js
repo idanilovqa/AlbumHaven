@@ -4,7 +4,8 @@ import { expect, test } from '../support/performanceFixtures.js';
 
 import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
 import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
-import { readFirstStartWork } from '../helpers/postgresProjectionFixture.js';
+import { readFirstStartWork, seedLooseTracksBuildScale } from '../helpers/postgresProjectionFixture.js';
+import { readPreparationNotePercents, sampleLooseTracksPreparationStatus } from '../helpers/looseTracksPreparation.js';
 import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js';
 
 const CASE_ID = 'FTC-GALLERY-STARTUP-008P';
@@ -144,5 +145,78 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       expectTimingBudget(expect.soft, timings.firstPageReadyMs, FIRST_PAGE_BUDGET, 'Cold first page ready'),
     );
     coldStartLocalReport.recordContractCompletion();
+  });
+
+  // Owner-approved 2026-11-29: the "Preparing Loose Tracks… N%" note on a real in-app build (no mocked status).
+  // Production reaches it when the deploy step was skipped or interrupted before its Loose Tracks part, or an update
+  // changed the store's builder: the app serves and its start-up owner rebuilds the store meanwhile.
+  test('FTC-LOOSE-PREP-001P Loose Tracks shows its build progress while start-up rebuilds a store the deploy step skipped', async ({
+    artistPageSettingsActions,
+    galleryActions,
+    managedAppLifecycle,
+    stepLogger,
+  }, testInfo) => {
+    requirePostgresRuntimeEnv('the Loose Tracks build progress check');
+    const { artistPageSettings } = artistPageSettingsActions;
+    // The page stays open across the restart, as a listener's would: its status poll then carries the build.
+    await stepLogger.step('Open library-wide Loose Tracks on the built store', async () => {
+      await galleryActions.goto('/loose-tracks');
+      await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible({ timeout: FIRST_START_BUILD_TIMEOUT_MS });
+    });
+
+    const startedAt = performance.now();
+    const status = sampleLooseTracksPreparationStatus(galleryActions, startedAt);
+    let frames = [];
+    try {
+      await stepLogger.step('Restart on many seeded loose tracks and an outdated store, skipping its deploy part, and record every frame until the build ends', async () => {
+        frames = await artistPageSettingsActions.recordLooseTracksFrames(async () => {
+          await managedAppLifecycle.stop();
+          try {
+            await seedLooseTracksBuildScale();
+          } finally {
+            await managedAppLifecycle.restartWithoutLooseTracksDeployStep();
+          }
+        }, async () => {
+          await expect.poll(() => status.samples.some((sample) => Number.isFinite(sample.percent)), {
+            timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [250],
+          }).toBe(true);
+          await expect.poll(() => (status.samples.length ? status.samples.at(-1).percent : 'none'), {
+            timeout: FIRST_START_BUILD_TIMEOUT_MS, intervals: [250],
+          }).toBe(null);
+          await expect(artistPageSettings.looseTracksPreparationNote).toHaveCount(0, { timeout: FIRST_START_BUILD_TIMEOUT_MS });
+          await expect(artistPageSettings.nonAlbumTrackRows.first()).toBeVisible({ timeout: FIRST_START_BUILD_TIMEOUT_MS });
+        });
+      });
+    } finally {
+      await status.stop();
+      await testInfo.attach('loose-tracks-build-evidence.json', {
+        body: Buffer.from(JSON.stringify({ status: status.samples, frames }, null, 2)),
+        contentType: 'application/json',
+      });
+    }
+
+    const reported = status.samples.filter((sample) => Number.isFinite(sample.percent));
+    const buildObservedMs = reported.length ? reported.at(-1).atMs - reported[0].atMs : 0;
+    console.log(`[FTC-LOOSE-PREP-001P] build seen in /status for ${buildObservedMs} ms over ${reported.length} samples`);
+    await stepLogger.step('/status reported the build progress and the note showed a rising percentage', async () => {
+      expect(reported.length, '/status reported loose_tracks_preparation').toBeGreaterThan(0);
+      expect(reported.filter((sample, index) => index > 0 && sample.percent < reported[index - 1].percent)).toEqual([]);
+      const percents = readPreparationNotePercents(frames);
+      expect(percents.length, `The page showed the build note (build seen for ${buildObservedMs} ms)`).toBeGreaterThan(0);
+      expect(percents.every(Number.isInteger), JSON.stringify(percents)).toBe(true);
+      expect(percents.filter((percent, index) => index > 0 && percent < percents[index - 1]), 'never decreases').toEqual([]);
+      expect(percents.at(-1), `rises (${JSON.stringify([...new Set(percents)])})`).toBeGreaterThan(percents[0]);
+    });
+
+    await stepLogger.step('The note goes when the build ends and the real rows show, with no empty frame', async () => {
+      const lastNote = frames.findLastIndex((frame) => frame.preparationNote);
+      expect(frames.slice(lastNote + 1).length, 'frames were recorded after the note went').toBeGreaterThan(0);
+      expect(frames.filter((frame) => frame.subtitle === '0 tracks' || frame.nothingFound || frame.emptyState),
+        'no frame shows an empty Loose Tracks or Nothing found').toEqual([]);
+      const final = frames.at(-1);
+      expect(final.preparationNote).toBe('');
+      expect(final.rows).toBeGreaterThan(0);
+      expect(final.subtitle).toMatch(/^[1-9][\d,]* tracks?$/u);
+    });
   });
 });

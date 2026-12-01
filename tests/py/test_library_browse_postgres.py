@@ -10936,6 +10936,40 @@ def _selected_artist_payload_for_exception_rows(monkeypatch, rows):
     )
 
 
+def test_selected_artist_payload_never_sends_its_loose_tracks_as_the_library_wide_list(monkeypatch):
+    """Owner NEW-LOOSE-RETURN-01 (11-29 hosted FTC-LOOSE-OWNER-002): after an artist, library-wide Loose Tracks showed
+    only that artist's loose track, because the artist payload sent them under library_non_album_tracks."""
+    from music_app.services import library_browse_postgres as browse_module
+
+    repository = browse_module.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(),
+        album_ratings_service=_EmptyAlbumRatingsService(),
+    )
+    artist_loose = {"path": "D:/Music/Rarity Artist/Album/01 Rarity.mp3", "title": "Rarity"}
+    library_loose = {"path": "D:/Music/Strays/01 Stray.mp3", "title": "Stray"}
+    monkeypatch.setattr(repository, "_load_selected_artist_rows", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(repository, "_load_non_album_entries", lambda **kwargs: (
+        ([artist_loose], [artist_loose, library_loose]) if kwargs.get("include_library_wide") else [artist_loose]))
+    monkeypatch.setattr(browse_module, "build_non_album_track_list", lambda entries, **_kwargs: list(entries))
+    monkeypatch.setattr(
+        browse_module,
+        "_selected_artist_family_context_from_state",
+        lambda *_args, **_kwargs: {
+            "family_artists": [], "relation_views": {}, "alias_to_canonical": {}, "canonical_to_aliases": {},
+        },
+    )
+    params = {"artist": "Rarity Artist", "surface": "albums", "omit_sidebar": "1", "include_non_album": "1"}
+
+    payload = repository.build_selected_artist_payload(query_params=params)
+    assert payload["non_album_tracks"] == [artist_loose]
+    assert "library_non_album_tracks" not in payload
+
+    payload = repository.build_selected_artist_payload(
+        query_params={**params, "include_library_wide_non_album": "1"})
+    assert payload["library_non_album_tracks"] == [artist_loose, library_loose]
+
+
 def test_postgres_track_file_entry_batch_uses_effective_persisted_exception_values(
     monkeypatch,
 ):
@@ -20769,3 +20803,24 @@ def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_chan
     [failed] = payload["failed_ignored_repairs"]
     assert failed["row_key"] == rows[3]["ignored_repair_key"]
     assert (failed["filename"], failed["problem_reason"], failed["failure_kind"]) == ("01 Here.flac", "Missing cover art", "error")
+
+
+def test_problematic_files_never_lists_an_album_for_its_exception_tracks_alone():
+    """Owner, 2026-11-30: Interview and Non-album rarity tracks are intentional, so an album is listed only for a
+    real problem with a stated reason (or a repair); its exception tracks alone list nothing and show no "!"."""
+    from music_app.services import library_browse_postgres as browse
+
+    def album(**changes):
+        entry = {"path": "/m/01.mp3", "title": "T1", "artist": "Various Artists", "album": "Outtakes",
+                 "album_artist": "Various Artists", "year": 2026, "track_number": 1, "exception_type": "Interview"}
+        return {"key": "various::outtakes", "name": "Outtakes", "album_artist": "Various Artists", "year": 2026,
+                "cover_path": "/c.png", "local_cover_width": 1200, "local_cover_height": 1200,
+                "tracks": [{"path": "/m/01.mp3", "title": "T1", "track_number": 1, "disc_number": 1,
+                            "exception_type": "Interview", "artist": "Various Artists"}],
+                "_file_entries": [entry], "_ignored_repair_keys": set(), "_separate_release_keys": set(),
+                "_duplicate_file_counts": {}, **changes}
+
+    assert browse._problematic_album_summary_payload(album()) is None
+    listed = browse._problematic_album_summary_payload(album(cover_path=None))
+    assert listed["problem_reasons"] == ["Missing cover art"]
+    assert listed["track_paths"] == ["/m/01.mp3"]

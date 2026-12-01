@@ -1,0 +1,27 @@
+{
+  "looseTracks": {
+    "profile": "functional-core",
+    "description": "Loose Tracks owner defects: one Non-album rarity whose sibling stays in its album (Problematic Files lists it) and a whole album of Interviews (a second artist's section).",
+    "exceptionOverrides": [
+      { "trackRef": "rarity-two-track-track-01", "exceptionType": "Non-album rarity" },
+      { "trackRef": "rarity-outtakes-track-01", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-02", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-03", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-04", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-05", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-06", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-07", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-08", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-09", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-10", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-11", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-12", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-13", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-14", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-15", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-16", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-17", "exceptionType": "Interview" },
+      { "trackRef": "rarity-outtakes-track-18", "exceptionType": "Interview" }
+    ]
+  }
+}

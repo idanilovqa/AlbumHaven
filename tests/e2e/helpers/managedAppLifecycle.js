@@ -233,6 +233,10 @@ export function createManagedAppLifecycle(options = {}) {
     restart() {
       return scheduleRestart('restart');
     },
+    // The deploy step skipped or interrupted before its Loose Tracks part: the app rebuilds an outdated store.
+    restartWithoutLooseTracksDeployStep() {
+      return scheduleRestart('restart', { deployStep: 'without-loose-tracks' });
+    },
     cleanupWatcherFixture(ownedDirectoryName = 'watcher-reconciliation') {
       const normalizedName = String(ownedDirectoryName || '').trim();
       if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(normalizedName)) {

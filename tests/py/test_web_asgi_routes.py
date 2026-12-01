@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 from pathlib import Path
 import re
 import threading
@@ -1463,7 +1464,8 @@ def test_asgi_view_data_omit_sidebar_skips_cached_library_hydration_for_follow_u
     assert build_calls == [[]]
 
 
-def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch):
+def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
     _authorize_loop_fixture(monkeypatch)
     from music_app.services.library_roots import normalize_library_root_settings
 
@@ -1666,6 +1668,10 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
     assert revalidated_preview_body == b""
     assert missing_preview_status == 404
     _assert_flask_like_private_media_not_found(missing_preview_headers, missing_preview_body)
+    # Every legacy `/track?path=` use is counted in the log, never with its path.
+    assert caplog.text.count("track: served a legacy path request") == 2
+    assert caplog.text.count("track: refused a legacy path request") == 2
+    assert str(track_path) not in caplog.text and str(outside_path) not in caplog.text
 
 
 def test_asgi_saved_loop_media_uses_owned_stored_legacy_artifact(

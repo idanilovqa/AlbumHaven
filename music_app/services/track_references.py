@@ -5,6 +5,10 @@ first time the server names that file, only for a file in the library's inventor
 same while the file keeps its path, across restarts, rescans, tag edits and database copies. A
 moved or renamed file is a new file with a new reference. Resolving a reference never grants
 anything by itself: each route still checks the actor's own permission for what it does.
+
+Anyone who may not read library paths (COL-07) receives a track's reference in place of its path, in
+the member form `ahtrack.<reference>[.<extension>]`, which every request may send back where it sent
+the path (`member_track_value`, `member_track_reference`).
 """
 
 from __future__ import annotations
@@ -12,6 +16,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable
 import logging
+from pathlib import PureWindowsPath
+import re
 import threading
 import time
 
@@ -28,6 +34,22 @@ _CACHE_SIZE = 100_000
 _MISS_SECONDS = 60.0
 # A page waits this long at most for a lease; past it the page leaves without track references.
 _CHECKOUT_TIMEOUT_SECONDS = 2.0
+MEMBER_TRACK_PREFIX = "ahtrack."
+_MEMBER_TRACK = re.compile(r"ahtrack\.([A-Za-z0-9_-]{22})(?:\.[A-Za-z0-9]{1,8})?")
+_EXTENSION = re.compile(r"\.([A-Za-z0-9]{1,8})$")
+
+
+def member_track_value(reference: str, path: str) -> str:
+    """What a member receives in place of a track's path: its reference, keeping only the file's
+    extension (the player's format checks read it)."""
+    extension = _EXTENSION.search(PureWindowsPath(path).name)
+    return MEMBER_TRACK_PREFIX + reference + (f".{extension.group(1).lower()}" if extension else "")
+
+
+def member_track_reference(value: object) -> str | None:
+    """The reference inside a member track value, or None for anything else."""
+    match = _MEMBER_TRACK.fullmatch(value) if isinstance(value, str) else None
+    return match.group(1) if match else None
 
 
 class TrackReferenceStore:
@@ -150,8 +172,10 @@ class TrackReferenceStore:
 
 
 def track_path_for_actor(store: TrackReferenceStore | None, actor, reference: str) -> str | None:
-    """The path of a track reference of the actor's current library (while a member), or None,
-    also when the database cannot answer: every caller then refuses the track as not found."""
+    """The path of a track reference (bare or in its member form) of the actor's current library
+    (while a member), or None, also when the database cannot answer: every caller then refuses the
+    track as not found."""
+    reference = member_track_reference(reference) or reference
     library_id = cover_library_id(actor)
     if store is None or library_id is None:
         return None

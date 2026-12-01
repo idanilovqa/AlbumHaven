@@ -4015,6 +4015,65 @@ def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknow
     asyncio.run(refused({**by_reference, "track": reference, "path": str(media_path)}, 4400))
 
 
+def test_pcm_socket_first_after_start_up_plays_a_members_track_by_the_references_it_received(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    """COL-07: a member names its track by `track` or by the member reference it received as the
+    `path`; both resolve through the store's database on a cold start (empty caches)."""
+    from music_app.services.track_references import TrackReferenceStore, member_track_value
+    from tests.py.asgi_testing import configure_test_bootstrap_actor
+
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_sample_rate",
+        lambda path: 44_100 if path == media_path else 0,
+    )
+    reference, foreign = "TrackReference00000001", "TrackReference00000002"
+    rows = [{"library_id": 1, "private_path": str(media_path), "reference": reference},
+            {"library_id": 2, "private_path": str(media_path), "reference": foreign}]
+    leases = []
+
+    class Database:
+        def __call__(self, _url, **_kwargs):
+            leases.append(1)
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, _sql, params):
+            found = [row for row in rows if row["reference"] in params[0]]
+            return SimpleNamespace(fetchall=lambda: found)
+
+    configure_test_bootstrap_actor(playback_app)
+    playback_app.state.track_reference_store = TrackReferenceStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=Database())
+    by_member_path = open_command(media_path, path=member_track_value(reference, str(media_path)))
+
+    async def played() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json({"type": "probe", "requestId": 7, "path": by_member_path["path"]})
+            assert (await socket.receive_json())["sampleRate"] == 44_100
+            await socket.send_json(by_member_path)
+            assert (await socket.receive_json())["type"] == "metadata"
+
+    async def refused(control: dict[str, object]) -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(control)
+            assert await socket.receive_close() == 4404
+
+    asyncio.run(played())
+    assert [decoder.command.path for decoder in decoder_factory.instances] == [media_path]
+    assert len(leases) == 1, "the cold store asked the database once, then answered from memory"
+    asyncio.run(refused(open_command(media_path, path=member_track_value(foreign, str(media_path)))))
+    asyncio.run(refused({"type": "probe", "requestId": 8, "path": "ahtrack.TrackReference00000404.wav"}))
+
+
 def test_pcm_socket_refuses_a_track_reference_when_the_actor_switched_library_while_it_resolved(
     playback_app,
     media_path,

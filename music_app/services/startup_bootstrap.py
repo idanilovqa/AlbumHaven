@@ -120,6 +120,7 @@ def _build_initial_album_preview(album: dict[str, object], *, public_safe: bool 
         "is_compilation": bool(source_album.get("is_compilation")),
         "cover_path": source_album.get("cover_path"),
         "cover_revision": source_album.get("cover_revision"),
+        "cover_file_sha256": source_album.get("cover_file_sha256"),
         "cover_preview_url": cover_preview_url,
         "remote_cover_url": source_album.get("remote_cover_url"),
         "remote_cover_thumbnail_url": source_album.get("remote_cover_thumbnail_url"),
@@ -187,7 +188,7 @@ def build_startup_cover_url(album: dict[str, object]) -> str:
         return canonical_preview_url
     cover_path = str(album.get("cover_path") or "").strip()
     if cover_path:
-        cover_revision = str(album.get("cover_revision") or "").strip()
+        cover_revision = str(album.get("cover_revision") or album.get("cover_file_sha256") or "").strip()
         version_token = cover_revision or f"process-{COVER_CACHE_PROCESS_TOKEN}"
         params = (
             f"path={quote(cover_path)}&size={_STARTUP_COVER_DISPLAY_SIZE}"

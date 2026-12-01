@@ -1947,6 +1947,12 @@ function albumHasDisplayCover(album) {
   );
 }
 
+// A cover URL's revision: the saved cover_revision, else the hash the local cover inventory published for the
+// album's current cover file. Only image addresses use the hash; it never identifies a saved art choice.
+function albumCoverUrlRevision(album) {
+  return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
+}
+
 function buildAlbumDisplayCoverUrl(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
@@ -1957,7 +1963,7 @@ function buildAlbumDisplayCoverUrl(album) {
   const canonicalPreviewUrl = String(album?.cover_preview_url || '').trim();
   if (!localCoverRef && canonicalPreviewUrl) return canonicalPreviewUrl;
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    const coverRevision = String(album?.cover_revision || '').trim();
+    const coverRevision = albumCoverUrlRevision(album);
     const rememberedStartupUrls = globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__ instanceof Map
       ? globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__
       : new Map();
@@ -1993,7 +1999,7 @@ function buildAlbumLightboxCoverUrl(album) {
   }
   const localCoverRef = String(album?.cover_ref || '').trim();
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    return buildCoverUrl(localCoverRef, { revision: String(album?.cover_revision || '').trim() });
+    return buildCoverUrl(localCoverRef, { revision: albumCoverUrlRevision(album) });
   }
   if (String(album?.remote_cover_url || '').trim() || String(album?.remote_cover_thumbnail_url || '').trim()) {
     return buildAlbumRemoteCoverUrl(album, { preferThumbnail: false });

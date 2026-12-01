@@ -1653,9 +1653,16 @@ function applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers = sta
   const signature = getAlbumPathSignature(album)
     || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   if (!signature) return;
+  // The chosen card's own address (its content hash when known, as buildCoverLookupCard names it), so the
+  // already-open Album Details shows the picture the card already decoded instead of fetching it again. A
+  // non-square image is chosen from the other-art section, which the cover listing does not hold.
+  const shownCard = selectedCandidate || (state.coverLookup.modal.otherArt || []).find((candidate) => (
+    String(candidate?.candidate_cover_ref || '').trim() === normalizedSourceRef
+  ));
   const src = buildCoverUrl(normalizedSourceRef, {
     size: 480,
-    revision: selectedCandidate?.cover_revision,
+    revision: localCardImageRevision(shownCard),
+    preferRevision: true,
   });
   // A listed card keeps the picture address it already showed (its file does not change), so the reopened
   // lookup paints its loaded image at once; only a card the listing never had borrows the cover's address.
@@ -3050,7 +3057,7 @@ function formatCoverLookupImageCount(count) {
 // that picture at once while the rest are still placeholders.
 function buildCoverLookupSelectedCoverPreviewUrl(album) {
   const coverRef = String(album?.cover_ref || '').trim();
-  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: album?.cover_revision }) : '';
+  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) }) : '';
 }
 
 function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '') {

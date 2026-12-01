@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.58 - 2026-12-01
+
+- On Android, returning to the app no longer reloads a page that is still waiting on a slow server ("Loading selection"): a page that draws counts as alive, so the app keeps it instead of showing a black screen and then Connecting. A request to a server that stops answering already gives itself up after a few seconds.
+
 ## 0.11.57 - 2026-11-30
 
 - Opening a Problematic Files detail whose separate-release key matches no album no longer reads the whole library's duplicate index on that request; it reads no duplicate candidates, so the detail opens without the library-wide read.

@@ -106,9 +106,10 @@ class ListenSessions(
         sendNowPlaying(track, session)
     }
 
-    /** `handleStreamingPlaybackPosition`. */
-    fun position() {
+    /** `handleStreamingPlaybackPosition`: the item heard has played up to [positionSeconds]. */
+    fun position(positionSeconds: Double) {
         val session = current ?: return
+        if (session.segmentActive) session.positionSeconds = max(session.segmentStart, positionSeconds)
         session.durationSeconds = round3(playingDurationSeconds())
         retryNowPlaying(session)
         scrobble(session)
@@ -147,8 +148,11 @@ class ListenSessions(
         current?.let { finalize(it, "ended", positionSeconds, durationSeconds, finishedFully = true) }
     }
 
+    /** The open stretch ends no earlier than its last known position; zero is a real position. */
     private fun trackChange(positionSeconds: Double, durationSeconds: Double) {
-        current?.let { finalize(it, "track-change", positionSeconds, durationSeconds, finishedFully = false) }
+        current?.let {
+            finalize(it, "track-change", max(positionSeconds, it.positionSeconds), durationSeconds, finishedFully = false)
+        }
     }
 
     /**
@@ -210,6 +214,7 @@ class ListenSessions(
         if (!session.segmentActive) {
             session.segmentActive = true
             session.segmentStart = max(0.0, positionSeconds)
+            session.positionSeconds = session.segmentStart
         }
         return session
     }
@@ -322,6 +327,7 @@ class ListenSessions(
             measuredFields(session, advance = true).forEach(body::put)
             body.put("total_listened_seconds", round3(session.listenedSeconds()))
             body.put("max_contiguous_seconds", round3(session.longestSegmentSeconds()))
+            body.put("segments", session.segmentsJson())
             session.scrobbleBody = body
         }
         val request = Pending()
@@ -462,6 +468,8 @@ class ListenSessions(
         val segments = mutableListOf<Pair<Double, Double>>()
         var segmentActive = false
         var segmentStart = 0.0
+        /** The last known position of the open stretch. */
+        var positionSeconds = 0.0
         var pausedAt = ""
         var scrobbled = false
         var scrobblePending = false
@@ -474,12 +482,23 @@ class ListenSessions(
         var lastfmUnavailable = false
         val retries = mutableMapOf<ListenEffect, Retry>()
 
-        fun listenedSeconds() = segments.sumOf { (start, end) -> max(0.0, end - start) }
+        /**
+         * `reportedListenSegments`: the closed stretches and the open one up to its last known
+         * position, which stays open, so the next report extends it.
+         */
+        private fun reported(): List<Pair<Double, Double>> =
+            if (segmentActive && positionSeconds > segmentStart) {
+                segments + (round3(segmentStart) to round3(positionSeconds))
+            } else {
+                segments
+            }
 
-        fun longestSegmentSeconds() = segments.maxOfOrNull { (start, end) -> max(0.0, end - start) } ?: 0.0
+        fun listenedSeconds() = reported().sumOf { (start, end) -> max(0.0, end - start) }
+
+        fun longestSegmentSeconds() = reported().maxOfOrNull { (start, end) -> max(0.0, end - start) } ?: 0.0
 
         fun segmentsJson() = JSONArray().also { array ->
-            segments.forEach { (start, end) -> array.put(JSONObject().put("start_seconds", start).put("end_seconds", end)) }
+            reported().forEach { (start, end) -> array.put(JSONObject().put("start_seconds", start).put("end_seconds", end)) }
         }
     }
 

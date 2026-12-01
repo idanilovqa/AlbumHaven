@@ -1520,10 +1520,10 @@ class NativePlaybackController(
     /** The web's `setCurrentPlayerTrack`: another track ends the listen of the one left. */
     private fun changeListenTrack(outgoing: QueueItem?, outgoingPositionMs: Long) {
         val incoming = queue.getOrNull(index)
-        // An unknown position or duration falls back to the incoming item's, as the web's snapshot does.
-        val positionMs = outgoingPositionMs.takeIf { it > 0 } ?: heldPositionMs
+        // The outgoing position is the outgoing item's, also at zero; an unknown duration falls back to
+        // the incoming item's, as the web's snapshot does.
         val durationMs = outgoing?.durationMs?.takeIf { it > 0 } ?: incoming?.durationMs ?: 0
-        listens.select(incoming?.listenTrack(), positionMs / 1000.0, durationMs / 1000.0)
+        listens.select(incoming?.listenTrack(), outgoingPositionMs / 1000.0, durationMs / 1000.0)
     }
 
     /** The web's gapless boundary: the outgoing listen ends complete and the incoming one starts. */
@@ -1641,7 +1641,7 @@ class NativePlaybackController(
         if (now - lastPositionEventMs < POSITION_INTERVAL_MS) return
         lastPositionEventMs = now
         emit { NativePlaybackEvent.Position(it) }
-        listens.position()
+        listens.position(positionMs() / 1000.0)
     }
 
     private fun positionMs(): Long {

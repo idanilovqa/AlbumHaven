@@ -84,14 +84,30 @@ function getListenScrobbleThreshold(durationSeconds) {
   return Math.min(duration * 0.5, MAX_SCROBBLE_THRESHOLD_SECONDS);
 }
 
+/**
+ * The stretches a report names: the closed ones and the open one up to its last known position,
+ * which stays open, so the next report extends it.
+ */
+function reportedListenSegments(session) {
+  const segments = (Array.isArray(session?.segments) ? session.segments : []).map(segment => ({
+    start_seconds: Number(segment.start_seconds || 0), end_seconds: Number(segment.end_seconds || 0),
+  }));
+  const start = Number(session?.activeSegmentStartSeconds) || 0;
+  const end = Number(session?.positionSeconds) || 0;
+  if (session?.segmentActive && end > start) {
+    segments.push({ start_seconds: Math.round(start * 1000) / 1000, end_seconds: Math.round(end * 1000) / 1000 });
+  }
+  return segments;
+}
+
 function totalListenedSeconds(session) {
-  return (Array.isArray(session?.segments) ? session.segments : []).reduce((sum, segment) => (
+  return reportedListenSegments(session).reduce((sum, segment) => (
     sum + Math.max(0, Number(segment?.end_seconds || 0) - Number(segment?.start_seconds || 0))
   ), 0);
 }
 
 function longestListenedSegmentSeconds(session) {
-  return (Array.isArray(session?.segments) ? session.segments : []).reduce((maxValue, segment) => {
+  return reportedListenSegments(session).reduce((maxValue, segment) => {
     const span = Math.max(0, Number(segment?.end_seconds || 0) - Number(segment?.start_seconds || 0));
     return Math.max(maxValue, span);
   }, 0);
@@ -290,6 +306,13 @@ function beginListenSegment(currentTime = null) {
   const startSeconds = Math.max(0, Number(currentTime == null ? getPlayerPlaybackSnapshot().currentTime : currentTime) || 0);
   session.segmentActive = true;
   session.activeSegmentStartSeconds = startSeconds;
+  session.positionSeconds = startSeconds;
+}
+
+/** The open stretch has played up to [currentTime]. */
+function noteListenPosition(session, currentTime) {
+  if (!session?.segmentActive) return;
+  session.positionSeconds = Math.max(Number(session.activeSegmentStartSeconds) || 0, Number(currentTime) || 0);
 }
 
 function closeListenSegment(currentTime = null, session = state.player.listenSession) {
@@ -350,6 +373,7 @@ async function maybeScrobbleListenSession(session) {
     ...buildMeasuredCompletionFields(session, { advance: true }),
     total_listened_seconds: Math.round(totalListenedSeconds(session) * 1000) / 1000,
     max_contiguous_seconds: Math.round(longestListenedSegmentSeconds(session) * 1000) / 1000,
+    segments: reportedListenSegments(session),
   };
   const scrobblePromise = postPlaybackSession(
     '/playback/session/scrobble',
@@ -394,6 +418,8 @@ function createListenSession(track) {
     segments: [],
     segmentActive: false,
     activeSegmentStartSeconds: 0,
+    // The last known position of the open stretch.
+    positionSeconds: 0,
     paused_at: '',
     paused_at_unix_ms: 0,
     pause_offset_seconds: 0,
@@ -456,10 +482,7 @@ async function finalizeListenSession(reason, options = {}) {
     completion_reason: String(reason || ''),
     scrobble_eligible: scrobbleEligible,
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map((segment) => ({
-      start_seconds: Number(segment.start_seconds || 0),
-      end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   };
   session.completionPayload = payload;
   try {
@@ -499,9 +522,7 @@ async function persistPausedListenSession(session = state.player.listenSession) 
     completion_reason: 'paused',
     scrobble_eligible: canScrobbleListenSession(session),
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map(segment => ({
-      start_seconds: Number(segment.start_seconds || 0), end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   };
   await postPlaybackSession('/playback/session/complete', payload);
   return true;
@@ -545,10 +566,7 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
     completion_reason: String(reason || 'unload'),
     scrobble_eligible: canScrobbleListenSession(session),
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map((segment) => ({
-      start_seconds: Number(segment.start_seconds || 0),
-      end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   } : null;
   const accepted = stagePlaybackOwnershipHandoff(
     completion?.measurement_version ? completion : null,

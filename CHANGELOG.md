@@ -1,12 +1,17 @@
 # Changelog
 
-## 0.11.61 - 2026-12-01
+## 0.11.62 - 2026-12-01
 
 - The app no longer sends song file paths to anyone who may not read them. Every answer names a song by its opaque ID, together with its file name, format and an opaque folder ID, and the web player, the waveform, album details, Edit Tags, Problematic Files, moving albums and "Open folder" all ask for songs by that ID; the server turns it back into the file. A path the app cannot name is left out rather than sent, and an answer it cannot name at all is refused instead of sent with paths.
 - Owners who may read library paths still see them where they need them: the full path in Problematic Files, Move Album, ignored problems, the Edit Tags folder files and the Edit Tags folder label and row tooltips, and the current scan file and cover folder in the status tooltip. Everyone else sees only the current file or folder name there.
 - Listeners see the file name in the Loose Tracks "File path" column instead of its folder path.
 - The device copy (Android app and browsers) never keeps those owner-only paths; it stores a placeholder in their place.
 - A queue saved by an earlier version keeps playing: the server still accepts the paths it holds, and the next album load names its songs by ID.
+
+## 0.11.61 - 2026-12-01
+
+- A library scan running while the watcher is on now finishes and saves. On Windows with file access times turned on, the scan reading each file made the watcher think the file had changed; the flood of changes started a catch-up of whole library folders, and the scan then threw away everything it had read and reported "cancelled". The watcher now ignores a file being read and still reacts to files being written, added, renamed or deleted.
+- A cancelled scan now says why in the log.
 
 ## 0.11.60 - 2026-12-01
 

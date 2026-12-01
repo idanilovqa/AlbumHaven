@@ -756,7 +756,7 @@ export class UtilityProblematicFilesActions {
   }
 
   async selectFileProblem(filename, reason) {
-    const pill = this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
+    const pill = await this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
     await pill.click();
     await pill.waitFor({ state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
@@ -765,7 +765,7 @@ export class UtilityProblematicFilesActions {
   }
 
   async unselectFileProblem(filename, reason) {
-    const pill = this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
+    const pill = await this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
     await pill.click();
     await pill.waitFor({ state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
@@ -866,7 +866,9 @@ export class UtilityProblematicFilesActions {
   }
 
   async dragFileProblemRange(filenames, reason) {
-    const pills = filenames.map((filename) => this.utilityProblematicFilesTab.fileProblemPill(filename, reason));
+    const pills = await Promise.all(
+      filenames.map((filename) => this.utilityProblematicFilesTab.fileProblemPill(filename, reason)),
+    );
     const boxes = [];
     for (const pill of pills) {
       boxes.push(await this.readStablePointerBox(
@@ -886,10 +888,10 @@ export class UtilityProblematicFilesActions {
   }
 
   async dragBetweenProblemPills(start, end) {
-    const pills = [
+    const pills = await Promise.all([
       this.utilityProblematicFilesTab.fileProblemPill(start.filename, start.reason),
       this.utilityProblematicFilesTab.fileProblemPill(end.filename, end.reason),
-    ];
+    ]);
     const boxes = [];
     for (const pill of pills) {
       boxes.push(await this.readStablePointerBox(

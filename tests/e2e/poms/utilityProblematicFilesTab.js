@@ -1,3 +1,4 @@
+import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
 import { trackFileNames } from '../helpers/trackReferences.js';
 import { UtilityMainBody } from './utilityMainBody.js';
@@ -366,8 +367,14 @@ export class UtilityProblematicFilesTab extends BasePage {
     return canonicalReason.or(visibleReason).first();
   }
 
-  fileProblemPill(filename, reason) {
-    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path$="${cssAttributeValue(filename)}"]`)
+  // A row names its file by reference: find the rendered row whose reference names [filename].
+  async fileProblemPill(filename, reason, { timeout = 60000 } = {}) {
+    let reference = '';
+    await expect.poll(async () => {
+      reference = (await this.readDetectedTrackRows()).find(row => row.filename === filename)?.path || '';
+      return reference;
+    }, { timeout, intervals: [100, 250, 500] }).not.toBe('');
+    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path="${cssAttributeValue(reference)}"]`)
       .locator('[data-problem-exclusion-scope="file"]')
       .filter({ hasText: exactNormalizedText(reason) })
       .first();

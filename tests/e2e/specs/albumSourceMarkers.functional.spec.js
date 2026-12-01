@@ -10,7 +10,8 @@ import { writeOwnedSourceAlbum } from '../helpers/librarySourceAlbums.js';
 // hover or keyboard focus without a grey background; on a phone it sits at the artwork's bottom-left and a tap
 // expands it without moving the title or the track table.
 // Enough tracks for Album Details to scroll under its sticky header.
-const TRACK_TITLES = Array.from({ length: 16 }, (_, index) => `Signal ${index + 1}`);
+// Enough tracks that the Album Details track list scrolls at 1440 x 960 (16 rows fill it exactly), for SOURCE-01.
+const TRACK_TITLES = Array.from({ length: 32 }, (_, index) => `Signal ${index + 1}`);
 const SOURCES = [
   { category: 'hoard', folder: 'Hoard source markers', artist: 'Source Marker Hoard Artist', album: 'Source Marker Hoard Album', name: 'Hoard' },
   { category: 'new_arrivals', folder: 'New Arrivals source markers', artist: 'Source Marker Arrivals Artist', album: 'Source Marker Arrivals Album', name: 'New Arrivals' },

@@ -133,7 +133,7 @@ test.describe('phone page headers', () => {
   }, async ({ page, galleryActions, stepLogger }) => {
     const headers = new PageHeaders(page);
     const mobile = new MobileLayoutPage(page);
-    // Owner (2026-12-01): Neal Morse opens the Neal Morse family header (no "i"); Mastodon is a single-artist header.
+    // Owner (2026-12-01): the artist-header checks use single-artist pages (Neal Morse opens the family header).
     for (const artist of ['Metallica', 'Mastodon']) {
       await stepLogger.step(artist, async () => {
         await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
@@ -153,5 +153,21 @@ test.describe('phone page headers', () => {
         expect(header.summary.run.bottom - header.title.run.top, `${label} two lines at most`).toBeLessThanOrEqual(2 * 24 + 4);
       });
     }
+    // Owner (2026-12-01): Neal Morse's page is the family header. It has no "i" by design; its hamburger is centred on
+    // the family name, the count sits under the name and the buttons keep the title line.
+    await stepLogger.step('Neal Morse family header', async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent('Neal Morse')}`);
+      await galleryActions.waitForGalleryReady();
+      await expect(mobile.galleryContextName).toHaveText('Neal Morse family');
+      const header = await headers.readHeader();
+      const label = `Neal Morse family: ${JSON.stringify(header)}`;
+      expect(header.info, `${label} the family header has no "i"`).toBeNull();
+      expect(Math.abs(header.menu.icon.middle - header.title.run.middle), `${label} hamburger centred on the family name`).toBeLessThanOrEqual(1);
+      expect(header.title.run.left, `${label} the name follows the hamburger`).toBeGreaterThanOrEqual(header.menu.box.right - 0.5);
+      expect(header.summary.run.top, `${label} count under the name`).toBeGreaterThanOrEqual(header.title.run.bottom - 1);
+      expect(Math.abs(header.summary.run.left - header.title.run.left), `${label} count under the name`).toBeLessThanOrEqual(1);
+      expect(header.actions.top, `${label} buttons stay on the title line`).toBeLessThan(header.title.run.bottom);
+      expect(header.summary.run.bottom - header.title.run.top, `${label} two lines at most`).toBeLessThanOrEqual(2 * 24 + 4);
+    });
   });
 });

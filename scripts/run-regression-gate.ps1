@@ -248,6 +248,27 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
         $env:ALBUM_HAVEN_FIXTURE_ROOT = Get-ProfileRoot $FixtureProfile
         $env:ALBUM_HAVEN_MEDIA_ROOT = Join-Path $env:ALBUM_HAVEN_FIXTURE_ROOT 'media'
     }
+    # As in PR Gates: the preloaded-derived target derives its fixture with the pinned artwork generator.
+    $derivedFixture = @{}
+    if ($FixtureMode -eq 'preloaded-derived') {
+        $generatorCheckout = [string]$env:ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT
+        $generatorCommit = '38aa02ef034c6235362950946fdf15a4a9a65dc4'
+        if ([string]::IsNullOrWhiteSpace($generatorCheckout) -or -not [IO.Path]::IsPathRooted($generatorCheckout)) {
+            throw 'Set ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT to the absolute path of the pinned album-haven-test-data checkout.'
+        }
+        $generatorHead = ([string](& git -C $generatorCheckout rev-parse HEAD)).Trim().ToLowerInvariant()
+        if ($LASTEXITCODE -ne 0 -or $generatorHead -ne $generatorCommit) {
+            throw "Artwork-diversity generator checkout HEAD mismatch: $generatorHead"
+        }
+        $derivedFixture = @{
+            GeneratorCheckout = $generatorCheckout
+            ExpectedFixtureRelease = 'fixtures-v1.0.30'
+            BaseManifestSha256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752'
+            GeneratorCommit = $generatorCommit
+            VariantCount = 512
+            SourceMaxEdge = 960
+        }
+    }
     Invoke-Checked {
         & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
             -Targets $TargetList `
@@ -262,7 +283,8 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
             -GithubEnv (Join-Path $performanceTemp 'database.env') `
             -PythonPath $PythonPath `
             -ShardName $ShardName `
-            -PerformanceContract local
+            -PerformanceContract local `
+            @derivedFixture
     } "Measured targets $TargetList"
 }
 

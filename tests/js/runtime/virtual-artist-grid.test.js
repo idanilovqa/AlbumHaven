@@ -4093,6 +4093,31 @@ test('canonical same-artist reconciliation retains mounted cards without an opti
   assert.doesNotMatch(containerEl.innerHTML, /Neal Morse|Cosmic Cathedral/);
 }
 
+// An artist shown with no albums in the selected sources says so and offers every source
+// again (owner, 2026-12-01).
+{
+  const { context, containerEl } = createRuntimeContext();
+  context.ButtonComponent ||= require('../../../music_app/static/js/button-component.js');
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.state.view.selected_artist = 'Source filter artist';
+  context.state.view.primary_artist_groups = [{
+    artist: 'Source filter artist',
+    albums: [{ key: 'main-1', name: 'Main Album', library_root_category: 'main_library', tracks: [] }],
+  }];
+  virtualGrid.setGroups = () => { containerEl.innerHTML = ''; };
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false } });
+  context.renderArtistGroups();
+  assert.match(containerEl.innerHTML, /data-gallery-source-filter-empty/);
+  assert.match(containerEl.innerHTML, /No albums in the selected sources/);
+  assert.match(containerEl.innerHTML, /<button[^>]*data-gallery-show-all-sources[^>]*>.*Show all sources/);
+  assert.doesNotMatch(containerEl.innerHTML, /Main Album/);
+  context.state.gallery.mainState = context.reduceGalleryMainState(context.state.gallery.mainState, { type: 'show-all-sources' });
+  assert.deepEqual({ ...context.state.gallery.mainState.sources }, { main_library: true, new_arrivals: true, hoard: true });
+  context.state.view.primary_artist_groups = [];
+  context.renderArtistGroups();
+  assert.doesNotMatch(containerEl.innerHTML, /data-gallery-source-filter-empty/, 'an unfiltered empty artist keeps the plain empty gallery');
+}
+
 // A view the server could not be reached for says why it is empty.
 {
   const { context, containerEl } = createRuntimeContext();

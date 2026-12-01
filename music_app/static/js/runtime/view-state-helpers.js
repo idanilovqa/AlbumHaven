@@ -144,8 +144,15 @@ function buildUrl(view) {
 
 function buildApiUrl(view, options = {}) {
   const resolvedSurface = resolveViewSurface(view);
+  const requestedSources = typeof resolveRequestedGallerySources === 'function'
+    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   if (resolvedSurface === 'home') {
-    return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    const homeParams = new URLSearchParams();
+    if (options.omitSidebar) homeParams.set('omit_sidebar', '1');
+    if (requestedSources) homeParams.set('gallery_scope', 'all');
+    (requestedSources || []).forEach(category => homeParams.append('category', category));
+    const homeQuery = homeParams.toString();
+    return `/home-data${homeQuery ? `?${homeQuery}` : ''}`;
   }
   const params = new URLSearchParams();
   params.set('surface', resolvedSurface);
@@ -153,8 +160,6 @@ function buildApiUrl(view, options = {}) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
-  const requestedSources = typeof resolveRequestedGallerySources === 'function'
-    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   const galleryScope = requestedSources ? 'all' : view.gallery_scope;
   if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);

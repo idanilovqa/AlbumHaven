@@ -238,7 +238,9 @@ test('artists without albums in the selected sources are not in the artist tree'
   await app.libraryButton.click();
   await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
   await app.closeArtistRail.click();
+  await app.expectSourcesDot(false);
   await app.setSource('Main Library', false);
+  await app.expectSourcesDot(true);
   await app.setSource('Hoard', false);
   await app.libraryButton.click();
   await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
@@ -252,6 +254,26 @@ test('artists without albums in the selected sources are not in the artist tree'
   await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
   await app.closeArtistRail.click();
   await app.setSource('Main Library', true);
+  await app.expectSourcesDot(true);
   await app.libraryButton.click();
   await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
+  await app.closeArtistRail.click();
+  await app.setSource('Hoard', true);
+  await app.expectSourcesDot(false);
+});
+
+test('an artist with no albums in the selected sources says so and can show every source again', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await page.goto('/?surface=albums&artist=Northlight&gallery_scope=all&category=new_arrivals');
+  await expect(app.galleryContextName).toHaveText('Northlight');
+  const notice = page.locator('[data-gallery-source-filter-empty]');
+  await expect(notice.getByRole('status')).toHaveText('No albums in the selected sources');
+  await expect(app.galleryCards).toHaveCount(0);
+  await app.expectSourcesDot(true);
+  await notice.getByRole('button', { name: 'Show all sources', exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(app.galleryCards.getByRole('button', { name: 'After the Rain', exact: true })).toBeVisible();
+  await expect(app.galleryContextName).toHaveText('Northlight');
+  await app.expectSourcesDot(false);
 });

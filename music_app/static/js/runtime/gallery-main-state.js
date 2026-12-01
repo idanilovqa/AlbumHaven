@@ -37,6 +37,8 @@ function reduceGalleryMainState(current, action = {}) {
   const next = createGalleryMainState(current || {});
   if (action.type === 'toggle-source' && Object.hasOwn(next.sources, action.source)) {
     next.sources[action.source] = !next.sources[action.source];
+  } else if (action.type === 'show-all-sources') {
+    next.sources = { main_library: true, new_arrivals: true, hoard: true };
   } else if (action.type === 'toggle-featured-on') {
     next.showFeaturedOn = !next.showFeaturedOn;
   } else if (action.type === 'toggle-split-albums') {

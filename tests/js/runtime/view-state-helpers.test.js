@@ -65,10 +65,14 @@ test('view requests carry the device source filter so the server leaves out arti
     assert.deepEqual(request(view).getAll('category'), ['new_arrivals']);
     assert.equal(request(view).get('gallery_scope'), 'all');
   }
+  assert.equal(context.buildApiUrl({}), '/home-data?gallery_scope=all&category=new_arrivals', 'Home scopes its artist tree too');
+  assert.equal(context.buildApiUrl({}, { omitSidebar: true }), '/home-data?omit_sidebar=1&gallery_scope=all&category=new_arrivals');
   context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false, hoard: false, new_arrivals: false } });
   assert.deepEqual(request(artistView).getAll('category'), [], 'every source off asks for no source scope');
   context.state.gallery.mainState = context.createGalleryMainState();
   assert.equal(context.buildApiUrl(artistView), unfiltered, 'an unfiltered device keeps the view request unchanged');
+  assert.equal(context.buildApiUrl({}), '/home-data');
+  assert.equal(context.buildApiUrl({}, { omitSidebar: true }), '/home-data?omit_sidebar=1');
   assert.deepEqual(request({ selected_artist: 'Source filter artist' }).getAll('category'), []);
 });
 

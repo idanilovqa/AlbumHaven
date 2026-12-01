@@ -300,6 +300,22 @@ export class MobileLayoutPage {
       .evaluateAll(links => links.map(link => link.getAttribute('data-sidebar-artist')));
   }
 
+  async expectSourcesDot(shown) {
+    if (!shown) {
+      await expect(this.sourcesButton).not.toHaveAttribute('data-indicator');
+      await expect(this.sourcesButton).not.toHaveAttribute('aria-description');
+      return;
+    }
+    await expect(this.sourcesButton).toHaveAttribute('data-indicator', 'dot');
+    await expect(this.sourcesButton).toHaveAttribute('aria-description', 'Some sources hidden');
+    // parity-check: allow-read-only-measurement-evaluate -- the dot must actually be painted, not only marked in state.
+    const dot = await this.sourcesButton.evaluate(node => {
+      const css = getComputedStyle(node, '::before');
+      return { content: css.content, width: css.width, height: css.height, background: css.backgroundColor };
+    });
+    expect(dot).toEqual({ content: '""', width: '8px', height: '8px', background: 'rgb(100, 168, 255)' });
+  }
+
   async setSource(label, on) {
     await this.revealHeaderActions();
     await this.sourcesButton.click();

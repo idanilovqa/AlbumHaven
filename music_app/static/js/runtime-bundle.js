@@ -2479,8 +2479,15 @@ function buildUrl(view) {
 
 function buildApiUrl(view, options = {}) {
   const resolvedSurface = resolveViewSurface(view);
+  const requestedSources = typeof resolveRequestedGallerySources === 'function'
+    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   if (resolvedSurface === 'home') {
-    return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    const homeParams = new URLSearchParams();
+    if (options.omitSidebar) homeParams.set('omit_sidebar', '1');
+    if (requestedSources) homeParams.set('gallery_scope', 'all');
+    (requestedSources || []).forEach(category => homeParams.append('category', category));
+    const homeQuery = homeParams.toString();
+    return `/home-data${homeQuery ? `?${homeQuery}` : ''}`;
   }
   const params = new URLSearchParams();
   params.set('surface', resolvedSurface);
@@ -2488,8 +2495,6 @@ function buildApiUrl(view, options = {}) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
-  const requestedSources = typeof resolveRequestedGallerySources === 'function'
-    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   const galleryScope = requestedSources ? 'all' : view.gallery_scope;
   if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
@@ -4504,9 +4509,8 @@ function hideRepairAlert() {
 
 function resolveSidebarArtists(view = {}, sidebarArtistsOverride = null) {
   // Every source off leaves no artist with albums to list; a request cannot scope to no source.
-  const mainState = state.gallery?.mainState;
-  if (mainState && typeof activeGallerySourceCategories === 'function'
-    && !activeGallerySourceCategories(mainState).length) return [];
+  const mainState = typeof activeGallerySourceCategories === 'function' ? state.gallery?.mainState : null;
+  if (mainState && !activeGallerySourceCategories(mainState).length) return [];
   const override = Array.isArray(sidebarArtistsOverride) ? sidebarArtistsOverride : null;
   if (override && override.length) {
     return override;
@@ -5266,6 +5270,13 @@ function buildGalleryEmptySelectionHtml() {
   return '<div class="gallery-empty-selection" data-gallery-empty-selection role="status">Select at least one artist in Artist Family.</div>';
 }
 
+// An artist shown with no albums in the selected sources (owner, 2026-12-01): Show all sources
+// turns every source back on.
+function buildGallerySourceFilterEmptyHtml() {
+  const showAll = ButtonComponent.renderButton({ label: 'Show all sources', attributes: { 'data-gallery-show-all-sources': '1' } });
+  return `<div class="gallery-empty-selection" data-gallery-source-filter-empty><p role="status">No albums in the selected sources</p>${showAll}</div>`;
+}
+
 // A view the server could not be reached for: the centered OfflineNotice message in place of its
 // albums, [detail] under the "Offline" title.
 function buildGalleryUnreachableHtml(detail) {
@@ -5345,6 +5356,8 @@ function reduceGalleryMainState(current, action = {}) {
   const next = createGalleryMainState(current || {});
   if (action.type === 'toggle-source' && Object.hasOwn(next.sources, action.source)) {
     next.sources[action.source] = !next.sources[action.source];
+  } else if (action.type === 'show-all-sources') {
+    next.sources = { main_library: true, new_arrivals: true, hoard: true };
   } else if (action.type === 'toggle-featured-on') {
     next.showFeaturedOn = !next.showFeaturedOn;
   } else if (action.type === 'toggle-split-albums') {
@@ -7655,6 +7668,19 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   return true;
 }
 
+// The shared indicator dot marks the Sources button while the source filter hides any source.
+function syncGallerySourcesIndicator(mainState) {
+  const button = document.getElementById?.('gallery-sources-button');
+  if (!button) return;
+  if (activeGallerySourceCategories(mainState).length < 3) {
+    button.setAttribute('data-indicator', 'dot');
+    button.setAttribute('aria-description', 'Some sources hidden');
+  } else {
+    button.removeAttribute('data-indicator');
+    button.removeAttribute('aria-description');
+  }
+}
+
 function updateGalleryMainControls() {
   const mainState = ensureGalleryMainState();
   mainState.view = normalizeGalleryView(mainState.view);
@@ -7674,6 +7700,7 @@ function updateGalleryMainControls() {
   document.querySelectorAll('[data-gallery-source]').forEach((button) => {
     button.setAttribute('aria-checked', mainState.sources[button.dataset.gallerySource] === false ? 'false' : 'true');
   });
+  syncGallerySourcesIndicator(mainState);
   document.querySelectorAll('[data-gallery-album-type]').forEach((button) => {
     button.setAttribute('aria-pressed', mainState.albumTypes.includes(button.dataset.galleryAlbumType) ? 'true' : 'false');
     button.disabled = true;
@@ -8090,14 +8117,14 @@ function transitionGalleryMain(action) {
   const nextState = applyGalleryClientTransition({ state: state.gallery.mainState, action, location: window.location, history: window.history });
   // Loose-track payloads have no per-track source provenance. Refresh their
   // authoritative scope on both hide and show; scope mismatch blocks stale edits.
-  const hydrationCategories = action.type === 'toggle-source'
-    ? activeGallerySourceCategories(nextState) : null;
+  const sourcesChanged = action.type === 'toggle-source' || action.type === 'show-all-sources';
+  const hydrationCategories = sourcesChanged ? activeGallerySourceCategories(nextState) : null;
   state.gallery.mainState = nextState;
   if (action.type === 'set-view') {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
   }
-  if (action.type === 'toggle-source') window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+  if (sourcesChanged) window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
   if (previousView !== state.gallery.mainState.view && virtualGrid) virtualGrid.lastKey = '';
   renderArtistGroups({ preserveScroll: true, preserveAbsoluteScroll: previousView === nextState.view });
   if (typeof syncMobileHome === 'function') syncMobileHome();
@@ -8252,6 +8279,7 @@ function handleGalleryMainClick(event) {
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
   const source = event.target.closest?.('[data-gallery-source]');
   if (source) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-source', source: source.dataset.gallerySource }); return true; }
+  if (event.target.closest?.('[data-gallery-show-all-sources]')) { event.preventDefault(); transitionGalleryMain({ type: 'show-all-sources' }); return true; }
   const featuredOn = event.target.closest?.('[data-gallery-featured-on]');
   if (featuredOn) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-featured-on' }); return true; }
   const splitAlbums = event.target.closest?.('[data-gallery-split-albums]');
@@ -48713,6 +48741,12 @@ function renderArtistGroups(options = {}) {
   } else if (state.ui?.galleryUnreachable && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
     virtualGrid.containerEl.innerHTML = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
+  } else if (
+    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
+    && activeGallerySourceCategories(state.gallery.mainState).length < 3 && virtualGrid.containerEl
+  ) {
+    rebuildAlbumIndex([]);
+    virtualGrid.containerEl.innerHTML = buildGallerySourceFilterEmptyHtml();
   }
   if (typeof updateGalleryMainChrome === 'function' && typeof document?.querySelector === 'function') updateGalleryMainChrome();
 }
@@ -56006,9 +56040,13 @@ function syncMobileSearchQueryIndicator() {
   const button = document.getElementById('mobile-search-button');
   if (!button) return;
   const hasQuery = Boolean(String(document.getElementById('search-input')?.value || '').trim());
-  button.setAttribute('data-has-query', String(hasQuery));
-  if (hasQuery && usesMobilePageLayout()) button.setAttribute('aria-description', 'Search query present');
-  else button.removeAttribute('aria-description');
+  if (hasQuery && usesMobilePageLayout()) {
+    button.setAttribute('data-indicator', 'dot');
+    button.setAttribute('aria-description', 'Search query present');
+  } else {
+    button.removeAttribute('data-indicator');
+    button.removeAttribute('aria-description');
+  }
 }
 function handleMobileSearchOutsideClick(event) {
   if (!usesMobilePageLayout() || !mobilePageState.searchOpen) return;

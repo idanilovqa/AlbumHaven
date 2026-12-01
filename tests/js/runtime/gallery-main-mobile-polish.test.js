@@ -178,3 +178,23 @@ for (const mobile of [false, true]) test(`Gallery View ${mobile ? 'mobile popup 
   configured.onOpen();
   assert.equal(nextFamilyCloses, mobileLayout ? 1 : 0);
 });
+
+test('the Sources button shows the shared dot while any gallery source is switched off', () => {
+  const attrs = new Map();
+  const button = {
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+    removeAttribute: name => attrs.delete(name),
+  };
+  const api = load('gallery-main-interactions.js', ['syncGallerySourcesIndicator'], {
+    ...load('gallery-main-state.js', ['activeGallerySourceCategories']),
+    document: { addEventListener() {}, getElementById: id => (id === 'gallery-sources-button' ? button : null) },
+  });
+  for (const source of ['main_library', 'hoard', 'new_arrivals']) {
+    api.syncGallerySourcesIndicator({ sources: { main_library: true, hoard: true, new_arrivals: true, [source]: false } });
+    assert.equal(attrs.get('data-indicator'), 'dot', source);
+    assert.equal(attrs.get('aria-description'), 'Some sources hidden');
+  }
+  api.syncGallerySourcesIndicator({ sources: { main_library: true, hoard: true, new_arrivals: true } });
+  assert.equal(attrs.has('data-indicator'), false);
+  assert.equal(attrs.has('aria-description'), false);
+});

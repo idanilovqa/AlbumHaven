@@ -245,19 +245,25 @@ async function postPlaybackSession(url, payload) {
   const completion = url === '/playback/session/complete';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PLAYBACK_SESSION_REQUEST_TIMEOUT_MS);
+  // Replay leaves the kept completion to this write until it is answered.
+  const releaseLiveWrite = completion && typeof holdListenForLiveWrite === 'function' ? holdListenForLiveWrite(payload) : null;
   const promise = (async () => {
-    if (completion) await keepListenCompletion(payload);
-    const response = await fetch(url, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, ...claim }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
-    if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
-    if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
-    return data;
+    try {
+      if (completion) await keepListenCompletion(payload);
+      const response = await fetch(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, ...claim }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
+      if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+      if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
+      return data;
+    } finally {
+      releaseLiveWrite?.();
+    }
   })();
   const pending = { claimToken: claim.claimToken, promise };
   pendingPlaybackSessionRequests.add(pending);

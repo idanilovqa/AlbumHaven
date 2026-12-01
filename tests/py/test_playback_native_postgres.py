@@ -1991,7 +1991,8 @@ def test_handoff_migration_preserves_rows_enforces_shape_and_retains_runtime_acc
 
 
 def measured_listen_body(client_id, claim_token, *, session_id, track, sequence=2):
-    started = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
+    # An hour ago: Last.fm refuses a listen that started more than 14 days ago.
+    started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
     return {
         "clientId": client_id, "claimToken": claim_token, **track,
         "title": "Track", "artist": "Owner", "album": "Album", "album_artist": "Owner",
@@ -2589,7 +2590,7 @@ def _replay_listen(fixture, *, started, heard=70, sequence=1):
 
 
 def _listen_owner(app):
-    status, _, body = run_asgi_request(app, "GET", "/playback/state?client_id=" + str(uuid4()))
+    status, _, body = run_asgi_request(app, "GET", "/playback/state", query={"client_id": str(uuid4())})
     assert status == 200, decode_json(body)
     return decode_json(body)["listenOwner"]
 

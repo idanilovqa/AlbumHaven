@@ -26,6 +26,8 @@ const listenOutbox = {
   foreign: new Set(),
   // Records this page stored before it knew its owner; only this page's account can have heard them.
   unowned: new Set(),
+  // Live writes this page has on their way, by record: replay leaves those records to them.
+  live: new Map(),
   started: false,
 };
 
@@ -204,6 +206,20 @@ async function forgetListenCompletion(payload) {
   }
 }
 
+/**
+ * A live write of [payload]'s listen is on its way: replay leaves its record to that write, which
+ * removes it once stored, until the returned release runs.
+ */
+function holdListenForLiveWrite(payload) {
+  const key = listenOutboxKey(payload);
+  listenOutbox.live.set(key, (listenOutbox.live.get(key) || 0) + 1);
+  return () => {
+    const left = (listenOutbox.live.get(key) || 1) - 1;
+    if (left > 0) listenOutbox.live.set(key, left);
+    else listenOutbox.live.delete(key);
+  };
+}
+
 /** The live listen writes were answered: the server is reachable, so anything waiting goes now. */
 function noteListenWriteAnswered() {
   listenOutbox.retry.at = 0;
@@ -213,7 +229,8 @@ function noteListenWriteAnswered() {
 // ---- Replay ----
 
 function isListenOutboxRecordDue(record) {
-  return !record.failed && record.owner === currentListenOwner() && !listenOutbox.foreign.has(record.key);
+  return !record.failed && record.owner === currentListenOwner() && !listenOutbox.foreign.has(record.key)
+    && !listenOutbox.live.has(record.key);
 }
 
 async function sendListenReplay(record) {

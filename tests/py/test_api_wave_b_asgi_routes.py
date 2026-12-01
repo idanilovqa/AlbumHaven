@@ -34,7 +34,7 @@ from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
 from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
 from tests.py.asgi_testing import runtime_app_from_asgi_app
-from tests.py.test_settings_measured_listen_ledger import ledger, measured, rows as measured_rows
+from tests.py.test_settings_measured_listen_ledger import ledger, listen_time, measured, rows as measured_rows
 
 
 @pytest.mark.parametrize('statistics', [None, {'local_playcount': 7}])
@@ -1603,7 +1603,7 @@ def test_asgi_playback_session_complete_persists_listen_history(
         owner, library_track_id=str(owner["track_id"]), title="Song", album="Album",
         album_artist="Artist", duration_seconds=240, measured_listened_seconds=180,
         max_measured_contiguous_seconds=180, total_listened_seconds=180,
-        max_contiguous_seconds=180, ended_at="2026-09-09T12:03:00+00:00",
+        max_contiguous_seconds=180, ended_at=listen_time(180),
         finalized=True, skipped=True, completion_reason="track-change",
         scrobble_eligible=True, track_number="1", request_origin=request_origin,
         segments=[{"start_seconds": 0, "end_seconds": 180}],

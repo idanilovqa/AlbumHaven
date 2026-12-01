@@ -305,6 +305,50 @@ test('replay sends the oldest listen first with one request in flight', async ()
   assert.deepEqual(storedRecords(phone), []);
 });
 
+test('replay leaves a listen alone while its live write is in flight, and sends it only if that write failed', async () => {
+  let answerLive;
+  let liveFails = false;
+  const { context, drain, requests, phone } = loadPage({
+    canEmitPlaybackSessionSideEffects: () => true,
+    getPlaybackClaimContext: () => ({ clientId: 'tab', claimToken: 'claim' }),
+    respond: (url, body) => {
+      if (url !== '/playback/session/complete' || body.replay) return answer(200, { ok: true });
+      return new Promise((resolve, reject) => {
+        answerLive = () => (liveFails ? reject(new TypeError('Failed to fetch')) : resolve(answer(200, { ok: true })));
+      });
+    },
+  });
+
+  const sent = async () => { while (!answerLive) await new Promise(setImmediate); };
+  const live = context.postPlaybackSession('/playback/session/complete', completion('live'));
+  await sent();
+  // The next song's now-playing is answered while the finished one's completion is still on its way.
+  await context.postPlaybackSession('/playback/session/now-playing', { ...completion('next'), sequence: 0 });
+  context.replayListenOutbox();
+  await drain();
+  assert.deepEqual(requests.map(({ url, body }) => [url, body.session_id, Boolean(body.replay)]), [
+    ['/playback/session/complete', 'live', false],
+    ['/playback/session/now-playing', 'next', false],
+  ]);
+
+  answerLive();
+  answerLive = null;
+  await live;
+  await drain();
+  assert.equal(requests.filter(({ body }) => body.replay).length, 0, 'a stored listen is never sent again');
+  assert.deepEqual(storedRecords(phone), []);
+
+  liveFails = true;
+  const failed = context.postPlaybackSession('/playback/session/complete', completion('lost'));
+  await sent();
+  answerLive();
+  await failed.catch(() => {});
+  context.replayListenOutbox();
+  await drain();
+  assert.deepEqual(requests.filter(({ body }) => body.replay).map(({ body }) => body.session_id), ['lost']);
+  assert.deepEqual(storedRecords(phone), []);
+});
+
 test('another account\'s listens wait on the device and are never sent under this account', async () => {
   const phone = device();
   const theirs = loadPage({ phone, owner: 'owner-b' });

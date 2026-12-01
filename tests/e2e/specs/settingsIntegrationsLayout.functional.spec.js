@@ -18,7 +18,8 @@ const { contrastRatio } = require('../../../music_app/static/js/appearance-backg
 const ARTIST_PAGE = '/?surface=albums&artist=Neal%20Morse';
 const TABS = [
   ['Library', ['Library', 'Move policy', 'Library data corrections', 'Album ratings'], ['Main Library', 'Hoard', 'New Arrivals']],
-  ['Last.FM', ['Scrobbling', 'Playback statistics'], []],
+  // Owner (2026-12-01): the Integrations menu entry is Scrobbling; its page shows the Last.FM status line.
+  ['Scrobbling', ['Scrobbling', 'Playback statistics'], []],
   ['Foobar2000', ['Foobar2000', 'Import playback history'], []],
   ['Import Local Playlist', ['Import Local Playlist'], []],
 ];
@@ -55,7 +56,7 @@ test('FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Libr
       const result = await layout.readDetailLayout();
       expectIntegrationsLayout(name, result, expected, reference);
       if (name === 'Library') expectLibraryRows(result);
-      if (name === 'Last.FM') expectLastfmStatus(result);
+      if (name === 'Scrobbling') expectLastfmStatus(result);
     });
   }
   await settingsModalAppBarActions.closeSettings();
@@ -86,7 +87,7 @@ test.describe('phone Integrations', () => {
         const result = await layout.readDetailLayout();
         expectIntegrationsLayout(name, result, expected, reference);
         if (name === 'Library') expectLibraryRows(result);
-        if (name === 'Last.FM') expectLastfmStatus(result);
+        if (name === 'Scrobbling') expectLastfmStatus(result);
       });
     }
   });

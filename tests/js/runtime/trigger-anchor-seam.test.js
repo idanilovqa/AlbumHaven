@@ -21,11 +21,11 @@ test('connected panel masks the trigger interior seam', () => {
   assert.match(
     css,
     // The continuous outline replaces the separately rasterized bridge stroke.
-    /\.trigger-anchor-open::after\s*\{[^}]*left:\s*var\(--trigger-anchor-inset-left, 0px\); right:\s*var\(--trigger-anchor-inset-right, 0px\);\s*top:\s*var\(--trigger-anchor-inset-top, 0px\);[^}]*bottom:\s*calc\(-1 \* var\(--trigger-anchor-gap, 0px\) - 2px\);[^}]*background:\s*var\(--trigger-anchor-border-fill\);/s,
+    /\.trigger-anchor-open::after\s*\{[^}]*left:\s*var\(--trigger-anchor-inset-left, 0px\); right:\s*var\(--trigger-anchor-inset-right, 0px\);\s*top:\s*var\(--trigger-anchor-inset-top, 0px\);[^}]*bottom:\s*calc\(-1 \* var\(--trigger-anchor-gap, 0px\) - var\(--trigger-anchor-line, 2px\)\);[^}]*background:\s*var\(--trigger-anchor-border-fill\);/s,
   );
   assert.match(
     css,
-    /\.trigger-anchor-open::before\s*\{[^}]*bottom:\s*calc\(-1 \* var\(--trigger-anchor-gap, 0px\) - 4px\);[^}]*background:\s*var\(--trigger-anchor-background\);/s,
+    /\.trigger-anchor-open::before\s*\{[^}]*bottom:\s*calc\(-1 \* var\(--trigger-anchor-gap, 0px\) - 2 \* var\(--trigger-anchor-line, 2px\)\);[^}]*background:\s*var\(--trigger-anchor-background\);/s,
   );
 });
 

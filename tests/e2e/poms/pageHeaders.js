@@ -28,8 +28,9 @@ export class PageHeaders extends BasePage {
     this.gallerySummary = this.galleryHeader.locator('[data-gallery-context-summary]');
     this.treeHeading = page.locator('#navigation-tree-heading');
     this.treeFoldButton = page.locator('#artist-tree-fold-button');
-    this.accountMenuTrigger = page.locator('#settings-button');
-    this.accountMenu = page.locator('#account-menu');
+    // The library app bar's menu is #settings-button; the account and admin pages prefix their copy's ids.
+    this.accountMenuTrigger = page.locator('[data-account-menu-trigger]');
+    this.accountMenu = page.locator('[data-account-menu]');
     this.accountMenuItems = this.accountMenu.getByRole('menuitem');
   }
 

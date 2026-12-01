@@ -1,0 +1,299 @@
+package org.albumhaven.shell
+
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.media.session.PlaybackState
+import android.os.SystemClock
+import android.view.KeyEvent
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.uiautomator.By
+import org.albumhaven.shell.RealServerPhone.Companion.LONG_TRACK
+import org.albumhaven.shell.RealServerPhone.Companion.SHORT_TRACK
+import org.albumhaven.shell.RealServerPhone.MediaCard
+import org.albumhaven.shell.playback.NativePlaybackSnapshot
+import org.albumhaven.shell.playback.NativePlaybackState
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.Instant
+import java.time.OffsetDateTime
+
+/**
+ * The phone alone against the real server (see [RealServerPhone]), driven from outside the page the
+ * way Android's own controls drive it: media keys, a Bluetooth device's commands, headphones coming
+ * out, swiping the app away from Recents, and a media key with no app open.
+ */
+@RunWith(AndroidJUnit4::class)
+class MediaControlsTest {
+    private val phone = RealServerPhone().start()
+    private var scenario: ActivityScenario<ShellActivity>? = null
+
+    @After
+    fun tearDown() {
+        phone.wake()
+        // Binds first: a test may have let the service go and a media key started it again.
+        phone.playback()
+        phone.stopPlayback()
+        waitUntil("the phone stopped") { phone.playback().state != NativePlaybackState.PLAYING }
+        scenario?.close()
+        phone.context.getSharedPreferences("playback_restore", Context.MODE_PRIVATE).edit().clear().commit()
+        phone.close()
+    }
+
+    /**
+     * FTC-SHELL-020: a media key's Pause pauses the song and its Play resumes it, as the same keys
+     * from a wired headset do with the screen off: the page's button and time, the media card and
+     * the output all follow, and nothing is heard while paused.
+     */
+    @Test
+    fun ftcShell020MediaKeysPauseAndResumeTheSong() {
+        val app = phone.launch().also { scenario = it }
+        phone.playTrack(app, LONG_TRACK)
+        waitPlaying(LONG_TRACK, heardMs = 5_000)
+        waitShownPlaying(app, LONG_TRACK)
+
+        phone.mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        waitPaused(app, LONG_TRACK)
+        val shownAtPause = phone.player(app).shownSeconds
+        assertHeld(app, "paused by the media key")
+
+        val heldAt = phone.playback().positionMs
+        phone.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+        waitUntil("playing again from the media key", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PLAYING }
+        waitUntil("output past where the media key paused it") { phone.playback().positionMs >= heldAt + 2_000 }
+        waitShownPlaying(app, LONG_TRACK)
+        phone.waitShowing(app, "the page's time past where the media key paused it") {
+            (phone.player(app).shownSeconds ?: 0) >= (shownAtPause ?: 0) + 2
+        }
+
+        // A wired headset's play/pause button with the screen off: Android hands the key to the session.
+        phone.screenOff()
+        phone.shell("input keyevent KEYCODE_MEDIA_PLAY_PAUSE")
+        waitUntil("paused by the headset key", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PAUSED }
+        waitUntil("the media card shows the song paused") { phone.mediaCard() == MediaCard(LONG_TRACK, PlaybackState.STATE_PAUSED) }
+        assertHeld(app = null, "paused by the headset key")
+        val heldByHeadset = phone.playback().positionMs
+        phone.shell("input keyevent KEYCODE_MEDIA_PLAY_PAUSE")
+        waitUntil("playing again from the headset key", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PLAYING }
+        waitUntil("output past where the headset key paused it") { phone.playback().positionMs >= heldByHeadset + 2_000 }
+        waitUntil("the media card shows the song playing") { phone.mediaCard() == MediaCard(LONG_TRACK, PlaybackState.STATE_PLAYING) }
+        phone.wake()
+        waitShownPlaying(app, LONG_TRACK)
+    }
+
+    /**
+     * FTC-SHELL-021: a Bluetooth device's Next and Previous move to the next and the previous song
+     * of the queue, as a media key's Next does, and the page and the media card show each song.
+     */
+    @Test
+    fun ftcShell021BluetoothAndMediaKeyNextAndPreviousMoveThroughTheQueue() {
+        val app = phone.launch().also { scenario = it }
+        phone.playTrack(app, SHORT_TRACK)
+        waitPlaying(SHORT_TRACK, heardMs = 2_000)
+        waitShownPlaying(app, SHORT_TRACK)
+
+        bluetooth(KeyEvent.KEYCODE_MEDIA_NEXT)
+        waitPlaying(LONG_TRACK, heardMs = 1_000)
+        waitShownPlaying(app, LONG_TRACK)
+
+        bluetooth(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        waitPlaying(SHORT_TRACK, heardMs = 1_000)
+        waitShownPlaying(app, SHORT_TRACK)
+
+        phone.mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+        waitPlaying(LONG_TRACK, heardMs = 1_000)
+        waitShownPlaying(app, LONG_TRACK)
+    }
+
+    /**
+     * FTC-SHELL-022: headphones coming out pause the song at once, and it stays paused: the page
+     * offers Play, the media card shows it paused and nothing more is heard until the user plays.
+     *
+     * Android's becoming-noisy broadcast is protected: only the system (or root) may send it, the
+     * shell may not, and the emulator has no headset to unplug. The test sends the platform's own
+     * broadcast from the emulator image's root shell, so it reaches the app's real receiver as
+     * Android's audio service would deliver it; the audio route itself does not change.
+     */
+    @Test
+    fun ftcShell022HeadphonesComingOutPauseTheSongAndItStaysPaused() {
+        val root = phone.shell("su 0 id -u").trim()
+        assertEquals("a root shell to send Android's protected becoming-noisy broadcast (google_apis images have one): $root", "0", root)
+        val app = phone.launch().also { scenario = it }
+        phone.playTrack(app, LONG_TRACK)
+        waitPlaying(LONG_TRACK, heardMs = 5_000)
+        waitShownPlaying(app, LONG_TRACK)
+
+        val sent = phone.shell("su 0 am broadcast -a ${AudioManager.ACTION_AUDIO_BECOMING_NOISY} -p ${phone.context.packageName}")
+        assertFalse("the becoming-noisy broadcast: $sent", "exception" in sent.lowercase())
+        waitUntil("paused by the headphones coming out", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PAUSED }
+        waitShownPaused(app, LONG_TRACK)
+        assertHeld(app, "after the headphones came out", holdMs = NOISY_HOLD_MS)
+        assertEquals(MediaCard(LONG_TRACK, PlaybackState.STATE_PAUSED), phone.mediaCard())
+        assertEquals("Play", phone.player(app).playLabel)
+    }
+
+    /**
+     * FTC-SHELL-023: swiping the app away from Recents while a song plays leaves the song playing:
+     * the media card stays with the song playing, the output keeps time and the server still has
+     * the phone playing. (Media3's rule, which [PlaybackService] keeps: a paused or stopped player
+     * would stop with the task instead.)
+     *
+     * Driven as the user does it, Recents and a fling up on the app's card, rather than
+     * `AppTask.finishAndRemoveTask`, which removes the task without asking to end the process.
+     */
+    @Test
+    fun ftcShell023SwipingTheAppAwayWhileASongPlaysKeepsItPlayingWithItsMediaCard() {
+        val app = phone.launch().also { scenario = it }
+        phone.playTrack(app, LONG_TRACK)
+        waitPlaying(LONG_TRACK, heardMs = 5_000)
+        waitShownPlaying(app, LONG_TRACK)
+        val clientId = phone.playback().clientId
+
+        val device = phone.device
+        val label = phone.context.getString(R.string.app_name)
+        assertTrue(device.pressRecentApps())
+        waitUntil("Recents shows the app's card", RECENTS_WAIT_MS) {
+            device.currentPackageName != phone.context.packageName &&
+                (device.hasObject(By.descContains(label)) || device.hasObject(By.textContains(label)))
+        }
+        device.waitForIdle()
+        // The app's card is the one Recents centres; a fling up dismisses it.
+        assertTrue(device.swipe(device.displayWidth / 2, device.displayHeight / 2, device.displayWidth / 2, device.displayHeight / 10, 8))
+        val tasks = phone.context.getSystemService(ActivityManager::class.java)
+        waitUntil("the app's task gone from Recents", RECENTS_WAIT_MS) { tasks.appTasks.isEmpty() }
+        waitUntil("the app's screen closed") { app.state == Lifecycle.State.DESTROYED }
+        val removed = Instant.now()
+        device.pressHome()
+
+        val removedAt = SystemClock.elapsedRealtime()
+        val heardAtRemoval = phone.playback().positionMs
+        var last = heardAtRemoval
+        while (SystemClock.elapsedRealtime() - removedAt < AFTER_REMOVAL_MS) {
+            val snapshot = phone.playback()
+            assertEquals("the native player after the swipe", NativePlaybackState.PLAYING, snapshot.state)
+            assertEquals(LONG_TRACK, snapshot.currentTitle)
+            assertTrue("output went back from $last to ${snapshot.positionMs}", snapshot.positionMs >= last)
+            last = snapshot.positionMs
+            assertEquals("the media card after the swipe", MediaCard(LONG_TRACK, PlaybackState.STATE_PLAYING), phone.mediaCard())
+            assertTrue("the playback service ended", phone.playbackServiceRunning())
+            Thread.sleep(250)
+        }
+        val heard = phone.playback().positionMs - heardAtRemoval
+        assertTrue("heard $heard ms in the $AFTER_REMOVAL_MS ms after the swipe", heard >= AFTER_REMOVAL_MS - 1_000)
+        waitUntil("the claim renewed after the swipe", 40_000) {
+            val claim = phone.serverClaim(clientId)
+            claim.getBoolean("is_playing_here") &&
+                OffsetDateTime.parse(claim.getString("expiresAt")).toInstant().isAfter(removed.plusSeconds(5))
+        }
+    }
+
+    /**
+     * FTC-SHELL-024: with the app closed and its playback service gone, a media key's Play resumes
+     * the saved song where it was paused, without opening the app: the media card shows it
+     * playing, the server has the phone playing it, and opening the app shows it playing.
+     *
+     * The test runs inside the app's process, so the process itself cannot die; the service is
+     * stopped and destroyed instead, and the one the key starts restores the saved queue from
+     * storage exactly as a new process's would.
+     */
+    @Test
+    fun ftcShell024AMediaKeyWithTheAppClosedResumesTheSavedSongWhereItPaused() {
+        val app = phone.launch().also { scenario = it }
+        phone.playTrack(app, LONG_TRACK)
+        waitPlaying(LONG_TRACK, heardMs = 12_000)
+        phone.mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        waitPaused(app, LONG_TRACK)
+        val pausedAt = phone.playback().positionMs
+
+        app.close()
+        scenario = null
+        phone.unbindPlayback()
+        phone.context.stopService(Intent(phone.context, PlaybackService::class.java))
+        waitUntil("the playback service gone", SERVICE_WAIT_MS) { !phone.playbackServiceRunning() }
+
+        val keyAt = SystemClock.elapsedRealtime()
+        phone.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+        waitUntil("the media key started the playback service", SERVICE_WAIT_MS) { phone.playbackServiceRunning() }
+        waitUntil("the media card shows the saved song playing", SERVICE_WAIT_MS) {
+            phone.mediaCard() == MediaCard(LONG_TRACK, PlaybackState.STATE_PLAYING)
+        }
+        val resumed = phone.playback()
+        assertEquals(NativePlaybackState.PLAYING, resumed.state)
+        assertEquals(LONG_TRACK, resumed.currentTitle)
+        val sinceKey = SystemClock.elapsedRealtime() - keyAt
+        assertTrue(
+            "resumed at ${resumed.positionMs} ms, paused at $pausedAt ms, $sinceKey ms ago",
+            resumed.positionMs >= pausedAt - 1_000 && resumed.positionMs <= pausedAt + sinceKey + 1_000,
+        )
+        waitUntil("output past where it was paused") { phone.playback().positionMs >= pausedAt + 2_000 }
+        waitUntil("the server's claim has the phone playing the saved song", 30_000) {
+            val claim = phone.serverClaim(resumed.clientId)
+            claim.getBoolean("is_playing_here") && claim.optJSONObject("track")?.optString("title") == LONG_TRACK
+        }
+
+        val reopened = phone.launch().also { scenario = it }
+        waitShownPlaying(reopened, LONG_TRACK)
+    }
+
+    private val NativePlaybackSnapshot.currentTitle get() = items.getOrNull(currentIndex ?: -1)?.title
+
+    private fun waitPlaying(title: String, heardMs: Long) = waitUntil("$title playing, ${heardMs / 1000} s heard") {
+        phone.playback().let { it.state == NativePlaybackState.PLAYING && it.currentTitle == title && it.positionMs >= heardMs }
+    }
+
+    private fun waitShownPlaying(app: ActivityScenario<ShellActivity>, title: String) {
+        phone.waitShowing(app, "the page shows $title playing") { phone.player(app).let { title in it.title && it.playLabel == "Pause" } }
+        waitUntil("the media card shows $title playing") { phone.mediaCard() == MediaCard(title, PlaybackState.STATE_PLAYING) }
+    }
+
+    private fun waitShownPaused(app: ActivityScenario<ShellActivity>, title: String) {
+        phone.waitShowing(app, "the page shows $title paused") { phone.player(app).let { title in it.title && it.playLabel == "Play" } }
+        waitUntil("the media card shows $title paused") { phone.mediaCard() == MediaCard(title, PlaybackState.STATE_PAUSED) }
+    }
+
+    /** Paused by Android's controls: the native player, then (once its fade-out settled) the page and the media card. */
+    private fun waitPaused(app: ActivityScenario<ShellActivity>, title: String) {
+        waitUntil("$title paused", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PAUSED }
+        // The pause fades out over a few milliseconds of output first.
+        Thread.sleep(FADE_MS)
+        waitShownPaused(app, title)
+    }
+
+    /** Nothing is heard for [holdMs]: the player stays paused where it is, and the page's time (when [app] is given) stays put. */
+    private fun assertHeld(app: ActivityScenario<ShellActivity>?, what: String, holdMs: Long = HOLD_MS) {
+        val heldAt = phone.playback().positionMs
+        val shownAt = app?.let { phone.player(it).shownSeconds }
+        val since = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - since < holdMs) {
+            val snapshot = phone.playback()
+            assertEquals("the native player $what", NativePlaybackState.PAUSED, snapshot.state)
+            assertEquals("output moved $what", heldAt, snapshot.positionMs)
+            Thread.sleep(250)
+        }
+        if (app != null) assertEquals("the page's time moved $what", shownAt, phone.player(app).shownSeconds)
+    }
+
+    /** A paired Bluetooth device's button: its AVRCP commands reach the playing session's controller as media button events. */
+    private fun bluetooth(keyCode: Int) {
+        val session = checkNotNull(phone.mediaCardSession()) { "no media card to send the Bluetooth button to" }
+        assertTrue(session.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode)))
+        assertTrue(session.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode)))
+    }
+
+    private companion object {
+        const val KEY_WAIT_MS = 5_000L
+        const val FADE_MS = 500L
+        const val HOLD_MS = 4_000L
+        const val NOISY_HOLD_MS = 10_000L
+        const val AFTER_REMOVAL_MS = 15_000L
+        const val RECENTS_WAIT_MS = 10_000L
+        const val SERVICE_WAIT_MS = 30_000L
+    }
+}

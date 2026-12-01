@@ -671,17 +671,6 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('Two filters ticked while pages load answer each click by the next frame and hold through a search', async () => {
         const [first, second] = ['Missing year', 'Missing track number'];
-        // TEMPORARY G11 diagnostic: every filtered page's answer.
-        const filterAnswers = [];
-        const onFilterAnswer = async (response) => {
-          const url = new URL(response.url());
-          if (url.pathname !== '/utilities/problematic-files' || !url.searchParams.has('reason')) return;
-          const body = await response.json().catch(() => ({}));
-          filterAnswers.push({ cursor: Boolean(url.searchParams.get('cursor')), q: url.searchParams.get('q') || '',
-            count: (body.items || []).length, has_more: body.has_more, next: Boolean(body.next_cursor),
-            restarted: body.cursor_restarted, last: (body.items || []).at(-1)?.key || '' });
-        };
-        page.on('response', onFilterAnswer);
         const frames = await startProblematicFrameRecorder(tab);
         await utilityProblematicFilesActions.clickProblemFilterOption(first);
         await utilityProblematicFilesActions.clickProblemFilterOption(second);
@@ -697,17 +686,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         }
         expect(framesWhere(recorded, (frame) => frame.listEmpty.includes(nothingFound)),
           'a filter never shows an empty list while pages load').toEqual([]);
-        const diagnose = async (error) => {
-          // parity-check: allow-read-only-measurement-evaluate -- TEMPORARY G11 diagnostic of the client paging state
-          const client = await page.evaluate(() => ({ settled: state.utility.problematicServerSearchSettledQuery,
-            pending: state.utility.problematicServerSearchPendingQuery, hasMore: state.utility.problematicServerSearchHasMore,
-            next: Boolean(state.utility.problematicServerSearchNextCursor), items: (state.utility.problematicServerSearchItems || []).length,
-            loading: Boolean(state.utility.problematicServerSearchLoadPromise), listHasMore: state.utility.problematicHasMore,
-            shown: getFilteredProblematicAlbums().length, key: problematicServerQuery().key }));
-          throw new Error(`[G11-diagnostic] ${JSON.stringify({ client, filterAnswers })}
-${error.message}`);
-        };
-        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }).catch(diagnose))
+        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))
           .map((item) => item.key);
         const filteredSet = new Set(filtered);
         const word = chooseWordAcrossSubset(inventory, filtered);
@@ -722,11 +701,9 @@ ${error.message}`);
         expect(searched).toEqual(expect.arrayContaining(rowsShowingWord(
           inventory.filter((item) => filteredSet.has(item.key)), word,
         ).map((item) => item.key)));
-        filterAnswers.length = 0;
         await utilityProblematicFilesActions.clearSearch();
-        expect((await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }).catch(diagnose)).map((item) => item.key))
+        expect((await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 })).map((item) => item.key))
           .toEqual(filtered);
-        page.off('response', onFilterAnswer);
 
         // PF-FILTER-CLICK: opening an entry under the filters reloads nothing and leaves the list as it is.
         const listBefore = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key);

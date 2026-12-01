@@ -38956,11 +38956,15 @@ function applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers = sta
   const signature = getAlbumPathSignature(album)
     || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   if (!signature) return;
-  // The listed card's own address (its content hash when known, as buildCoverLookupCard names it), so the
-  // already-open Album Details shows the picture the card already decoded instead of fetching it again.
+  // The chosen card's own address (its content hash when known, as buildCoverLookupCard names it), so the
+  // already-open Album Details shows the picture the card already decoded instead of fetching it again. A
+  // non-square image is chosen from the other-art section, which the cover listing does not hold.
+  const shownCard = selectedCandidate || (state.coverLookup.modal.otherArt || []).find((candidate) => (
+    String(candidate?.candidate_cover_ref || '').trim() === normalizedSourceRef
+  ));
   const src = buildCoverUrl(normalizedSourceRef, {
     size: 480,
-    revision: localCardImageRevision(selectedCandidate),
+    revision: localCardImageRevision(shownCard),
     preferRevision: true,
   });
   // A listed card keeps the picture address it already showed (its file does not change), so the reopened

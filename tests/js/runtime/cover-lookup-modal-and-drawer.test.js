@@ -6997,6 +6997,15 @@ require('node:test')('local cover selection shows the listed card decoded addres
     { size: optimisticCall.size, revision: optimisticCall.revision, preferRevision: optimisticCall.preferRevision },
     { size: 480, revision: 'b'.repeat(64), preferRevision: true },
   );
+
+  // A non-square image is chosen from the other-art section; its card's address is used the same way.
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.modal.otherArt = [
+    { candidate_cover_ref: 'N:/Mastodon/Art/Front-Larger.jpg', is_active: false, sha256: 'c'.repeat(64) },
+  ];
+  const otherArtSrc = context.applyOptimisticLocalCoverSelection(album, 'N:/Mastodon/Art/Front-Larger.jpg');
+  assert.equal(otherArtSrc, `/cover/Front-Larger.jpg?v=${'c'.repeat(64)}`);
+  assert.equal(context.state.coverLookup.optimisticAlbumCovers.mastodon.src, otherArtSrc);
 });
 
 require('node:test')('successful pasted cover seeds the cached LOCAL card before notification reopen', async () => {

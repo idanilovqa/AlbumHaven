@@ -19118,10 +19118,11 @@ async function refreshLooseTrackProblemFlags(paths) {
     if (!answered) return;
     const problematic = Boolean(answered.is_problematic);
     rowsFor(path).forEach((row) => {
-      if (Boolean(row.is_problematic) === problematic) return;
+      const before = Boolean(row.is_problematic);
+      // Recorded even when unchanged: the row now holds the server's flag (see readMissingLooseTrackProblemFlags).
       row.is_problematic = problematic;
       row.problem_reasons = problematic && Array.isArray(answered.problem_reasons) ? answered.problem_reasons : [];
-      changed = true;
+      if (before !== problematic) changed = true;
     });
   });
   const overlay = getNonAlbumModalElements().overlay;
@@ -19129,6 +19130,21 @@ async function refreshLooseTrackProblemFlags(paths) {
     openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
   }
   return changed;
+}
+
+// Only the Loose Tracks read names a row's Problematic Files flag; a gallery payload's loose rows carry none
+// (FTC-NON-ALBUM-013: the gallery refresh after a rescan replaced the flagged rows, so the "!" was lost). An
+// opened page whose rows never received the flag reads it once for those rows and repaints.
+function readMissingLooseTrackProblemFlags(tracks) {
+  const paths = (tracks || [])
+    .filter((track) => track && !Object.prototype.hasOwnProperty.call(track, 'is_problematic'))
+    .map((track) => String(track.path || ''))
+    .filter(Boolean);
+  if (!paths.length) return false;
+  void refreshLooseTrackProblemFlags(paths).catch((error) => {
+    console.warn('[AlbumHaven][Loose Tracks] Failed to read the Problematic Files flags.', error);
+  });
+  return true;
 }
 
 // A save queues the Problematic Files index pass for its albums, so the read right after it can still see the
@@ -19885,6 +19901,7 @@ function openNonAlbumModal(options = {}) {
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
+  if (!hydrationPending) readMissingLooseTrackProblemFlags(looseTracks);
   if (!setNonAlbumPagePresentation(els.overlay, true, true, options.syncNavigation !== false)
       && !els.overlay.classList.contains('is-mobile-page')) document.body.classList.add('modal-open');
   const current = () => !els.overlay.hidden && els.table.dataset.enhancementRevision === enhancementRevision;

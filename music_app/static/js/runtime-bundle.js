@@ -33640,7 +33640,8 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
   const menu = document.createElement('div');
   menu.className = 'gallery-anchored-menu settings-foobar-format-menu'; menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', label);
-  menu.innerHTML = choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('');
+  // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
+  menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('')}</div>`;
   document.body.append(menu);
   let closed = false;
   const close = () => {

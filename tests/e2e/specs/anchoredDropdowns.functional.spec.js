@@ -2,6 +2,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { AnchoredDropdowns } from '../poms/anchoredDropdowns.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { SettingsIntegrations } from '../poms/settingsIntegrations.js';
+import { StartupProgress } from '../poms/startupProgress.js';
 import { AnchoredDropdownActions } from '../actions/anchoredDropdownActions.js';
 import { expectJoinedOutline } from '../helpers/anchorJoinGeometry.js';
 
@@ -113,6 +114,8 @@ test.describe('phone dropdowns', () => {
 
     await stepLogger.step('Settings section picker on Appearance is the shared dropdown and joins its menu', async () => {
       await galleryActions.goto('/?mobile_page=utilities&utility_tab=appearance');
+      // The page is in front once the startup progress has released it.
+      await expect(new StartupProgress(page).overlay).toBeHidden();
       await expect(mobile.pageTitle).toHaveText('Appearance');
       // Owner (APPEARANCE-SECTION-DROPDOWN): the picker is the Edit Tags dropdown component.
       const picker = await dropdowns.readDropdownFieldStyle(dropdowns.sectionPickerInput);

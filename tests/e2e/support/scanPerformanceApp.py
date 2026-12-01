@@ -182,6 +182,26 @@ def _scan_database_lock(database_url: str) -> IsolatedDatabaseOwnershipLock:
     return IsolatedDatabaseOwnershipLock(database_url=database_url)
 
 
+def end_previous_app_sessions(runtime_database_url: str) -> int:
+    """End the runtime role's sessions a previous target's app left on this database.
+
+    The runner stops each target's app by ending its process; a statement that app's background work was
+    running (a Problematic Files evaluation after a cold scan of 1,000 albums) keeps executing on the server
+    until it finishes, holding its locks. The next target's deploy step then waited behind it for most of
+    its 120 s start-up allowance (PR Gates 46624529079, scan-cached). Called while this process holds the
+    scan database's ownership lock, so every other session of the runtime role is a leftover."""
+    import psycopg
+
+    with psycopg.connect(runtime_database_url, autocommit=True) as connection:
+        ended = connection.execute(
+            """select count(*) filter (where pg_terminate_backend(pid)) from pg_stat_activity
+               where datname = current_database() and usename = current_user and pid <> pg_backend_pid()"""
+        ).fetchone()[0]
+    if ended:
+        print(f"Ended {ended} database session(s) left by the previous scan target's app.", flush=True)
+    return int(ended or 0)
+
+
 def resolve_scan_performance_database_urls(environ: dict[str, str] | None = None) -> tuple[str, str]:
     env = os.environ if environ is None else environ
     if str(env.get(_SCAN_DATABASE_ALLOW_SHARED_ENV) or "").strip():
@@ -1049,6 +1069,7 @@ def main() -> None:
     try:
         install_shutdown_handlers()
         database_lock.acquire()
+        end_previous_app_sessions(_runtime_database_url)
         status_sampler.start()
         app = create_scan_performance_asgi_app(scenario)
 

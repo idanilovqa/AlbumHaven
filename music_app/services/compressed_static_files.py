@@ -91,6 +91,13 @@ class CompressedStaticFiles(StaticFiles):
     file response.
     """
 
+    def __init__(self, *args, **kwargs) -> None:
+        # The media-type table loads once per process on first use; on Windows that reads the registry
+        # (about 300 ms). The app builds this before it serves, so the first static request never waits on it.
+        if mimetypes._db is None:
+            mimetypes.init()
+        super().__init__(*args, **kwargs)
+
     async def get_response(self, path: str, scope) -> Response:
         response = await super().get_response(path, scope)
         if not isinstance(response, FileResponse) or response.status_code != 200:

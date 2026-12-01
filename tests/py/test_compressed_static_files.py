@@ -115,3 +115,28 @@ def test_app_serves_versioned_runtime_bundle_gzip_encoded_and_immutable(asgi_app
     assert headers["content-encoding"] == "gzip"
     assert headers["cache-control"] == "public, max-age=31536000, immutable"
     assert gzip.decompress(body) == bundle.read_bytes()
+
+
+def test_the_first_static_request_never_loads_the_media_type_table_on_the_event_loop(static_root, monkeypatch):
+    """On Windows the first media-type lookup reads the registry (about 300 ms). The app loads the table
+    when it builds its static files, before it serves, so the first request does not stall the loop."""
+    import mimetypes
+    import time
+
+    load = mimetypes.init
+
+    def slow_registry_read(*args, **kwargs):
+        time.sleep(0.4)  # longer than the request's event-loop stall limit
+        load(*args, **kwargs)
+
+    monkeypatch.setattr(mimetypes, "_db", None)
+    monkeypatch.setattr(mimetypes, "inited", False)
+    monkeypatch.setattr(mimetypes, "init", slow_registry_read)
+    static_files = CompressedStaticFiles(directory=str(static_root))
+    assert mimetypes._db is not None, "the table loads when the app builds its static files"
+
+    status, headers, body = run_asgi_request(static_files, "GET", "/app.js", headers={"accept-encoding": "gzip"})
+
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert gzip.decompress(body) == SCRIPT

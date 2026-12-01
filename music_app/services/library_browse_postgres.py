@@ -9847,16 +9847,23 @@ def _query_param_list(query_params: Mapping[str, object] | None, key: str) -> li
     return [text] if text else []
 
 
-def _cover_file_sha256(metadata: Mapping[str, object], cover_path: object) -> str | None:
-    """The hash the local cover inventory published for the album's current cover file, or None.
+def _cover_file_sha256_field(metadata: Mapping[str, object], cover_path: object) -> dict[str, str]:
+    """{"cover_file_sha256": hash} when a cover URL needs it, else {}.
 
-    Only a cover URL's revision falls back to it (after cover_revision); a hash recorded for an earlier
-    cover path names other bytes and is ignored.
+    The hash the local cover inventory published for the album's current cover file versions its cover
+    URLs only when the album has no cover_revision; a hash recorded for an earlier cover path names other
+    bytes and is ignored. Payloads carry nothing otherwise, so gallery pages do not grow.
     """
     recorded = metadata.get("cover_file_hash")
-    if not isinstance(recorded, Mapping) or not cover_path or recorded.get("path") != cover_path:
-        return None
-    return str(recorded.get("sha256") or "").strip() or None
+    if (
+        str(metadata.get("cover_revision") or "").strip()
+        or not isinstance(recorded, Mapping)
+        or not cover_path
+        or recorded.get("path") != cover_path
+    ):
+        return {}
+    sha256 = str(recorded.get("sha256") or "").strip()
+    return {"cover_file_sha256": sha256} if sha256 else {}
 
 
 def _selected_artist_album_payloads(
@@ -9934,7 +9941,7 @@ def _selected_artist_album_payloads(
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
                 "cover_path": row_payload.get("album_cover_path"),
                 "cover_revision": metadata.get("cover_revision"),
-                "cover_file_sha256": _cover_file_sha256(metadata, row_payload.get("album_cover_path")),
+                **_cover_file_sha256_field(metadata, row_payload.get("album_cover_path")),
                 "cover_selection_origin": (
                     str(metadata.get("cover_selection_origin") or "").strip().casefold()
                     if str(metadata.get("cover_selection_origin") or "").strip().casefold()
@@ -10125,7 +10132,7 @@ def _root_album_browse_album_payloads(
             "album_artist": album_artist,
             "cover_path": row_payload.get("album_cover_path"),
             "cover_revision": metadata.get("cover_revision"),
-            "cover_file_sha256": _cover_file_sha256(metadata, row_payload.get("album_cover_path")),
+            **_cover_file_sha256_field(metadata, row_payload.get("album_cover_path")),
             "cover_selection_origin": (
                 stored_cover_selection_origin
                 if stored_cover_selection_origin in {"user", "automatic"}

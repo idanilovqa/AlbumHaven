@@ -1328,24 +1328,27 @@ def test_build_startup_cover_url_versions_by_revision_then_published_file_hash(a
     assert url == f"/cover?path={quote(cover_path)}&size=480&v={expected}"
 
 
-def test_album_payloads_carry_the_published_cover_file_hash_only_for_the_current_cover():
-    """The hash recorded for an earlier cover path names other bytes, so no payload carries it."""
+def test_album_payloads_carry_the_published_cover_file_hash_only_when_a_cover_url_needs_it():
+    """Only an album without a cover_revision carries the hash, and only its current cover's: a hash recorded
+    for an earlier cover path names other bytes. Other albums carry no field, so gallery pages do not grow."""
     from music_app.services.library_browse_postgres import (
         _root_album_browse_album_payloads,
         _selected_artist_album_payloads,
     )
 
-    def row(recorded_path):
+    def row(recorded_path, revision=None):
+        metadata = {"cover_file_hash": {"path": recorded_path, "sha256": "f" * 64}}
+        if revision:
+            metadata["cover_revision"] = revision
         return {"album_id": 1, "album_key": "artist::album", "album_title": "Album", "artist_name": "Artist",
-                "track_count": 1, "album_cover_path": "/music/Artist/Album/cover.jpg",
-                "album_metadata": {"cover_file_hash": {"path": recorded_path, "sha256": "f" * 64}}}
+                "track_count": 1, "album_cover_path": "/music/Artist/Album/cover.jpg", "album_metadata": metadata}
 
     for build in (_root_album_browse_album_payloads, _selected_artist_album_payloads):
         current = build([row("/music/Artist/Album/cover.jpg")], "Artist")
-        earlier = build([row("/music/Artist/Album/folder.jpg")], "Artist")
-        assert [album["cover_file_sha256"] for album in current] == ["f" * 64], build.__name__
-        assert [album["cover_file_sha256"] for album in earlier] == [None], build.__name__
+        assert [album.get("cover_file_sha256") for album in current] == ["f" * 64], build.__name__
         assert [album["cover_revision"] for album in current] == [None], "cover_revision is not filled from it"
+        for other in (row("/music/Artist/Album/folder.jpg"), row("/music/Artist/Album/cover.jpg", "saved")):
+            assert ["cover_file_sha256" in album for album in build([other], "Artist")] == [False], build.__name__
 
 
 def test_build_startup_cover_url_keeps_explicit_preview_url_authoritative(tmp_path, monkeypatch):

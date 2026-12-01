@@ -20,14 +20,6 @@ border: 1px solid var(--border);
 background: linear-gradient(180deg, rgba(31, 41, 55, 0.98), rgba(15, 23, 42, 0.98));
 box-shadow: 0 24px 58px rgba(0, 0, 0, 0.34);
 }
-.non-album-modal-header {
-display: flex;
-align-items: flex-start;
-justify-content: space-between;
-gap: 12px;
-padding: 14px 16px 10px;
-border-bottom: 1px solid var(--border);
-}
 .non-album-modal-table-wrap {
 overflow: auto;
 padding: 14px 20px 20px;

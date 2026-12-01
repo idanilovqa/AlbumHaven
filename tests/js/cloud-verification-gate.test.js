@@ -9,7 +9,7 @@ const validatorPath = path.join(root, 'scripts', 'ci', 'validate-cloud-verificat
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-  'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_functional', 'e2e_performance_ci',
+  'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   'review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review',
 ];
 
@@ -84,7 +84,7 @@ test('workflow holds every test family behind successful review prerequisites', 
 
   for (const jobName of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   ]) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);

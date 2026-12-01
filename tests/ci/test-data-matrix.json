@@ -12888,14 +12888,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumAdditionalArtbox.spec.js",
-    "case": "two artboxes stay square inside the cover column (new Add art box)",
+    "case": "two artboxes stay square and the cover column scrolls to reveal the second (new Add art box)",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "two-artboxes-stay-square-inside-the-cover-column-new-add-art-box"
+      "two-artboxes-stay-square-and-the-cover-column-scrolls-to-reveal-the-second-new-add-art-box"
     ],
     "ownerApproval": "approved"
   },
@@ -12903,14 +12903,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumAdditionalArtbox.spec.js",
-    "case": "two artboxes stay square inside the cover column (saved art with links)",
+    "case": "two artboxes stay square and the cover column scrolls to reveal the second (saved art with links)",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "two-artboxes-stay-square-inside-the-cover-column-saved-art-with-links"
+      "two-artboxes-stay-square-and-the-cover-column-scrolls-to-reveal-the-second-saved-art-with-links"
     ],
     "ownerApproval": "approved"
   },

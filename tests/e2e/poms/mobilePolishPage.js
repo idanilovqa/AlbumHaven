@@ -169,11 +169,58 @@ export class MobilePolishPage extends MobileLayoutPage {
     await this.page.keyboard.press('Escape');
   }
 
+  /**
+   * Owner (PHONE-ONE-HEADER, approved 11-17; ARTIST-HEADER-LABELS, approved 11-29): the phone Gallery header's
+   * buttons stay on the title line unless the name needs the room, and the name is never ellipsized. An artist
+   * header stays two lines: a name that needs the room moves the buttons to line two beside the count, never
+   * to a third line. Other contexts (a family) wrap a long name beside the buttons; only a name that takes the
+   * buttons' room pushes them down, directly under the count.
+   */
+  async expectArtistHeaderControlsPlacement() {
+    const actionsLocator = this.mainGalleryBar.locator(':scope > .gallery-bar__actions');
+    const artistCountLine = this.mainGalleryBar.locator('[data-gallery-context-mobile-summary]');
+    const artistHeader = await artistCountLine.isVisible();
+    const countLine = artistHeader ? artistCountLine : this.mainGalleryBar.locator('[data-gallery-context-summary]');
+    await expect(actionsLocator).toBeVisible();
+    await expect(countLine).toBeVisible();
+    // parity-check: allow-read-only-measurement-evaluate -- the name's natural width and first line decide whether it needs the controls' room.
+    const nameMetrics = await this.galleryContextName.evaluate(node => ({
+      natural: node.scrollWidth, shown: node.clientWidth, lineHeight: parseFloat(getComputedStyle(node).lineHeight),
+    }));
+    const [name, actions, count, bar] = await Promise.all([
+      this.galleryContextName.boundingBox(), actionsLocator.boundingBox(), countLine.boundingBox(), this.mainGalleryBar.boundingBox(),
+    ]);
+    const classes = String(await this.mainGalleryBar.getAttribute('class') || '').split(/\s+/);
+    const controlsBelow = classes.includes('is-controls-below');
+    const nameWraps = classes.includes('is-name-wrapping');
+    expect(count.y, 'the count line sits under the name').toBeGreaterThanOrEqual(name.y + name.height - 4);
+    expect(count.x).toBeCloseTo(name.x, 0);
+    expect(actions.x + actions.width).toBeCloseTo(bar.x + bar.width, 0);
+    expect(nameMetrics.natural, 'the name is never ellipsized').toBeLessThanOrEqual(nameMetrics.shown + 1);
+    if (artistHeader) {
+      expect(actions.y + actions.height, 'an artist header never gets a third line').toBeLessThanOrEqual(count.y + count.height + 8);
+    }
+    if (!artistHeader && nameWraps && actions.y >= name.y + nameMetrics.lineHeight) {
+      expect(name.x + name.width, 'the buttons move down only when the name takes their room').toBeGreaterThan(actions.x);
+      expect(actions.y - count.y - count.height, 'buttons a wrapped name pushed down follow the count').toBeGreaterThanOrEqual(0);
+      expect(actions.y - count.y - count.height).toBeLessThanOrEqual(4);
+    } else if (!artistHeader && nameWraps) {
+      expect(name.x + name.width, 'a wrapped name beside the buttons stops before them').toBeLessThanOrEqual(actions.x + 0.5);
+    } else if (controlsBelow) {
+      expect(name.x + nameMetrics.natural, 'the buttons move down only when the name needs their room').toBeGreaterThan(actions.x);
+      expect(Math.abs((actions.y + actions.height / 2) - (count.y + count.height / 2)), 'moved buttons sit on the count line')
+        .toBeLessThanOrEqual(2);
+      expect(count.x + count.width).toBeLessThanOrEqual(actions.x + 0.5);
+    } else {
+      expect(actions.y, 'the buttons stay on the title line').toBeLessThan(name.y + nameMetrics.lineHeight);
+      expect(nameWraps, "a wrapped name means the buttons moved").toBe(false);
+      expect(name.x + name.width).toBeLessThanOrEqual(actions.x + 0.5);
+    }
+    return { controlsBelow, nameWraps };
+  }
+
   async expectGalleryHeaderLayout() {
-    const name = await this.galleryContextName.boundingBox();
-    const actions = await this.mainGalleryBar.locator(':scope > .gallery-bar__actions').boundingBox();
-    expect(actions.y).toBeGreaterThanOrEqual(name.y + name.height);
-    expect(actions.x + actions.width).toBeLessThanOrEqual(this.page.viewportSize().width);
+    await this.expectArtistHeaderControlsPlacement();
     await this.albumTypes.focus();
     await expect(this.albumTypes).toHaveCSS('outline-style', 'solid');
     // parity-check: allow-read-only-measurement-evaluate -- ordinary gallery actions paint focus with an outline.

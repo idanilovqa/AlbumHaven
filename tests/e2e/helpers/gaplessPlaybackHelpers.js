@@ -20,6 +20,37 @@ function parseControlFrame(payload) {
   return value && typeof value === 'object' ? value : null;
 }
 
+// The player names a song on its socket by the opaque reference the server gave it (track_id). The
+// server's own answers, observed from before the page loads (the fixture starts this observer), pair
+// each reference with the song's path, so an observed control that names a reference is also named
+// by that path, as every assertion reads it.
+const TRACK_REFERENCE_PAIR = /"path":\s*("(?:[^"\\]|\\.)*"),\s*"track_id":\s*"([A-Za-z0-9_-]{22})"/g;
+
+function observeTrackReferencePaths(page) {
+  const paths = new Map();
+  const failures = [];
+  const onResponse = (response) => {
+    if (!/json|html/.test(response.headers()['content-type'] || '')) return;
+    void response.text().then((text) => {
+      for (const [, path, reference] of text.matchAll(TRACK_REFERENCE_PAIR)) paths.set(reference, JSON.parse(path));
+    }, error => failures.push(`${response.url()}: ${error.message}`));
+  };
+  page.on('response', onResponse);
+  return {
+    named(control) {
+      if (typeof control?.track !== 'string' || 'path' in control) return control;
+      const path = paths.get(control.track);
+      if (!path && failures.length) {
+        throw new Error(`Track reference ${control.track} has no known path; unread sources: ${failures.join('; ')}`);
+      }
+      return path ? { ...control, path } : control;
+    },
+    stop() {
+      page.off('response', onResponse);
+    },
+  };
+}
+
 function parsePcmFrame(payload) {
   if (typeof payload === 'string') return null;
   const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
@@ -184,6 +215,7 @@ async function readPlaybackRendererCheckpoint(page) {
 }
 
 export function observePlaybackPcmTraffic(page) {
+  const trackReferences = observeTrackReferencePaths(page);
   const sockets = [];
   const controls = [];
   const events = [];
@@ -259,7 +291,7 @@ export function observePlaybackPcmTraffic(page) {
     const record = { url: socket.url(), openedAtEpochMs: Date.now(), closedAtEpochMs: null };
     sockets.push(record);
     socket.on('framesent', ({ payload }) => {
-      const control = parseControlFrame(payload);
+      const control = trackReferences.named(parseControlFrame(payload));
       if (control) {
         const record = { ...control, sentAtEpochMs: Date.now() };
         controls.push(record);
@@ -408,6 +440,7 @@ export function observePlaybackPcmTraffic(page) {
     },
     stop() {
       stopped = true;
+      trackReferences.stop();
       page.off('websocket', onSocket);
       page.off('request', onRequest);
       page.off('response', onResponse);

@@ -906,7 +906,7 @@
       "workers": 1,
       "defaultMember": true,
       "calibrationState": "uncalibrated",
-      "blocking": false,
+      "blocking": true,
       "targetMs": null,
       "graceMs": null,
       "ceilingMs": null,

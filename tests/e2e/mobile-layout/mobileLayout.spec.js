@@ -230,3 +230,28 @@ test('real local playback continues across pages and player artwork opens its al
   await expect(app.trackTable).toBeVisible();
   await mountedPlayer.dispose();
 });
+
+test('artists without albums in the selected sources are not in the artist tree', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
+  await login(app);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
+  await app.closeArtistRail.click();
+  await app.setSource('Main Library', false);
+  await app.setSource('Hoard', false);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
+  await app.artist('Echo Harbor').click();
+  await app.expectGalleryAlbumInventory(['Another Shore'], 'Another Shore');
+  await expect(app.galleryContextName).toHaveText('Echo Harbor');
+  // The saved filter also governs the place Back returns to.
+  await page.goBack();
+  await app.revealHeaderActions();
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
+  await app.closeArtistRail.click();
+  await app.setSource('Main Library', true);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
+});

@@ -21,6 +21,7 @@ export class MobileLayoutPage {
     this.searchInput = page.locator('#search-input');
     this.searchButton = page.locator('#mobile-search-button');
     this.libraryButton = page.locator('#mobile-library-button');
+    this.sourcesButton = page.locator('#gallery-sources-button');
     this.artistRail = page.locator('#shell-navigation-rail');
     this.closeArtistRail = this.artistRail.locator('[data-close-artists-drawer]');
     this.artistPlaceholderTabs = page.locator('[data-mobile-library-mode]');
@@ -291,6 +292,22 @@ export class MobileLayoutPage {
 
   artist(name) {
     return this.page.locator('#sidebar-list [data-sidebar-artist]').filter({ hasText: name }).first();
+  }
+
+  treeArtistNames() {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the rendered tree rows' artist identities.
+    return this.page.locator('#sidebar-list [data-sidebar-artist]')
+      .evaluateAll(links => links.map(link => link.getAttribute('data-sidebar-artist')));
+  }
+
+  async setSource(label, on) {
+    await this.revealHeaderActions();
+    await this.sourcesButton.click();
+    const source = this.page.locator('#gallery-sources-menu').getByRole('switch', { name: label, exact: true });
+    if ((await source.getAttribute('aria-checked')) !== String(on)) await source.click();
+    await expect(source).toHaveAttribute('aria-checked', String(on));
+    await this.page.keyboard.press('Escape');
+    await expect(this.page.locator('#gallery-sources-menu')).not.toBeVisible();
   }
 
   utilityTab(name) {

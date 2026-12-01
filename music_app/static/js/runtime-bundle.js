@@ -2488,7 +2488,10 @@ function buildApiUrl(view, options = {}) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
-  if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
+  const requestedSources = typeof resolveRequestedGallerySources === 'function'
+    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
+  const galleryScope = requestedSources ? 'all' : view.gallery_scope;
+  if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
   const selectedArtistFamilyDisplayMode = resolveSelectedArtistFamilyDisplayMode(view);
@@ -2497,7 +2500,7 @@ function buildApiUrl(view, options = {}) {
   }
   const galleryScalePercent = normalizeGalleryScalePercent(view.gallery_scale_percent);
   if (galleryScalePercent !== 100) params.set('gallery_scale_percent', String(galleryScalePercent));
-  (view.visible_library_categories || []).forEach((category) => {
+  (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
   (view.related_filter_artists || []).forEach((artist) => {
@@ -4500,6 +4503,10 @@ function hideRepairAlert() {
 // BEGIN js/runtime/render-markup-helpers.js
 
 function resolveSidebarArtists(view = {}, sidebarArtistsOverride = null) {
+  // Every source off leaves no artist with albums to list; a request cannot scope to no source.
+  const mainState = state.gallery?.mainState;
+  if (mainState && typeof activeGallerySourceCategories === 'function'
+    && !activeGallerySourceCategories(mainState).length) return [];
   const override = Array.isArray(sidebarArtistsOverride) ? sidebarArtistsOverride : null;
   if (override && override.length) {
     return override;
@@ -5454,6 +5461,16 @@ function gallerySourceScopesEqual(left = [], right = []) {
 
 function withActiveGallerySources(view, mainState) {
   return mainState ? { ...view, gallery_scope: 'all', visible_library_categories: activeGallerySourceCategories(mainState) } : view;
+}
+
+// The device's source filter decides which sources a view request loads, so the server leaves
+// artists without albums in them out of the tree and counts (owner, 2026-12-01). Null keeps the view's own.
+function resolveRequestedGallerySources(view = {}, mainState = null) {
+  if (!mainState) return null;
+  const active = activeGallerySourceCategories(mainState);
+  const viewSources = view.visible_library_categories?.length
+    ? view.visible_library_categories : ['main_library', 'new_arrivals', 'hoard'];
+  return gallerySourceScopesEqual(active, viewSources) ? null : active;
 }
 
 function resolveGallerySourceHydrationRequest({ currentCategories = [], nextState, action } = {}) {

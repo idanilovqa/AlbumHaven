@@ -461,6 +461,10 @@ class LocalCoverInventoryRepository:
             return [], []
         prefixes, prefix_ends = _prefix_range(subtrees)
         parameters = {"roots": sorted(ancestors), "prefixes": prefixes, "prefix_ends": prefix_ends}
+        # A disc folder's listing also holds the art beside the disc folders (UI-2), so an image changed in a
+        # folder marks the disc folders listed directly below it too.
+        image_extensions = {str(extension).lower() for extension in self._config.get("IMAGE_EXTENSIONS") or ()}
+        image_folders = inside({root_key(Path(path).parent) for path in paths if Path(path).suffix.lower() in image_extensions})
         below_changed = """array(select listed.root_path
                 from unnest(%(prefixes)s::text[], %(prefix_ends)s::text[]) as changed(prefix, prefix_end)
                 join library.local_cover_inventories as listed on listed.library_id = ({library})
@@ -478,6 +482,24 @@ class LocalCoverInventoryRepository:
             parameters["pending_contexts"] = list(pending_contexts_below(pending_roots))
             parameters["disc_prefixes"], parameters["disc_prefix_ends"] = _prefix_range(disc_parents)
         with self._connection() as connection:
+            if image_folders:
+                from music_app.services.cover_workflow import is_disc_like_folder
+
+                folder_prefixes, folder_prefix_ends = _prefix_range(image_folders)
+                below_image_folders = connection.execute(
+                    f"""select listed.root_path
+                        from unnest(%(image_folder_prefixes)s::text[], %(image_folder_prefix_ends)s::text[])
+                          as changed(prefix, prefix_end)
+                        join library.local_cover_inventories as listed on listed.library_id = ({_LIBRARY})
+                          and listed.root_path collate "C" >= changed.prefix
+                          and listed.root_path collate "C" < changed.prefix_end""",
+                    {"image_folder_prefixes": folder_prefixes, "image_folder_prefix_ends": folder_prefix_ends},
+                ).fetchall()
+                parameters["roots"] = sorted({*parameters["roots"], *(
+                    row["root_path"] for row in below_image_folders
+                    if root_key(Path(row["root_path"]).parent) in image_folders
+                    and is_disc_like_folder(Path(row["root_path"]))
+                )})
             listings = connection.execute(
                 f"""update library.local_cover_inventories set revision = revision + 1, retry_after = null
                     where library_id = ({_LIBRARY}) and root_path = any({affected_roots})
@@ -659,21 +681,32 @@ def _record_published_cover_hashes(connection, candidates):
 
 
 def discover_local_cover_inventory(root, config, *, cancel_requested=None):
-    from music_app.services.cover_state import _file_sha256, iter_local_cover_candidates
+    from music_app.services.cover_state import _file_sha256, iter_local_cover_candidates, local_cover_candidate_order
+    from music_app.services.cover_workflow import is_disc_like_folder, shared_disc_parent_folder
     from music_app.services.covers import image_dimensions
+    from music_app.services.library_roots import get_library_roots
 
     # Roots are stored by case-folded key; scan from the folder's real spelling so listed paths match the
     # album's own paths. realpath also follows junctions, so it is used only when it names the same folder.
     real_root = os.path.realpath(str(root))
     if root_key(real_root) == root_key(root):
         root = real_root
-    candidates = iter_local_cover_candidates(
-        Path(root), image_extensions=set(config["IMAGE_EXTENSIONS"]),
-        image_dimensions=image_dimensions,
-        is_squareish_cover=lambda width, height: width > 0 and height > 0 and abs(width - height) / max(width, height) <= 0.18,
-        active_cover_path=None,
-        cancel_requested=cancel_requested,
-    )
+    def list_folder(folder, **options):
+        return iter_local_cover_candidates(
+            folder, image_extensions=set(config["IMAGE_EXTENSIONS"]),
+            image_dimensions=image_dimensions,
+            is_squareish_cover=lambda width, height: width > 0 and height > 0 and abs(width - height) / max(width, height) <= 0.18,
+            active_cover_path=None,
+            cancel_requested=cancel_requested,
+            **options,
+        )
+
+    candidates = list_folder(Path(root))
+    # UI-2 (owner): a disc folder's listing also holds the art directly beside the disc folders (never a
+    # sibling disc's), which belongs to every disc, so an album holding only some discs lists it too.
+    shared = shared_disc_parent_folder(Path(root), get_library_roots(config)) if is_disc_like_folder(Path(root)) else None
+    if shared is not None:
+        candidates = sorted([*candidates, *list_folder(shared, top_level_only=True)], key=local_cover_candidate_order)
     for candidate in candidates:
         candidate["sha256"] = _file_sha256(Path(candidate["path"]), cancel_requested=cancel_requested)
     return candidates

@@ -147,10 +147,12 @@ function buildApiUrl(view, options = {}) {
   const requestedSources = typeof resolveRequestedGallerySources === 'function'
     ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   if (resolvedSurface === 'home') {
-    if (!requestedSources) return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    // Home carries a source scope only when it leaves a source out, as /view-data does.
+    const homeSources = requestedSources || view.visible_library_categories || [];
+    if (homeSources.length === 3 || (!requestedSources && !homeSources.length)) return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
     const homeParams = new URLSearchParams(options.omitSidebar ? { omit_sidebar: '1' } : {});
     homeParams.set('gallery_scope', 'all');
-    requestedSources.forEach(category => homeParams.append('category', category));
+    homeSources.forEach(category => homeParams.append('category', category));
     return `/home-data?${homeParams}`;
   }
   const params = new URLSearchParams();

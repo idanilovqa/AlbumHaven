@@ -1006,9 +1006,15 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
     if published_and_current():
         return {"built": 0}
     built = 0
-    if repository._load_relation_alias_maps().get("projection_stale_reason"):
+    stale_reason = repository._load_relation_alias_maps().get("projection_stale_reason")
+    if stale_reason:
         from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
 
         built = publish_scopes()
         ensure_relation_projection_ready(config, connect=connect, cancel_requested=cancel_requested)
-    return {"built": built + publish_scopes()}
+    built += publish_scopes()
+    # One line per preparation that found a scope to build: which scopes it published, and why relations
+    # first needed a rebuild (FTC-OPS-016 diagnosis: a preparation that publishes nothing leaves requests pending).
+    _LOGGER.info("Gallery scope preparation published=%s of %s relation_stale_reason=%s",
+                 built, len(scopes), stale_reason or "")
+    return {"built": built}

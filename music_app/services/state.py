@@ -977,6 +977,8 @@ def ensure_runtime_relation_projection_ready(
     if reconciliation_due and owner is not None:
         owner.request()
     if not (result.get("ready") and str(app.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
+        app.logger.info("Startup gallery preparation skipped: relations not ready (reason=%s)",
+                        result.get("rebuild_reason"))
         return result
     if app.config.get("SHARED_LIBRARY_BROWSE_ONLY"):
         # Read-only Settings projections; the gallery projection is the writer's job.

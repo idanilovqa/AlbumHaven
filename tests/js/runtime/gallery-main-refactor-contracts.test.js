@@ -1221,6 +1221,48 @@ test('a newly selected artist disables stale Loose Tracks on first paint until i
   assert.equal(button.disabled, true, 'the authoritative empty result stays disabled');
 });
 
+test('an enabled Loose Tracks click whose count is for an older inventory revision reads it again and opens', async () => {
+  // FTC-NON-ALBUM-013 (step 2): a save moved the inventory revision after the count was answered, so the count's
+  // scope no longer matched and the click was ignored while the item looked enabled.
+  const opened = [];
+  let reads = 0;
+  const button = { dataset: {}, disabled: false, getAttribute(name) { return this[name]; } };
+  const context = loadRuntime({
+    state: { view: { selected_artist: 'E2E Rarity Artist', query: '', non_album_track_count: 1,
+      non_album_track_count_scope: '/library/loose-tracks?artist=E2E+Rarity+Artist&inventory_revision=1' } },
+    window: {},
+    document: { querySelectorAll: () => [], querySelector: () => null, getElementById: () => null },
+    // The page now knows revision 2: the answer it holds is for revision 1.
+    hasHydratedArtistNonAlbumAvailability: () => false,
+    hydrateArtistNonAlbumAvailability: async () => {
+      reads += 1;
+      context.state.view.non_album_track_count = 1;
+      return 1;
+    },
+    openNonAlbumModal: (options) => opened.push(options),
+  });
+  context.handleGalleryMainClick({
+    target: { closest: selector => selector === '[data-open-non-album-tracks]' ? button : null },
+    preventDefault() {},
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1, 'the count is read again for the current revision');
+  assert.equal(opened.length, 1, 'the click opens Loose Tracks');
+  assert.equal(opened[0].libraryWide, false);
+
+  // The re-read finds no loose track (another save moved it): nothing opens and the item is repainted.
+  let repainted = 0;
+  context.hydrateArtistNonAlbumAvailability = async () => 0;
+  context.updateGalleryMainControls = () => { repainted += 1; };
+  context.handleGalleryMainClick({
+    target: { closest: selector => selector === '[data-open-non-album-tracks]' ? button : null },
+    preventDefault() {},
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(opened.length, 1);
+  assert.equal(repainted, 1, 'an empty answer disables the item instead of leaving it enabled');
+});
+
 test('artist non-album tracks stay disabled until the family count is known', () => {
   const requested = [];
   let opened = 0;

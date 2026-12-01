@@ -3859,6 +3859,54 @@ test('a loose row a save made problematic carries its Problematic Files flag rea
   assert.equal(reopened.length, 1);
 });
 
+test('an opened Loose Tracks page whose rows came from a gallery payload reads their flags once (FTC-NON-ALBUM-013)', async () => {
+  // After a full rescan the gallery refresh replaced the flagged rows with the gallery payload's, which carry no
+  // Problematic Files flag, and the page opened with no "!". Rows without the flag read it; flagged rows do not.
+  const { context } = loadHelper();
+  const blank = '/music/rarity/queued/02 - Rename Track 2.mp3';
+  const flagged = '/music/rarity/queued/05 - Elsewhere.mp3';
+  const requested = [];
+  const reopened = [];
+  context.URL = URL;
+  context.state.view = {
+    selected_artist: 'E2E Rarity Artist',
+    visible_library_categories: ['main_library'],
+    non_album_tracks: [{ path: blank, title: 'Rename Track 2' }, { path: flagged, title: 'Elsewhere', is_problematic: false }],
+  };
+  context.state.ui = { nonAlbumLibraryWide: false };
+  context.getNonAlbumModalElements = () => ({ overlay: { hidden: false } });
+  context.openNonAlbumModal = (options) => reopened.push(options);
+  context.fetch = async (url) => {
+    requested.push(new URL(url, 'http://localhost'));
+    return { ok: true, status: 200, json: async () => ({
+      non_album_tracks: [
+        { path: blank, is_problematic: true, problem_reasons: ['Missing album'] },
+        { path: flagged, is_problematic: false },
+      ],
+    }) };
+  };
+
+  assert.equal(context.readMissingLooseTrackProblemFlags(context.state.view.non_album_tracks), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requested.length, 1, 'one Loose Tracks read answers every unflagged row');
+  assert.equal(requested[0].pathname, '/library/loose-tracks');
+  assert.equal(requested[0].searchParams.get('artist'), 'E2E Rarity Artist');
+  assert.equal(context.state.view.non_album_tracks[0].is_problematic, true);
+  assert.deepEqual(Array.from(context.state.view.non_album_tracks[0].problem_reasons), ['Missing album']);
+  assert.equal(reopened.length, 1, 'the open page repaints with its "!"');
+
+  // Every row now holds the server's flag: opening again reads nothing.
+  assert.equal(context.readMissingLooseTrackProblemFlags(context.state.view.non_album_tracks), false);
+  assert.equal(requested.length, 1);
+});
+
+test('opening Loose Tracks reads the flags of rows that never received one, after it renders them', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/modal-and-overlay-helpers.js'), 'utf8');
+  const open = source.slice(source.indexOf('function openNonAlbumModal('));
+  assert.match(open.slice(0, open.indexOf(String.fromCharCode(10) + 'function ')), /if \(!hydrationPending\) readMissingLooseTrackProblemFlags\(looseTracks\);/);
+});
+
 test('the edited loose rows are read again once the Problematic Files index is idle after the save', async () => {
   const { context } = loadHelper();
   const path = '/music/rarity/queued/02 - Rename Track 2.mp3';

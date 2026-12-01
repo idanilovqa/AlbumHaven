@@ -157,7 +157,9 @@ class ScrobbleLedger:
             scoped = [self.entry(row_id) for row_id, row in self.rows.items()
                       if (row["account_id"], row["library_id"]) == tuple(params[:2])]
             return _Rows([{"scrobbled": sum(bool(entry.get("scrobbled")) for entry in scoped),
-                           "pending": sum(is_pending_scrobble_entry(entry) for entry in scoped)}])
+                           "pending": sum(is_pending_scrobble_entry(entry) for entry in scoped),
+                           "too_old": sum(not entry.get("scrobbled")
+                                          and entry.get("scrobble_submission_state") == "too_old" for entry in scoped)}])
         self.unknown.append(text[:200])
         return _Rows()
 

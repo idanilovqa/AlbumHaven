@@ -27,7 +27,7 @@ def test_status_counts_use_the_actual_actor_library_rows(ledger):
     seed_status_rows(ledger)
     counts = history.build_listen_history_status_counts(ledger['config'],
         account_id=ledger['own']['account_id'], library_id=ledger['own']['library_id'])
-    assert counts == {'listen_history_count': 1, 'pending_scrobble_count': 1}
+    assert counts == {'listen_history_count': 1, 'pending_scrobble_count': 1, 'too_old_scrobble_count': 0}
 
 
 def test_authenticated_integrations_projection_retains_real_counts(ledger, monkeypatch):
@@ -54,7 +54,7 @@ def test_scoped_counts_preserve_typed_status_when_payload_omits_legacy_flag(ledg
             where account_id=%s and library_id=%s and metadata->'source_payload'->>'id'=%s""",
             (owner['account_id'], owner['library_id'], item['id']))
     assert history.build_listen_history_status_counts(ledger['config'], account_id=owner['account_id'],
-        library_id=owner['library_id']) == {'listen_history_count': 1, 'pending_scrobble_count': 0}
+        library_id=owner['library_id']) == {'listen_history_count': 1, 'pending_scrobble_count': 0, 'too_old_scrobble_count': 0}
 
 
 def test_exhausted_receipt_is_not_pending(ledger):
@@ -111,7 +111,7 @@ def test_scoped_counts_exclude_imported_source_family_rows(ledger):
         )
     }
 
-    assert counts == {'listen_history_count': 1, 'pending_scrobble_count': 1}
+    assert counts == {'listen_history_count': 1, 'pending_scrobble_count': 1, 'too_old_scrobble_count': 0}
     assert imported_pending['id'] not in pending_ids
 
 

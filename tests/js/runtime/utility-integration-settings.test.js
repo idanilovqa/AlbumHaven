@@ -39,6 +39,18 @@ test('connected Scrobbling shows three separate Last.fm counts and an enabled sh
  assert.doesNotMatch(html,/Queued:|data-lastfm-field="timezone"|Save timezone|Connected as|account connected/i);
 });
 
+test('a scrobble summary refresh updates Local playcount and Total listening time with Scrobbled', async () => {
+ const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener',listen_history_count:120,pending_scrobble_count:0,
+  playback_statistics:{local_playcount:164,total_listening_seconds:26460}};
+ const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>({ok:true,scrobbled:127,lastfm_total:null,pending:0,can_submit:true,
+  playback_statistics:{local_playcount:166,total_listening_seconds:26700}})})});
+ const shown=()=>c.buildUtilityIntegrationDetail(lastfm);
+ assert.match(shown(),/Local playcount<\/dt><dd>164</);assert.match(shown(),/7 hours 21 minutes/);
+ await c.loadLastfmScrobbleSummary(lastfm,{replace:true});
+ assert.match(shown(),/Scrobbled: 127</);
+ assert.match(shown(),/Local playcount<\/dt><dd>166</);assert.match(shown(),/7 hours 25 minutes/);
+});
+
 test('LastFM Total distinguishes loading from provider unavailability',()=>{
  const c=load();c.state.utility.lastfmScrobbles.loading=true;
  let html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true,listen_history_count:4,pending_scrobble_count:0});

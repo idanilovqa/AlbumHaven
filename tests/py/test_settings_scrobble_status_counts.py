@@ -39,7 +39,8 @@ def test_authenticated_integrations_projection_retains_real_counts(ledger, monke
     integration = next(item for item in payload['integrations'] if item['key'] == 'lastfm')
     assert integration['listen_history_count'] == 1
     assert integration['pending_scrobble_count'] == 1
-    assert integration['playback_statistics']['local_playcount'] == 4
+    # The listen the scrobble rule left out is listening time but no play.
+    assert integration['playback_statistics']['local_playcount'] == 3
 
 
 def test_scoped_counts_preserve_typed_status_when_payload_omits_legacy_flag(ledger):

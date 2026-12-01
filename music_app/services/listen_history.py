@@ -170,10 +170,13 @@ def listen_history_connection(config: dict):
 
 
 def build_measured_playback_statistics(config, *, account_id, library_id):
+    """Plays are the listens Last.fm would count (the scrobble rule each listen was judged by when it
+    was stored); listening time sums every measured listen."""
     if any(type(value) is not int or value <= 0 for value in (account_id, library_id)):
         raise ValueError("Authenticated statistics scope is required")
     with _listen_history_adapter(config).connect() as connection:
-        row = connection.execute("""select count(*) as local_playcount,
+        row = connection.execute("""select count(*) filter (
+                where metadata->'source_payload'->>'scrobble_eligible' = 'true') as local_playcount,
             coalesce(sum(measured_listened_seconds),0) as total_listening_seconds
             from integration.listen_history where account_id=%s and library_id=%s
               and measurement_version='rendered-pcm-v1' and finalized=true""",

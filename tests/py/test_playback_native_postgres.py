@@ -1180,7 +1180,8 @@ def test_durable_pause_then_two_hour_resume_scrobbles_once_and_retains_statistic
         assert status == 200, decode_json(body)
     claims.release(fixture.actor, client_id=client_id, claim_token=claim["claimToken"])
     assert run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=payload)[0] == 403
-    assert statistics() == {"local_playcount": baseline["local_playcount"] + 1,
+    # The paused listen is a play once it reaches half the two-minute track, as Last.fm counts one.
+    assert statistics() == {"local_playcount": baseline["local_playcount"] + int(heard_before_pause >= 60),
                             "total_listening_seconds": baseline["total_listening_seconds"] + heard_before_pause}
     assert len(provider_calls) == int(heard_before_pause >= 60)
 
@@ -1216,7 +1217,7 @@ def test_durable_pause_then_two_hour_resume_scrobbles_once_and_retains_statistic
 
 
 @pytest.mark.parametrize("duration", [8, 30])
-def test_short_track_heard_to_its_end_is_counted_and_never_scrobbled(
+def test_short_track_heard_to_its_end_adds_listening_time_but_is_neither_a_play_nor_scrobbled(
     playback_inventory, playback_app, monkeypatch, duration,
 ):
     from music_app.routes import api_wave_b_asgi_routes as routes
@@ -1257,7 +1258,8 @@ def test_short_track_heard_to_its_end_is_counted_and_never_scrobbled(
     assert completion["entry"]["scrobble_eligible"] is False
     assert completion["scrobbled"] is False
     assert provider_calls == []
-    assert statistics() == {"local_playcount": baseline["local_playcount"] + 1,
+    # Last.fm never counts a track of 30 s or less, so neither does the playcount.
+    assert statistics() == {"local_playcount": baseline["local_playcount"],
                             "total_listening_seconds": baseline["total_listening_seconds"] + duration}
 
 
@@ -2687,6 +2689,36 @@ def test_outbox_replay_is_refused_for_another_account_or_library(playback_invent
     status, _, answer = run_asgi_request(playback_app, "POST", "/playback/session/complete",
                                          json_body={**record, "replay": True, "listenOwner": _listen_owner(playback_app)})
     assert status == 200, decode_json(answer)
+
+
+def test_every_scrobble_summary_refresh_carries_statistics_whose_plays_follow_the_scrobble_rule(
+    playback_inventory, playback_app, monkeypatch,
+):
+    """Settings refreshes Scrobbled from this summary; Local playcount and Total listening time come
+    with it. A play counts as Last.fm counts one (half the track or four minutes); every measured
+    second still counts as listening time."""
+    fixture = playback_inventory
+    configure_native_app(playback_app, fixture)
+    _fake_lastfm(monkeypatch)
+    owner = _listen_owner(playback_app)
+
+    def summary_statistics(progress):
+        status, _, body = run_asgi_request(playback_app, "GET", "/utilities/integrations/lastfm/scrobbles",
+                                           query={"progress": "1"} if progress else None)
+        assert status == 200, decode_json(body)
+        return decode_json(body)["playback_statistics"]
+
+    before = summary_statistics(progress=False)
+    started = datetime.now(timezone.utc) - timedelta(hours=1)
+    # 21 s of a two-minute track is heard but is no play; half of it is one.
+    for heard in (21, 60):
+        status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body={
+            **_replay_listen(fixture, started=started, heard=heard), "replay": True, "listenOwner": owner})
+        assert status == 200, decode_json(body)
+    for progress in (False, True):
+        after = summary_statistics(progress)
+        assert after["local_playcount"] == before["local_playcount"] + 1
+        assert after["total_listening_seconds"] == pytest.approx(before["total_listening_seconds"] + 81)
 
 
 def test_listen_older_than_fourteen_days_is_counted_with_a_readable_too_old_scrobble(

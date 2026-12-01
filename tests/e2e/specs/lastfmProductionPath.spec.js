@@ -326,14 +326,15 @@ test('FTC-PLAYBACK-LASTFM-016 consecutive tracks over 30 s each scrobble exactly
     expect(completionStartedAt.slice(1)).toEqual(scrobbleStartedAt);
   });
 
-  await stepLogger.step('Show every listen in playback statistics and only the longer tracks as scrobbled', async () => {
+  await stepLogger.step('Count the longer tracks as plays and scrobbles, and every listen as listening time', async () => {
     // The tracks played from Album Details, which covers the app bar until it is closed.
     await trackModalActions.close();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('integrations');
     await utilityIntegrationsActions.waitForReady();
+    // A track of 30 s or less is never a play, as Last.fm never counts it.
     await utilityIntegrationsActions.expectPlaybackStatistics(
-      statisticsBaseline.local_playcount + playedTitles.length,
+      statisticsBaseline.local_playcount + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
       statisticsBaseline.total_listening_seconds + journeys.completions.reduce(
         (total, event) => total + Number(event.response.entry.measured_listened_seconds),
         0,

@@ -25340,14 +25340,14 @@ function buildUtilityIntegrationDetail(item) {
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
   const enabled = item.api_configured && !item.connected;
-  const statistics = item.playback_statistics;
+  const scrobbleState = state.utility.lastfmScrobbles || {};
+  const summary = scrobbleState.summary;
+  const statistics = summary?.playback_statistics ?? item.playback_statistics;
   const plays = statistics && Number.isFinite(Number(statistics.local_playcount)) ? String(statistics.local_playcount) : 'Unavailable';
   const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
   const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
   const duration = Number.isFinite(seconds) && seconds >= 0
     ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable';
-  const scrobbleState = state.utility.lastfmScrobbles || {};
-  const summary = scrobbleState.summary;
   const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
   const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
   const tooOld = Number(summary?.too_old) || 0;
@@ -34206,6 +34206,10 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
     ),
     // Listens Last.fm can no longer take; a submission pass leaves the count as it was.
     too_old: nonnegativeInteger(payload?.too_old, nonnegativeInteger(fallback.too_old)),
+    // Local playcount and Total listening time, refreshed with the counts they sit beside.
+    playback_statistics: Object.prototype.hasOwnProperty.call(payload || {}, 'playback_statistics')
+      ? payload.playback_statistics
+      : fallback.playback_statistics,
     can_submit: typeof payload?.can_submit === 'boolean'
       ? payload.can_submit
       : fallback.can_submit === true,

@@ -266,6 +266,38 @@ def _merge_newer_published_inventory(
     return revision
 
 
+def _adopt_newer_cover_selections(
+    adapter,
+    publication_state: dict[str, object],
+    *,
+    since_revision: int,
+    separate_release_keys,
+) -> int | None:
+    """A cover a user (or a cover run) set while the scan ran wins over what the scan read (owner, 2026-12-01).
+
+    Only the albums whose cover changed after the scan's revision are read, by their indexed change rows, and only
+    their cover fields replace the scanned ones. The scan then publishes everything else it found.
+    """
+    load_changes = getattr(adapter, "load_cover_changes_since", None)
+    if not callable(load_changes):
+        return None
+    revision, changes = load_changes(since_revision)
+    file_cache = dict(publication_state.get("file_cache") or {})
+    for path, cover in changes.items():
+        entry = file_cache.get(path)
+        if isinstance(entry, dict):
+            adopted = {**entry, **{field: value for field, value in cover.items() if value is not None}}
+            for field, value in cover.items():
+                if value is None:
+                    adopted.pop(field, None)
+            file_cache[path] = adopted
+    publication_state["file_cache"] = file_cache
+    publication_state["albums"] = build_albums_from_file_cache(
+        file_cache, set(separate_release_keys or set()),
+    )
+    return int(revision)
+
+
 def refresh_library_state(
     library_state: dict[str, object],
     *,
@@ -654,6 +686,26 @@ def refresh_library_state(
                 log_app_event(
                     cfg, logger,
                     "Library scan republishing over newer watcher or tag-edit changes",
+                    level="info", attempt=republish_attempt + 1,
+                )
+            except ScanCachePublicationSuperseded:
+                prepared_revision = relation_refresh_options.get("expected_cover_mutation_revision")
+                if republish_attempt == _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS or prepared_revision is None:
+                    raise
+                revision = _adopt_newer_cover_selections(
+                    scan_cache_adapter,
+                    publication_state,
+                    since_revision=int(prepared_revision),
+                    separate_release_keys=new_separate_release_keys,
+                )
+                if revision is None:
+                    raise
+                relation_refresh_options["expected_cover_mutation_revision"] = revision
+                rebuilt_albums = publication_state["albums"]
+                new_file_cache = publication_state["file_cache"]
+                log_app_event(
+                    cfg, logger,
+                    "Library scan republishing with covers chosen while it ran",
                     level="info", attempt=republish_attempt + 1,
                 )
         publication_state.pop("cover_inventory_checked_at", None)

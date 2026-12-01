@@ -1700,8 +1700,9 @@ def test_postgres_cover_selection_updates_only_targeted_inventory_rows_transacti
     }
     assert connection.exit_exc_type is None
     inserts = [_normalized_sql(sql) for sql, _params in connection.executed if "insert into library." in _normalized_sql(sql)]
-    assert len(inserts) == 1 and "insert into library.cover_mutation_revisions" in inserts[0], (
-        "only the cover counter may be inserted; inventory rows are only updated"
+    assert len(inserts) == 2 and "insert into library.cover_mutation_revisions" in inserts[0] and (
+        inserts[1].startswith("insert into library.album_cover_save_orders")), (
+        "only the cover counter and the album's cover change (0322) may be inserted; inventory rows are only updated"
     )
 
 

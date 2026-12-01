@@ -4806,8 +4806,10 @@ class PostgresLibraryBrowseRepository:
                 },
                 loose_track_folder_path=membership_group_folder,
                 loose_track_membership_group_id=membership_group_id,
-                loose_track_artist=entry.get("artist") or entry.get("album_artist"),
-                loose_track_album=entry.get("album"),
+                # A file without the tag reads as a placeholder ("Unknown Artist"); its card names only its folder.
+                loose_track_artist=next((value for value in (entry.get("artist"), entry.get("album_artist"))
+                                         if has_meaningful_album_name(value)), None),
+                loose_track_album=entry.get("album") if has_meaningful_album_name(entry.get("album")) else None,
                 file_size=row.get("file_size_bytes"),
                 file_local_album_membership_problem=current_membership_label(entry["local_album_membership_problem"]),
                 # A loose file forms no album, so no strict multi-album folder holds it as one.

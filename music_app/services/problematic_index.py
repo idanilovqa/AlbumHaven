@@ -32,7 +32,8 @@ _LOGGER = logging.getLogger(__name__)
 # Bump when an item's content for the same library data changes; a different
 # version backfills the index again. 2: the strict multi-album folder rule and proven copies
 # (2026-11-24) changed which entries and reasons are listed. 3: album problems list their tracks.
-BUILDER_VERSION = "3"
+# 4: a loose card no longer names a placeholder artist or album ("Unknown Artist").
+BUILDER_VERSION = "4"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results.
 DUPLICATE_RESULTS_VERSION = "1"

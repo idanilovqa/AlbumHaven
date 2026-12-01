@@ -118,6 +118,27 @@ def test_scan_reads_separate_disc_total_and_title(monkeypatch, tmp_path):
     assert entry["disc_subtitle"] == "Bonus"
 
 
+def test_scan_drops_nul_from_tag_text(monkeypatch, tmp_path):
+    path = tmp_path / "nul.mp3"
+    path.touch()
+    tags = {
+        "album": ["Fixture Album\x00"],
+        "albumartist": ["Fixture Artist"],
+        "artist": ["First\x00", "Second"],
+        "title": ["Song"],
+        "musicbrainz_albumtype": ["album\x00compilation\x00"],
+    }
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert entry["album"] == "Fixture Album"
+    assert entry["album_type"] == "album; compilation"
+    assert entry["artists"] == ["First", "Second"]
+    assert entry["artist"] == "First & Second"
+    assert not any("\x00" in str(value) for value in entry.values())
+
+
 @pytest.mark.parametrize(
     ("album_artist", "album_name", "track_frames"),
     [

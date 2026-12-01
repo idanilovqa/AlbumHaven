@@ -239,3 +239,42 @@ def test_subtree_reconciliation_reserves_persisted_descendants_before_publicatio
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         active_paths = {row["private_path"] for row in connection.execute("select private_path from library.local_track_files where scan_cache_stale is false").fetchall()}
     assert active_paths == {collision["path"], other_root["path"]}
+
+
+def test_targeted_year_change_onto_held_identity_joins_the_holder(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    root_id = fixture.roots[0]["id"]
+    original = {**fixture.entry("Owner/Original/song.flac"), "year": 2001}
+    reissue = {**fixture.entry("Owner/Reissue/song.flac"), "year": 2002}
+    fixture.seed(original)
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=root_id, active_file_entries={reissue["path"]: reissue},
+    )
+    Path(reissue["path"]).unlink()
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=root_id, active_file_entries={}, deleted_paths=(reissue["path"],),
+    )
+    # The retired 2002 album keeps its identity.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        holder = connection.execute(
+            "select id from library.local_albums where album_key = 'owner::repair album::year::2002'"
+        ).fetchone()
+
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=root_id, active_file_entries={original["path"]: {**original, "year": 2002}},
+    )
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        active = connection.execute(
+            """
+            select album.id, album.album_key, album.release_year
+            from library.local_track_files file
+            join library.local_tracks track on track.id = file.track_id
+            join library.local_albums album on album.id = track.album_id
+            where file.private_path = %s and file.scan_cache_stale is false
+            """,
+            (original["path"],),
+        ).fetchall()
+    assert [(row["id"], row["album_key"], row["release_year"]) for row in active] == [
+        (holder["id"], "owner::repair album::year::2002", 2002)
+    ]

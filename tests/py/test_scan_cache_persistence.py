@@ -13,6 +13,7 @@ from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 class FakeCursor:
     def __init__(self, rows=None):
         self._rows = list(rows or [])
+        self.rowcount = len(self._rows)
 
     def fetchall(self):
         return list(self._rows)
@@ -537,7 +538,7 @@ def test_targeted_inventory_mutation_uses_shared_lock_and_commits_one_revision(m
     monkeypatch.setattr(
         scan_cache_persistence,
         "_execute_semantic_local_album_key_adoptions",
-        lambda active_connection, album_rows: semantic_adoption_calls.append(
+        lambda active_connection, album_rows, **_kwargs: semantic_adoption_calls.append(
             (active_connection, album_rows)
         ),
     )

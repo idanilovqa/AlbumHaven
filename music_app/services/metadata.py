@@ -375,37 +375,36 @@ def entry_with_original_tag_text(entry: dict[str, object]) -> dict[str, object]:
     }}
 
 
+def _tag_text(item: object) -> str:
+    """One tag value as stripped text, without NUL.
+
+    Postgres text and JSON cannot store NUL; as in APEv2 values, an inner NUL
+    separates values.
+    """
+    text = item.decode("utf-8", errors="ignore") if isinstance(item, bytes) else str(item)
+    return "; ".join(part.strip() for part in text.split("\x00") if part.strip())
+
+
 def first_tag(tags: dict[str, object], keys: list[str]) -> str | None:
     for key in keys:
         value = tags.get(key)
         if isinstance(value, list) and value:
-            item = value[0]
-            if isinstance(item, bytes):
-                try:
-                    return item.decode("utf-8", errors="ignore").strip()
-                except Exception:
-                    return str(item).strip()
-            return str(item).strip()
-        if isinstance(value, bytes):
-            try:
-                return value.decode("utf-8", errors="ignore").strip()
-            except Exception:
-                return str(value).strip()
-        if isinstance(value, str):
-            return value.strip()
+            return _tag_text(value[0])
+        if isinstance(value, (bytes, str)):
+            return _tag_text(value)
         text_values = getattr(value, "text", None)
         if isinstance(text_values, (list, tuple)):
             for item in text_values:
-                text = str(item).strip()
+                text = _tag_text(item)
                 if text:
                     return text
             continue
         if text_values is not None:
-            text = str(text_values).strip()
+            text = _tag_text(text_values)
             if text:
                 return text
         if value is not None and not isinstance(value, (dict, tuple)):
-            text = str(value).strip()
+            text = _tag_text(value)
             if text:
                 return text
     return None
@@ -422,11 +421,7 @@ def artist_tag_values(tags: dict[str, object], keys: list[str]) -> list[str]:
             continue
         artists: list[str] = []
         for item in values:
-            text = (
-                item.decode("utf-8", errors="ignore").strip()
-                if isinstance(item, bytes)
-                else str(item).strip()
-            )
+            text = _tag_text(item)
             if text and text not in artists:
                 artists.append(text)
         if artists:
@@ -451,13 +446,7 @@ def first_custom_tag(tags: dict[str, object], logical_names: list[str]) -> str |
             item = value[0]
         else:
             item = value
-
-        if isinstance(item, bytes):
-            try:
-                return item.decode('utf-8', errors='ignore').strip() or None
-            except Exception:
-                return str(item).strip() or None
-        return str(item).strip() or None
+        return _tag_text(item) or None
     return None
 
 def extract_year(tags: dict[str, object]) -> int | None:

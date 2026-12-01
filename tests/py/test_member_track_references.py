@@ -211,3 +211,12 @@ def test_an_actor_that_cannot_be_resolved_reads_no_paths():
     app = Starlette()
     scope = {"type": "http", "app": app, "headers": [], "method": "GET", "path": "/", "query_string": b"", "state": {}}
     assert boundary._reads_paths(Request(scope)) is False
+
+
+def test_loading_the_boundary_leaves_config_unloaded():
+    """app_copy imports the boundary; `config` read at import would fix MUSIC_DIR before E2E harnesses set it."""
+    import subprocess
+    import sys
+
+    probe = "import sys, music_app.services.app_copy; print('config' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout.strip() == "False"

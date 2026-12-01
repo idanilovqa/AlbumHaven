@@ -31,8 +31,6 @@ from starlette.requests import Request
 
 from music_app.services.cover_references import CANDIDATE, COVER, REFERENCE_PATTERN, cover_library_id
 from music_app.services.current_actor_asgi import current_actor_from_request
-from music_app.services.library_roots import configured_library_root_paths_snapshot
-from music_app.services.policy_asgi import allowed_actions_for_request
 from music_app.services.track_references import MEMBER_TRACK_PREFIX, member_track_reference, member_track_value
 
 # Server field -> (client field, reference kind). Lookup candidates are the only `candidate`s.
@@ -307,6 +305,9 @@ def _may_carry_library_paths(text: str) -> bool:
 
 def _reads_paths(request: Request) -> bool:
     """Whether the request's (resolved) actor may read library paths; any failure reads none."""
+    # Imported here: app_copy imports this module, and loading `config` early fixes MUSIC_DIR too soon.
+    from music_app.services.policy_asgi import allowed_actions_for_request
+
     try:
         return bool(allowed_actions_for_request(request, ("library.paths.read",)).as_payload().get("library.paths.read"))
     except Exception:
@@ -314,6 +315,8 @@ def _reads_paths(request: Request) -> bool:
 
 
 def _posix_roots(config) -> tuple[str, ...]:
+    from music_app.services.library_roots import configured_library_root_paths_snapshot
+
     try:
         roots = configured_library_root_paths_snapshot(config)
     except Exception:

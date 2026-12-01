@@ -16,6 +16,13 @@ Multi Root: a library can span several root folders (Main Library, Hoard, New Ar
 - Migrations: 0300 (Loose Tracks rows by artist), 0301 (remote cover previews), 0309 (pasted images), 0310 (Problematic Files items by track path, Loose Tracks build progress), 0311 (album cover size index), 0312 (retire the library-wide relation views copy), 0313 (remote cover previews by age), 0314 (New Arrivals auto-removal lookups), 0315 (revoke the unused copy-retirement function), 0316 (library root activity journaled by album), 0317 (Problematic Files track-path index without a pending list, so Loose Tracks' "!" lookups stay fast after a rebuild), 0318 (indexed loose-track search text, so a search knows whether a loose track matches without reading the whole Loose Tracks store), 0319 (album cover path index, so an older album's gallery cover is versioned by its file hash like Cover Look Up), 0320 (exception-override intents, so an override saved while a scan publishes is kept and applied after it instead of deadlocking on the publication lock), 0321 (track-file triggers once per statement, so a rescan that marks a removed root's files missing journals each album once), 0322 (accepted order of cover saves, so the newest accepted pick of an album or a shared cover file wins and a cover chosen during a scan survives it). Apply them as the migrator, then run `scripts/prepare_duplicate_results.py` before starting the app.
 - Test and CI only: tighter timing limits for 18 measured interactions, the FTC-TAGS-015 gallery timing measured inside the page, and stale unit stubs brought up to date.
 
+## 0.11.58 - 2026-12-01
+
+- A cover you chose for an album whose file path was lost comes back when the album is saved again (by a library scan or a watcher update), as long as the album's recorded cover matches that file. Nothing else is guessed: an album whose recorded cover does not match keeps no cover.
+- Opening album details no longer makes the view reload again and again. The library watcher checks covers about once a minute, and each check used to refresh the open view even when it changed nothing; now the view refreshes only when a cover check changed or failed something.
+- The watcher's cover check waits for a running scan to finish instead of skipping newly added folders.
+- The watcher saves folders whose tags contain NUL characters, or whose album is held by another identity, instead of failing on them.
+
 ## 0.11.57 - 2026-11-30
 
 - Opening a Problematic Files detail whose separate-release key matches no album no longer reads the whole library's duplicate index on that request; it reads no duplicate candidates, so the detail opens without the library-wide read.

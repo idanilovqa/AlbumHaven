@@ -34,7 +34,7 @@ _LOGGER = logging.getLogger(__name__)
 # version backfills the index again. 2: the strict multi-album folder rule and proven copies
 # (2026-11-24) changed which entries and reasons are listed. 3: album problems list their tracks.
 # 4: a loose card no longer names a placeholder artist or album ("Unknown Artist"), and a loose group records
-# each track's own reasons for its Loose Tracks "!".
+# each track's own reasons for its Loose Tracks "!" (own plus the folder's shared ones).
 BUILDER_VERSION = "4"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results.
@@ -1377,11 +1377,16 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
     listed: dict[str, dict[str, object]] = {}
     for item in items:
         reasons = list(item.get("problem_reasons") or [])
-        by_track = item.get("track_problem_reasons") or {}
+        by_track = item.get("track_problem_reasons")
+        # A loose group's track names its own problems plus the folder's shared ones (no track's own problem,
+        # such as Missing cover art), never another track's (owner, 2026-12-01: "Own + shared folder").
+        # An album item, or a group indexed before its tracks' reasons were, names the entry's reasons.
+        tracks_own = {reason for track_reasons in (by_track or {}).values() for reason in track_reasons}
         for path in wanted.intersection(map(str, item.get("track_paths") or [])):
-            # A loose group names each track's own problems that the list still shows; an album item its reasons.
-            own = [reason for reason in by_track.get(path) or () if reason in reasons]
-            listed.setdefault(path, {"key": str(item.get("key") or ""), "problem_reasons": own or reasons})
+            own = set((by_track or {}).get(path) or ())
+            shown = reasons if by_track is None else [
+                reason for reason in reasons if reason in own or reason not in tracks_own]
+            listed.setdefault(path, {"key": str(item.get("key") or ""), "problem_reasons": shown})
     return listed
 
 

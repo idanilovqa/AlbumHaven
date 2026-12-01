@@ -368,19 +368,22 @@ def test_the_library_status_shows_a_parked_problematic_files_backfill():
 
 
 def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists(monkeypatch):
-    """FTC-UTIL-PROBLEMS-020: a Loose Tracks "!" names that track's own reasons, as Album Details does; an album
-    item, or a track the group records nothing for, keeps the item's reasons. Pages never send the per-track map."""
+    """Owner (2026-12-01, "Own + shared folder"): a Loose Tracks "!" names that track's own problems plus the
+    folder's shared ones (Missing year, Missing cover art), never another track's own. An album item, or a group
+    indexed before its tracks' reasons were, names the entry's reasons. Pages never send the per-track map."""
     import json
     from contextlib import contextmanager
 
-    loose = {"key": "loose::untagged", "track_paths": ["U/01.mp3", "U/02.mp3"],
-             "problem_reasons": ["Missing year", "Missing artist and album"],
-             "track_problem_reasons": {"U/01.mp3": ["Missing artist and album", "Ignored meanwhile"]}}
+    loose = {"key": "loose::untagged", "track_paths": ["U/01.mp3", "U/02.mp3", "U/03.mp3"],
+             "problem_reasons": ["Missing year", "Missing artist and album", "Missing title", "Missing cover art"],
+             "track_problem_reasons": {"U/01.mp3": ["Missing artist and album", "Ignored meanwhile"],
+                                       "U/02.mp3": ["Missing title"]}}
+    legacy = {"key": "loose::legacy", "track_paths": ["L/01.mp3"], "problem_reasons": ["Missing album"]}
     album = {"key": "a::b", "track_paths": ["A/01.mp3"], "problem_reasons": ["Missing cover art"]}
 
     class Browse:
         def execute(self, sql, params=None):
-            return SimpleNamespace(fetchall=lambda: [{"item": json.dumps(loose)}, {"item": json.dumps(album)}])
+            return SimpleNamespace(fetchall=lambda: [{"item": json.dumps(item)} for item in (loose, legacy, album)])
 
     @contextmanager
     def browse_lease():
@@ -390,9 +393,14 @@ def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists
     monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
     monkeypatch.setattr(problematic_index, "_with_pending_ignores", lambda _r, _c, items: items)
 
-    assert problematic_index.listed_track_problems(repository, ["U/01.mp3", "U/02.mp3", "A/01.mp3"]) == {
-        "U/01.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing artist and album"]},
-        "U/02.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing year", "Missing artist and album"]},
+    assert problematic_index.listed_track_problems(
+        repository, ["U/01.mp3", "U/02.mp3", "U/03.mp3", "L/01.mp3", "A/01.mp3"],
+    ) == {
+        "U/01.mp3": {"key": "loose::untagged",
+                     "problem_reasons": ["Missing year", "Missing artist and album", "Missing cover art"]},
+        "U/02.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing year", "Missing title", "Missing cover art"]},
+        "U/03.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing year", "Missing cover art"]},
+        "L/01.mp3": {"key": "loose::legacy", "problem_reasons": ["Missing album"]},
         "A/01.mp3": {"key": "a::b", "problem_reasons": ["Missing cover art"]},
     }
     page, _reasons = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),

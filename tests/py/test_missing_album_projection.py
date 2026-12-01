@@ -38,6 +38,20 @@ def _missing_row(
     }
 
 
+_CONNECTION = object()
+
+
+def _read_on_one_connection_without_the_index(monkeypatch, repository) -> None:
+    """The detail reads on one leased connection; no Problematic Files index or pending Ignore answers."""
+    from contextlib import nullcontext
+
+    from music_app.services import library_browse_postgres as browse
+
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: nullcontext(_CONNECTION))
+    monkeypatch.setattr(browse.problematic_index, "listed_as_missing", lambda _repository, _key, _connection: None)
+    monkeypatch.setattr(browse, "_lay_pending_ignored_repairs", lambda rows, _connection: rows)
+
+
 def test_all_stale_album_projects_as_non_playable_gallery_tombstone():
     from music_app.services.library_browse_postgres import (
         _missing_album_projection_payloads,
@@ -83,11 +97,13 @@ def test_problematic_detail_reaches_missing_projection_after_empty_active_album(
     })
     album_key = row["album_key"]
     repository = PostgresLibraryBrowseRepository({})
+    _read_on_one_connection_without_the_index(monkeypatch, repository)
     monkeypatch.setattr(repository, "_load_problematic_file_rows", lambda **kwargs: [row])
-    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda: {"alias_to_canonical": {}})
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: {"alias_to_canonical": {}})
     requested_missing_keys = []
 
-    def missing_rows(*, album_key):
+    def missing_rows(*, album_key, connection):
+        assert connection is _CONNECTION
         requested_missing_keys.append(album_key)
         return [row]
 
@@ -110,10 +126,11 @@ def test_problematic_detail_prefers_missing_tombstone_over_same_key_active_album
     active_album = {"key": album_key, "problem_reasons": ["Poor art quality"]}
     missing_row = _missing_row(album_key=album_key)
     repository = browse.PostgresLibraryBrowseRepository({})
+    _read_on_one_connection_without_the_index(monkeypatch, repository)
 
     monkeypatch.setattr(repository, "_load_problematic_file_rows", lambda **_kwargs: [object()])
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [missing_row])
-    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda: {"alias_to_canonical": {}})
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: {"alias_to_canonical": {}})
     monkeypatch.setattr(browse, "_problematic_album_projection_payloads", lambda _rows: [active_album])
     monkeypatch.setattr(
         browse,

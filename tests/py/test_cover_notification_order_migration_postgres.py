@@ -27,15 +27,14 @@ def test_live_notification_order_survives_legacy_writers_and_retries():
     if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
         pytest.skip("Dedicated isolated Postgres URLs are not configured.")
     setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
-    psycopg = pytest.importorskip("psycopg")
     isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
     migration_sql = MIGRATION.read_text(encoding="utf-8")
     legacy_key, new_key, supplied_key = (f"order-{uuid4()}" for _ in range(3))
     original = datetime.fromisoformat("2026-05-17T00:01:00+00:00")
-    with isolatedPostgres._connect(setup_url) as connection:
-        isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
-        with connection.transaction(force_rollback=True):
-            # Transaction rollback restores the original trigger and removes owned rows.
+    try:
+        # The migrator stores a row written before the migration, then applies the migration twice.
+        with isolatedPostgres._connect(setup_url) as connection:
+            isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
             connection.execute("drop trigger if exists cover_lookup_notification_order on ops.cover_lookup_tasks")
             connection.execute(
                 "insert into ops.cover_lookup_tasks (task_key,status,requested_at,completed_at,metadata) "
@@ -48,9 +47,9 @@ def test_live_notification_order_survives_legacy_writers_and_retries():
                 "select metadata from ops.cover_lookup_tasks where task_key=%s", (legacy_key,),
             ).fetchone()
             assert unchanged["metadata"] == {"legacy": True}
-            connection.execute(psycopg.sql.SQL("set local role {}").format(
-                psycopg.sql.Identifier(isolatedPostgres.RUNTIME_ROLE),
-            ))
+        # The app's own writers, on the runtime role's connection.
+        with isolatedPostgres._connect(runtime_url) as connection:
+            isolatedPostgres._assert_connected_role(connection, isolatedPostgres.RUNTIME_ROLE)
             assert connection.execute(
                 "select has_function_privilege(current_user, "
                 "'ops.preserve_cover_notification_order()', 'EXECUTE') as can_call",
@@ -88,3 +87,8 @@ def test_live_notification_order_survives_legacy_writers_and_retries():
                 (new_key,),
             ).fetchone()
             assert row["ordered"] is True
+    finally:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "delete from ops.cover_lookup_tasks where task_key = any(%s)", ([legacy_key, new_key, supplied_key],),
+            )

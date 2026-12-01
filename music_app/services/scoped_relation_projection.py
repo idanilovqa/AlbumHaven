@@ -419,15 +419,26 @@ STRAY_NAMED_ALBUM_SQL = """(albums.artist_id is not null
             or (library.duplicate_identity_text(albums.metadata ->> 'album_artist') collate "und-x-icu")
                  ~ '[[:alnum:]]')"""
 
-STRAY_RULE_CTES = """        ), album_sizes as materialized (
+STRAY_RULE_CTES = """        ), paired_albums as materialized (
+          -- Only an album that shares its title identity with another scoped album can be a stray or a
+          -- source. Pairing first keeps the rule's joins to those few albums: over every scoped album, a
+          -- plan without statistics nested its CTE scans and grew with the cube of a journaled batch.
+          select titled.* from (
+            select scoped_albums.*, count(*) over (partition by scoped_albums.title_identity) as same_title
+            from scoped_albums
+          ) titled
+          where titled.same_title > 1
+        ), album_sizes as materialized (
           select album_id, count(*) as track_count
-          from active_tracks group by album_id
+          from active_tracks
+          where album_id = any(array(select id from paired_albums))
+          group by album_id
         ), candidate_sources as materialized (
           select small.id as stray_album_id, source.id as source_album_id,
             source.album_key as source_album_key, source_sizes.track_count
-          from scoped_albums small
+          from paired_albums small
             join album_sizes small_sizes on small_sizes.album_id=small.id
-          join scoped_albums source on source.id <> small.id
+          join paired_albums source on source.id <> small.id
             and source.title_identity=small.title_identity
           join album_sizes source_sizes on source_sizes.album_id=source.id
             where (

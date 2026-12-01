@@ -61,7 +61,7 @@ def _hold_background_owners(monkeypatch):
             _CACHE_WRITE_EXECUTOR.submit(lambda: None).result(timeout=60)
 
     monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
-                        lambda config: queued.append({"config": config, "incremental_membership": True}))
+                        lambda config, **_kwargs: queued.append({"config": config, "incremental_membership": True}))
     monkeypatch.setattr(gallery_projection_postgres, "_schedule_gallery_projection_refresh",
                         lambda config, **kwargs: queued.append({"config": config, **kwargs}))
     queued.run_owners = run_owners

@@ -106,8 +106,8 @@ def test_polled_state_reads_lease_the_shared_pool_while_the_move_lock_keeps_its_
     leased, opened = [], []
     read = FakeConnection([FakeCursor(row=storage_row())])
     lock = FakeConnection([FakeCursor(row={"acquired": True}), FakeCursor(row={"unlocked": True})])
-    monkeypatch.setattr(module, "pooled_connection", lambda url: leased.append(url) or nullcontext(read))
-    monkeypatch.setattr(module, "_connect", lambda url: opened.append(url) or nullcontext(lock))
+    monkeypatch.setattr(module, "_leased_connection", lambda url: leased.append(url) or nullcontext(read))
+    monkeypatch.setattr(module, "_lock_session_connect", lambda url: opened.append(url) or nullcontext(lock))
     repository = PostgresGeneratedPreviewStorageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": DATABASE_URL})
 
     assert repository.load()["mode"] == "album_folders"

@@ -165,7 +165,7 @@ def test_asgi_search_reload_preserves_all_artists_hydration(app, monkeypatch, pa
     assert params.get("all_artists") == (["1"] if all_artists in {"1", "true"} else None)
 
 
-@pytest.mark.parametrize("path", ["/", "/bootstrap-data"])
+@pytest.mark.parametrize("path", ["/albums", "/bootstrap-data"])
 def test_asgi_root_partial_preview_hydration_requests_complete_bounded_page(app, monkeypatch, path):
     from music_app.routes import web_asgi
 

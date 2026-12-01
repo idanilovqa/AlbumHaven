@@ -1780,6 +1780,9 @@ def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
                 "source_payload": {"assertion": "preserved"},
             }
         ]
+        # Migration 0122 stamps every cover task's notification order; the adoption keeps the task row.
+        for row in adopted["cover_rows"]:
+            assert row["metadata"].pop("notification_order_at")
         assert adopted["cover_rows"] == [
             {
                 "album_key": incoming_album_key,

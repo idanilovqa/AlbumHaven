@@ -2203,11 +2203,22 @@ def test_live_library_loose_tracks_come_without_the_gallery(
 
 
 def test_live_superseded_scan_never_republishes_an_album_removed_after_its_walk(watcher_repair_inventory):
-    # An untouched album whose files were deleted is removed outright (no missing row is
-    # left), so a full scan that read it before the deletion must still drop it.
+    # An untouched New Arrivals album whose files were deleted is removed outright (no missing row is
+    # left; d1c6423d9, owner rule: elsewhere it waits as "Album not found"), so a full scan that read it
+    # before the deletion must still drop it.
+    from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
+
     fixture = watcher_repair_inventory
+    new_arrivals = {"id": "repair-new", "path": str(Path(fixture.roots[0]["path"]).parent / "New Arrivals"),
+                    "category": "new_arrivals_roots"}
+    fixture.roots.append(new_arrivals)
+    PostgresLibraryRootSettingsStore(fixture.config).save_settings({
+        "main_library_roots": [fixture.roots[0]], "hoarding_library_roots": [fixture.roots[1]],
+        "new_arrivals_roots": [new_arrivals],
+    })
     kept = fixture.entry("Owner/Kept/01.flac", album="Kept")
-    removed_album = fixture.entry("Owner/Removed/01.flac", album="Removed")
+    removed_album = {**fixture.entry("Owner/Removed/01.flac", root=2, album="Removed"),
+                     "library_root_category": "new_arrivals"}
     fixture.seed(kept, removed_album)
     new_file = fixture.entry("Owner/New/01.flac", album="New")
     Path(removed_album["path"]).unlink()
@@ -2216,7 +2227,7 @@ def test_live_superseded_scan_never_republishes_an_album_removed_after_its_walk(
         fixture.config, repository=fixture.adapter, root_definitions=fixture.roots,
         metadata_reader=lambda path: {"path": str(path)}, wait=lambda _seconds: None,
     ).reconcile(SimpleNamespace(
-        root_id="repair-main", paths=(), deleted_paths=(Path(removed_album["path"]),), deleted_subtrees=(), moves=(),
+        root_id="repair-new", paths=(), deleted_paths=(Path(removed_album["path"]),), deleted_subtrees=(), moves=(),
     ))
     assert "owner::removed" not in _live_album_rows(fixture)[0], "the untouched album was removed"
 
@@ -5075,11 +5086,12 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
                 title="Second Selected",
                 track_number=2,
             ),
-            str(sibling_path): file_entry(
-                sibling_path,
-                title="Sibling",
-                track_number=3,
-            ),
+            # The source's remaining track credits a guest, so the source keeps that scan-derived credit
+            # when its credits are republished from its retained tracks (f87e48077).
+            str(sibling_path): {
+                **file_entry(sibling_path, title="Sibling", track_number=3),
+                "artist": "Scan Only Guest",
+            },
         }
         adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
         adapter.save_snapshot(
@@ -5142,23 +5154,6 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
                     "library_id": source_album["library_id"],
                     "album_key": source_album["album_key"],
                 },
-            )
-            connection.execute(
-                """
-                with scan_guest as (
-                  insert into library.local_artists (
-                    library_id, artist_key, name, sort_name
-                  ) values (
-                    %(library_id)s, 'scan only guest', 'Scan Only Guest', 'Scan Only Guest'
-                  ) returning id
-                )
-                insert into library.local_album_featured_artists (
-                  library_id, album_id, artist_id, featured_kind, metadata
-                ) select %(library_id)s, %(album_id)s, id, 'featured_member',
-                         '{"source":"runtime_scan_cache"}'::jsonb
-                  from scan_guest
-                """,
-                {"library_id": source_album["library_id"], "album_id": source_album["id"]},
             )
             before_tracks = connection.execute(
                 """
@@ -5252,11 +5247,12 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
             ).fetchall()
             scan_only_memberships = connection.execute(
                 """
-                select album.title
+                select album.title, array_agg(credit.featured_kind order by credit.featured_kind) as kinds
                 from library.local_album_featured_artists credit
                 join library.local_albums album on album.id = credit.album_id
                 join library.local_artists artist on artist.id = credit.artist_id
                 where artist.artist_key = 'scan only guest'
+                group by album.title
                 order by album.title
                 """
             ).fetchall()
@@ -5270,7 +5266,15 @@ def test_live_partial_album_split_clones_album_state_and_moves_only_selected_tra
         assert destination["cover_path"] == str(cover_path)
         assert source["metadata"]["cover_revision"] == "split-cover-sha"
         assert destination["metadata"]["cover_revision"] == "split-cover-sha"
-        assert destination["metadata"] == source["metadata"]
+        # The album state is cloned; only the credits derived from each album's own tracks differ: the
+        # guest credited by the source's remaining track stays with the source.
+        credit_fields = {"artists", "featured_artists"}
+        assert {key: value for key, value in destination["metadata"].items() if key not in credit_fields} == {
+            key: value for key, value in source["metadata"].items() if key not in credit_fields}
+        assert source["metadata"]["artists"] == ["Split Artist", "Scan Only Guest"]
+        assert source["metadata"]["featured_artists"] == ["Scan Only Guest"]
+        assert destination["metadata"]["artists"] == ["Split Artist"]
+        assert destination["metadata"]["featured_artists"] == []
 
         tracks_by_path = {str(row["private_path"]): dict(row) for row in tracks}
         assert tracks_by_path[str(selected_path)]["album_title"] == "Destination Album"
@@ -6631,7 +6635,15 @@ def test_live_phase6_browse_queries_use_bounded_production_plans_and_search_inde
                 production_params,
             ).fetchone()["QUERY PLAN"]
             assert float(production_plan[0]["Execution Time"]) < 100.0
-            assert index_names <= _explain_index_names(production_plan)
+            # Artist matching folds accents (7a7dd5933): the production plan reaches artists through 0124's
+            # accent-folding indexes instead of the two plain artist-name indexes probed above.
+            production_index_names = (index_names - {
+                "local_artists_normalized_name_trgm_idx", "local_albums_normalized_credited_artist_trgm_idx",
+            }) | {
+                "local_artists_name_accent_trgm_idx", "local_albums_album_artist_accent_trgm_idx",
+                "local_albums_artists_accent_trgm_idx",
+            }
+            assert production_index_names <= _explain_index_names(production_plan)
             plan_evidence["normalized_search_forced_index_proof"] = _phase6_plan_evidence(
                 production_plan
             )
@@ -7248,8 +7260,12 @@ def test_live_startup_relation_projection_collapses_inventory_whitespace_and_sta
                 (library_id,),
             )
 
+        # Since 35cfab68a startup serves an initialized library's stored relations; the explicit full
+        # initializer owns the rebuild, which must fail atomically.
+        from music_app.services.scoped_relation_projection import initialize_scoped_relation_projection
+
         with pytest.raises(RuntimeError, match="unresolved_family_count=1"):
-            projection.ensure_relation_projection_ready(
+            initialize_scoped_relation_projection(
                 config,
                 connect=isolatedPostgres._connect,
             )
@@ -8627,12 +8643,15 @@ def test_live_accent_folding_migration_recomputes_stored_album_identity(monkeypa
             "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title) values (%s, %s, %s, 't', 'T') returning id",
             (library_id, album_id, artist_id),
         ).fetchone()["id"]
-        # The pre-0118 identity kept accents; store a row under it.
-        connection.execute("""
+        # The pre-0118 identity kept accents; store a row under it. 0093 defined it with casefold() on
+        # PostgreSQL 18 and lower() before it (casefold does not exist there).
+        server_version = int(connection.execute("show server_version_num").fetchone()["server_version_num"])
+        fold = "casefold" if server_version >= 180000 else "lower"
+        connection.execute(f"""
             create or replace function library.duplicate_identity_text(value text)
             returns text language sql immutable parallel safe strict
             set search_path = pg_catalog, pg_temp
-            as $$ select btrim(regexp_replace(normalize(casefold(value collate "und-x-icu"), NFC), '[[:space:]]+', ' ', 'g')) $$
+            as $$ select btrim(regexp_replace(normalize({fold}(value collate "und-x-icu"), NFC), '[[:space:]]+', ' ', 'g')) $$
         """)
         connection.execute(
             """insert into library.local_track_files (track_id, private_path, metadata)

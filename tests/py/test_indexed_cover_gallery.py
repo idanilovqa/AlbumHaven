@@ -44,11 +44,15 @@ def test_indexed_gallery_has_exact_sections_and_selected_source_without_disk_rea
         {"available": True, "complete": True, "candidates": candidates},
         {"cover_path": str(tmp_path / "cover.jpg"), "cover_revision": "a" * 64},
     )
-    assert [item["filename"] for item in payload["local_covers"]] == ["cover.jpg", "original.jpg"]
+    # Owner (2026-11-15, one card per picture): cover.jpg, the app's copy of the selected original.jpg, is not
+    # a picture of its own; the selected file's card stays and is the selection. cover.jpg stays the authority.
+    assert [item["filename"] for item in payload["local_covers"]] == ["original.jpg"]
     assert [item["filename"] for item in payload["other_art"]] == ["booklet.jpg"]
-    assert payload["selected_source_path"] == str(tmp_path / "original.jpg")
+    assert payload["active_cover_path"] == str(tmp_path / "cover.jpg")
+    assert payload["selected_source_cover_path"] == str(tmp_path / "original.jpg")
+    assert payload["local_covers"][0]["candidate_cover_path"] == str(tmp_path / "original.jpg")
     assert payload["local_covers"][0]["is_active"] is True
-    assert payload["local_covers"][1]["cover_revision"] == "a" * 64
+    assert payload["local_covers"][0]["cover_revision"] == "a" * 64
     assert payload["local_inventory_complete"] is True
     assert payload["local_inventory_pending"] is False
     assert all(not item["is_active"] for item in candidates), "Serialization must not mutate stored inventory"
@@ -91,8 +95,10 @@ def test_initial_duplicate_bytes_do_not_infer_a_saved_art_choice(monkeypatch, tm
         ]},
         {"cover_path": str(tmp_path / "cover.jpg")},
     )
-    assert payload["selected_source_path"] == str(tmp_path / "cover.jpg")
-    assert payload["local_covers"][1]["duplicate_of"] == str(tmp_path / "cover.jpg")
+    assert payload["selected_source_cover_path"] == str(tmp_path / "cover.jpg")
+    assert [item["filename"] for item in payload["local_covers"]] == ["cover.jpg", "original.jpg"]
+    assert payload["local_covers"][0]["is_active"] is True
+    assert payload["local_covers"][1]["duplicate_of_cover_path"] == str(tmp_path / "cover.jpg")
     assert all("cover_revision" not in item for item in payload["local_covers"])
 
 
@@ -106,10 +112,10 @@ def test_indexed_gallery_keeps_selected_cover_stored_outside_album_root(monkeypa
     )
     assert len(payload["local_covers"]) == 1
     selected = payload["local_covers"][0]
-    assert selected["path"] == str(active)
+    assert selected["candidate_cover_path"] == str(active)
     assert selected["is_active"] is True
     assert selected["width"] == selected["height"] == 512
-    assert payload["selected_source_path"] == str(active)
+    assert payload["selected_source_cover_path"] == str(active)
 
 
 def test_partial_indexed_gallery_does_not_publish_stale_active_dimensions(monkeypatch, tmp_path):
@@ -127,7 +133,7 @@ def test_partial_indexed_gallery_does_not_publish_stale_active_dimensions(monkey
     )
 
     candidate = (payload["local_covers"] + payload["other_art"])[0]
-    assert candidate["path"] == str(active)
+    assert candidate["candidate_cover_path"] == str(active)
     assert candidate["resolution"] == "Unknown"
     assert candidate["width"] == candidate["height"] == 0
 

@@ -20,13 +20,16 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-# Tables whose foreign key to library.local_albums holds only scan-derived
-# rows; deleting the album may cascade them.
-SCAN_OWNED_ALBUM_CHILD_TABLES = frozenset(
+# Tables whose foreign key to library.local_albums holds rows that live and
+# die with the album row: scan-derived rows, and Cover Look Up's pasted images
+# (owner, 2026-11-29: an empty album's retirement deletes them, as 0309's
+# cascade does). Deleting the album cascades them.
+ALBUM_OWNED_CHILD_TABLES = frozenset(
     {
         "library.local_tracks",
         "library.local_album_featured_artists",
         "library.local_album_cover_candidate_snapshots",
+        "library.cover_lookup_pasted_images",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;

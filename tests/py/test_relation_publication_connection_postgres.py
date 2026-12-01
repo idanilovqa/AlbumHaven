@@ -153,6 +153,9 @@ def _publication(library):
 @pytest.mark.parametrize("publisher", PUBLISHERS)
 @pytest.mark.parametrize("setter", SETTERS)
 def test_the_next_borrower_publishes_both_stamps_in_one_transaction(library, monkeypatch, setter, publisher):
+    # Warm request pools (93dd19970) keep spare idle connections ahead of the released one; the borrower
+    # under test is the next lease of a connection a setter used, so this pool keeps no spares.
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 0)
     _store_inventory(library)
     postgres_connections.close_pools()
     _pooled(library)

@@ -295,20 +295,10 @@ def _inventory_cover_backup_name(candidates: list[dict[str, object]], folder: Pa
     if cover is None:
         return None
     # The same comparison the save makes (reserve_existing_cover_variant): no backup when another album image
-    # holds cover.jpg's bytes. Hashes from the index answer it; an unhashed file is compared by size, then bytes.
-    try:
-        cover_size = cover_path.stat().st_size
-    except OSError:
-        return None
-    cover_bytes: bytes | None = None
-
-    def cover_data() -> bytes:
-        nonlocal cover_bytes
-        if cover_bytes is None:
-            cover_bytes = cover_path.read_bytes()
-        return cover_bytes
-
+    # holds cover.jpg's bytes. Hashes from the index answer it without touching the folder; only an unhashed
+    # file is compared on disk, by size, then bytes.
     digest = cover.get("sha256")
+    unhashed = []
     for item in candidates:
         if item is cover:
             continue
@@ -317,12 +307,23 @@ def _inventory_cover_backup_name(candidates: list[dict[str, object]], folder: Pa
             if other_digest == digest:
                 return None
             continue
-        other_path = Path(str(item["path"]))
+        unhashed.append(Path(str(item["path"])))
+    if unhashed:
         try:
-            if other_path.stat().st_size == cover_size and other_path.read_bytes() == cover_data():
-                return None
+            cover_size = cover_path.stat().st_size
         except OSError:
-            continue
+            return None
+        cover_bytes: bytes | None = None
+        for other_path in unhashed:
+            try:
+                if other_path.stat().st_size != cover_size:
+                    continue
+                if cover_bytes is None:
+                    cover_bytes = cover_path.read_bytes()
+                if other_path.read_bytes() == cover_bytes:
+                    return None
+            except OSError:
+                continue
     names = {Path(str(item["path"])).name.casefold() for item in candidates}
     index = 1
     while f"cover-existing-{index}.jpg" in names:

@@ -383,3 +383,30 @@ def test_public_service_keeps_the_rate_limit_block(monkeypatch):
 
     assert payload is None
     assert metadata["status"] == "blocked"
+
+
+def test_unreachable_local_mirror_is_skipped_without_retries(monkeypatch, clock):
+    now, sleeps = clock
+    monkeypatch.setattr(musicbrainz_http, "_MIRROR_DOWN_UNTIL", 0.0)
+    requests = []
+
+    def refuse(request, **_kwargs):
+        requests.append(request.full_url)
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", refuse)
+    mirror = "http://127.0.0.1:5050/ws/2/artist/a?fmt=json&inc=url-rels"
+
+    assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test") == (
+        None, {"status": "mirror_unavailable", "cache_hit": False, "attempt": 1},
+    )
+    assert requests == [mirror] and sleeps == []
+    assert musicbrainz_http.mirror_unavailable("http://localhost:5050/ws/2/label/b")
+    assert not musicbrainz_http.mirror_unavailable("https://musicbrainz.org/ws/2/label/b")
+
+    other = "http://127.0.0.1:5050/ws/2/label/b?fmt=json&inc=url-rels"
+    assert musicbrainz_http.get_json(other, "AlbumHaven/Test")[1]["status"] == "mirror_unavailable"
+    assert requests == [mirror]
+
+    now[0] += musicbrainz_http._MIRROR_DOWN_SECONDS + 1
+    assert not musicbrainz_http.mirror_unavailable(other)

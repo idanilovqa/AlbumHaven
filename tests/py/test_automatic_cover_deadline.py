@@ -244,6 +244,17 @@ def test_automatic_musicbrainz_dependency_failure_is_retryable(status):
         )
 
 
+def test_automatic_unreachable_musicbrainz_mirror_leaves_public_fallback_to_caller():
+    from music_app.services import cover_provider_http
+    from music_app.services.cover_provider_deadline import automatic_cover_budget
+
+    with automatic_cover_budget(2.0):
+        assert cover_provider_http._http_get_json(
+            "http://127.0.0.1:5050/ws/2/artist", "AlbumHavenTests/1.0", service="musicbrainz",
+            musicbrainz_json_getter=lambda *_args, **_kwargs: (None, {"status": "mirror_unavailable"}),
+        ) is None
+
+
 @pytest.mark.parametrize("provider, payload", [("apple", b'{"results":[]}'), ("deezer", b'{"data":[]}')])
 def test_automatic_empty_provider_results_remain_no_match(monkeypatch, provider, payload):
     from music_app.services import cover_provider_http, cover_refresh_provider

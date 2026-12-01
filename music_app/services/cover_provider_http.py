@@ -353,6 +353,9 @@ def _http_get_json(
             blocked_reason=str(meta.get("blocked_reason") or ""),
             retry_after_seconds=float(meta.get("retry_after_seconds") or 0.0),
         )
+        if meta.get("status") == "mirror_unavailable":
+            # The caller falls back to the public service; this is not a failed search.
+            return None
         if automatic_cover_budget_active() and meta.get("status") != "http_404":
             remaining_automatic_cover_seconds(float("inf"))
             raise AutomaticCoverSearchFailed()

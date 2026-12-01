@@ -50,7 +50,9 @@ def test_live_a_listed_loose_track_carries_its_problematic_files_reasons(flagged
     track = _loose_by_path(fixture.repository)[fixture.stray["path"]]
 
     assert track["is_problematic"] is True
-    assert track["problem_reasons"] == entry["problem_reasons"], "the hover names the listed entry's reasons"
+    # Owner (2026-12-01, "Own + shared folder"): the track's own problems plus the folder's shared ones. The
+    # stray is its folder's only track, so that is every reason its entry lists.
+    assert track["problem_reasons"] == entry["problem_reasons"], "the hover names its own and its folder's problems"
 
 
 def test_live_a_loose_track_problematic_files_does_not_list_shows_no_problem(flagged_library):

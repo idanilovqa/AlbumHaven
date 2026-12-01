@@ -325,8 +325,9 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
 
     let untaggedFolder = '';
     let artistOnlyFolder = '';
-    // Each loose track's own problems, as its Problematic Files row lists them.
+    // Each loose track's own problems (its Problematic Files row) and its folder entry's listed problems.
     const looseRowReasons = new Map();
+    const looseEntryReasons = new Map();
     await stepLogger.step('The watcher indexes a file without artist or album tags and one with an artist only', async () => {
       fixture = await createWatchedAlbumFixture({
         artist: '', trackArtist: '', albumArtist: '', album: '', albumFolderName: 'PF Loose Untagged', year: '',
@@ -337,8 +338,11 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
         album: '', folderName: 'PF Loose Artist Only', year: '', trackTitles: [ARTIST_ONLY],
         trackArtist: LOOSE_ARTIST, albumArtist: '',
       })).albumDirectory;
-      await utilityProblematicFilesActions.waitForServerListing(UNTAGGED, (items) => items.length === 1);
-      await utilityProblematicFilesActions.waitForServerListing(ARTIST_ONLY, (items) => items.length === 1);
+      // The folder entries' problems as the list names them (the detail shows some with their values).
+      for (const title of [UNTAGGED, ARTIST_ONLY]) {
+        const [entry] = await utilityProblematicFilesActions.waitForServerListing(title, (items) => items.length === 1);
+        looseEntryReasons.set(title, entry.problem_reasons);
+      }
     });
 
     await stepLogger.step('Problematic Files shows each folder as a Loose Tracks card with its folder and artist', async () => {
@@ -369,9 +373,15 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks({ timeout: 60000 });
       const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
       // As in Album Details, the tooltip names that track's own problems, the ones its row lists.
+      // Owner (2026-12-01, "Own + shared folder"): the track's own problems plus its folder's shared ones, never
+      // another track's. Each of these folders holds one file, so that is every problem its entry lists.
       for (const title of [UNTAGGED, ARTIST_ONLY]) {
-        expect(await artistPageSettingsActions.readLooseTrackProblemTooltip(title))
-          .toBe(`${looseRowReasons.get(title).join(', ')}${TOOLTIP_SUFFIX}`);
+        const tooltip = await artistPageSettingsActions.readLooseTrackProblemTooltip(title);
+        expect(tooltip.endsWith(TOOLTIP_SUFFIX), tooltip).toBe(true);
+        const named = tooltip.slice(0, -TOOLTIP_SUFFIX.length).split(', ');
+        expect(named, `${title} names its own problems`).toEqual(expect.arrayContaining(looseRowReasons.get(title)));
+        expect([...named].sort(), `${title} names its own and its folder's problems`)
+          .toEqual([...looseEntryReasons.get(title)].sort());
       }
       const { summary, detail } = requests.stop();
       expect([...summary, ...detail].map(String), 'hovering asks nothing').toEqual([]);

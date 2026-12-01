@@ -100,7 +100,7 @@ test('an older Last.fm summary cannot repopulate after disconnect and reconnect'
  resolveOld({ok:true,json:async()=>({ok:true,scrobbled:11,lastfm_total:110,pending:1,can_submit:true})});
  await oldLoad;
  assert.equal(getCount,2);
- assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary),JSON.stringify({scrobbled:22,lastfm_total:220,pending:0,can_submit:true}));
+ assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary),JSON.stringify({scrobbled:22,lastfm_total:220,pending:0, too_old: 0, can_submit:true}));
  assert.equal(c.state.utility.lastfmScrobbles.loading,false);
 });
 
@@ -187,7 +187,7 @@ test('Submit queues the background run and the pending count falls until it fini
   ['/utilities/integrations/lastfm/scrobbles', 'GET'],
  ]);
  assert.equal(server.timers.length, 0, 'the poller stops when the run ends');
- assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary), JSON.stringify({ scrobbled: 137, lastfm_total: 12120, pending: 0, can_submit: true }));
+ assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary), JSON.stringify({ scrobbled: 137, lastfm_total: 12120, pending: 0, too_old: 0, can_submit: true }));
  assert.equal(c.state.utility.lastfmScrobbles.submitting, false);
  assert.deepEqual(toasts, [['Pending Last.fm scrobbles submitted.', 'success', 2600]]);
 });
@@ -219,7 +219,7 @@ test('Submit replaces an in-flight pre-Submit Last.fm summary refresh',async()=>
   ['/utilities/integrations/lastfm/scrobbles?progress=1', 'GET'],
   ['/utilities/integrations/lastfm/scrobbles', 'GET'],
  ]);
- assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary), JSON.stringify({ scrobbled: 18, lastfm_total: 12001, pending: 0, can_submit: true }));
+ assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary), JSON.stringify({ scrobbled: 18, lastfm_total: 12001, pending: 0, too_old: 0, can_submit: true }));
 });
 
 test('a rejected Submit refreshes counts and uses the regular bottom-right Error alert without polling',async()=>{
@@ -249,7 +249,7 @@ test('a rejected Submit keeps its fresher counts and permission when the refresh
  });
  const c = connectedLastfmSubmission(server, { showRepairAlert: (...args) => alerts.push(args) });
  await c.submitPendingLastfmScrobbles();
- assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary), JSON.stringify({ scrobbled: 18, lastfm_total: 12000, pending: 2, can_submit: true }));
+ assert.equal(JSON.stringify(c.state.utility.lastfmScrobbles.summary), JSON.stringify({ scrobbled: 18, lastfm_total: 12000, pending: 2, too_old: 0, can_submit: true }));
  assert.doesNotMatch(c.buildUtilityIntegrationDetail(c.state.utility.integrations[0]), /data-submit-lastfm-scrobbles="1"[^>]*disabled/);
  assert.deepEqual(alerts, [['Last.fm API credentials are not configured on the server.', 'error', null]]);
 });
@@ -579,3 +579,12 @@ for (const stage of ['initial', 'navigation']) for (const transition of ['sectio
     assert.deepEqual(toasts, []);
   });
 }
+
+test('listens Last.fm can no longer take are counted readably, and the line is absent while there are none', () => {
+  const c = load();
+  c.state.utility.lastfmScrobbles.summary = { scrobbled: 17, lastfm_total: 12000, pending: 0, too_old: 2, can_submit: true };
+  assert.match(c.buildUtilityIntegrationDetail({ key: 'lastfm', connected: true }),
+    /data-lastfm-too-old[^>]*>Too old for Last\.fm: 2\. Listened more than 14 days ago; Last\.fm no longer accepts it</);
+  c.state.utility.lastfmScrobbles.summary = { scrobbled: 17, lastfm_total: 12000, pending: 0, too_old: 0, can_submit: true };
+  assert.doesNotMatch(c.buildUtilityIntegrationDetail({ key: 'lastfm', connected: true }), /data-lastfm-too-old/);
+});

@@ -50,6 +50,8 @@ def build_listen_history_status_counts(config: dict, *, account_id=None, library
     return {
         "listen_history_count": sum(1 for item in items if is_scrobbled_listen_history_entry(item)),
         "pending_scrobble_count": sum(1 for item in items if is_pending_scrobble_entry(item)),
+        "too_old_scrobble_count": sum(1 for item in items if isinstance(item, dict) and not item.get("scrobbled")
+                                      and item.get("scrobble_submission_state") == "too_old"),
     }
 
 

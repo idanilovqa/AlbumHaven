@@ -922,6 +922,8 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
       pending,
       nonnegativeInteger(fallback.pending, nonnegativeInteger(fallback.pending_scrobble_count)),
     ),
+    // Listens Last.fm can no longer take; a submission pass leaves the count as it was.
+    too_old: nonnegativeInteger(payload?.too_old, nonnegativeInteger(fallback.too_old)),
     can_submit: typeof payload?.can_submit === 'boolean'
       ? payload.can_submit
       : fallback.can_submit === true,

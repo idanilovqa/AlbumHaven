@@ -206,6 +206,7 @@ function buildUtilityIntegrationDetail(item) {
   const summary = scrobbleState.summary;
   const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
   const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  const tooOld = Number(summary?.too_old) || 0;
   const lastfmTotal = scrobbleState.loading
     ? 'Loading...'
     : summary?.lastfm_total == null ? 'Unavailable' : String(summary.lastfm_total);
@@ -213,6 +214,7 @@ function buildUtilityIntegrationDetail(item) {
       <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
       <p data-lastfm-pending>Pending: ${escapeHtml(String(pending))}</p>
+      ${tooOld ? `<p data-lastfm-too-old>Too old for Last.fm: ${escapeHtml(String(tooOld))}. Listened more than 14 days ago; Last.fm no longer accepts it</p>` : ''}
     </div>` : '';
   const submitScrobbles = item.connected ? `<div class="settings-lastfm-submit-action">${button({
     label: scrobbleState.submitting ? 'Submitting...' : 'Submit',

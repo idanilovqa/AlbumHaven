@@ -235,11 +235,18 @@ function retryListenWritesNow(session) {
   Object.values(session?.writeRetries || {}).forEach((retry) => { retry.at = 0; });
 }
 
+/** Keeps a listen completion in the device's outbox, where one exists, until the server stores it. */
+function keepListenCompletion(payload) {
+  return typeof storeListenCompletion === 'function' ? storeListenCompletion(payload) : Promise.resolve();
+}
+
 async function postPlaybackSession(url, payload) {
   const claim = typeof getPlaybackClaimContext === 'function' ? getPlaybackClaimContext() : {};
+  const completion = url === '/playback/session/complete';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PLAYBACK_SESSION_REQUEST_TIMEOUT_MS);
   const promise = (async () => {
+    if (completion) await keepListenCompletion(payload);
     const response = await fetch(url, {
       method: 'POST',
       signal: controller.signal,
@@ -248,6 +255,8 @@ async function postPlaybackSession(url, payload) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
+    if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+    if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
     return data;
   })();
   const pending = { claimToken: claim.claimToken, promise };
@@ -430,14 +439,8 @@ async function finalizeListenSession(reason, options = {}) {
     }
     return;
   }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    if (state.player.listenSession === session) {
-      state.player.listenSession = null;
-    }
-    return;
-  }
+  // Without the claim nothing is sent now, but the heard listen is kept for a replay.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
   const scrobbleEligible = canScrobbleListenSession(session);
   if (scrobbleEligible && !session.scrobbled) {
     // The listen's end is its last chance: a backed-off scrobble is sent once more without waiting.
@@ -462,6 +465,12 @@ async function finalizeListenSession(reason, options = {}) {
     })),
   };
   session.completionPayload = payload;
+  if (!canEmit) {
+    await keepListenCompletion(payload);
+    session.completionState = 'done';
+    clearListenPauseMarker(session);
+    return;
+  }
   try {
     await postPlaybackSession('/playback/session/complete', payload);
     session.completionState = 'done';
@@ -485,8 +494,7 @@ async function persistPausedListenSession(session = state.player.listenSession) 
   await Promise.all([session.nowPlayingPromise, session.scrobblePromise]);
   if (session !== state.player.listenSession
       || (typeof getPlaybackClaimContext === 'function' && claimToken !== getPlaybackClaimContext().claimToken)
-      || !shouldPersistListenSession(session)
-      || (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects())) return false;
+      || !shouldPersistListenSession(session)) return false;
   session.scrobblePayload = null;
   const payload = {
     ...buildNowPlayingPayload(session.track, session),
@@ -503,6 +511,11 @@ async function persistPausedListenSession(session = state.player.listenSession) 
       start_seconds: Number(segment.start_seconds || 0), end_seconds: Number(segment.end_seconds || 0),
     })),
   };
+  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
+    // Without the claim nothing is sent now, but the heard checkpoint is kept for a replay.
+    await keepListenCompletion(payload);
+    return false;
+  }
   await postPlaybackSession('/playback/session/complete', payload);
   return true;
 }
@@ -514,20 +527,6 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
   if (!session || session.completionState === 'pending' || session.completionState === 'done') {
     return typeof stagePlaybackOwnershipHandoff === 'function'
       ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    // A lapsed lease saves no listen, but the claim still holds until this page says it is leaving.
-    return typeof stagePlaybackOwnershipHandoff === 'function'
-      ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof stagePlaybackOwnershipHandoff !== 'function') {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    return false;
   }
   closeListenSegment(snapshot.currentTime);
   session.duration_seconds = Math.round((Number(snapshot.duration) || Number(session.duration_seconds) || 0) * 1000) / 1000;
@@ -550,10 +549,14 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
       end_seconds: Number(segment.end_seconds || 0),
     })),
   } : null;
-  const accepted = stagePlaybackOwnershipHandoff(
-    completion?.measurement_version ? completion : null,
+  // The leaving page's last checkpoint is kept on the device whether or not its handoff lands.
+  if (completion?.measurement_version) void keepListenCompletion(completion);
+  // Without the claim the page sends no listen, but its claim still holds until it says it is leaving.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
+  const accepted = typeof stagePlaybackOwnershipHandoff === 'function' ? stagePlaybackOwnershipHandoff(
+    canEmit && completion?.measurement_version ? completion : null,
     snapshot,
-  );
+  ) : false;
   session.completionState = 'done';
   clearListenPauseMarker(session);
   state.player.listenSession = null;

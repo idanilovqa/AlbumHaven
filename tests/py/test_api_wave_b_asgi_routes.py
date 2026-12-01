@@ -435,7 +435,7 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
     counts = []
     monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: (
         counts.append((account_id, library_id)) or
-        {"listen_history_count": 42, "pending_scrobble_count": 3}
+        {"listen_history_count": 42, "pending_scrobble_count": 3, "too_old_scrobble_count": 2}
     ))
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda config, *, account_id: SimpleNamespace(username="listener"))
     monkeypatch.setattr(
@@ -453,7 +453,7 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
 
     assert status == 200
     assert _decode_json(body) == {
-        "ok": True, "scrobbled": 42, "pending": 3,
+        "ok": True, "scrobbled": 42, "pending": 3, "too_old": 2,
         "lastfm_total": None, "can_submit": True,
         "submission": {"state": "idle", "error": ""},
     }
@@ -466,7 +466,7 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
     )
     assert status == 200
     assert _decode_json(body) == {
-        "ok": True, "scrobbled": 42, "pending": 3, "can_submit": True,
+        "ok": True, "scrobbled": 42, "pending": 3, "too_old": 2, "can_submit": True,
         "submission": {"state": "idle", "error": ""},
     }
 

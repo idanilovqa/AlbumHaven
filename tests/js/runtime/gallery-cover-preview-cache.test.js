@@ -247,6 +247,32 @@ test('gallery preview cache fetches each production URL once and restores evicte
   assert.deepEqual(revoked, ['blob:preview-1', 'blob:preview-2', 'blob:preview-3', 'blob:preview-4']);
 });
 
+test('an address a page image already decoded is shown directly, never fetched', async () => {
+  // FTC-COVERS-048: fetching a chosen Cover Look Up card's address evicts its decoded picture from the
+  // browser's image memory, so the reopened lookup painted that card empty.
+  const { context } = createContext();
+  const fetched = [];
+  const previewCache = new context.GalleryCoverPreviewCache({
+    cacheStorage: { async keys() { return []; }, async open() { throw new Error('no cache read expected'); } },
+    fetchImpl: async (url) => {
+      fetched.push(String(url));
+      return createResponse(String(url));
+    },
+    urlApi: { createObjectURL: () => 'blob:unexpected' },
+    locationOrigin: 'http://127.0.0.1:4173',
+  });
+  const decoded = 'http://127.0.0.1:4173/cover/chosen?size=480&v=' + 'b'.repeat(64);
+
+  previewCache.showDecodedAddress(decoded);
+
+  assert.deepEqual(
+    { ...(await previewCache.resolve(decoded)) },
+    { displayUrl: decoded, productionUrl: decoded, cached: false },
+  );
+  assert.deepEqual({ ...(await previewCache.prefetch(decoded)) }, { productionUrl: decoded, cached: false });
+  assert.deepEqual(fetched, []);
+});
+
 test('LRU eviction waits for an attached image to finish using its object URL', async () => {
   const { context } = createContext();
   const revoked = [];

@@ -10,6 +10,7 @@ const GALLERY_COVER_PRIORITY_HEADER = 'X-Album-Haven-Cover-Priority';
 const GALLERY_COVER_VERSION_HEADER = 'X-Album-Haven-Cover-Version';
 const GALLERY_COVER_KEY_PREFIX = '/__album-haven-cover/';
 const MAX_REMEMBERED_COVER_KEYS = 4096;
+const MAX_PAGE_DECODED_COVER_URLS = 16;
 const GALLERY_COVER_SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -107,6 +108,7 @@ class GalleryCoverPreviewCache {
     // Each production URL's stored key and version, and each cover's key whatever its version.
     this.coverKeys = new Map();
     this.unversionedCoverKeys = new Map();
+    this.pageDecodedUrls = new Set();
     this.openPromise = null;
     this.generation = 0;
     this.requestSequence = 0;
@@ -387,6 +389,19 @@ class GalleryCoverPreviewCache {
   syncActiveDiagnostics() {
     this.diagnostics.activeCount = this.activeObjectUrls.size;
     this.diagnostics.activeProductionUrls = [...this.activeObjectUrls.keys()];
+  }
+
+  // An address a page image already decoded (a chosen Cover Look Up card) is shown by that address. Fetching it
+  // would evict the decoded picture from the browser's image memory, so the card would repaint empty when the
+  // lookup reopens (FTC-COVERS-048).
+  showDecodedAddress(productionUrl) {
+    const normalizedUrl = this.normalizeProductionUrl(productionUrl);
+    if (!normalizedUrl) return;
+    this.pageDecodedUrls.delete(normalizedUrl);
+    this.pageDecodedUrls.add(normalizedUrl);
+    if (this.pageDecodedUrls.size > MAX_PAGE_DECODED_COVER_URLS) {
+      this.pageDecodedUrls.delete(this.pageDecodedUrls.values().next().value);
+    }
   }
 
   hasActive(productionUrl) {
@@ -728,6 +743,7 @@ class GalleryCoverPreviewCache {
   async prefetch(productionUrl, options = {}) {
     const normalizedUrl = this.normalizeProductionUrl(productionUrl);
     if (!normalizedUrl) return { productionUrl: String(productionUrl || ''), cached: false };
+    if (this.pageDecodedUrls.has(normalizedUrl)) return { productionUrl: normalizedUrl, cached: false };
     const snapshot = this.snapshotGeneration(normalizedUrl);
     try {
       const entry = this.ensureBlob(normalizedUrl, { ...options, priority: 'background' });
@@ -753,6 +769,9 @@ class GalleryCoverPreviewCache {
     const normalizedUrl = this.normalizeProductionUrl(productionUrl);
     if (!normalizedUrl) {
       return { displayUrl: String(productionUrl || ''), productionUrl: String(productionUrl || ''), cached: false };
+    }
+    if (this.pageDecodedUrls.has(normalizedUrl)) {
+      return { displayUrl: normalizedUrl, productionUrl: normalizedUrl, cached: false };
     }
     const signal = options.signal || null;
     this.throwIfAborted(signal);

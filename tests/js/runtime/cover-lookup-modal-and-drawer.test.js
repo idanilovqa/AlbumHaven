@@ -7018,9 +7018,14 @@ require('node:test')('local cover selection shows the listed card decoded addres
     { candidate_cover_ref: 'N:/Mastodon/Art/Front.jpg', is_active: false, sha256: 'b'.repeat(64) },
   ];
 
+  const shownDirectly = [];
+  context.galleryCoverPreviewCache = { showDecodedAddress: url => shownDirectly.push(url) };
+
   const src = context.applyOptimisticLocalCoverSelection(album, 'N:/Mastodon/Art/Front.jpg');
 
   assert.equal(src, `/cover/Front.jpg?v=${'b'.repeat(64)}`);
+  // FTC-COVERS-048: the gallery and Album Details show that decoded address directly instead of fetching it.
+  assert.deepEqual(shownDirectly, [src]);
   assert.equal(context.state.coverLookup.optimisticAlbumCovers.mastodon.src, src);
   const optimisticCall = calls.find(call => call.ref === 'N:/Mastodon/Art/Front.jpg');
   assert.deepEqual(

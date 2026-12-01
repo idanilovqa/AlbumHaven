@@ -1670,6 +1670,7 @@ function applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers = sta
     ? { ...selectedCandidate, candidate_cover_ref: normalizedSourceRef }
     : { candidate_cover_ref: normalizedSourceRef, preview_url: src });
   state.coverLookup.optimisticAlbumCovers[signature] = { src, coverRef: normalizedSourceRef };
+  if (shownCard && typeof galleryCoverPreviewCache !== 'undefined') galleryCoverPreviewCache.showDecodedAddress(src);
   return src;
 }
 

@@ -111,6 +111,47 @@ def test_a_holder_that_says_nothing_is_gone_at_the_limit_and_a_late_answer_chang
     asyncio.run(scenario())
 
 
+# Hosted FTC-PLAYBACK-TAKEOVER-006 under full CPU load: a holder that had just switched songs said nothing
+# to the ask for 2.4 s while its stream's credits still arrived; counted as gone, it sounded beside the taker.
+def test_a_holder_whose_socket_still_speaks_is_waited_for_and_its_late_word_counts():
+    async def scenario():
+        hub, holder = PlaybackHandoverHub(), Socket()
+        hub.register(ACCOUNT, HOLDER, holder.send)
+        hub.spoke(holder.send)
+        asking = asyncio.create_task(hub.ask(ACCOUNT, LIBRARY, HOLDER, accepts=accepts, timeout=0.05, stopping=1))
+        request_id = await holder.request_id()
+        await asyncio.sleep(0.2)
+        assert not asking.done(), "a holder whose socket speaks is slow, not gone"
+        assert hub.wanted(holder.send, request_id)
+        assert hub.answer(holder.send, answer(request_id))
+        assert await asyncio.wait_for(asking, 1) == ANSWER
+
+    asyncio.run(scenario())
+
+
+def test_a_holder_whose_socket_still_speaks_but_never_answers_refuses_the_press_rather_than_being_gone():
+    async def scenario():
+        hub, holder = PlaybackHandoverHub(), Socket()
+        hub.register(ACCOUNT, HOLDER, holder.send)
+        hub.spoke(holder.send)
+        assert await asyncio.wait_for(
+            hub.ask(ACCOUNT, LIBRARY, HOLDER, accepts=accepts, timeout=0.05, stopping=0.05), 1) is None
+
+    asyncio.run(scenario())
+
+
+def test_a_holder_whose_socket_last_spoke_long_ago_is_gone_at_the_limit():
+    async def scenario():
+        now = [100.0]
+        hub, holder = PlaybackHandoverHub(clock=lambda: now[0]), Socket()
+        hub.register(ACCOUNT, HOLDER, holder.send)
+        hub.spoke(holder.send)
+        now[0] += 10
+        assert await asyncio.wait_for(ask(hub, timeout=0.05), 1) == GONE
+
+    asyncio.run(scenario())
+
+
 def holder_word_after_a_busy_loop(hub, holder, request_id, word):
     """The holder's word reaches the server while its loop is too busy to run, and is read only a few
     turns after it runs again, as a socket's frame is."""

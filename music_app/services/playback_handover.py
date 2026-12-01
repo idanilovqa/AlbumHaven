@@ -18,6 +18,10 @@ from uuid import uuid4
 STOPPING_SECONDS = 4
 # A client that paused can still be asked this long: the other tab may show Play here until its next read.
 RELEASED_HOLDER_SECONDS = 15
+# A socket that sent anything this recently (a playing client's stream credits) has a client there: silence
+# to an ask is slowness, not absence. Hosted FTC-PLAYBACK-TAKEOVER-006 under full CPU load: a holder that had
+# just switched songs said nothing for 2.4 s, counted as gone, and sounded on beside the taker for 2 s.
+PRESENT_SECONDS = 2
 
 Send = Callable[[dict], Awaitable[None]]
 
@@ -67,6 +71,15 @@ class PlaybackHandoverHub:
         self._released: dict[tuple[int, int], tuple[float, str, bytes]] = {}
         self._asked: dict[tuple[int, int, str], tuple[Send, str]] = {}
         self._telling: set[asyncio.Task] = set()
+        self._spoke: dict[Send, float] = {}
+
+    def spoke(self, send: Send) -> None:
+        """[send]'s client sent something: it is there."""
+        self._spoke[send] = self._clock()
+
+    def _present(self, send: Send) -> bool:
+        spoke = self._spoke.get(send)
+        return spoke is not None and self._clock() - spoke <= PRESENT_SECONDS
 
     def register(self, account_id: int, client_id: str, send: Send, *, yields: bool = False) -> None:
         self._sockets.setdefault((account_id, client_id), []).append(send)
@@ -79,6 +92,7 @@ class PlaybackHandoverHub:
 
     def unregister(self, send: Send) -> None:
         self._yielding.discard(send)
+        self._spoke.pop(send, None)
         for key, sockets in list(self._sockets.items()):
             if send in sockets:
                 sockets.remove(send)
@@ -102,8 +116,9 @@ class PlaybackHandoverHub:
         stopping: float = STOPPING_SECONDS,
     ) -> dict | str | None:
         """The holder's word that it is silent: its track and position, both None when it has none to hand
-        on. [GONE] when it has no socket or says nothing at all within [timeout]. None when it is there but
-        gives no valid word: within [timeout], or within [stopping] once told to stop.
+        on. [GONE] when it has no socket or says nothing at all within [timeout] while its socket is quiet.
+        None when it is there but gives no valid word: within [timeout], or within [stopping] once told to
+        stop or while its socket still speaks.
         """
         key = (account_id, library_id, client_id)
         ask = self._asks.get(key)
@@ -120,11 +135,14 @@ class PlaybackHandoverHub:
         ask.waiting += 1
         try:
             await _listen({ask.answered, ask.wanted}, timeout)
+            present = self._present(ask.send)
+            if present and not ask.answered.done() and not ask.wanted.done():
+                await _listen({ask.answered, ask.wanted}, stopping)
             if ask.wanted.done() and not ask.answered.done():
                 await _listen({ask.answered}, stopping)
             if ask.answered.done():
                 return GONE if ask.answered.result() is GONE else ask.answered.result()
-            return None if ask.wanted.done() or ask.heard else GONE
+            return None if ask.wanted.done() or ask.heard or present else GONE
         finally:
             ask.waiting -= 1
             if not ask.waiting:

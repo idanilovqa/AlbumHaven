@@ -4714,7 +4714,9 @@
       "populated-problem-summary",
       "automatic-problem-detail",
       "selected-problem-detail-readiness",
-      "missing-albums-readiness-and-selection-stability"
+      "missing-albums-readiness-and-selection-stability",
+      "missing-albums-selection-survives-refresh",
+      "missing-album-remove-rightmost"
     ],
     "ownerApproval": "approved"
   },
@@ -20127,6 +20129,36 @@
       "databaseIdentity": "case:ftc-album-details-041",
       "filesystemCopy": "media/cases/ftc-album-details-041"
     },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "two artboxes stay square inside the cover column (new Add art box)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "two-artboxes-stay-square-inside-the-cover-column-new-add-art-box"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "two artboxes stay square inside the cover column (saved art with links)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "two-artboxes-stay-square-inside-the-cover-column-saved-art-with-links"
+    ],
     "ownerApproval": "approved"
   }
 ]

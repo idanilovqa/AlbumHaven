@@ -33,8 +33,10 @@ export class AlbumSourceMarkers extends BasePage {
     return this.card(album).locator('.album-card__artbox-trigger');
   }
 
+  // A card carries its badges twice, on the artwork (desktop) and in the details row (phone);
+  // the layout displays one of them.
   cardBadge(album, category) {
-    return this.card(album).locator(`.gallery-source-action--${category}`);
+    return this.card(album).locator(`.gallery-source-action--${category}`).filter({ visible: true });
   }
 
   detailsMarker(category) {

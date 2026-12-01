@@ -3028,7 +3028,10 @@ function showAppFormDialog(options = {}) {
       const joinedTop = searchRect ? searchRect.bottom - 1 : rect.bottom + 4;
       const boundary = boundaryElement?.getBoundingClientRect();
       const left = Math.max(8, Math.min(window.innerWidth - 16, Number(boundary?.left || 0) + 8));
-      const right = Math.max(left + 1, Math.min(window.innerWidth - 8, Number(boundary?.right || window.innerWidth) - 8));
+      // A panel joined to a search field reaches at least its trigger's right edge, so it continues the trigger's
+      // ring instead of ending inside it (a phone's dialog inset is narrower than the field's).
+      const right = Math.max(left + 1, Math.min(window.innerWidth - 8,
+        Math.max(Number(boundary?.right || window.innerWidth) - 8, searchField ? rect.right : 0)));
       const pageBottom = boundaryElement?.closest?.('.is-mobile-page')
         ? document.querySelector('.global-player')?.getBoundingClientRect().top || window.innerHeight
         : boundary?.bottom || window.innerHeight;
@@ -7736,28 +7739,57 @@ function getTriggerAnchorEdge(anchor, surface) {
 // stays open across the trigger's interior (`left`, `width`, `right`, in that line box).
 // `reach` runs the trigger's ring from its padding box to that line, so both lines
 // end on the same pixel row. `frame` holds the trigger's (`anchor`) and panel's
-// (`surface`) border widths and the panel's line-box insets (`line`).
+// (`surface`) border widths, the panel's line-box insets (`line`) and the device
+// pixel ratio (`scale`).
+//
+// Every edge lands on a whole device pixel, whatever the ratio or a trigger's
+// fractional width: the line is 2px rounded to device pixels (`line`), the ring's
+// box is the trigger's border box rounded to device pixels (`inset-*`, from the
+// trigger's padding box), and the joining line's box is moved onto device pixels
+// (`line-shift-*`). A rasterised edge between device pixels would blend the line
+// into its neighbours.
 function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
   const border = (owner, side) => frame[owner]?.[side] || 0;
   const line = { left: -1, right: -1, top: 0, bottom: 0, ...frame.line };
+  const scale = frame.scale > 0 ? frame.scale : 1;
+  const snap = value => Math.round(value * scale) / scale;
+  const thickness = Math.max(1, Math.round(2 * scale)) / scale;
   const edge = getTriggerAnchorEdge(anchor, surface);
   const alignedLeft = Math.abs(anchor.left - surface.left) <= 2;
   const alignedRight = Math.abs(surface.right - anchor.right) <= 2;
+  const ring = { left: snap(anchor.left), right: snap(anchor.right), top: snap(anchor.top), bottom: snap(anchor.bottom) };
   const lineLeft = surface.left + border('surface', 'left') + line.left;
   const lineRight = surface.right - border('surface', 'right') - line.right;
+  // On a shared side the joining line starts at the ring's outer edge, even when the panel sits a fraction off it.
+  const lineBox = {
+    left: alignedLeft ? ring.left : snap(lineLeft),
+    right: alignedRight ? ring.right : snap(lineRight),
+  };
+  // The joining line's near edge: its top below the trigger, its bottom above it.
+  const lineEdge = edge === 'top'
+    ? surface.top + border('surface', 'top') + line.top
+    : surface.bottom - border('surface', 'bottom') - line.bottom;
   return {
     edge,
     side: alignedLeft && alignedRight ? 'none'
       : alignedLeft ? 'left' : alignedRight ? 'right' : 'none',
-    left: Math.max(0, anchor.left + 2 - lineLeft),
-    right: Math.max(0, lineRight - (anchor.right - 2)),
-    width: anchor.width - 4,
+    line: thickness,
+    left: Math.max(0, ring.left + thickness - lineBox.left),
+    right: Math.max(0, lineBox.right - (ring.right - thickness)),
+    width: ring.right - ring.left - 2 * thickness,
     gap: Math.max(0, edge === 'top' ? surface.top - anchor.bottom : anchor.top - surface.bottom),
     reach: edge === 'top'
-      ? surface.top + border('surface', 'top') + line.top - (anchor.bottom - border('anchor', 'bottom'))
-      : anchor.top + border('anchor', 'top') - (surface.bottom - border('surface', 'bottom') - line.bottom),
-    'side-left': anchor.left - (surface.left + border('surface', 'left')),
-    'side-right': surface.right - border('surface', 'right') - anchor.right,
+      ? snap(lineEdge) - (anchor.bottom - border('anchor', 'bottom'))
+      : anchor.top + border('anchor', 'top') - snap(lineEdge),
+    'side-left': ring.left - (surface.left + border('surface', 'left')),
+    'side-right': surface.right - border('surface', 'right') - ring.right,
+    'line-shift-left': lineBox.left - lineLeft,
+    'line-shift-right': lineRight - lineBox.right,
+    'line-shift-y': snap(lineEdge) - lineEdge,
+    'inset-left': ring.left - (anchor.left + border('anchor', 'left')),
+    'inset-right': anchor.right - border('anchor', 'right') - ring.right,
+    'inset-top': ring.top - (anchor.top + border('anchor', 'top')),
+    'inset-bottom': anchor.bottom - border('anchor', 'bottom') - ring.bottom,
   };
 }
 
@@ -7862,9 +7894,14 @@ function syncTriggerAnchor(surface, anchor) {
   };
   const borderWidths = { top: 'borderTopWidth', right: 'borderRightWidth', bottom: 'borderBottomWidth', left: 'borderLeftWidth' };
   const anchorBorders = lengths(anchorStyle, borderWidths);
+  // The line box's computed sides include the device-pixel shift this sync wrote last time.
+  const line = lengths(lineStyle, { top: 'top', right: 'right', bottom: 'bottom', left: 'left' });
+  for (const side of ['left', 'right']) {
+    if (side in line) line[side] -= Number.parseFloat(surface.style.getPropertyValue?.(`--trigger-anchor-line-shift-${side}`)) || 0;
+  }
   const geometry = getTriggerAnchorGeometry(anchorBounds, bounds, {
-    anchor: anchorBorders, surface: lengths(surfaceStyle, borderWidths),
-    line: lengths(lineStyle, { top: 'top', right: 'right', bottom: 'bottom', left: 'left' }),
+    anchor: anchorBorders, surface: lengths(surfaceStyle, borderWidths), line,
+    scale: globalThis.devicePixelRatio,
   });
   const renderedBackground = surfaceStyle?.backgroundColor?.trim();
   const surfaceBackground = renderedBackground
@@ -7892,10 +7929,13 @@ function syncTriggerAnchor(surface, anchor) {
       element.style.setProperty(`--trigger-anchor-${name}`, value);
     }
   };
-  for (const name of ['left', 'right', 'width', 'gap', 'side-left', 'side-right']) write(surface, name, geometry[name]);
-  // The trigger's ring sits on its border box and reaches the panel's joining line.
+  for (const name of ['line', 'left', 'right', 'width', 'gap', 'side-left', 'side-right', 'line-shift-left', 'line-shift-right', 'line-shift-y']) {
+    write(surface, name, geometry[name]);
+  }
+  // The trigger's ring sits on its border box, on device pixels, and reaches the panel's joining line.
+  write(visualAnchor, 'line', geometry.line);
   write(visualAnchor, 'gap', geometry.reach);
-  for (const side of Object.keys(borderWidths)) write(visualAnchor, `inset-${side}`, -(anchorBorders[side] || 0));
+  for (const side of Object.keys(borderWidths)) write(visualAnchor, `inset-${side}`, geometry[`inset-${side}`]);
   if (previous?.anchor === anchor) return;
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => {
     if (surface.hidden || surface.getAttribute('aria-hidden') === 'true') clearTriggerAnchor(surface);
@@ -33774,7 +33814,8 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
   const menu = document.createElement('div');
   menu.className = 'gallery-anchored-menu settings-foobar-format-menu'; menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', label);
-  menu.innerHTML = choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('');
+  // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
+  menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('')}</div>`;
   document.body.append(menu);
   let closed = false;
   const close = () => {

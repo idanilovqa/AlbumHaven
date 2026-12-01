@@ -2705,7 +2705,8 @@ def test_listen_older_than_fourteen_days_is_counted_with_a_readable_too_old_scro
     assert answer["entry"]["sync_problem"]["status"] == "too_old"
     assert provider_calls == []
     assert len(_listen_rows(fixture, record["session_id"])) == 1
-    status, _, body = run_asgi_request(playback_app, "GET", "/utilities/integrations/lastfm/scrobbles?progress=1")
+    status, _, body = run_asgi_request(playback_app, "GET", "/utilities/integrations/lastfm/scrobbles",
+                                       query={"progress": "1"})
     assert status == 200, decode_json(body)
     assert decode_json(body)["too_old"] >= 1
 

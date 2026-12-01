@@ -4146,8 +4146,8 @@ def _targeted_preferred_paths(
     return preferred_paths
 
 
-def _track_order_single_artists(album: object, member_artist_keys: set[str]) -> list[str | None]:
-    """The album's tracks' artists in disc and track order: one album member per track, else None."""
+def _track_order_single_artists(album: object) -> list[str | None]:
+    """The album's tracks' artists in disc and track order: the track's one credited artist, else None."""
     tracks = sorted(
         getattr(album, "tracks", []) or [],
         key=lambda track: (safe_int(getattr(track, "disc_number", None)) or 1,
@@ -4156,8 +4156,7 @@ def _track_order_single_artists(album: object, member_artist_keys: set[str]) -> 
     )
     artists: list[str | None] = []
     for track in tracks:
-        members = [name for name in track_artist_credit_members(getattr(track, "artist", None), None)
-                   if _key(name) in member_artist_keys]
+        members = track_artist_credit_members(getattr(track, "artist", None), None)
         artists.append(members[0] if len(members) == 1 else None)
     return artists
 
@@ -4609,13 +4608,13 @@ def _inventory_rows_from_albums(
                 member_artist_names = [owner_name]
         member_artist_keys = {_key(name) for name in member_artist_names}
         # Owner, 2026-12-01: two consecutive blocks of about half the tracks, one artist each, make a split
-        # release; its header and family credit both ("A / B"), with no artist of that name (ID-009). A tagged
-        # single album artist still owns its album.
-        split_artists = split_release_artists(_track_order_single_artists(album, member_artist_keys))
-        if split_artists is not None and (
-            owner_name is None or _is_various_artist(owner_name) or split_album_artist_members(owner_name)
-        ):
+        # release; its header and family credit both ("A / B"), with no artist of that name (ID-009). "Split
+        # wins": the split holds even when the files name a single album artist.
+        split_artists = split_release_artists(_track_order_single_artists(album))
+        if split_artists is not None:
             owner_name = persisted_album_artist = " / ".join(split_artists)
+            member_artist_names = list(split_artists)
+            member_artist_keys = {_key(name) for name in member_artist_names}
         has_structured_shared_credit = bool(
             owner_name
             and len(member_artist_keys) >= 2

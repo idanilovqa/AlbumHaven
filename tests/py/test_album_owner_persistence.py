@@ -783,9 +783,11 @@ def test_joint_album_credit_track_rows_follow_published_ownership(
     # ID-009: interleaved or uneven albums are no split release and keep their ownership rules.
     ("Odric Vale / Senna Hollis", ("Odric Vale", "Senna Hollis") * 3, False, "Odric Vale / Senna Hollis"),
     ("Odric Vale / Senna Hollis", ("Odric Vale",) * 7 + ("Senna Hollis",) * 3, False, "Odric Vale / Senna Hollis"),
-    # A tagged single album artist still owns its album, whatever its track layout.
-    ("Control Signal Lead", ("Control Signal Lead",) * 3 + ("Control Signal Partner",) * 3, False,
-     "Control Signal Lead"),
+    # Owner, 2026-12-01: "Split wins" over a single tagged album artist.
+    ("Control Signal Lead", ("Control Signal Lead",) * 3 + ("Control Signal Partner",) * 3, True,
+     "Control Signal Lead / Control Signal Partner"),
+    # A two-track album with one track per artist is no split; its tagged owner keeps it.
+    ("Control Signal Lead", ("Control Signal Lead", "Control Signal Partner"), False, "Control Signal Lead"),
 ])
 def test_split_release_is_recorded_from_consecutive_track_halves(
     monkeypatch, album_artist, track_artists, split, expected_album_artist,

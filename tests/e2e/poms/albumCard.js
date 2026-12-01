@@ -276,6 +276,21 @@ export class AlbumCard extends BasePage {
     return this.cardByAlbumName(albumName).locator('.album-artbox').first();
   }
 
+  /** The named card's height and whether its title stays inside the card. */
+  async readTitleFit(albumName) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the rendered card and its title box
+    return this.cardByAlbumName(albumName).first().evaluate((card, titleSelector) => {
+      const cardBox = card.getBoundingClientRect();
+      const titleBox = card.querySelector(titleSelector).getBoundingClientRect();
+      return {
+        cardWidth: Math.round(cardBox.width),
+        cardHeight: Math.round(cardBox.height),
+        insideCard: titleBox.left >= cardBox.left - 0.5 && titleBox.right <= cardBox.right + 0.5
+          && titleBox.bottom <= cardBox.bottom + 0.5,
+      };
+    }, this.titleButtonSelector);
+  }
+
   focusVisibleWithinCard(card) {
     return card.locator(':focus-visible');
   }

@@ -126,6 +126,42 @@ export class TrackModal extends BasePage {
     return '#track-modal-title';
   }
 
+  /** One click on the dimmed backdrop beside the dialog. */
+  async clickBackdropOnce() {
+    await this.dialog.click({ position: { x: 6, y: 6 } });
+  }
+
+  /** The open Album Details header: its height, the Close button's box, and whether the title is clipped with an ellipsis. */
+  async readHeaderGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the rendered Album Details header and its Close button
+    return this.page.evaluate((selectors) => {
+      const box = (node) => {
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
+      };
+      const title = document.querySelector(selectors.title);
+      const titleStyle = getComputedStyle(title);
+      const titleText = document.createRange();
+      titleText.selectNodeContents(title);
+      return {
+        header: box(title.closest(selectors.header)),
+        dialog: box(document.querySelector(selectors.dialogBox)),
+        close: box(document.querySelector(selectors.close)),
+        title: {
+          clipped: title.scrollWidth > title.clientWidth,
+          ellipsis: titleStyle.textOverflow,
+          lineBoxes: new Set([...titleText.getClientRects()].filter((rect) => rect.width > 0)
+            .map((rect) => Math.round(rect.top))).size,
+        },
+      };
+    }, {
+      header: 'header, .track-modal-header',
+      dialogBox: '#track-modal .track-modal-dialog',
+      close: this.closeButtonSelector,
+      title: this.titleSelector,
+    });
+  }
+
   // Records, on every frame until the open dialog has loaded, its header layout and whether details were loading.
   async startAlbumDetailsLayoutFrameObservation() {
     const handle = await this.page.evaluateHandle((selectors) => {

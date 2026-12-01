@@ -93,10 +93,11 @@ test('Admin is a readable phone table and header Back exits the hierarchy after 
 test('Gallery and Admin keep the same desktop shell and page-header geometry', async ({ page, app }) => {
   const desktop = new MobilePolishPage(page);
   await page.setViewportSize({ width: 1280, height: 900 });
-  const galleryHeader = await desktop.readGalleryHeaderGeometry(null);
-  await app.openSettings();
+  const galleryHeader = await desktop.readDesktopGalleryHeaderGeometry();
+  // Owner-approved 2026-11-30 ("Yes, go straight there"): at desktop the account menu opens Admin › Users directly;
+  // Settings is a window there and is not opened first.
   await desktop.openUsers();
-  await desktop.expectAdminHeaderMatches(galleryHeader, null);
+  await desktop.expectAdminHeaderMatches(galleryHeader);
 });
 
 test('Follow mode locks every phone editor and Rules uses the page-bar navigation dropdown', async ({ page, app, snapshot }) => {

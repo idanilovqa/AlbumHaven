@@ -7325,6 +7325,10 @@ function renderSidebar() {
       const activeRect = activeLink.getBoundingClientRect();
       // Folded trees have zero-size rows; keep the reveal for their visible layout.
       if (el.hidden || !(activeRect.width > 0) || !(activeRect.height > 0)) return;
+      // A closed phone drawer still lays out its rows off-screen, and later renders can reset that
+      // scroll. Keep the reveal for openArtistsDrawer (MOBILE-EMPTY-SEARCH, FTC-MOBILE-HOME-006).
+      if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()
+        && !state.ui.artistsDrawerOpen) return;
       const pendingRevealArtist = String(state.ui.pendingSidebarRevealArtist || '');
       if (pendingRevealArtist && pendingRevealArtist === String(state.view.selected_artist || '')) {
         const containerRect = scrollContainer.getBoundingClientRect();
@@ -15016,6 +15020,9 @@ function openArtistsDrawer() {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(rail, () => closeArtistsDrawer({ restoreFocus: false }), { anchor: document.getElementById('mobile-library-button') || document.getElementById('artists-drawer-button') });
   state.ui.artistsDrawerOpen = true;
   syncArtistsDrawerVisibility();
+  // REC-007 / MOBILE-EMPTY-SEARCH: a selection the closed drawer could not reveal (an empty search kept
+  // the band) is centred once the drawer lays out, as the unfolded desktop tree does.
+  if (state.ui.pendingSidebarRevealArtist && typeof renderSidebar === 'function') renderSidebar();
   document.querySelector?.('#artist-tree-expanded [data-close-artists-drawer]')?.focus?.({ preventScroll: true });
   return true;
 }
@@ -15071,6 +15078,12 @@ function handleArtistsDrawerClick(event) {
 
   const { button, rail } = getArtistsDrawerElements();
   if (rail?.contains?.(event.target) || button?.contains?.(event.target)) {
+    return false;
+  }
+  // The app bar stays visible above the drawer: its controls (the logo's Home, Search, Settings) close the
+  // drawer and still do their own job. Only a tap on the dimmed background is consumed (SMALL-19).
+  if (event.target.closest('.app-bar a, .app-bar button')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 
@@ -19124,9 +19137,13 @@ function hasNonAlbumSearchMatches(options = {}) {
   const view = state.view || {};
   if (!String(view.query || '').trim()) return false;
   if (options.libraryWide) {
-    return hasHydratedLibraryNonAlbumTracks()
-      && view.library_non_album_tracks_search_matched === true
-      && getVisibleNonAlbumTracks(options).length > 0;
+    if (hasHydratedLibraryNonAlbumTracks()) {
+      return view.library_non_album_tracks_search_matched === true
+        && getVisibleNonAlbumTracks(options).length > 0;
+    }
+    // Decision A (owner, 2026-11-29): the search answer says whether a loose track matches, so the dot shows
+    // with its first results frame; the Loose Tracks read's own answer replaces it once hydrated.
+    return view.library_non_album_search_match === true;
   }
   if (view.non_album_tracks_deferred) return false;
   return getVisibleNonAlbumTracks(options).length > 0;
@@ -19322,6 +19339,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
+      state.view.library_non_album_search_match = false;  // the read's answer replaces the search answer's
       // The search is settled: an empty gallery may now say "Nothing found".
       if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
       if (!resolveLibrary) {
@@ -21731,6 +21749,28 @@ function openTrackModal(album, options = {}) {
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
   revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
+  completeTrackModalTrackRows(albumWithPlaybackContext);
+}
+
+// INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
+// gallery payload small. An album opened from one still renders at once, and its keyed, shared
+// /album-details request adds the rows in place when it answers.
+function completeTrackModalTrackRows(album) {
+  if (Array.isArray(album?.track_rows)) return;
+  const albumKey = String(getAlbumRequestKey(album) || '').trim();
+  // A shared key alone can name several releases: only a copy that carries its own album id asks.
+  const albumId = Number(album?.album_id || album?.id || 0);
+  if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  loadTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
+    const els = getTrackModalElements();
+    const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
+    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+      || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
+    state.modalReleases[state.modalReleaseIndex] = { ...openAlbum, track_rows: details.track_rows };
+    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(els.list, details.track_rows);
+  }).catch((error) => {
+    console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
+  });
 }
 
 // A search that matched a CD name opens Album Details on that CD, once per album and query.
@@ -27555,6 +27595,32 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
+function buildAlbumTrackCreditHtml(credit) {
+  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+}
+
+// Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
+// written into the rendered rows, so every row keeps its element, order and place (a compact row's
+// credit shares its Play button's height; album-track-table.css).
+function applyAlbumTrackRows(root, trackRows) {
+  if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
+  const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
+  let credited = false;
+  for (const row of root.querySelectorAll('[data-track-row-path]')) {
+    const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
+    const title = row.querySelector('.album-track-table__title');
+    if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
+    const displayTitle = String(trackRow.title || '').trim();
+    if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    const credit = String(trackRow.secondary_artist || '').trim();
+    if (!credit) continue;
+    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
+    row.classList.add('album-track-table__row--secondary');
+    credited = true;
+  }
+  if (credited) syncAlbumTrackCreditMotion(root);
+}
+
 // Only a playing row carries the perimeter spectrum (album-track-table.css).
 const ALBUM_TRACK_SPECTRUM_HTML = '<span class="album-track-table__spectrum" aria-hidden="true"></span>';
 
@@ -27569,7 +27635,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (secondary) classes.push('album-track-table__row--secondary');
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${secondary ? `<span class="album-track-table__secondary" title="${escapeHtml(secondary)}"><span>${escapeHtml(secondary)}</span></span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -61721,11 +61787,21 @@ function revealArtistTreeForSearch() {
   }
 }
 
-// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot.
+// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
+// Loose Tracks tab's search-match dot in the same frame (INT-016/INT-021).
 function clearMobileSearchResultsMarker() {
   const button = document?.getElementById?.('mobile-library-button');
   button?.removeAttribute('data-search-results');
   button?.removeAttribute('aria-description');
+  // The ended search's loose-track answers go with it, so no later control update shows its dot again.
+  for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
+    if (state.view?.[key]) state.view[key] = false;
+  }
+  const looseTracks = document?.querySelector?.('.mobile-artists-mode-button[data-navigation-mode="collections"]');
+  if (looseTracks) {
+    looseTracks.dataset.searchMatch = 'false';
+    looseTracks.setAttribute('aria-description', '');
+  }
 }
 
 function handleGalleryBootstrapSearchSubmit(event) {
@@ -64417,8 +64493,9 @@ function shouldShowMobileHome() {
 function renderMobileHome() {
   const host = document.getElementById('mobile-home');
   if (!host || !shouldShowMobileHome() || host.dataset.homeMounted === 'true') return;
-  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums'], ['artists', 'Top Artists']]
-    .map(([key, label]) => ({ key, label, panelId: `mobile-home-${key}` }));
+  // NEW-001 (owner, 11-04): Top albums and Top Artists stay disabled; only Top tracks is usable.
+  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums', true], ['artists', 'Top Artists', true]]
+    .map(([key, label, disabled = false]) => ({ key, label, disabled, panelId: `mobile-home-${key}` }));
   host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildInPageTabsHtml({ id: 'mobile-home-tabs', label: 'Recent listening', tabs, selectedKey: 'tracks' })
     + tabs.map(tab => `<section class="mobile-home-empty" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-home-tabs-${tab.key}" tabindex="0"${tab.key === 'tracks' ? '' : ' hidden'}><p>Nothing to show yet. Work in progress.</p></section>`).join('') + '</div>';
   mountInPageTabs(host.querySelector('[role="tablist"]'));

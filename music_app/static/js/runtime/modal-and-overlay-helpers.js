@@ -625,9 +625,13 @@ function hasNonAlbumSearchMatches(options = {}) {
   const view = state.view || {};
   if (!String(view.query || '').trim()) return false;
   if (options.libraryWide) {
-    return hasHydratedLibraryNonAlbumTracks()
-      && view.library_non_album_tracks_search_matched === true
-      && getVisibleNonAlbumTracks(options).length > 0;
+    if (hasHydratedLibraryNonAlbumTracks()) {
+      return view.library_non_album_tracks_search_matched === true
+        && getVisibleNonAlbumTracks(options).length > 0;
+    }
+    // Decision A (owner, 2026-11-29): the search answer says whether a loose track matches, so the dot shows
+    // with its first results frame; the Loose Tracks read's own answer replaces it once hydrated.
+    return view.library_non_album_search_match === true;
   }
   if (view.non_album_tracks_deferred) return false;
   return getVisibleNonAlbumTracks(options).length > 0;
@@ -823,6 +827,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
+      state.view.library_non_album_search_match = false;  // the read's answer replaces the search answer's
       // The search is settled: an empty gallery may now say "Nothing found".
       if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
       if (!resolveLibrary) {

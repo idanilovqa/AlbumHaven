@@ -2034,6 +2034,32 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/phoneCoverLookupSheet.functional.spec.js",
+    "case": "FTC-COVERS-061 on a phone Cover Look Up opened from a notification slides up as a bottom sheet and slides down on X, a backdrop tap and a drag",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:phone-notification-sheet"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:phone-notification-sheet"
+    ],
+    "expectedContracts": [
+      "phone-cover-lookup-sheet-slides-up",
+      "phone-cover-lookup-sheet-slides-down-on-x-backdrop-drag"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:phone-notification-sheet",
+      "filesystemCopy": "media/cases/phone-notification-sheet"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-039 stale split identity stays open and chooses an exact current release",
     "profile": "functional-core",
@@ -9482,7 +9508,7 @@
     "config": "playwright.mobile-feedback.config.js",
     "project": "",
     "test": "tests/e2e/mobile-feedback/mobileHeaderRegression.spec.js",
-    "case": "Home hamburger glyph aligns with Recent and Top tracks text at narrow phone widths",
+    "case": "Home Top tracks row lines up under the Recent tab at narrow phone widths",
     "profile": null,
     "setupScope": "isolated",
     "stateMode": "global-mutation",
@@ -9493,7 +9519,7 @@
       "generated:extended-mobile-media"
     ],
     "expectedContracts": [
-      "Home hamburger glyph aligns with Recent and Top tracks text at narrow phone widths"
+      "Home Top tracks row lines up under the Recent tab at narrow phone widths"
     ],
     "ownerApproval": "approved",
     "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
@@ -12979,6 +13005,22 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-cd-the-search-matched-scrolls-into-view-below-a-pinned-page-header"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "INT-036: credits that arrive after the rows render join those same rows in place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "late-track-credits-keep-row-elements-order-and-place",
+      "late-long-credit-pans"
     ],
     "ownerApproval": "approved"
   },
@@ -17483,6 +17525,304 @@
     "expectedContracts": [
       "integrations-section-headings"
     ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-HOME-004 phone Home shows Top albums and Top Artists disabled from its first frame and only Top tracks can be selected",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "search:mobile-home-reset"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-home-top-albums-disabled-every-frame",
+      "phone-home-top-artists-disabled-every-frame",
+      "phone-home-top-tracks-only-selectable"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-HOME-005 phone search shows its results dot with the first results frame and Home after the search clears it at once within budget",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "search:mobile-home-reset"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-search-dot-with-first-results-frame",
+      "phone-home-clears-query-badge-dot-first-frame",
+      "phone-home-after-search-main-thread-bounded"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-HOME-006 phone empty search submit restores the full Artists tree and keeps the selected band instead of going Home",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "search:mobile-home-reset"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-empty-search-restores-full-tree",
+      "phone-empty-search-keeps-selected-band",
+      "phone-empty-search-not-home"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-HOME-007 a phone search with loose-track matches shows the Loose Tracks dot with the first results frame and Home clears both dots at once",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "loose-tracks:seeded-owner-defects"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-loose-tracks-dot-from-first-results-frame",
+      "phone-home-clears-both-search-dots"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:phone-loose-tracks-dot",
+      "filesystemCopy": "media/cases/phone-loose-tracks-dot"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-SEARCH-001 phone search reopens with the query intact and the caret at its end every time",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "search:mobile-home-reset"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-search-reopens-with-query",
+      "phone-search-caret-at-end-on-reopen"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-SHEET-001 phone Artist information slides up on open and slides down on X and on a backdrop tap",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:artist-info-panel"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-artist-info-slides-up",
+      "phone-artist-info-slides-down-on-x",
+      "phone-artist-info-slides-down-on-backdrop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-MOBILE-DISMISS-001 a phone tap over an album behind an open drawer or dropdown only closes it and never opens or frames the album",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:artist-info-panel"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-backdrop-tap-closes-drawer-only",
+      "phone-backdrop-tap-closes-dropdown-only",
+      "phone-backdrop-tap-never-frames-album"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:artist-family-search"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-admin-page-open-within-budget",
+      "phone-admin-menu-first-tap-within-budget"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
+    "case": "FTC-APPEARANCE-ANCHOR-001 the phone Appearance section picker joins its menu with square corners and no grey or rounded bits",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "account-layout:phone-appearance-picker"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-appearance-picker-square-joined-corners",
+      "phone-appearance-picker-one-line-width",
+      "phone-appearance-picker-no-grey-rounded-bits"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-042 on a phone the main-album total follows the last main disc and every length keeps its label and number on one line",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:explicit-bonus-disc"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-main-total-after-last-main-disc",
+      "phone-bonus-length-then-total",
+      "phone-length-lines-single-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-043 after switching browser tabs one backdrop click closes Album Details",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:explicit-bonus-disc"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "first-backdrop-click-after-tab-switch-closes-album-details"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsOwnerRegressions.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-044 on a phone the tapped track looks exactly like an idle track once playback moves on",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "playback:phone-played-row"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-played-row-returns-to-idle-look"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:phone-played-row-tint",
+      "filesystemCopy": "media/cases/phone-played-row-tint"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsOwnedDiscs.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-details-owned-discs",
+    "databaseScenarios": [
+      "album:owned-named-disc-long-title-credits"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-named-disc-long-title-credits"
+    ],
+    "expectedContracts": [
+      "named-later-disc-own-length",
+      "disc-tag-order-over-folder-names",
+      "single-disc-total-only",
+      "overflowing-credit-pans-only",
+      "reduced-motion-stops-credit-pan",
+      "long-title-one-clipped-line",
+      "long-title-header-and-close-unchanged",
+      "phone-length-lines-single-line"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-album-details-041",
+      "filesystemCopy": "media/cases/ftc-album-details-041"
+    },
     "ownerApproval": "approved"
   },
   {

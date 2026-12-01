@@ -1698,6 +1698,30 @@ test('mobile Home removes the Artists search-results dot left by an earlier sear
   assert.equal(context.document.getElementById('search-input').value, '');
 });
 
+test('mobile Home removes the Loose Tracks search-match dot and its search answers in the same click', () => {
+  const { context } = createContext({ useProductionBuildApiUrl: true });
+  const looseTracks = {
+    dataset: { searchMatch: 'true' },
+    attributes: { 'aria-description': 'Contains tracks matching your search' },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
+  const querySelector = context.document.querySelector?.bind(context.document);
+  context.document.querySelector = selector => (
+    selector === '.mobile-artists-mode-button[data-navigation-mode="collections"]' ? looseTracks : querySelector?.(selector)
+  );
+  context.usesMobilePageLayout = () => true;
+  context.state.view.query = 'Rarity';
+  context.state.view.library_non_album_search_match = true;
+  context.state.view.library_non_album_tracks_search_matched = true;
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(looseTracks.dataset.searchMatch, 'false');
+  assert.equal(looseTracks.attributes['aria-description'], '');
+  assert.equal(context.state.view.library_non_album_search_match, false);
+  assert.equal(context.state.view.library_non_album_tracks_search_matched, false);
+});
+
 test('mobile Home invalidates an earlier search response and its remembered query', () => {
   const { context, calls } = createContext({ useProductionBuildApiUrl: true });
   context.usesMobilePageLayout = () => true;

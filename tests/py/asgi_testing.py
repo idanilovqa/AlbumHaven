@@ -301,18 +301,16 @@ class InMemoryTrackReferences:
         self.files.update((library_id, str(path)) for path in paths)
 
     @staticmethod
-    def reference(path) -> str:
-        return InMemoryCoverReferences.reference(f"track:{path}")
+    def reference(path, library_id: int = 1) -> str:
+        # As in Postgres, one file named in two libraries has two references.
+        return InMemoryCoverReferences.reference(f"track:{library_id}:{path}")
 
     def references_for(self, library_id, paths):
-        return {path: self.reference(path) for path in paths if (library_id, path) in self.files}
+        return {path: self.reference(path, library_id) for path in paths if (library_id, path) in self.files}
 
     def paths_for(self, library_id, references):
-        return {self.reference(path): path for library, path in self.files
-                if library == library_id and self.reference(path) in set(references)}
-
-    def path_for(self, library_id, reference):
-        return self.paths_for(library_id, [reference]).get(reference)
+        return {self.reference(path, library): path for library, path in self.files
+                if library == library_id and self.reference(path, library) in set(references)}
 
     def is_track_file(self, library_id, path):
         return (library_id, str(path)) in self.files
@@ -323,7 +321,7 @@ def name_track_file(asgi_app, path, library_id: int = 1) -> str:
     configure_test_bootstrap_actor(asgi_app)
     store = asgi_app.state.track_reference_store
     store.add(library_id, path)
-    return store.reference(str(path))
+    return store.reference(str(path), library_id)
 
 
 def cover_reference_url(asgi_app, path, library_id: int = 1) -> str:

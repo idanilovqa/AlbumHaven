@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterable, Mapping
 
+import psycopg
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -1067,7 +1068,7 @@ async def album_details(request: Request) -> JSONResponse:
                 getattr(request.state, "current_actor", None),
                 track_reference,
             ) or ""
-        except (RuntimeError, OSError):
+        except psycopg.Error:
             track_path = ""
         if not track_path:
             return JSONResponse(

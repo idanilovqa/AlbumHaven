@@ -3480,7 +3480,7 @@ def test_asgi_album_details_finds_the_playing_album_by_its_track_file(
         asgi_app, "GET", "/album-details", query={"track_path": r"N:\Music\Gone\01.flac"},
     )
     # The player names its track by reference; another library's reference opens nothing.
-    foreign = name_track_file(asgi_app, r"N:\Music\Other\01.flac", library_id=2)
+    foreign = name_track_file(asgi_app, r"N:\Music\Artist\Album\01.flac", library_id=2)
     by_reference_status, _headers, by_reference_body = _run_asgi_request(
         asgi_app, "GET", "/album-details", query={"track": reference},
     )

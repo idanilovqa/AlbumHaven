@@ -918,7 +918,7 @@ def test_waveform_route_finds_a_track_by_its_reference_and_refuses_an_unknown_on
 
     status, _headers, _body = run_asgi_request(playback_app, "GET", "/playback/waveform", query={"track": reference})
     unknown = [run_asgi_request(playback_app, "GET", "/playback/waveform", query={"track": value})[0]
-               for value in (foreign + "x", "TrackReference00000404", "../../../../etc/passwd")]
+               for value in (foreign, "TrackReference00000404", "../../../../etc/passwd")]
     both = run_asgi_request(playback_app, "GET", "/playback/waveform",
                             query={"track": reference, "path": str(media_path)})[0]
 
@@ -3992,7 +3992,7 @@ def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknow
         lambda path: 44_100 if path == media_path else 0,
     )
     reference = name_track_file(playback_app, media_path)
-    foreign = name_track_file(playback_app, media_path.with_name("other.wav"), library_id=2)
+    foreign = name_track_file(playback_app, media_path, library_id=2)
     by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
 
     async def opened() -> None:
@@ -4013,4 +4013,5 @@ def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknow
     asyncio.run(refused({"type": "probe", "requestId": 8, "track": "TrackReference00000404"}, 4404))
     asyncio.run(refused({"type": "probe", "requestId": 9, "track": "../outside.wav"}, 4400))
     asyncio.run(refused({**by_reference, "track": "../outside.wav"}, 4400))
+    asyncio.run(refused({"type": "probe", "requestId": 10, "track": reference, "path": str(media_path)}, 4400))
     asyncio.run(refused({**by_reference, "track": reference, "path": str(media_path)}, 4400))

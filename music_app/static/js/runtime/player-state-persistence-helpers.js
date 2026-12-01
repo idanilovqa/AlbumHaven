@@ -8,6 +8,7 @@ function buildPersistedPlaybackQueue(currentTrackPath) {
       return {
         src: String(track.src || ''),
         path: String(track.path || ''),
+        ...(track.trackId ? { trackId: String(track.trackId) } : {}),
         title: String(track.title || ''),
         artist: String(track.artist || ''),
         ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
@@ -87,6 +88,7 @@ function restorePersistedPlaybackQueue(parsedState, currentTrackPath) {
         return {
           src: String(track.src || ''),
           path: String(track.path || ''),
+          ...(track.trackId ? { trackId: String(track.trackId) } : {}),
           title: String(track.title || ''),
           artist: String(track.artist || ''),
           ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),

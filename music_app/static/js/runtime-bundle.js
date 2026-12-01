@@ -15092,6 +15092,7 @@ function androidNativeStoredTrack(track) {
   return {
     src: String(track.src || ''),
     path: String(track.path || ''),
+    ...(track.trackId ? { trackId: String(track.trackId) } : {}),
     title: String(track.title || ''),
     artist: String(track.artist || ''),
     ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
@@ -42592,7 +42593,7 @@ function buildPlayerTrackPayload(track, album = null) {
   return {
     src: `/track?path=${encodeURIComponent(track.path)}`,
     path: String(track.path || ''),
-    trackId: String(track.track_id || ''),
+    ...(track.track_id ? { trackId: String(track.track_id) } : {}),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',
@@ -43087,6 +43088,7 @@ function buildPersistedPlaybackQueue(currentTrackPath) {
       return {
         src: String(track.src || ''),
         path: String(track.path || ''),
+        ...(track.trackId ? { trackId: String(track.trackId) } : {}),
         title: String(track.title || ''),
         artist: String(track.artist || ''),
         ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
@@ -43166,6 +43168,7 @@ function restorePersistedPlaybackQueue(parsedState, currentTrackPath) {
         return {
           src: String(track.src || ''),
           path: String(track.path || ''),
+          ...(track.trackId ? { trackId: String(track.trackId) } : {}),
           title: String(track.title || ''),
           artist: String(track.artist || ''),
           ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),

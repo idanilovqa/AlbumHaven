@@ -126,12 +126,11 @@ def publish_track_references(text: str, library_id: int | None, name_tracks: Nam
     """
     if library_id is None:
         return text
-    matches = [(match, _json_string(match.group(2))) for match in _TRACK_PATH_JSON.finditer(text)]
-    paths = {path for _match, path in matches if path}
-    if not paths:
-        return text
     try:
-        references = dict(name_tracks(library_id, paths))
+        # HTML can hold "path": "..." strings that are not JSON; any such failure skips the naming.
+        matches = [(match, _json_string(match.group(2))) for match in _TRACK_PATH_JSON.finditer(text)]
+        paths = {path for _match, path in matches if path}
+        references = dict(name_tracks(library_id, paths)) if paths else {}
     except Exception:
         _LOGGER.warning("track references: naming failed; the response leaves without them", exc_info=True)
         return text
@@ -212,7 +211,6 @@ class CoverReferenceBoundary:
 
         def name_tracks(library, paths):
             return track_store.references_for(library, paths) if track_store is not None else {}
-
 
         headers = list(scope.get("headers") or [])
         if scope["method"] in _BODY_METHODS and "application/json" in _header(headers, b"content-type").lower():

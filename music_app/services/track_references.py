@@ -20,20 +20,20 @@ from music_app.services.postgres_connections import pooled_connection
 _WORKLOAD = "track-references"
 _CACHE_SIZE = 100_000
 # Paths that are not track files (folders, settings, loops) are asked about again only after this.
-_MISS_SECONDS = 300.0
+# A miss only leaves a `track_id` off a response; nothing is authorized from it.
+_MISS_SECONDS = 60.0
 # A page waits this long at most for a lease; past it the page leaves without track references.
-CHECKOUT_TIMEOUT_SECONDS = 2.0
+_CHECKOUT_TIMEOUT_SECONDS = 2.0
 
 
 class TrackReferenceStore:
     """Path <-> reference for one deployment; Postgres is the authority, the maps are caches."""
 
-    def __init__(self, config, *, connect=pooled_connection, cache_size: int = _CACHE_SIZE, clock=time.monotonic):
+    def __init__(self, config, *, connect=pooled_connection, clock=time.monotonic):
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
         # Browse-only instances on a shared database never write; they name only named files.
         self._writable = config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
         self._connect = connect
-        self._cache_size = cache_size
         self._clock = clock
         self._by_path: OrderedDict[tuple[int, str], str] = OrderedDict()
         self._by_reference: OrderedDict[str, tuple[int, str]] = OrderedDict()
@@ -41,7 +41,7 @@ class TrackReferenceStore:
         self._lock = threading.Lock()
 
     def _lease(self):
-        return self._connect(self._database_url, workload=_WORKLOAD, checkout_timeout_seconds=CHECKOUT_TIMEOUT_SECONDS)
+        return self._connect(self._database_url, workload=_WORKLOAD, checkout_timeout_seconds=_CHECKOUT_TIMEOUT_SECONDS)
 
     def references_for(self, library_id: int, paths: Iterable[str]) -> dict[str, str]:
         """References for those `paths` that are track files of this library, minting missing ones.
@@ -64,7 +64,7 @@ class TrackReferenceStore:
             if self._writable:
                 connection.execute(
                     """insert into library.track_references (library_id, private_path)
-                       select distinct t.library_id, f.private_path
+                       select t.library_id, f.private_path
                        from library.local_track_files f
                        join library.local_tracks t on t.id = f.track_id
                        where t.library_id = %s and f.private_path = any(%s::text[])
@@ -83,7 +83,7 @@ class TrackReferenceStore:
             for path in set(missing) - set(found):
                 self._misses[(library_id, path)] = now + _MISS_SECONDS
                 self._misses.move_to_end((library_id, path))
-            while len(self._misses) > self._cache_size:
+            while len(self._misses) > _CACHE_SIZE:
                 self._misses.popitem(last=False)
         return found
 
@@ -116,8 +116,18 @@ class TrackReferenceStore:
         return resolved
 
     def is_track_file(self, library_id: int, path: str) -> bool:
-        """Whether `path` is a track file of this library's inventory (legacy `/track?path=`)."""
-        return path in self.references_for(library_id, [path])
+        """Whether `path` is a track file of this library's inventory (legacy `/track?path=`).
+        A named file answers from memory; anything else asks the inventory itself, never a miss."""
+        with self._lock:
+            if (library_id, path) in self._by_path:
+                return True
+        with self._lease() as connection:
+            return connection.execute(
+                """select 1 from library.local_track_files f
+                   join library.local_tracks t on t.id = f.track_id
+                   where t.library_id = %s and f.private_path = %s""",
+                (library_id, path),
+            ).fetchone() is not None
 
     def _remember(self, library_id: int, path: str, reference: str) -> None:
         with self._lock:
@@ -127,7 +137,7 @@ class TrackReferenceStore:
             self._by_reference[reference] = (library_id, path)
             self._by_reference.move_to_end(reference)
             for cache in (self._by_path, self._by_reference):
-                while len(cache) > self._cache_size:
+                while len(cache) > _CACHE_SIZE:
                     cache.popitem(last=False)
 
 

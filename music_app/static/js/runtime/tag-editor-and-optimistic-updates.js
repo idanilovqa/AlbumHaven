@@ -2455,7 +2455,7 @@ function buildPlayerTrackPayload(track, album = null) {
   return {
     src: `/track?path=${encodeURIComponent(track.path)}`,
     path: String(track.path || ''),
-    trackId: String(track.track_id || ''),
+    ...(track.track_id ? { trackId: String(track.track_id) } : {}),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',

@@ -14,6 +14,7 @@ import time
 from typing import Any, Callable, Coroutine
 from uuid import UUID
 
+import psycopg
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.websockets import WebSocketDisconnect
@@ -165,12 +166,15 @@ async def playback_waveform(
             status_code=400,
         )
     if requested_track:
-        requested_path = await asyncio.to_thread(
-            track_path_for_actor,
-            getattr(request.app.state, "track_reference_store", None),
-            getattr(request.state, "current_actor", None),
-            requested_track,
-        ) or ""
+        try:
+            requested_path = await asyncio.to_thread(
+                track_path_for_actor,
+                getattr(request.app.state, "track_reference_store", None),
+                getattr(request.state, "current_actor", None),
+                requested_track,
+            ) or ""
+        except psycopg.Error:
+            requested_path = ""
         if not requested_path:
             return JSONResponse({"error": "Media file not found"}, status_code=404)
     loop_scope = await saved_loop_scope(request) if requested_loop_id else None

@@ -924,7 +924,12 @@ function transitionGalleryMain(action) {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
   }
-  if (sourcesChanged) window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+  if (sourcesChanged) {
+    window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+    // A tree a tree click kept lists the old sources; the refresh below brings the scoped one.
+    state.gallery.sidebarArtistsOverride = null;
+    state.gallery.sidebarShowAllArtistsOverride = null;
+  }
   if (previousView !== state.gallery.mainState.view && virtualGrid) virtualGrid.lastKey = '';
   renderArtistGroups({ preserveScroll: true, preserveAbsoluteScroll: previousView === nextState.view });
   if (typeof syncMobileHome === 'function') syncMobileHome();

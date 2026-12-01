@@ -7482,3 +7482,19 @@ test('a page appended after a scroll settles leaves that scroll reported as rend
   assert.equal(virtualGrid.hasDeferredMountedGroupUpdate(), false);
   assert.equal(settled(), true, 'the replayed page must not strand the scroll-render signal');
 });
+
+// A source change replaces the artist tree a tree click kept, so artists leave or return with it.
+{
+  const { context } = createRuntimeContext();
+  const requests = [];
+  context.buildApiUrl = view => `/view-data?category=${(view.visible_library_categories || []).join(',')}`;
+  context.fetchAndRender = (url, _push, options) => { requests.push({ url, options }); return Promise.resolve(); };
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false } });
+  context.state.gallery.sidebarArtistsOverride = [{ artist: 'Kept tree artist', count: 1 }];
+  context.state.gallery.sidebarShowAllArtistsOverride = true;
+  context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
+  assert.equal(context.state.gallery.sidebarArtistsOverride, null);
+  assert.equal(context.state.gallery.sidebarShowAllArtistsOverride, null);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].options.preserveSidebarState, false);
+}

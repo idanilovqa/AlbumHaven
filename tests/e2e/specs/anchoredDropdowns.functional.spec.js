@@ -157,7 +157,9 @@ test.describe('phone dropdowns', () => {
 
     await stepLogger.step('Log History Period after a PF filter, and both of its calendars', async () => {
       await mobile.selectUtility('log-history');
-      await utilityLogHistoryActions.waitForReady();
+      // A phone shows the Log History list first; its console opens with an entry, so the list is the ready page.
+      await expect(utilityLogHistoryActions.utilityLogHistoryTab.listItems.first()).toBeVisible();
+      await expect(dropdowns.problemFilterTrigger).toBeEnabled();
       await actions.openPeriod();
       await expectJoinedOutline(page,
         { name: 'Log History filter after a PF filter', trigger: dropdowns.problemFilterTrigger, surface: dropdowns.periodDialog }, label);

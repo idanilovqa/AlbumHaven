@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.62 - 2026-12-01
+
+- CI now also runs the Android device tests when a change touches the server code they test against, not only the Android app.
+
 ## 0.11.60 - 2026-12-01
 
 - On Android, losing the network no longer stops playback with "Playback could not connect.": the player waits, shown as buffering with "Waiting for connection" on the media card, and plays on once the network returns. Reconnects retry at once, then after 0.5, 1, 2, 4, 8 and 15 seconds, then every 30 seconds; a returning network, a Play or a seek retries at once. Audio that runs out while offline waits silently where it stopped instead of moving the bar over silence. Only refusals (sign-in, forbidden, missing media) still stop with an error.

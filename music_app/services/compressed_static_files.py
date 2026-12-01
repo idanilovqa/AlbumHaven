@@ -8,10 +8,15 @@ import os
 import threading
 from pathlib import Path
 
+from collections.abc import Callable
+from urllib.parse import parse_qsl
+
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers
-from starlette.responses import FileResponse, Response
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.exceptions import HTTPException
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from music_app.services.http_compression import accepts_gzip
 
@@ -119,3 +124,86 @@ class CompressedStaticFiles(StaticFiles):
             if self.is_not_modified(Headers(headers), request_headers):
                 return NotModifiedResponse(Headers(headers))
         return Response(body, headers=headers)
+
+
+_IMMUTABLE_NESTED_JAVASCRIPT_PATHS = frozenset({
+    "/static/js/audio-worklets/gapless-playback-processor.js",
+    "/static/js/runtime/alert-components.js",
+})
+
+
+def _is_versioned_live_asset(path: str) -> bool:
+    if path == "/static/app.js" or path.startswith("/static/css/"):
+        return True
+    if path in _IMMUTABLE_NESTED_JAVASCRIPT_PATHS:
+        return True
+    if not path.startswith("/static/js/"):
+        return False
+    return "/" not in path.removeprefix("/static/js/")
+
+
+def runtime_asset_cache_control(
+    path: str, status_code: int, query_string: bytes, runtime_asset_version: str
+) -> str | None:
+    """The Cache-Control of a runtime script or stylesheet; None leaves other assets alone.
+
+    Only the exact current ``?v=`` of a live asset is immutable; every other runtime
+    asset response must be revalidated so a page never runs a stale script.
+    """
+    if not (path == "/static/app.js" or path.startswith(("/static/js/", "/static/css/"))):
+        return None
+    if (
+        status_code == 200
+        and _is_versioned_live_asset(path)
+        and runtime_asset_version != "missing"
+        and parse_qsl(query_string.decode("latin-1"), keep_blank_values=True)
+        == [("v", runtime_asset_version)]
+    ):
+        return "public, max-age=31536000, immutable"
+    return "no-store, max-age=0"
+
+
+class StaticAssetFastPath:
+    """Serves public ``/static/`` reads before the per-request application middleware.
+
+    A first page load requests dozens of assets; none of them needs the session,
+    capability, reference-boundary or app-copy work, which only slowed each one.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        static_app: ASGIApp,
+        runtime_asset_version: Callable[[], str],
+    ) -> None:
+        self.app = app
+        self.static_app = static_app
+        self.runtime_asset_version = runtime_asset_version
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if not path.startswith("/static/") or scope["method"] not in {"GET", "HEAD"}:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_cache_control(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                cache_control = runtime_asset_cache_control(
+                    path,
+                    message["status"],
+                    scope.get("query_string", b""),
+                    self.runtime_asset_version(),
+                )
+                if cache_control:
+                    MutableHeaders(raw=message["headers"])["Cache-Control"] = cache_control
+            await send(message)
+
+        static_scope = {**scope, "root_path": scope.get("root_path", "") + "/static"}
+        try:
+            await self.static_app(static_scope, receive, send_with_cache_control)
+        except HTTPException as exc:
+            # The same body FastAPI's default handler gives a missing asset behind the mount.
+            await JSONResponse(
+                {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+            )(scope, receive, send_with_cache_control)

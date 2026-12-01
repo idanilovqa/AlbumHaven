@@ -23654,6 +23654,7 @@ function shapeWaveformPeak(value) {
   return peak ** 2.2;
 }
 
+const drawnWaveformCanvases = new WeakSet();
 function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
   if (!canvas) return;
   const width = Math.max(1, canvas.clientWidth || canvas.width || 1);
@@ -23667,6 +23668,7 @@ function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  drawnWaveformCanvases.add(canvas);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.scale(ratio, ratio);
@@ -23768,7 +23770,8 @@ function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
 function clearWaveformCanvas() {
   const els = getPlayerElements();
   const canvas = els.waveformCanvas;
-  if (!canvas) return;
+  // A canvas nothing has drawn on is already clear; creating its 2D context would only stall startup.
+  if (!canvas || !drawnWaveformCanvases.has(canvas)) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(1, 0, 0, 1, 0, 0);

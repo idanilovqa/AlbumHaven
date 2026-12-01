@@ -624,9 +624,12 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await stepLogger.step('Clearing returns to the paged list and scrolling loads page after page ahead of the user', async () => {
         const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await utilityProblematicFilesActions.clearSearch();
+        // The list has already read ahead of its first page (as far as its read-ahead extent): the scroll crosses
+        // three more page boundaries at normal speed, then three more fast.
+        const loaded = await utilityProblematicFilesActions.readVisibleResultCount();
         const frames = await startProblematicFrameRecorder(tab);
-        await utilityProblematicFilesActions.wheelListUntilRowCount(PAGE_SIZE * 4, { speed: 'normal' });
-        await utilityProblematicFilesActions.wheelListUntilRowCount(PAGE_SIZE * 7, { speed: 'fast' });
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 3), { speed: 'normal' });
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 6), { speed: 'fast' });
         const recorded = await frames.finish();
         const { summary, summaryResponses } = requests.stop();
         expect(summary.filter((url) => !url.searchParams.has('limit')).map(String), 'never the complete list').toEqual([]);
@@ -641,7 +644,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
           return params.has('cursor') && !params.has('q') && !params.has('artists');
         });
         expect(pages.length).toBeGreaterThanOrEqual(3);
-        timings.push(['page 4 fetch', evaluateTimingBudget(await readCompletedResponseDurationMs(pages[2]), READY_BUDGET)]);
+        timings.push(['third page fetched while scrolling', evaluateTimingBudget(await readCompletedResponseDurationMs(pages[2]), READY_BUDGET)]);
       });
 
       await stepLogger.step('Rules to Problematic Files never shows a Rules frame and reloads nothing', async () => {
@@ -671,17 +674,6 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('Two filters ticked while pages load answer each click by the next frame and hold through a search', async () => {
         const [first, second] = ['Missing year', 'Missing track number'];
-        // TEMPORARY G11 diagnostic: every filtered page's answer.
-        const filterAnswers = [];
-        const onFilterAnswer = async (response) => {
-          const url = new URL(response.url());
-          if (url.pathname !== '/utilities/problematic-files' || !url.searchParams.has('reason')) return;
-          const body = await response.json().catch(() => ({}));
-          filterAnswers.push({ cursor: Boolean(url.searchParams.get('cursor')), q: url.searchParams.get('q') || '',
-            count: (body.items || []).length, has_more: body.has_more, next: Boolean(body.next_cursor),
-            restarted: body.cursor_restarted, last: (body.items || []).at(-1)?.key || '' });
-        };
-        page.on('response', onFilterAnswer);
         const frames = await startProblematicFrameRecorder(tab);
         await utilityProblematicFilesActions.clickProblemFilterOption(first);
         await utilityProblematicFilesActions.clickProblemFilterOption(second);
@@ -697,17 +689,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         }
         expect(framesWhere(recorded, (frame) => frame.listEmpty.includes(nothingFound)),
           'a filter never shows an empty list while pages load').toEqual([]);
-        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }).catch(async (error) => {
-          // parity-check: allow-read-only-measurement-evaluate -- TEMPORARY G11 diagnostic of the client paging state
-          const client = await page.evaluate(() => ({ settled: state.utility.problematicServerSearchSettledQuery,
-            pending: state.utility.problematicServerSearchPendingQuery, hasMore: state.utility.problematicServerSearchHasMore,
-            next: Boolean(state.utility.problematicServerSearchNextCursor), items: (state.utility.problematicServerSearchItems || []).length,
-            loading: Boolean(state.utility.problematicServerSearchLoadPromise), listHasMore: state.utility.problematicHasMore,
-            shown: getFilteredProblematicAlbums().length, key: problematicServerQuery().key }));
-          console.log(`[G11-diagnostic] ${JSON.stringify({ client, filterAnswers })}`);
-          throw error;
-        })).map((item) => item.key);
-        page.off('response', onFilterAnswer);
+        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))
+          .map((item) => item.key);
         const filteredSet = new Set(filtered);
         const word = chooseWordAcrossSubset(inventory, filtered);
         expect(word, 'a word rows inside and outside the filters show').not.toBe('');

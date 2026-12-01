@@ -359,6 +359,7 @@ async function loadNextProblematicFilesPage() {
   if (state.utility.problematicPageLoadPromise || !state.utility.problematicHasMore) return state.utility.problematicPageLoadPromise;
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const cursor = String(state.utility.problematicNextCursor || '');
+  let answered = false;
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
@@ -382,13 +383,15 @@ async function loadNextProblematicFilesPage() {
           ...data.problem_reason_types.map((reason) => String(reason || '').trim()).filter(Boolean),
         ]));
       }
-      if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+      answered = true;
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files page failed.', error);
       return null;
     } finally {
       if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
+      // Rendered once the page is no longer in flight, so a list still at its end asks for the next one.
+      if (answered && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicPageLoadPromise = request;
@@ -479,6 +482,7 @@ async function loadNextProblematicServerSearchPage() {
   const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const searchToken = Number(state.utility.problematicServerSearchRequestToken || 0);
   const cursor = String(state.utility.problematicServerSearchNextCursor || '');
+  let answered = false;
   const request = (async () => {
     try {
       const response = await fetch(problematicServerQueryUrl(query, cursor), {
@@ -498,12 +502,15 @@ async function loadNextProblematicServerSearchPage() {
       state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
       state.utility.problematicServerSearchHasMore = data?.has_more === true;
       rememberProblematicServerSearchAnswer();
-      if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+      answered = true;
       return additions;
     } finally {
       if (state.utility.problematicServerSearchLoadPromise === request) {
         state.utility.problematicServerSearchLoadPromise = null;
       }
+      // A filter's later pages can add no row the list does not already show (its loaded rows match), so the
+      // list stays at its end: rendered once this page is no longer in flight, it asks for the next one.
+      if (answered && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicServerSearchLoadPromise = request;

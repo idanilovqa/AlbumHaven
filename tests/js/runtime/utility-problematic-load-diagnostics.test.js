@@ -1038,6 +1038,7 @@ test('a bounded continuation preserves selected MusicBrainz detail and manual va
   };
   const { context } = loadHelper({
     isMusicBrainzArtistProblem: (item) => item?.entity_kind === 'artist',
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
     async fetch(url) {
       if (String(url).endsWith('?limit=50')) {
         return response({ complete: false, has_more: true, next_cursor: 'page-2', items: [{ ...artist }] });
@@ -3409,4 +3410,34 @@ test('a track-opened album that no longer lists the track is not kept on a bound
   await context.state.utility.initialLoadPromise;
 
   assert.deepEqual(Array.from(context.state.utility.problematicFiles, (item) => item.key), ['source']);
+});
+
+// FTC-UTIL-PROBLEMS-016: under filters, the list already shows every matching loaded row, so a later filter page
+// can add no row and the list stays at its end. Its render asked for the next page while that page was still in
+// flight and was ignored, so "Loading more results…" never cleared. The render now follows the page's settling.
+test('a filter page that adds no shown row still lets the list at its end ask for the next page', async () => {
+  const page = (cursor, next) => ({ has_more: Boolean(next), next_cursor: next, items: [{ key: `match-${cursor}` }] });
+  const answers = [page(0, '1'), page(1, '2'), page(2, '')];
+  const { context, requested, runTimers } = loadSearchHelper(answers[0]);
+  context.state.utility.selectedProblemFilters = ['Missing year'];
+  context.scheduleProblematicServerSearch();
+  await runTimers();
+  let pending = null;
+  context.fetch = async (url) => {
+    requested.push(String(url));
+    const body = answers[requested.length - 1];
+    return { ok: true, status: 200, async json() { return body; } };
+  };
+  // The list is at its end: every render asks for the next page, as its near-end check does.
+  context.renderProblematicFilesTab = () => { pending = context.loadNextProblematicServerSearchPage(); };
+
+  await context.loadNextProblematicServerSearchPage();
+  while (pending) { const current = pending; pending = null; await current; }
+
+  assert.deepEqual(requested, [
+    '/utilities/problematic-files?limit=50&reason=Missing+year',
+    '/utilities/problematic-files?limit=50&reason=Missing+year&cursor=1',
+    '/utilities/problematic-files?limit=50&reason=Missing+year&cursor=2',
+  ]);
+  assert.equal(context.state.utility.problematicServerSearchHasMore, false);
 });

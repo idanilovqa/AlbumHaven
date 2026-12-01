@@ -43,6 +43,7 @@ from music_app.services.library import (
     build_albums_from_file_cache,
     safe_int,
     split_album_artist_members,
+    split_release_artists,
 )
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
@@ -4145,6 +4146,22 @@ def _targeted_preferred_paths(
     return preferred_paths
 
 
+def _track_order_single_artists(album: object, member_artist_keys: set[str]) -> list[str | None]:
+    """The album's tracks' artists in disc and track order: one album member per track, else None."""
+    tracks = sorted(
+        getattr(album, "tracks", []) or [],
+        key=lambda track: (safe_int(getattr(track, "disc_number", None)) or 1,
+                           safe_int(getattr(track, "track_number", None)) or 0,
+                           str(getattr(track, "path", "") or "")),
+    )
+    artists: list[str | None] = []
+    for track in tracks:
+        members = [name for name in track_artist_credit_members(getattr(track, "artist", None), None)
+                   if _key(name) in member_artist_keys]
+        artists.append(members[0] if len(members) == 1 else None)
+    return artists
+
+
 def _follow_existing_year_split_album_keys(
     connection: Any,
     *,
@@ -4591,6 +4608,14 @@ def _inventory_rows_from_albums(
             if owner_name is not None:
                 member_artist_names = [owner_name]
         member_artist_keys = {_key(name) for name in member_artist_names}
+        # Owner, 2026-12-01: two consecutive blocks of about half the tracks, one artist each, make a split
+        # release; its header and family credit both ("A / B"), with no artist of that name (ID-009). A tagged
+        # single album artist still owns its album.
+        split_artists = split_release_artists(_track_order_single_artists(album, member_artist_keys))
+        if split_artists is not None and (
+            owner_name is None or _is_various_artist(owner_name) or split_album_artist_members(owner_name)
+        ):
+            owner_name = persisted_album_artist = " / ".join(split_artists)
         has_structured_shared_credit = bool(
             owner_name
             and len(member_artist_keys) >= 2
@@ -4644,14 +4669,17 @@ def _inventory_rows_from_albums(
                 split_track_member_keys = []
                 break
             split_track_member_keys.extend(track_member_keys)
+        tagged_split = str(getattr(album, "release_type", "") or "").strip().casefold() == "split"
         is_split_release = (
-            str(getattr(album, "release_type", "") or "").strip().casefold()
-            == "split"
+            tagged_split
             or has_structured_shared_credit
             and bool(split_track_member_keys)
             and set(split_track_member_keys) == member_artist_keys
             and len(member_artist_keys) >= 2
         )
+        # The family heading's split (consecutive halves) is stricter than the per-track ownership above.
+        is_block_split_release = tagged_split or (
+            split_artists is not None and _key(owner_name) == _key(" / ".join(split_artists)))
         album_rows.append(
             {
                 "artist_key": album_artist_key,
@@ -4671,6 +4699,7 @@ def _inventory_rows_from_albums(
                         "edition": getattr(album, "edition", None),
                         "release_type": getattr(album, "release_type", None) or "ALBUM",
                         "is_split_album": is_split_release,
+                        "split_release": is_block_split_release,
                         "cover_revision": getattr(album, "cover_revision", None),
                         **_album_cover_authority_metadata(album),
                         "root_provenance": getattr(album, "root_provenance", None),
@@ -4796,6 +4825,7 @@ def _inventory_rows_from_albums(
                 "edition": getattr(album, "edition", None),
                 "release_type": getattr(album, "release_type", None) or "ALBUM",
                 "is_split_album": is_split_release,
+                "split_release": is_block_split_release,
                 "cover_revision": getattr(album, "cover_revision", None),
                 **_album_cover_authority_metadata(album),
                 "root_provenance": getattr(album, "root_provenance", None),

@@ -20845,3 +20845,20 @@ def test_problematic_files_never_lists_an_album_for_its_exception_tracks_alone()
     listed = browse._problematic_album_summary_payload(album(cover_path=None))
     assert listed["problem_reasons"] == ["Missing cover art"]
     assert listed["track_paths"] == ["/m/01.mp3"]
+
+
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ({"split_release": True, "is_split_album": True}, True),
+    ({"split_release": False, "is_split_album": True}, False),
+    # A scan before the consecutive-halves rule recorded per-track ownership only: no split release.
+    ({"is_split_album": True, "album_artist": "Odric Vale / Senna Hollis",
+      "artists": ["Odric Vale", "Senna Hollis"], "is_compilation": True}, False),
+    ({"is_split_album": False, "release_type": "split"}, True),
+    # A row from before split detection (the IR8 / Sexoturica fixture): a compilation credited "A / B" to
+    # exactly its two artists.
+    ({"album_artist": "IR8 / Sexoturica", "artists": ["IR8", "Sexoturica"], "is_compilation": True}, True),
+])
+def test_split_release_flag_for_the_family_heading(metadata, expected):
+    from music_app.services.library_browse_postgres import _album_is_split_release
+
+    assert _album_is_split_release(metadata) is expected

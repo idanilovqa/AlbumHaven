@@ -1267,3 +1267,25 @@ def test_the_alias_policy_names_live_in_one_constant():
              or "legacy-v11-broad-aliases" in text)
     )
     assert literal_users == []
+
+
+def test_real_split_release_owner_credit_stays_a_family_artist():
+    # FTC-ARTIST-FAMILY-004 (Aug 12): a split release stored with its "A / B" credit as the album's own
+    # non-Various owner artist keeps that owner as an artist and folder-family member; ID-009 only drops a
+    # display credit that no artist row owns.
+    credit = "IR8 / Sexoturica"
+    path = r"Progressive\Devin Townsend\IR8 vs Sexoturica\Split Release\01.flac"
+    rows = [
+        _row(album_id=1, artist="Devin Townsend",
+             relative_path=r"Progressive\Devin Townsend\Devin Townsend\Solo\01.flac",
+             private_path=r"C:\Music\Progressive\Devin Townsend\Devin Townsend\Solo\01.flac"),
+        _row(album_id=2, artist=credit, compilation=True, relative_path=path, private_path=r"C:\Music" + "\\" + path),
+        _row(album_id=2, artist=credit, member="IR8", compilation=True, featured_kind="featured_member",
+             relative_path=path, private_path=r"C:\Music" + "\\" + path),
+    ]
+
+    result = _build(rows)
+
+    assert credit in {entry["artist"] for entry in result["artists_sidebar"]}
+    assert result["alias_to_canonical"][credit] == credit
+    assert any({credit, "Devin Townsend"} <= members for members in result["family_to_artists"].values())

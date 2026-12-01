@@ -18180,6 +18180,35 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
+    "case": "FTC-SEARCH-NAV-055 a Japanese artist whose tags lost characters or hold NUL-separated values keeps its name in the artist tree and is never question marks after a watcher reconcile and a full scan",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "watcher:targeted-create-unreadable-japanese-artist"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-unreadable-japanese-artist"
+    ],
+    "expectedContracts": [
+      "watcher-production-revision",
+      "lost-character-credit-never-an-artist",
+      "nul-separated-lost-value-never-an-artist",
+      "japanese-artist-name-in-tree-after-watcher",
+      "japanese-artist-name-in-tree-after-full-scan",
+      "no-question-mark-guest-credit"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-unreadable-japanese-artist",
+      "filesystemCopy": "media/cases/watcher-unreadable-japanese-artist"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
     "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
     "profile": "functional-core",

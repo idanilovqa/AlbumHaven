@@ -28,8 +28,10 @@ function resolveWatcherFixtureMediaRoot(environment = process.env) {
 }
 
 const RETAG_SCRIPT = `
+import json
 import sys
 from pathlib import Path
+from mutagen.apev2 import APEv2
 from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TCMP, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, TSST, TXXX
 
 track = Path(sys.argv[1])
@@ -56,6 +58,13 @@ if sys.argv[11]:
 if sys.argv[12]:
     tags.add(TXXX(encoding=3, desc="Album Rating", text=[sys.argv[12]]))
 tags.save(track)
+# APEv2 artist values: a tag value list is stored NUL-separated.
+if sys.argv[13]:
+    ape = APEv2()
+    values = json.loads(sys.argv[13])
+    ape["Artist"] = values
+    ape["Album Artist"] = values
+    ape.save(track)
 if sys.argv[8] == "1" and ID3(track).getall("APIC"):
     raise RuntimeError("Watcher cover fixture still contains embedded artwork")
 `;
@@ -168,7 +177,7 @@ export async function cleanupWatchedAlbumFixture({
 
 async function retag(trackPath, {
   trackArtist, albumArtist, album, year, title, trackNumber,
-  discTag = '1/1', removeEmbeddedArtwork = false, isCompilation = false, discSubtitle = '', albumRating = null,
+  discTag = '1/1', removeEmbeddedArtwork = false, isCompilation = false, discSubtitle = '', albumRating = null, apeArtistValues = null,
 }) {
   await execFileAsync(resolvePlaywrightPython(process.env), [
     '-c', RETAG_SCRIPT, trackPath, trackArtist, albumArtist, album, String(year), title,
@@ -178,6 +187,7 @@ async function retag(trackPath, {
     isCompilation ? '1' : '0',
     discSubtitle,
     albumRating === null ? '' : String(albumRating),
+    apeArtistValues ? JSON.stringify(apeArtistValues) : '',
   ], { encoding: 'utf8', windowsHide: true });
 }
 
@@ -292,6 +302,8 @@ async function buildWatchedAlbumFixture({
     // Disc folders are "CD1", "CD2"... unless an album names them otherwise ("Часть 1", "Part 2").
     discFolderPrefix = 'CD',
     isCompilation: albumCompilation = false,
+    // APEv2 Artist and Album Artist values, written NUL-separated beside the ID3 tag.
+    apeArtistValues = null,
   }) => {
     const directory = assertOwnedPath(
       mediaRoot,
@@ -342,6 +354,7 @@ async function buildWatchedAlbumFixture({
                 removeEmbeddedArtwork,
                 isCompilation: albumCompilation,
                 albumRating,
+                apeArtistValues,
               },
             });
             createdTracks.push({

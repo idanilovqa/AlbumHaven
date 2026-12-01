@@ -8134,32 +8134,39 @@ def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: boo
     )
     if not targeted_albums:
         return sql
-    # A targeted read starts from the named albums' files, found by key (album, then its tracks, then their
-    # files), and joins the rest in the written order, without sequential scans (_load_targeted_album_file_rows).
-    # Left to the planner, a library without statistics was read from its root: every file of that root.
+    # A targeted read starts from the named albums' files, found by key: each album, then each of its tracks,
+    # then each track's files, and then reads each file's row by its id. Every step is a lateral subquery that
+    # cannot be flattened (offset 0), so it runs once per outer row through its key, and no plan can trade it
+    # for a scan, whatever the tables' statistics. Left to the planner, a library without statistics was
+    # read from its root: every file of that root.
+    select_start = sql.index("        select\n")
+    order_start = sql.index("        order by library.local_track_files.private_path;")
+    sql = (
+        sql[:select_start]
+        + "        select targeted.* from targeted_files cross join lateral (\n"
+        + sql[select_start:order_start]
+        + "        offset 0) as targeted\n        order by targeted.private_path;\n"
+    )
     return sql.replace("""        with bootstrap_context as (""", """        with targeted_files as materialized (
-          select files.id from library.local_track_files files
-          where files.track_id = any(array(
-            select tracks.id from library.local_tracks tracks
-            where tracks.album_id = any(array(
-              select albums.id from library.local_albums albums
-              where albums.library_id = """ + _BOOTSTRAP_LIBRARY_ID_SQL + """
-                and albums.album_key = any(%(album_keys)s::text[])))))
+          select files.id
+          from library.local_albums albums
+          cross join lateral (
+            select tracks.id from library.local_tracks tracks where tracks.album_id = albums.id offset 0
+          ) tracks
+          cross join lateral (
+            select files.id from library.local_track_files files where files.track_id = tracks.id offset 0
+          ) files
+          where albums.library_id = """ + _BOOTSTRAP_LIBRARY_ID_SQL + """
+            and albums.album_key = any(%(album_keys)s::text[])
         ), bootstrap_context as (""", 1).replace(
-        "__TARGETED_FILES__", "and library.local_track_files.id = any(array(select id from targeted_files))", 1)
+        "__TARGETED_FILES__", "and library.local_track_files.id = targeted_files.id", 1)
 
 
 def _load_targeted_album_file_rows(connection, album_keys) -> list[object]:
     """Every retained file row of the named albums, read by key whatever the tables' statistics."""
-    connection.execute("set local join_collapse_limit = 1")
-    connection.execute("set local enable_seqscan = off")
-    try:
-        return connection.execute(
-            _load_file_entries_sql(targeted_albums=True), {"source": _SOURCE, "album_keys": sorted(album_keys)},
-        ).fetchall()
-    finally:
-        connection.execute("set local enable_seqscan to default")
-        connection.execute("set local join_collapse_limit to default")
+    return connection.execute(
+        _load_file_entries_sql(targeted_albums=True), {"source": _SOURCE, "album_keys": sorted(album_keys)},
+    ).fetchall()
 
 
 _BOOTSTRAP_LIBRARY_ID_SQL = """(

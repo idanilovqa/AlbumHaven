@@ -32,6 +32,7 @@ _ISOLATED_SETUP_DATABASE_URL = os.environ.get(
 class FakeCursor:
     def __init__(self, rows=None):
         self._rows = list(rows or [])
+        self.rowcount = len(self._rows)
 
     def fetchone(self):
         return self._rows[0] if self._rows else None

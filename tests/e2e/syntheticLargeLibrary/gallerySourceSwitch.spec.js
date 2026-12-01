@@ -91,7 +91,7 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
         await expect.poll(async () => {
           await galleryActions.goto('/?surface=albums');
           await galleryActions.waitForGalleryReady({ timeout: 60000 });
-          return page.locator('[data-album-artbox-state="missing"]').count();
+          return gallery.missingArtboxes.count();
         }, { timeout: 600000, intervals: [5000, 15000, 30000] }).toBeGreaterThan(0);
         missingMarksVisibleMs = Date.now() - startedAt;
       });

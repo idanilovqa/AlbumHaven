@@ -66,7 +66,9 @@ test('FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are
         await expect.poll(async () => (await markers.readBox(marker)).width).toBe(collapsed);
         expectSmoothResize(await closing.finish(), { from: expanded, to: collapsed, resting: galleryBadge.colors, label: `${source.name} closing` });
 
-        // UI-1: keyboard focus expands the marker to its name as well.
+        // UI-1: keyboard focus expands the marker to its name as well. The marker widens on :focus-visible, which a
+        // focus after mouse use only matches once the person is using the keyboard (a key press, as a Tab is).
+        await page.keyboard.press('Shift');
         await marker.focus();
         await expect.poll(async () => (await markers.readBox(marker)).width).toBeGreaterThan(collapsed + 30);
 

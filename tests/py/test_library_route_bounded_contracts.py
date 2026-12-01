@@ -1172,7 +1172,10 @@ def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_
     monkeypatch.setattr(api_wave_d_asgi_routes, "persist_cover_selection_for_tracks", persist_cover_selection)
     read_chosen_image = user_cover_choice.read_chosen_image
     # One indexed Postgres read of the clicked file's recorded automatic writes; none is recorded here.
-    monkeypatch.setattr(user_cover_choice, "_automatic_writes", lambda _connection, _path: [])
+    monkeypatch.setattr(user_cover_choice, "_automatic_writes", lambda _connection, _path, accept=False: [
+        {"accepted_order": 1, "album_id": None, "write_id": None, "revision": None, "is_current": None},
+    ] if accept else [])
+    monkeypatch.setattr(user_cover_choice, "_claim_file", lambda _connection, _chosen: False)
     monkeypatch.setattr(
         user_cover_choice, "read_chosen_image",
         lambda _connect, path: read_chosen_image(nullcontext, path),
@@ -1215,13 +1218,19 @@ class _ArtboxConnection:
         from music_app.services import album_additional_artworks_postgres, user_cover_choice
 
         rows = []
-        if query == user_cover_choice._AUTOMATIC_WRITES_SQL:
+        if query == user_cover_choice._ACCEPT_AND_READ_AUTOMATIC_WRITES_SQL:
+            rows = [{"accepted_order": 1, **write} for write in self._stored["automatic_writes"]] or [
+                {"accepted_order": 1, "album_id": None, "write_id": None, "revision": None, "is_current": None}]
+        elif query == user_cover_choice._AUTOMATIC_WRITES_SQL:
             rows = list(self._stored["automatic_writes"])
+        elif query == user_cover_choice._CLAIM_FILE_SQL:
+            rows = [{"accepted_order": 1, "newer": False}]
         elif query == user_cover_choice._RECORD_WRITE_BACK_SQL:
             rows = [{"private_path": path, "origin": "automatic"} for path in self._stored["track_paths"]]
         elif query == album_additional_artworks_postgres._LIST_SQL:
             rows = [{"slot": 1, "source_kind": "local", "cover_path": self._stored["source"], "remote_url": None}]
-        return SimpleNamespace(fetchall=lambda: rows, description=True, rowcount=-1)
+        return SimpleNamespace(fetchall=lambda: rows, fetchone=lambda: rows[0] if rows else None,
+                               description=True, rowcount=-1)
 
     def commit(self):
         pass
@@ -1357,6 +1366,8 @@ def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_a
             return 7
 
     monkeypatch.setattr(api_wave_d_asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    # The save's accepted order (0322): one nextval, whatever the library's size.
+    monkeypatch.setattr(api_wave_d_asgi_routes, "_accept_cover_save", lambda _config: 1)
     queued: list[tuple[str, set[str]]] = []
     # Downloading and saving the image runs on its own registered worker.
     monkeypatch.setattr(

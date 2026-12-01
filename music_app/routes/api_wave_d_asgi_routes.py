@@ -1502,9 +1502,10 @@ def _utilities_cover_lookup_local_select_response(
     runtime_refresh_ms = 0.0
     write_back = None
 
-    def settle_selection(connection) -> None:
+    def settle_selection(connection) -> tuple[int, ...]:
         nonlocal write_back
         write_back = user_cover_choice.settle_chosen_image(connection, chosen)
+        return write_back.album_ids if write_back is not None else ()
 
     def refresh_runtime_state() -> None:
         nonlocal updated_albums, updated_problematic_album
@@ -1588,6 +1589,8 @@ def _utilities_cover_lookup_local_select_response(
             commit_guard=commit_cover_selection,
             prepare_selection=settle_selection,
             local_cover_dimensions=chosen_dimensions,
+            accepted_order=chosen.accepted_order,
+            cover_file_written=resolved != authoritative_cover.resolve(strict=False),  # promoted
         )
         persistence_ms = (perf_counter() - persistence_started_at) * 1000
         if write_back is not None:
@@ -1633,7 +1636,7 @@ def _utilities_cover_lookup_local_select_response(
                 error_kind=type(rollback_exc).__name__,
              history_scope=history_scope)
         if isinstance(exc, user_cover_choice.ChosenImageChanged):
-            return _chosen_image_changed_response()
+            return _chosen_image_changed_response(exc)
         return persistence_failed(exc, authoritative_cover.name)
     try:
         if not commit_guard_called:
@@ -1780,8 +1783,16 @@ def _chosen_image_dimensions(raw_bytes: bytes) -> tuple[int | None, int | None]:
     return width, height
 
 
-def _chosen_image_changed_response() -> JSONResponse:
-    return _json_response(({"ok": False, "error": user_cover_choice.IMAGE_CHANGED_MESSAGE}, 409))
+def _chosen_image_changed_response(exc: user_cover_choice.ChosenImageChanged | None = None) -> JSONResponse:
+    return _json_response(({"ok": False, "error": str(exc or user_cover_choice.IMAGE_CHANGED_MESSAGE)}, 409))
+
+
+def _accept_cover_save(config: Mapping[str, object]) -> int:
+    """A user's cover save is accepted when its request arrives, before any download or lock (0322)."""
+    from music_app.services.postgres_connections import leased_connection
+
+    with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
+        return user_cover_choice.accept_cover_save(connection)
 
 
 def _invalidate_local_cover_inventory(config: dict[str, object], track_paths) -> None:
@@ -1797,7 +1808,10 @@ def _invalidate_local_cover_inventory(config: dict[str, object], track_paths) ->
 def _save_local_second_artbox(config, get_library_state, repository, chosen, selection) -> list[dict[str, object]]:
     """The artbox save under the clicked image's folder lock, then the publication lock."""
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
-    from music_app.services.scan_cache_persistence import _increment_cover_mutation_revision_sql
+    from music_app.services.scan_cache_persistence import (
+        _increment_cover_mutation_revision_sql,
+        record_album_cover_changes,
+    )
 
     write_back = None
 
@@ -1807,6 +1821,7 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen, sel
         write_back = user_cover_choice.settle_chosen_image(connection, chosen)
         if write_back is not None:
             connection.execute(_increment_cover_mutation_revision_sql())  # a prepared scan holds the replaced revision
+            record_album_cover_changes(connection, write_back.album_ids)
 
     def commit(commit_action) -> object:
         return user_cover_choice.commit_with_write_back(
@@ -1918,8 +1933,8 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
             artworks = await run_in_threadpool(
                 _save_local_second_artbox, config, lambda: _library_state(request), repository, chosen, selection,
             )
-    except user_cover_choice.ChosenImageChanged:
-        return _chosen_image_changed_response()
+    except user_cover_choice.ChosenImageChanged as exc:
+        return _chosen_image_changed_response(exc)
     except Exception:
         return save_failed()
     return JSONResponse({"ok": True, "album_id": album_id, "additional_artworks": artworks})
@@ -2383,7 +2398,12 @@ def _save_pasted_cover(
             selected_local_cover_source_path=saved_cover_path,
             cover_selection_origin="user",
             explicit_selection=True,
+            accepted_order="now",  # nothing makes this save wait between its request and its commit
+            cover_file_written=True,
         )
+    except user_cover_choice.NewerCoverSaveApplied as exc:
+        rollback_local_image_promotion(promotion)
+        return _chosen_image_changed_response(exc)
     except Exception:
         rollback_local_image_promotion(promotion)
         raise
@@ -2597,6 +2617,7 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             in DISPLAY_ONLY_REMOTE_SOURCES,
         }
     save_generation = uuid4().hex
+    accepted_order = await run_in_threadpool(_accept_cover_save, config)  # before the download makes it wait
     await run_in_threadpool(
         update_cover_lookup_task,
         task_id,
@@ -2636,6 +2657,7 @@ async def utilities_cover_lookup_save_remote(request: Request) -> JSONResponse:
             cover_path,
             **changes,
             commit_guard=commit_cover_selection,
+            accepted_order=accepted_order,
         )
 
     await run_in_threadpool(

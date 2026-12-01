@@ -1505,6 +1505,7 @@ def _run_cover_lookup_save_remote_task(
                     cover_path=written_cover,
                     cover_selection_origin=cover_selection_origin,
                     explicit_selection=cover_selection_origin == "user",
+                    cover_file_written=True,
                     remote_cover_url=None,
                     remote_cover_thumbnail_url=None,
                     remote_cover_source=None,
@@ -1657,6 +1658,8 @@ def _run_cover_lookup_save_remote_task(
                 candidate_id,
                 selected_image.source,
             )
+        from music_app.services.user_cover_choice import NewerCoverSaveApplied
+
         phase_started = time.perf_counter()
         update_cover_lookup_task(
             task_id,
@@ -1665,7 +1668,8 @@ def _run_cover_lookup_save_remote_task(
             progress=100,
             progress_label="Save failed",
             finished_at=datetime.now(timezone.utc).isoformat(),
-            message="Failed to save selected cover art.",
+            # A pick accepted after this one already applied: it stays, and this save says why it did not.
+            message=str(exc) if isinstance(exc, NewerCoverSaveApplied) else "Failed to save selected cover art.",
             result_kind="save-failed",
         )
         _record_runtime_phase(phase_timings, phase_counts, "persistence", phase_started, count=1)

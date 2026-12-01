@@ -582,6 +582,8 @@ def _cover_selection_options(
     commit_guard: Callable[[Callable[[], object]], object] | None = None,
     prepare_selection: Callable[[object], object] | None = None,
     automatic_file_write: bool = False,
+    accepted_order: int | str | None = None,
+    cover_file_written: bool = False,
     logger=None,
 ) -> dict[str, object]:
     del logger
@@ -631,6 +633,10 @@ def _cover_selection_options(
         persistence_options["prepare_selection"] = prepare_selection
     if automatic_file_write:
         persistence_options["automatic_file_write"] = True
+    if accepted_order is not None:
+        persistence_options["accepted_order"] = accepted_order
+    if cover_file_written:
+        persistence_options["cover_file_written"] = True
     return persistence_options
 
 

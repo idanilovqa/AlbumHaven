@@ -83,6 +83,8 @@ def persist_cover_selection_for_tracks(
     commit_guard=None,
     prepare_selection=None,
     local_cover_dimensions: tuple[int | None, int | None] | None = None,
+    accepted_order: int | str | None = None,
+    cover_file_written: bool = False,
 ) -> dict[str, int]:
     if config is None:
         raise ValueError("persist_cover_selection_for_tracks requires explicit config")
@@ -108,6 +110,8 @@ def persist_cover_selection_for_tracks(
         clear_selection=clear_selection,
         commit_guard=commit_guard,
         **({"prepare_selection": prepare_selection} if prepare_selection is not None else {}),
+        **({"accepted_order": accepted_order} if accepted_order is not None else {}),
+        **({"cover_file_written": True} if cover_file_written else {}),
         logger=logger,
     )
 

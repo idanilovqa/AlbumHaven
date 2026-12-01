@@ -5,6 +5,10 @@ the file again. Changed bytes are replaced by the clicked ones only when the aut
 bytes on the album it wrote them for, in a commit after the read. Origin proves nothing: an upgrade of a user's album
 keeps 'user', and a scan or a recovery records an outside edit as 'automatic'. An edit outside the app or another
 user's save keeps the newer bytes: the waiting save writes nothing and fails readably.
+
+Newest accepted save wins (0322): the order is taken when the click is accepted, at the read. A save never writes
+the clicked bytes back over a file that a newer accepted save has already selected, and an album's cover takes no
+save older than one already applied to it (`persist_cover_selection(accepted_order=...)`).
 """
 from __future__ import annotations
 
@@ -20,11 +24,25 @@ from music_app.services.library_album_index import library_album_index
 
 _WRITE_BACKS_STATE_KEY = "_cover_write_backs"
 IMAGE_CHANGED_MESSAGE = "That image changed, choose again."
+NEWER_SAVE_MESSAGE = "A newer cover choice was already saved."
 
 
 class ChosenImageChanged(RuntimeError):
+    def __init__(self, message: str = IMAGE_CHANGED_MESSAGE) -> None:
+        super().__init__(message)
+
+
+class NewerCoverSaveApplied(ChosenImageChanged):
+    """An older accepted save reached an album or a cover file after a newer one: it is dropped, the newer pick stays."""
+
     def __init__(self) -> None:
-        super().__init__(IMAGE_CHANGED_MESSAGE)
+        super().__init__(NEWER_SAVE_MESSAGE)
+
+
+def accept_cover_save(connection: Any) -> int:
+    """The order of a user's cover save, taken when it is accepted and never when it applies."""
+    return int(connection.execute("select nextval('library.cover_save_order') as accepted_order").fetchone()[
+        "accepted_order"])
 
 
 @dataclass(frozen=True)
@@ -34,6 +52,7 @@ class ChosenImage:
     revision: str
     file_state: tuple[int, int, int]
     write_ids_before: frozenset[str]
+    accepted_order: int
     width: int | None = None
     height: int | None = None
 
@@ -57,13 +76,17 @@ def read_chosen_image(connect: Callable[[], Any], path: Path) -> ChosenImage:
     """Before any lock: the clicked bytes, then the automatic writes already recorded for that file.
 
     In this order a write that commits between the two reads is not new under the lock, so the save fails readably.
+    The save is accepted here, after the bytes it shows were read.
     """
     with path.open("rb") as image:
         file_state = _file_state(os.fstat(image.fileno()))
         raw_bytes = image.read()
     with connect() as connection:
-        before = frozenset(str(write["write_id"]) for write in _automatic_writes(connection, path))
-    return ChosenImage(path, raw_bytes, hashlib.sha256(raw_bytes).hexdigest(), file_state, before)
+        writes = _automatic_writes(connection, path, accept=True)
+    before = frozenset(str(write["write_id"]) for write in writes if write["write_id"] is not None)
+    return ChosenImage(
+        path, raw_bytes, hashlib.sha256(raw_bytes).hexdigest(), file_state, before, int(writes[0]["accepted_order"]),
+    )
 
 
 def measure_if_replaced(chosen: ChosenImage, decode_dimensions) -> ChosenImage:
@@ -81,7 +104,12 @@ def measure_if_replaced(chosen: ChosenImage, decode_dimensions) -> ChosenImage:
 
 
 def settle_chosen_image(connection: Any, chosen: ChosenImage) -> WriteBack | None:
-    """Under the folder locks and the publication lock, before the save writes a row: None when nothing changed."""
+    """Under the folder locks and the publication lock, before the save writes a row: None when nothing changed.
+
+    Either way the save claims the clicked file with its accepted order, so an older waiting save cannot write over
+    what this one accepted.
+    """
+    newer_claim = _claim_file(connection, chosen)  # rolled back with the save when it fails
     try:
         if _file_state(chosen.path.stat()) == chosen.file_state:
             return None  # the usual save: untouched since the read, so it isn't opened again
@@ -90,6 +118,8 @@ def settle_chosen_image(connection: Any, chosen: ChosenImage) -> WriteBack | Non
         raise ChosenImageChanged() from error
     if current == chosen.raw_bytes:
         return None
+    if newer_claim:
+        raise ChosenImageChanged()  # a later accepted pick selected what the file shows now: it stays
     revision = hashlib.sha256(current).hexdigest()
     writes = [
         write for write in _automatic_writes(connection, chosen.path)
@@ -170,8 +200,24 @@ def commit_with_write_back(
         raise
 
 
-def _automatic_writes(connection: Any, path: Path) -> list[Any]:
-    return connection.execute(_AUTOMATIC_WRITES_SQL, {"cover_path": str(path)}).fetchall()
+def _claim_file(connection: Any, chosen: ChosenImage) -> bool:
+    """Claims the clicked file for this save; True when a save accepted after it already claimed the file."""
+    return claim_cover_file(connection, chosen.path, chosen.accepted_order)[1]
+
+
+def claim_cover_file(connection: Any, path: Path, accepted_order: int | None) -> tuple[int, bool]:
+    """Claims a cover file for a user's save (None: accepted now) in its transaction.
+
+    Returns the save's order and whether a save accepted after it already claimed the file.
+    """
+    row = connection.execute(_CLAIM_FILE_SQL, {"cover_path": str(path), "accepted_order": accepted_order}).fetchone()
+    return int(row["accepted_order"]), bool(row["newer"])
+
+
+def _automatic_writes(connection: Any, path: Path, *, accept: bool = False) -> list[Any]:
+    """With `accept`, the same statement also takes the save's accepted order, on a row of its own if none matched."""
+    query = _ACCEPT_AND_READ_AUTOMATIC_WRITES_SQL if accept else _AUTOMATIC_WRITES_SQL
+    return connection.execute(query, {"cover_path": str(path)}).fetchall()
 
 
 # An automatic job only writes cover.jpg beside its own album's files, so one 0088 range per root finds its album.
@@ -201,6 +247,29 @@ join library.local_albums albums on albums.id = tracks.album_id
 where roots.is_active
   and albums.metadata #>> '{{cover_automatic_write,id}}' is not null
 group by albums.id
+"""
+
+_ACCEPT_AND_READ_AUTOMATIC_WRITES_SQL = f"""
+with accepted as materialized (select nextval('library.cover_save_order') as accepted_order),
+writes as ({_AUTOMATIC_WRITES_SQL})
+select accepted.accepted_order, writes.album_id, writes.write_id, writes.revision, writes.is_current
+from accepted left join writes on true
+"""
+
+_CLAIM_FILE_SQL = """
+with accepted as materialized (
+  select coalesce(%(accepted_order)s::bigint, nextval('library.cover_save_order')) as accepted_order
+), previous as (
+  select accepted_order from library.cover_file_save_claims
+  where path_key = library.local_path_key(%(cover_path)s::text)
+), claimed as (
+  insert into library.cover_file_save_claims as claims (path_key, accepted_order)
+  select library.local_path_key(%(cover_path)s::text), accepted.accepted_order from accepted
+  on conflict (path_key) do update set accepted_order = greatest(claims.accepted_order, excluded.accepted_order)
+)
+select accepted.accepted_order,
+       coalesce((select accepted_order from previous) > accepted.accepted_order, false) as newer
+from accepted
 """
 
 _RECORD_WRITE_BACK_SQL = """

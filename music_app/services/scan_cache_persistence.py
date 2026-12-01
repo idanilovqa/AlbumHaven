@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from time import perf_counter, sleep
 import threading
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from config import PERSISTENCE_BACKEND_POSTGRES
 from music_app.services import deferred_missing_marks, foreground_requests
@@ -274,6 +274,8 @@ class ScanCacheAdapter(Protocol):
         expected_inventory_mutation_revision: int | None = None,
         commit_guard: Callable[[Callable[[], object]], object] | None = None,
         automatic_file_write: bool = False,
+        accepted_order: int | Literal["now"] | None = None,
+        cover_file_written: bool = False,
     ) -> dict[str, object]:
         ...
 
@@ -473,6 +475,25 @@ class PostgresScanCacheAdapter:
             for row in rows
             if (payload := _row_mapping(row))
         }
+
+    def load_cover_changes_since(self, revision: int) -> tuple[int, dict[str, dict[str, object]]]:
+        """The stored cover of every file whose album's cover changed after `revision` (0322), and the revision now.
+
+        Read in that order, a change committed between the two reads is adopted early and checked again.
+        """
+        with self._connect_to_database() as connection:
+            _ensure_bootstrap_context(connection)
+            current = _load_cover_mutation_revision(connection)
+            rows = connection.execute(_load_cover_changes_since_sql(), {"revision": int(revision)}).fetchall()
+        changes: dict[str, dict[str, object]] = {}
+        for row in rows:
+            payload = _row_mapping(row)
+            metadata = payload.get("album_metadata") if isinstance(payload.get("album_metadata"), dict) else {}
+            changes[str(payload["private_path"])] = {
+                "cover_path": payload.get("cover_path"),
+                **{field: metadata.get(field) for field in _ALBUM_COVER_METADATA_FIELDS},
+            }
+        return current, changes
 
     def load_inventory_mutation_revision(self) -> int:
         with self._connect_to_database() as connection:
@@ -1081,6 +1102,8 @@ class PostgresScanCacheAdapter:
         commit_guard: Callable[[Callable[[], object]], object] | None = None,
         prepare_selection: Callable[[Any], object] | None = None,
         automatic_file_write: bool = False,
+        accepted_order: int | Literal["now"] | None = None,
+        cover_file_written: bool = False,
     ) -> dict[str, object]:
         normalized_track_paths = sorted(
             {str(path or "").strip() for path in track_paths if str(path or "").strip()}
@@ -1175,8 +1198,25 @@ class PostgresScanCacheAdapter:
                 raise ScanCachePublicationSuperseded(
                     "Inventory changed while cover selection was prepared."
                 )
+            # Newest accepted save wins (0322). "now": a user's save accepted here, under the lock.
+            from music_app.services.user_cover_choice import NewerCoverSaveApplied, claim_cover_file
+
+            if accepted_order not in (None, "now") and _row_mapping(_first_row(connection.execute(
+                _newer_album_cover_save_sql(),
+                {"track_paths": normalized_track_paths, "accepted_order": int(accepted_order)},
+            ))).get("newer"):
+                raise NewerCoverSaveApplied()  # the album already shows a pick accepted after this one
+            if accepted_order is not None and cover_file_written and resolved_cover_path is not None:
+                # The save wrote this file before it waited: a newer accepted pick of the file keeps its bytes.
+                accepted_order, newer_claim = claim_cover_file(
+                    connection, resolved_cover_path, None if accepted_order == "now" else int(accepted_order),
+                )
+                if newer_claim:
+                    raise NewerCoverSaveApplied()
+            written_back_album_ids: tuple[int, ...] = ()
             if prepare_selection is not None:
-                prepare_selection(connection)  # a user save settles the image it read before it waited
+                # A user save settles the image it read before it waited; it names the albums it wrote back.
+                written_back_album_ids = tuple(prepare_selection(connection) or ())
             # Read here, under the publication lock: a targeted run's file cache never holds the folder's other album.
             if reject_if_mixed_album_folder and _row_mapping(_first_row(connection.execute(
                 _mixed_album_folder_sql(), {"track_paths": normalized_track_paths},
@@ -1292,6 +1332,8 @@ class PostgresScanCacheAdapter:
                     f" album_rows_updated={album_rows_updated}"
                     f" track_file_rows_updated={track_file_rows_updated}"
                 )
+            record_album_cover_changes(connection, written_back_album_ids)
+            record_album_cover_changes(connection, track_paths=normalized_track_paths, accepted_order=accepted_order)
             if commit_guard is not None:
                 commit_guard(connection.commit)
         return {
@@ -4146,6 +4188,63 @@ def _load_existing_scan_snapshot(connection: Any, root_identity: object | None) 
     if root_identity is not None and str(snapshot_payload.get("library_root_identity") or "") != str(root_identity):
         return {}
     return snapshot_payload
+
+
+def record_album_cover_changes(
+    connection: Any,
+    album_ids: Iterable[int] = (),
+    *,
+    track_paths: Iterable[str] = (),
+    accepted_order: int | Literal["now"] | None = None,
+) -> None:
+    """In the transaction of a cover change, after its revision increment: the albums it changed (0322),
+    by id or as the album of its track paths.
+
+    `accepted_order` is the user's save ("now" takes it here); an automatic change or a write-back records only
+    its revision.
+    """
+    album_ids, track_paths = sorted({int(album_id) for album_id in album_ids}), sorted(set(track_paths))
+    if album_ids or track_paths:
+        connection.execute(_record_album_cover_changes_sql(), {
+            "album_ids": album_ids, "track_paths": track_paths, "accept_now": accepted_order == "now",
+            "accepted_order": None if accepted_order == "now" else accepted_order,
+        })
+
+
+def _record_album_cover_changes_sql() -> str:
+    revision = _load_cover_mutation_revision_sql().strip().rstrip(";")
+    return f"""
+        insert into library.album_cover_save_orders as orders (album_id, accepted_order, changed_revision)
+        select album_id,
+               case when %(accept_now)s::boolean then nextval('library.cover_save_order')
+                    else %(accepted_order)s::bigint end,
+               ({revision})
+        from (
+          select unnest(%(album_ids)s::bigint[]) as album_id
+          union
+          select tracks.album_id
+          from library.local_track_files files
+          join library.local_tracks tracks on tracks.id = files.track_id
+          where files.private_path = any(%(track_paths)s::text[]) and tracks.album_id is not null
+        ) as changed
+        on conflict (album_id) do update
+          set accepted_order = greatest(orders.accepted_order, excluded.accepted_order),
+              changed_revision = excluded.changed_revision
+    """
+
+
+def _newer_album_cover_save_sql() -> str:
+    """Whether the album of these tracks already took a user's save accepted after this one."""
+    return """
+        select exists (
+          select 1
+          from library.local_track_files files
+          join library.local_tracks tracks on tracks.id = files.track_id
+          join library.album_cover_save_orders orders on orders.album_id = tracks.album_id
+          where files.private_path = any(%(track_paths)s::text[])
+            and orders.accepted_order > %(accepted_order)s::bigint
+        ) as newer
+    """
 
 
 def _load_cover_mutation_revision(connection: Any) -> int:
@@ -8175,6 +8274,18 @@ def _synchronize_album_cover_file_entries_sql(
           and coalesce(files.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', '') = ''
           and coalesce(files.metadata #>> '{{scan_cache,file_entry,exception_type}}', '') = ''
         returning files.private_path, files.metadata #> '{{scan_cache,file_entry}}' as file_entry
+    """
+
+
+def _load_cover_changes_since_sql() -> str:
+    return """
+        select files.private_path, albums.cover_path, albums.metadata as album_metadata
+        from library.album_cover_save_orders orders
+        join library.local_albums albums on albums.id = orders.album_id
+        join library.local_tracks tracks on tracks.album_id = albums.id
+        join library.local_track_files files on files.track_id = tracks.id
+        where orders.changed_revision > %(revision)s::bigint
+          and files.scan_cache_stale is false
     """
 
 

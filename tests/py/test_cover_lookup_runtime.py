@@ -3145,6 +3145,7 @@ def test_run_cover_lookup_save_remote_task_applies_written_local_cover_path(
             "cover_path": written_cover,
             "cover_selection_origin": "user",
             "explicit_selection": True,
+            "cover_file_written": True,  # the downloaded bytes were written before the save committed (0322)
             "remote_cover_url": None,
             "remote_cover_thumbnail_url": None,
             "remote_cover_source": None,

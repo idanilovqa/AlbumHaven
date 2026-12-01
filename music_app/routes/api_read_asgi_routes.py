@@ -9,7 +9,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterable, Mapping
 
-import psycopg
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -1061,15 +1060,12 @@ async def album_details(request: Request) -> JSONResponse:
     if track_reference and track_path:
         return JSONResponse({"ok": False, "error": "Provide either track or track_path"}, status_code=400)
     if not album_key and album_id is None and track_reference:
-        try:
-            track_path = await run_in_threadpool(
-                track_path_for_actor,
-                getattr(request.app.state, "track_reference_store", None),
-                getattr(request.state, "current_actor", None),
-                track_reference,
-            ) or ""
-        except psycopg.Error:
-            track_path = ""
+        track_path = await run_in_threadpool(
+            track_path_for_actor,
+            getattr(request.app.state, "track_reference_store", None),
+            getattr(request.state, "current_actor", None),
+            track_reference,
+        ) or ""
         if not track_path:
             return JSONResponse(
                 {"ok": False, "error": "The playing track's album isn't in the library."},

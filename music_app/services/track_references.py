@@ -11,12 +11,16 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Iterable
+import logging
 import threading
 import time
+
+import psycopg
 
 from music_app.services.cover_references import REFERENCE_PATTERN, cover_library_id
 from music_app.services.postgres_connections import pooled_connection
 
+_LOGGER = logging.getLogger(__name__)
 _WORKLOAD = "track-references"
 _CACHE_SIZE = 100_000
 # Paths that are not track files (folders, settings, loops) are asked about again only after this.
@@ -121,13 +125,17 @@ class TrackReferenceStore:
         with self._lock:
             if (library_id, path) in self._by_path:
                 return True
-        with self._lease() as connection:
-            return connection.execute(
-                """select 1 from library.local_track_files f
-                   join library.local_tracks t on t.id = f.track_id
-                   where t.library_id = %s and f.private_path = %s""",
-                (library_id, path),
-            ).fetchone() is not None
+        try:
+            with self._lease() as connection:
+                return connection.execute(
+                    """select 1 from library.local_track_files f
+                       join library.local_tracks t on t.id = f.track_id
+                       where t.library_id = %s and f.private_path = %s""",
+                    (library_id, path),
+                ).fetchone() is not None
+        except psycopg.Error as error:
+            _LOGGER.warning("track references: inventory check failed (%s); answered not found", type(error).__name__)
+            return False
 
     def _remember(self, library_id: int, path: str, reference: str) -> None:
         with self._lock:
@@ -142,8 +150,13 @@ class TrackReferenceStore:
 
 
 def track_path_for_actor(store: TrackReferenceStore | None, actor, reference: str) -> str | None:
-    """The path of a track reference of the actor's current library (while a member), or None."""
+    """The path of a track reference of the actor's current library (while a member), or None,
+    also when the database cannot answer: every caller then refuses the track as not found."""
     library_id = cover_library_id(actor)
     if store is None or library_id is None:
         return None
-    return store.paths_for(library_id, [reference]).get(reference)
+    try:
+        return store.paths_for(library_id, [reference]).get(reference)
+    except psycopg.Error as error:
+        _LOGGER.warning("track references: lookup failed (%s); answered not found", type(error).__name__)
+        return None

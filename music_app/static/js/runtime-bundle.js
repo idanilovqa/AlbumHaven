@@ -43024,11 +43024,12 @@ async function playerTracksFromDevice(saved) {
   const answer = await response.json();
   const answers = new Map((answer?.tracks || []).map(item => [Number(item?.clientKey), item]));
   return saved.map((track, index) => {
-    const path = answers.get(index)?.path;
+    const answer = answers.get(index);
+    const path = answer?.path;
     if (typeof path !== 'string' || !path) return null;
     rememberPlaybackResumeToken(path, track.resumeToken);
     const { resumeToken: _token, ...shown } = track;
-    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, trackId: String(answers.get(index)?.track_id || '') };
+    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}) };
   });
 }
 
@@ -43088,7 +43089,6 @@ function buildPersistedPlaybackQueue(currentTrackPath) {
       return {
         src: String(track.src || ''),
         path: String(track.path || ''),
-        ...(track.trackId ? { trackId: String(track.trackId) } : {}),
         title: String(track.title || ''),
         artist: String(track.artist || ''),
         ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),

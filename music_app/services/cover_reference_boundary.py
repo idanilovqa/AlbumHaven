@@ -131,8 +131,8 @@ def publish_track_references(text: str, library_id: int | None, name_tracks: Nam
         matches = [(match, _json_string(match.group(2))) for match in _TRACK_PATH_JSON.finditer(text)]
         paths = {path for _match, path in matches if path}
         references = dict(name_tracks(library_id, paths)) if paths else {}
-    except Exception:
-        _LOGGER.warning("track references: naming failed; the response leaves without them", exc_info=True)
+    except Exception as error:
+        _LOGGER.warning("track references: naming failed (%s); the response leaves without them", type(error).__name__)
         return text
     if not references:
         return text

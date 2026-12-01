@@ -59,3 +59,20 @@ def test_the_legacy_track_check_asks_the_inventory_and_never_trusts_a_miss():
     assert store.is_track_file(1, TRACK)
     assert len(recorder.statements) == asked
     assert not store.is_track_file(2, TRACK)
+
+
+def test_a_database_that_cannot_answer_makes_every_track_lookup_not_found():
+    import psycopg
+
+    from music_app.services.current_actor import ActorState, CurrentActor, LibraryRelationship
+    from music_app.services.track_references import track_path_for_actor
+
+    def unreachable(_url, **_kwargs):
+        raise psycopg.OperationalError("pool timeout")
+
+    store = TrackReferenceStore({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, connect=unreachable)
+    actor = CurrentActor(state=ActorState.ACTIVE, account_id=1, session_id=1, username_display="Owner",
+                         current_library_id=1, library_relationships=(LibraryRelationship(1, "owner", True),))
+
+    assert track_path_for_actor(store, actor, "TrackReference00000001") is None
+    assert store.is_track_file(1, TRACK) is False

@@ -14,7 +14,6 @@ import time
 from typing import Any, Callable, Coroutine
 from uuid import UUID
 
-import psycopg
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.websockets import WebSocketDisconnect
@@ -166,15 +165,12 @@ async def playback_waveform(
             status_code=400,
         )
     if requested_track:
-        try:
-            requested_path = await asyncio.to_thread(
-                track_path_for_actor,
-                getattr(request.app.state, "track_reference_store", None),
-                getattr(request.state, "current_actor", None),
-                requested_track,
-            ) or ""
-        except psycopg.Error:
-            requested_path = ""
+        requested_path = await asyncio.to_thread(
+            track_path_for_actor,
+            getattr(request.app.state, "track_reference_store", None),
+            getattr(request.state, "current_actor", None),
+            requested_track,
+        ) or ""
         if not requested_path:
             return JSONResponse({"error": "Media file not found"}, status_code=404)
     loop_scope = await saved_loop_scope(request) if requested_loop_id else None
@@ -1124,7 +1120,7 @@ class _PlaybackPcmConnection:
         """How to find the library path a control names, by `path` or by opaque `track` reference;
         None for a malformed one. The returned call may read the database: run it off the loop."""
         reference = control.get("track")
-        if reference is not None:
+        if "track" in control:
             if "path" in control or not isinstance(reference, str) or not REFERENCE_PATTERN.fullmatch(reference):
                 return None
             store = getattr(self._websocket.app.state, "track_reference_store", None)

@@ -4015,3 +4015,39 @@ def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknow
     asyncio.run(refused({**by_reference, "track": "../outside.wav"}, 4400))
     asyncio.run(refused({"type": "probe", "requestId": 10, "track": reference, "path": str(media_path)}, 4400))
     asyncio.run(refused({**by_reference, "track": reference, "path": str(media_path)}, 4400))
+
+
+def test_pcm_socket_refuses_a_track_reference_when_the_actor_switched_library_while_it_resolved(
+    playback_app,
+    media_path,
+    decoder_factory,
+):
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
+    from tests.py.asgi_testing import name_track_file
+
+    class SwitchingResolver:
+        library_id = 1
+
+        def resolve(self, _token):
+            return CurrentActor(
+                state=ActorState.ACTIVE, account_id=41, session_id=73, username_display="Listener",
+                current_library_id=self.library_id,
+                library_relationships=(LibraryRelationship(1, "member", False), LibraryRelationship(2, "member", False)),
+                capability_grants=(CapabilityGrant("library.media.read", "library", 1),
+                                   CapabilityGrant("library.media.read", "library", 2)),
+            )
+
+    resolver = SwitchingResolver()
+    playback_app.state.current_actor_resolver = resolver
+    reference = name_track_file(playback_app, media_path)
+    by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
+
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            # The socket's actor names library 1's track; the open's refresh finds library 2.
+            resolver.library_id = 2
+            await socket.send_json({**by_reference, "track": reference})
+            assert await socket.receive_close() == 4404
+
+    asyncio.run(scenario())
+    assert decoder_factory.instances == []

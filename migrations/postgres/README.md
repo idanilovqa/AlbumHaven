@@ -316,13 +316,6 @@ and library: the song a claim last played and the place it was last heard at, on
 no client can take that claim up any more. Play here continues it; any start and
 sign-out remove it. It stores no holder, token or credential. The table is
 additive, and older application versions leave it unused.
-
-Migration `0203_create_track_references.sql` adds `library.track_references`: one
-random 22-character reference per track file of a library, so pages, the player
-and the streaming socket can name a track without its file path. The runtime
-role may only read and insert. `0204_backfill_track_references.sql` names every
-track file of the inventory once and writes nothing else; it is idempotent.
-Both are additive; older application versions leave the table unused.
 Existing application versions remain compatible with both additive migrations.
 For rollback, stop or roll back the claim-aware application before changing this
 schema. Prefer retaining the table and nullable columns: expired claim and
@@ -330,6 +323,13 @@ handoff rows are harmless, while rewriting or removing an applied migration
 would invalidate ledger history. Dropping the table discards only transient
 ownership leases, not listen-history rows, but must not occur while any running
 application depends on durable ownership.
+
+Migration `0203_create_track_references.sql` adds `library.track_references`: one
+random 22-character reference per track file of a library, so pages, the player
+and the streaming socket can name a track without its file path. The runtime
+role may only read and insert. `0204_backfill_track_references.sql` names every
+track file of the inventory once and writes nothing else; it is idempotent.
+Both are additive; older application versions leave the table unused.
 
 Migration `0106_create_android_artifact_access.sql` adds two additive tables for
 attested Android update downloads. `app.android_artifact_challenges` holds only the

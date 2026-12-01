@@ -14,6 +14,9 @@ const slice = (source, name) => {
 };
 const interactions = read('gallery-main-interactions.js');
 const SCRIPTS = [
+  // The page's own state owner, filled from an artist page's bootstrap view, as renderGalleryMainContext reads it.
+  "window.appBootstrap = { getInitialView: () => ({ query: '', selected_artist: '' }) };",
+  read('core-state-and-helpers.js'),
   slice(read('markup-format-helpers.js'), 'escapeHtml'),
   read('gallery-main-components.js'),
   slice(interactions, 'renderGalleryMainContext'),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.63 - 2026-12-01
+
+- New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
+
 ## 0.11.60 - 2026-12-01
 
 - On Android, losing the network no longer stops playback with "Playback could not connect.": the player waits, shown as buffering with "Waiting for connection" on the media card, and plays on once the network returns. Reconnects retry at once, then after 0.5, 1, 2, 4, 8 and 15 seconds, then every 30 seconds; a returning network, a Play or a seek retries at once. Audio that runs out while offline waits silently where it stopped instead of moving the bar over silence. Only refusals (sign-in, forbidden, missing media) still stop with an error.

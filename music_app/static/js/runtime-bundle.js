@@ -19370,8 +19370,6 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
-    // Whether the search found only loose tracks decides the empty gallery's "Nothing found".
-    if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
     if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
     // After the page opens over it, so a loose-only match never shows a "Nothing found" frame (FTC-LOOSE-OWNER-003).
     if (searching) renderLooseTracksSearchSettled();

@@ -9209,7 +9209,7 @@ test('the Problematic Files detail header names every folder once under one Path
   const { album_folders: _albumFolders, ...memberAlbum } = album;
   assert.deepEqual(folderRows(context.buildProblematicAlbumDetail(memberAlbum)), []);
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/utilities.css'), 'utf8');
-  assert.match(css, /\.utility-detail-meta-value\s*\{[^}]*display:\s*block[^}]*padding-inline-start:/u, 'values sit indented under the label');
+  assert.match(css, /\.utility-detail-meta-value\s*\{[^}]*display:\s*block[^}]*margin-inline-start:/u, 'values sit indented under the label');
 });
 
 // Owner (2026-11-25): the third column is "Current Value -> Suggested Value": a suggested edit shows

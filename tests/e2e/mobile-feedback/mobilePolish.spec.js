@@ -94,7 +94,8 @@ test('Gallery and Admin keep the same desktop shell and page-header geometry', a
   const desktop = new MobilePolishPage(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   const galleryHeader = await desktop.readDesktopGalleryHeaderGeometry();
-  await app.openSettings();
+  // Owner-approved 2026-11-30 ("Yes, go straight there"): at desktop the account menu opens Admin › Users directly;
+  // Settings is a window there and is not opened first.
   await desktop.openUsers();
   await desktop.expectAdminHeaderMatches(galleryHeader);
 });

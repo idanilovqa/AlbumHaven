@@ -109,6 +109,29 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
     requirePostgresRuntimeEnv('the search browse benchmark');
 
     const diagStarted = Date.now();
+    await page.addInitScript(() => {
+      const log = window.__diagAudio = [];
+      const wrap = (name) => {
+        const Original = window[name];
+        if (typeof Original !== 'function') return;
+        window[name] = class extends Original {
+          constructor(...args) {
+            const t0 = performance.now();
+            super(...args);
+            log.push({ what: `new ${name}`, at: Math.round(t0), ms: Math.round(performance.now() - t0) });
+          }
+        };
+      };
+      wrap('AudioContext');
+      const compile = WebAssembly.compile;
+      WebAssembly.compile = function (...args) {
+        const t0 = performance.now();
+        return compile.apply(this, args).then((m) => { log.push({ what: 'wasm compile', at: Math.round(t0), ms: Math.round(performance.now() - t0) }); return m; });
+      };
+      const resume = window.AudioContext?.prototype?.resume;
+      const longTasks = window.__diagLongTasks = [];
+      try { new PerformanceObserver(list => { for (const e of list.getEntries()) longTasks.push({ at: Math.round(e.startTime), ms: Math.round(e.duration) }); }).observe({ type: 'longtask', buffered: true }); } catch {}
+    });
     await stepLogger.step('Warm the real app root before exercising the visible search path', async () => {
       await galleryActions.goto('/');
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
@@ -161,6 +184,9 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
       return Date.now() - searchSubmittedAt;
     });
 
+    // parity-check: allow-read-only-measurement-evaluate: reads the diagnostic audio and long-task log.
+    const diagAfter = await page.evaluate(() => ({ audio: window.__diagAudio || [], longTasks: window.__diagLongTasks || [], now: Math.round(performance.now()) }));
+    console.log(`[DIAG-SB] cold search submitted at page +${diagAfter.now - searchReadyMs} ms; audio ${JSON.stringify(diagAfter.audio)}; long tasks ${JSON.stringify(diagAfter.longTasks)}`);
     const searchPopulatedReadyMs = await stepLogger.step('Wait for the filtered gallery and visible covers to settle', async () => {
       coldSearchAutoSelectionMs = await coldSearchAutoSelectionPromise;
       coldSearchGalleryReadyMs = await coldSearchGalleryReadyPromise;

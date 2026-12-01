@@ -120,6 +120,11 @@ class _InventoryTables:
         if "retry_after = now() + %(delay)s" in sql:
             self.written += 1  # a deferral: the row stays claimed, so this run does not retry it
             return []
+        if "image_folder_prefixes" in sql:
+            # The disc folders listed below a folder whose image changed: one keyed range read (UI-2).
+            return [{"root_path": key} for key in self.listings
+                    if any(start <= key < end for start, end in zip(
+                        params["image_folder_prefixes"], params["image_folder_prefix_ends"]))]
         if "update library.local_cover_inventories set revision = revision + 1" in sql:
             return self._invalidate_listings(params)
         if "set root_path = null" in sql:

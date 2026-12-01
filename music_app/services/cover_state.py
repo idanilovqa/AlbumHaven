@@ -139,7 +139,9 @@ def resolve_authoritative_album_track_paths(
     return authoritative_track_paths
 
 
-def _iter_local_image_paths(album_root: Path, image_extensions: set[str], *, cancel_requested=None) -> list[Path]:
+def _iter_local_image_paths(
+    album_root: Path, image_extensions: set[str], *, cancel_requested=None, top_level_only: bool = False,
+) -> list[Path]:
     paths: list[Path] = []
     pending_directories = [album_root]
     while pending_directories:
@@ -153,7 +155,7 @@ def _iter_local_image_paths(album_root: Path, image_extensions: set[str], *, can
                     raise InterruptedError("Local cover inventory refresh cancelled")
                 if entry.is_dir(follow_symlinks=False):
                     directory_path = Path(entry.path)
-                    if not is_managed_preview_path(directory_path):
+                    if not top_level_only and not is_managed_preview_path(directory_path):
                         pending_directories.append(directory_path)
                     continue
                 if not entry.is_file() or Path(entry.name).suffix.lower() not in image_extensions:
@@ -172,9 +174,12 @@ def iter_local_cover_candidates(
     is_squareish_cover,
     active_cover_path: Path | None,
     cancel_requested=None,
+    top_level_only: bool = False,
 ) -> list[dict[str, object]]:
     candidates: list[dict[str, object]] = []
-    for path in _iter_local_image_paths(album_root, image_extensions, cancel_requested=cancel_requested):
+    for path in _iter_local_image_paths(
+        album_root, image_extensions, cancel_requested=cancel_requested, top_level_only=top_level_only,
+    ):
         if cancel_requested is not None and cancel_requested():
             raise InterruptedError("Local cover inventory refresh cancelled")
         width, height = image_dimensions(path)
@@ -220,15 +225,17 @@ def iter_local_cover_candidates(
                 )
         except OSError:
             pass
-    candidates.sort(
-        key=lambda item: (
-            not bool(item.get("is_squareish")),
-            -int(item.get("area") or 0),
-            int(item.get("depth") or 0),
-            str(item.get("relative_path") or "").casefold(),
-        )
-    )
+    candidates.sort(key=local_cover_candidate_order)
     return candidates
+
+
+def local_cover_candidate_order(item: Mapping[str, object]) -> tuple[bool, int, int, str]:
+    return (
+        not bool(item.get("is_squareish")),
+        -int(item.get("area") or 0),
+        int(item.get("depth") or 0),
+        str(item.get("relative_path") or "").casefold(),
+    )
 
 
 def _file_sha256(path: Path, *, cancel_requested=None) -> str:

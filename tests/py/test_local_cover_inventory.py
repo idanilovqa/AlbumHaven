@@ -870,3 +870,75 @@ def test_publish_touches_no_album_for_a_superseded_listing_or_unhashed_images(tm
     assert _publish(tmp_path, connection, candidates) is published
 
     assert len(connection.statements) == 1, "only the listing itself is written"
+
+
+def test_a_disc_folder_listing_holds_the_art_beside_the_disc_folders_but_not_a_sibling_discs(tmp_path, monkeypatch):
+    """UI-2 (owner) and FTC-COVERS-045: an album holding only CD1 of Album/CD1, CD2 lists the art directly in
+    Album, which belongs to every disc; CD2's own art and the artist folder's art are never listed."""
+    from PIL import Image
+
+    from music_app.services import library_roots
+
+    album = tmp_path / "Music" / "Artist" / "Album"
+    for folder, name, size in ((album, "booklet-page.jpg", 64), (album / "CD1", "disc-one.jpg", 32),
+                               (album / "CD2", "disc-two.jpg", 32), (album.parent, "artist.jpg", 32)):
+        folder.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (size, size), "red").save(folder / name)
+    monkeypatch.setattr(library_roots, "get_library_roots",
+                        lambda config: [{"path": str(tmp_path / "Music"), "layout_mode": "artist"}])
+
+    candidates = inventory.discover_local_cover_inventory(album / "CD1", {"IMAGE_EXTENSIONS": {".jpg"}})
+
+    assert [(Path(item["path"]).name, item["relative_path"]) for item in candidates] == [
+        ("booklet-page.jpg", "booklet-page.jpg"), ("disc-one.jpg", "disc-one.jpg")]
+    assert all(item["sha256"] for item in candidates)
+    # A folder that is no disc folder lists only itself, and reads no root settings.
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda config: pytest.fail("no roots needed"))
+    assert {Path(item["path"]).name for item in inventory.discover_local_cover_inventory(
+        album, {"IMAGE_EXTENSIONS": {".jpg"}})} == {"booklet-page.jpg", "disc-one.jpg", "disc-two.jpg"}
+
+
+def test_an_image_beside_disc_folders_marks_the_disc_listings_below_it(tmp_path):
+    """FTC-COVERS-045: a disc folder's listing holds the art beside the disc folders, so an image changed there
+    re-lists Album/CD1 and Album/CD2 (one keyed range read), never another album or a deeper folder."""
+    music = tmp_path / "Music"
+    album = music / "Artist" / "Album"
+    listed = [inventory.root_key(path) for path in (
+        album / "CD1", album / "CD2", album / "CD1" / "Scans", music / "Artist" / "Other Album", album)]
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def commit(self):
+            pass
+
+        def execute(self, query, params):
+            statements.append((query, params))
+            if "image_folder_prefixes" in query:
+                rows = [{"root_path": root} for root in listed if any(
+                    start <= root < end for start, end in zip(params["image_folder_prefixes"],
+                                                              params["image_folder_prefix_ends"]))]
+            elif "set revision = revision + 1" in query:
+                rows = [{"root_path": root} for root in params["roots"] if root in listed]
+            else:
+                rows = []
+            return SimpleNamespace(fetchall=lambda: rows)
+
+    repository = inventory.LocalCoverInventoryRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated", "IMAGE_EXTENSIONS": {".jpg"}},
+        connect=lambda _url: Connection(),
+    )
+    marked, _contexts = repository.invalidate_paths_under(
+        [inventory.root_key(music)], [str(album / "booklet-page.jpg")])
+
+    assert sorted(marked) == sorted(inventory.root_key(path) for path in (album, album / "CD1", album / "CD2"))
+    # A track (no image) beside the disc folders changes no disc listing.
+    statements.clear()
+    marked, _contexts = repository.invalidate_paths_under([inventory.root_key(music)], [str(album / "notes.flac")])
+    assert marked == [inventory.root_key(album)]
+    assert not any("image_folder_prefixes" in query for query, _params in statements)

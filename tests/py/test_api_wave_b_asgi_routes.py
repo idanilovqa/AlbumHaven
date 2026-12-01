@@ -34,6 +34,7 @@ from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
 from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
 from tests.py.asgi_testing import runtime_app_from_asgi_app
+from tests.py.asgi_testing import InMemoryTrackReferences
 from tests.py.test_settings_measured_listen_ledger import ledger, measured, rows as measured_rows
 
 
@@ -1955,7 +1956,7 @@ def test_asgi_track_preferences_write_persists_in_selected_postgres_store_withou
     assert _decode_json(body) == {
         "ok": True,
         "actor_id": "local",
-        "track_ref": track_ref,
+        "track_ref": InMemoryTrackReferences.reference(track_ref),
         "track_preference": {
             "rating": 5,
             "love_tier": "obsessed",
@@ -2005,7 +2006,7 @@ def test_asgi_track_preferences_write_ignores_stale_json_when_postgres_selected(
     )
 
     assert status == 200
-    assert _decode_json(body)["track_ref"] == track_ref
+    assert _decode_json(body)["track_ref"] == InMemoryTrackReferences.reference(track_ref)
     assert track_preferences_postgres_runtime.payload["actors"]["local"]["track_preferences"] == {
         track_ref: {"rating": 5, "love_tier": "obsessed"}
     }

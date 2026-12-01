@@ -494,17 +494,17 @@ test('track modal cover transition hides pending image chrome over a blank place
 
 test('openTagEditor orders a copied track list by disc, track number, and natural filename', () => {
   const originalTracks = [
-    { key: 'disc-two', path: 'C:\\Music\\Artist\\Album\\01 - Disc Two.mp3', disc_number: 2, track_number: 1 },
-    { key: 'filename-ten', path: 'C:\\Music\\Artist\\Album\\10 - Missing Number.mp3', disc_number: 1, track_number: null },
-    { key: 'track-one-zulu', path: 'C:\\Music\\Artist\\Album\\01 - Zulu.mp3', disc_number: 1, track_number: 1 },
-    { key: 'filename-two', path: 'C:\\Music\\Artist\\Album\\2 - Missing Number.mp3', disc_number: 1, track_number: null },
-    { key: 'missing-disc', path: 'C:\\Music\\Artist\\Album\\01 - Missing Disc.mp3', disc_number: null, track_number: 1 },
-    { key: 'track-one-alpha', path: 'C:\\Music\\Artist\\Album\\01 - Alpha.mp3', disc_number: 1, track_number: 1 },
-    { key: 'track-two', path: 'C:\\Music\\Artist\\Album\\02 - Track Two.mp3', disc_number: 1, track_number: 2 },
-    { key: 'path-lower', path: 'C:\\Music\\Artist\\Album\\03 - caf\u00e9.mp3', disc_number: 1, track_number: 3 },
-    { key: 'path-upper', path: 'C:\\Music\\Artist\\Album\\03 - CAFE.mp3', disc_number: 1, track_number: 3 },
-    { key: 'key-lower', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', disc_number: 1, track_number: 4 },
-    { key: 'KEY-LOWER', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', disc_number: 1, track_number: 4 },
+    { key: 'disc-two', path: 'C:\\Music\\Artist\\Album\\01 - Disc Two.mp3', file_name: '01 - Disc Two.mp3', disc_number: 2, track_number: 1 },
+    { key: 'filename-ten', path: 'C:\\Music\\Artist\\Album\\10 - Missing Number.mp3', file_name: '10 - Missing Number.mp3', disc_number: 1, track_number: null },
+    { key: 'track-one-zulu', path: 'C:\\Music\\Artist\\Album\\01 - Zulu.mp3', file_name: '01 - Zulu.mp3', disc_number: 1, track_number: 1 },
+    { key: 'filename-two', path: 'C:\\Music\\Artist\\Album\\2 - Missing Number.mp3', file_name: '2 - Missing Number.mp3', disc_number: 1, track_number: null },
+    { key: 'missing-disc', path: 'C:\\Music\\Artist\\Album\\01 - Missing Disc.mp3', file_name: '01 - Missing Disc.mp3', disc_number: null, track_number: 1 },
+    { key: 'track-one-alpha', path: 'C:\\Music\\Artist\\Album\\01 - Alpha.mp3', file_name: '01 - Alpha.mp3', disc_number: 1, track_number: 1 },
+    { key: 'track-two', path: 'C:\\Music\\Artist\\Album\\02 - Track Two.mp3', file_name: '02 - Track Two.mp3', disc_number: 1, track_number: 2 },
+    { key: 'path-lower', path: 'C:\\Music\\Artist\\Album\\03 - caf\u00e9.mp3', file_name: '03 - caf\u00e9.mp3', disc_number: 1, track_number: 3 },
+    { key: 'path-upper', path: 'C:\\Music\\Artist\\Album\\03 - CAFE.mp3', file_name: '03 - CAFE.mp3', disc_number: 1, track_number: 3 },
+    { key: 'key-lower', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', file_name: '04 - Same.mp3', disc_number: 1, track_number: 4 },
+    { key: 'KEY-LOWER', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', file_name: '04 - Same.mp3', disc_number: 1, track_number: 4 },
   ];
   const originalSnapshot = structuredClone(originalTracks);
   const album = {
@@ -866,13 +866,13 @@ test('Album Details falls back to natural filename order when track numbers are 
   const tracks = [
     {
       key: 'filename-ten',
-      path: 'C:\\Music\\Artist\\Album\\10 - Tenth Signal.mp3',
+      path: 'C:\\Music\\Artist\\Album\\10 - Tenth Signal.mp3', file_name: '10 - Tenth Signal.mp3',
       disc_number: 1,
       track_number: null,
     },
     {
       key: 'filename-two',
-      path: 'C:\\Music\\Artist\\Album\\2 - Second Signal.mp3',
+      path: 'C:\\Music\\Artist\\Album\\2 - Second Signal.mp3', file_name: '2 - Second Signal.mp3',
       disc_number: 1,
       track_number: null,
     },
@@ -1095,15 +1095,15 @@ test('Album Details displays the physical track number, then filename number, be
   assert.deepEqual(
     [
       getDisplayNumber?.({
-        path: 'C:\\Music\\Artist\\Album\\03 - Tagged As Seven.mp3',
+        path: 'C:\\Music\\Artist\\Album\\03 - Tagged As Seven.mp3', file_name: '03 - Tagged As Seven.mp3',
         track_number: 7,
       }, 0),
       getDisplayNumber?.({
-        path: 'C:\\Music\\Artist\\Album\\03. Missing Track Tag.mp3',
+        path: 'C:\\Music\\Artist\\Album\\03. Missing Track Tag.mp3', file_name: '03. Missing Track Tag.mp3',
         track_number: null,
       }, 1),
       getDisplayNumber?.({
-        path: 'C:\\Music\\Artist\\Album\\Untitled.mp3',
+        path: 'C:\\Music\\Artist\\Album\\Untitled.mp3', file_name: 'Untitled.mp3',
         track_number: null,
       }, 8),
     ],
@@ -1173,8 +1173,8 @@ test('auto-number rejects zero, one, gapped, and invalid-start selections', () =
 test('auto-number uses deterministic file order instead of selected-path order', () => {
   const context = loadHelper([]);
   const tracks = [
-    { path: 'D:\\Album\\10 Later.flac', disc_number: 1, track_number: null },
-    { path: 'D:\\Album\\2 Earlier.flac', disc_number: 1, track_number: null },
+    { path: 'D:\\Album\\10 Later.flac', file_name: '10 Later.flac', disc_number: 1, track_number: null },
+    { path: 'D:\\Album\\2 Earlier.flac', file_name: '2 Earlier.flac', disc_number: 1, track_number: null },
   ];
 
   assert.deepEqual(
@@ -1191,9 +1191,9 @@ test('auto-number uses deterministic file order instead of selected-path order',
   assert.equal(
     context.deriveTagEditorAutoNumberStart(
       [
-        { path: 'D:\\Album\\02 Filename Evidence.flac', disc_number: 1, track_number: null },
-        { path: 'D:\\Album\\03 Next.flac', disc_number: 1, track_number: null },
-        { path: 'D:\\Album\\10 Later.flac', disc_number: 1, track_number: null },
+        { path: 'D:\\Album\\02 Filename Evidence.flac', file_name: '02 Filename Evidence.flac', disc_number: 1, track_number: null },
+        { path: 'D:\\Album\\03 Next.flac', file_name: '03 Next.flac', disc_number: 1, track_number: null },
+        { path: 'D:\\Album\\10 Later.flac', file_name: '10 Later.flac', disc_number: 1, track_number: null },
       ],
       ['D:\\Album\\02 Filename Evidence.flac', 'D:\\Album\\03 Next.flac'],
     ),

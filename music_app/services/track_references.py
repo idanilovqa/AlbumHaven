@@ -42,6 +42,8 @@ class TrackReferenceStore:
         self._by_path: OrderedDict[tuple[int, str], str] = OrderedDict()
         self._by_reference: OrderedDict[str, tuple[int, str]] = OrderedDict()
         self._misses: OrderedDict[tuple[int, str], float] = OrderedDict()
+        # References no row holds (a cover's, a typed value): request bodies carry them often.
+        self._reference_misses: OrderedDict[str, float] = OrderedDict()
         self._lock = threading.Lock()
 
     def _lease(self):
@@ -95,13 +97,15 @@ class TrackReferenceStore:
         """`{reference: path}` for those of this library; unknown, foreign or malformed ones are left out."""
         resolved: dict[str, str] = {}
         missing: list[str] = []
+        now = self._clock()
         with self._lock:
             for reference in set(references):
                 if not isinstance(reference, str) or not REFERENCE_PATTERN.fullmatch(reference):
                     continue
                 hit = self._by_reference.get(reference)
                 if hit is None:
-                    missing.append(reference)
+                    if self._reference_misses.get(reference, 0.0) <= now:
+                        missing.append(reference)
                     continue
                 self._by_reference.move_to_end(reference)
                 if hit[0] == library_id:
@@ -117,7 +121,31 @@ class TrackReferenceStore:
                 self._remember(int(row["library_id"]), row["private_path"], row["reference"])
                 if int(row["library_id"]) == library_id:
                     resolved[row["reference"]] = row["private_path"]
+            with self._lock:
+                for reference in set(missing) - {row["reference"] for row in rows}:
+                    self._reference_misses[reference] = now + _MISS_SECONDS
+                    self._reference_misses.move_to_end(reference)
+                while len(self._reference_misses) > _CACHE_SIZE:
+                    self._reference_misses.popitem(last=False)
         return resolved
+
+    def name_found_files(self, library_id: int, paths: Iterable[str]) -> None:
+        """Mint references for track files found on disk inside the library that are not (yet) in
+        its inventory, such as the tag editor's folder files, so a response can name them. The
+        caller has checked that the actor may read paths and that each file is under a root."""
+        wanted = sorted({path for path in paths if path})
+        if not wanted or not self._writable:
+            return
+        with self._lease() as connection:
+            connection.execute(
+                """insert into library.track_references (library_id, private_path)
+                   select %s, unnest(%s::text[])
+                   on conflict (library_id, private_path) do nothing""",
+                (library_id, wanted),
+            )
+        with self._lock:
+            for path in wanted:
+                self._misses.pop((library_id, path), None)
 
     def is_track_file(self, library_id: int, path: str) -> bool:
         """Whether `path` is a track file of this library's inventory (legacy `/track?path=`).
@@ -140,6 +168,7 @@ class TrackReferenceStore:
     def _remember(self, library_id: int, path: str, reference: str) -> None:
         with self._lock:
             self._misses.pop((library_id, path), None)
+            self._reference_misses.pop(reference, None)
             self._by_path[(library_id, path)] = reference
             self._by_path.move_to_end((library_id, path))
             self._by_reference[reference] = (library_id, path)

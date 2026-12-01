@@ -1665,7 +1665,7 @@ function openRepairConfirmModal() {
     if (els.title) { els.title.hidden = false; els.title.textContent = 'Apply suggested edits?'; }
     if (els.text) els.text.textContent = pending.proposals.map(proposal => {
       const track = (getSelectedProblematicAlbum()?.tracks || []).find(item => item.path === proposal.path);
-      return `${track?.title || getFilenameFromPath(proposal.path)} — ${formatProblemSuggestionLabel(proposal)}`;
+      return `${track?.title || getTrackFileName(proposal)} — ${formatProblemSuggestionLabel(proposal)}`;
     }).join('\n');
     if (els.cancel) { els.cancel.textContent = 'Cancel'; els.cancel.disabled = false; }
     if (els.accept) { els.accept.textContent = 'Apply'; els.accept.disabled = false; }
@@ -1731,7 +1731,7 @@ function openRepairConfirmModal() {
       const selected = new Set(ignoredRows);
       const targets = [];
       (album?.album_problem_rows || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${album.name || 'Album'} — ${item.display_reason || item.reason}`));
-      (album?.track_problem_rows || []).forEach(row => (row.ignorable_reasons || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${row.filename || getFilenameFromPath(row.path)} — ${item.reason}`)));
+      (album?.track_problem_rows || []).forEach(row => (row.ignorable_reasons || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${getTrackFileName(row)} — ${item.reason}`)));
       els.text.textContent = `Create an exclusion rule for ${targets.join('; ')}? These problems will be hidden. You can revert this rule in Rules.`;
       if (els.accept) els.accept.textContent = 'Create Exception';
     } else {
@@ -1908,7 +1908,7 @@ function applyTagEditsToNonAlbumView(album, updates) {
         ? String(edits.custom_collection_name || '').trim()
         : String(track?.custom_collection_name || '').trim(),
       reason_label: exceptionType,
-      display_path: String(track?.display_path || normalizedPath),
+      display_path: String(track?.display_path || track?.file_name || ''),
     });
   });
   view.non_album_tracks = Array.from(nextByPath.values());
@@ -2160,22 +2160,15 @@ function parseOptionalInteger(value) {
 function inferOptimisticBlankAlbumMembership(target, tracks) {
   if (String(target?.album || '').trim()) return '';
   const targetNumber = parseOptionalInteger(String(target?.track_number ?? '').split('/', 1)[0]);
-  const containerParts = (track) => {
-    const parts = String(track?.path || '').replaceAll('\\', '/').split('/').filter(Boolean);
-    parts.pop();
-    if (/(?:^|[^a-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?:$|[^a-z0-9])/i.test(parts.at(-1) || '')) {
-      parts.pop();
-    }
-    return parts.map((part) => part.toLocaleLowerCase());
-  };
-  const targetContainer = containerParts(target);
-  if (targetNumber == null || targetNumber <= 0 || !targetContainer.length) return '';
-  const targetPath = String(target?.path || '').replaceAll('/', '\\').toLocaleLowerCase();
+  // Same album folder (disc folders count as their parent): the server names it opaquely.
+  const targetFolder = String(target?.folder_id || '');
+  if (targetNumber == null || targetNumber <= 0 || !targetFolder) return '';
+  const targetPath = String(target?.path || '');
   const siblings = tracks.flatMap((candidate) => {
-    const candidatePath = String(candidate?.path || '').replaceAll('/', '\\').toLocaleLowerCase();
+    const candidatePath = String(candidate?.path || '');
     const candidateAlbum = String(candidate?.album || '').trim();
     const candidateNumber = parseOptionalInteger(String(candidate?.track_number ?? '').split('/', 1)[0]);
-    const sameContainer = JSON.stringify(containerParts(candidate)) === JSON.stringify(targetContainer);
+    const sameContainer = String(candidate?.folder_id || '') === targetFolder;
     const meaningfulAlbum = candidateAlbum
       && !['unknown', 'unknown artist', 'unknown album', 'none', 'null'].includes(candidateAlbum.toLocaleLowerCase())
       && !/^[!\-\s[(]*non[\s_-]*album(?:\b.*)?$/i.test(candidateAlbum);
@@ -2187,12 +2180,7 @@ function inferOptimisticBlankAlbumMembership(target, tracks) {
   const albumNames = new Map(siblings.map(([name]) => [name.toLocaleLowerCase(), name]));
   if (siblings.length < 2 || albumNames.size !== 1) return '';
   if (!siblings.some(([, number]) => Math.abs(number - targetNumber) === 1)) return '';
-  const inferredAlbum = albumNames.values().next().value;
-  const folderKey = (value) => String(value || '').toLocaleLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '');
-  const albumKey = folderKey(inferredAlbum);
-  return albumKey && targetContainer.some((part) => folderKey(part).includes(albumKey))
-    ? inferredAlbum
-    : '';
+  return albumNames.values().next().value;
 }
 
 function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
@@ -2527,9 +2515,11 @@ function renderTagEditorArtwork(selectedPaths) {
     : (selectedPaths[0] || '');
   const track = (state.tagEditor.tracks || []).find((item) => String(item.path || '') === focusedPath);
   const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
-  const label = getFilenameFromPath(focusedPath) || track?.title || 'selected track';
-  const separatorIndex = Math.max(focusedPath.lastIndexOf('/'), focusedPath.lastIndexOf('\\'));
-  const folderPath = separatorIndex > 0 ? focusedPath.slice(0, separatorIndex) : '';
+  const label = getTrackFileName(track) || track?.title || 'selected track';
+  // Only an actor who may read paths gets a track's real location (`display_path`).
+  const displayPath = String(track?.display_path || '');
+  const separatorIndex = Math.max(displayPath.lastIndexOf('/'), displayPath.lastIndexOf('\\'));
+  const folderPath = separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
   const artwork = coverRef
     ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
@@ -2707,10 +2697,10 @@ function renderTagEditor(options = {}) {
   } else {
     const rows = tracks.map((track) => {
       const path = String(track.path || '');
-      const fileType = getFileTypeFromPath(path);
-      const filename = getFilenameFromPath(path) || track.title || path;
+      const fileType = getTrackFileType(track);
+      const filename = getTrackFileName(track) || track.title || '';
       return `
-        <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(path)}">
+        <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(track.display_path || filename)}">
           <span class="tag-editor-track-accent" aria-hidden="true"></span>
           <button class="tag-editor-reorder-grip" type="button" draggable="true" data-tag-editor-reorder-grip="${escapeHtml(path)}" aria-label="Reorder ${escapeHtml(filename)}; use Arrow Up or Arrow Down"><span aria-hidden="true">⋮⋮</span></button>
           <button class="tag-editor-track-select" type="button" aria-pressed="${selectedPathSet.has(path) ? 'true' : 'false'}">

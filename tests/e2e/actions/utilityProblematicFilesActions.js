@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { trackFileNames } from '../helpers/trackReferences.js';
 
 export class UtilityProblematicFilesActions {
   constructor(utilityProblematicFilesTab) {
@@ -821,10 +822,13 @@ export class UtilityProblematicFilesActions {
 
   async readSuggestedEditRows() {
     const fields = { Album: 'album', 'Album artist': 'album_artist', Artist: 'artist', Title: 'title', Year: 'year', Track: 'track_number', Disc: 'disc_number', 'Album / disc': 'album_disc_marker' };
-    return (await this.utilityProblematicFilesTab.readRenderedSuggestions()).map(row => {
+    const rendered = await this.utilityProblematicFilesTab.readRenderedSuggestions();
+    // A proposal names its file by reference; its file name is that of the fixture file it names.
+    const names = await trackFileNames(rendered.map(row => row.path));
+    return rendered.map(row => {
       const parts = /^(.*?): (.*?) → (.*)$/u.exec(row.label);
-      if (!row.rowKey || !row.path || !parts || !fields[parts[1]]) throw new Error('Expected an identified proposal with its real track path and visible before/after label.');
-      return { ...row, filename: row.path.split(/[\\/]/).pop(), field: fields[parts[1]], original: parts[2], repaired: parts[3] };
+      if (!row.rowKey || !row.path || !parts || !fields[parts[1]]) throw new Error('Expected an identified proposal with its track reference and visible before/after label.');
+      return { ...row, filename: names.get(row.path) || '', field: fields[parts[1]], original: parts[2], repaired: parts[3] };
     });
   }
 

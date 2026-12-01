@@ -142,7 +142,7 @@ function loadMutationHelpers(overrides = {}) {
       },
     },
     escapeHtml(value) { return String(value ?? ''); },
-    getFilenameFromPath(value) { return String(value || '').split('\\').pop() || ''; },
+    getTrackFileName(item) { return String(item?.file_name || item?.filename || ''); },
     getIgnoredRepairRowKeys() { return []; },
     buildCompactDataTable() { return ''; },
     renderUtilityModalContent() { renders.push(clone(context.state.utility)); },

@@ -328,7 +328,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
     const problematicAlbum = getProblematicAlbumForTrackPath(trackPath);
     const displayPath = String(item.display_path || '').trim();
     const metadataTitle = String(item.title || '').trim();
-    const filename = String(item.filename || trackPath.split(/[\\/]/).pop() || '').trim();
+    const filename = String(item.filename || item.file_name || '').trim();
     const title = metadataTitle && metadataTitle.toLocaleLowerCase() !== 'unknown track'
       ? metadataTitle
       : filename || 'Unknown track';
@@ -338,6 +338,8 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       : '';
     return {
       path: trackPath,
+      trackId: String(item.track_id || ''),
+      fileFormat: String(item.file_format || ''),
       title,
       playbackTitle: title,
       artist: String(item.artist || ''),
@@ -349,7 +351,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       originalDuration: duration,
       trackNumber: rowIndex,
       secondaryArtist,
-      displayPath: displayPath || trackPath,
+      displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
       isProblematic: Boolean(problematicAlbum || item.is_problematic),

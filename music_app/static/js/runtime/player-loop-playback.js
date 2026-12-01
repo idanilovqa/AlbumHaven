@@ -1409,6 +1409,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     src,
     path: trackPath,
     trackId: btn.getAttribute('data-track-id') || '',
+    fileFormat: btn.getAttribute('data-track-format') || '',
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

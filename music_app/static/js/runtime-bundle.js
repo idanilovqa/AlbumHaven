@@ -358,6 +358,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   scan_total: 0,
   scan_percent: 0,
   scan_current_path: '',
+  scan_current_file: '',
   scan_elapsed_seconds: 0,
   scan_estimated_remaining_seconds: 0,
   scan_files_per_second: 0,
@@ -378,6 +379,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   covers_total: 0,
   covers_downloaded: 0,
   covers_current_folder: '',
+  covers_current_folder_name: '',
   pending_cover_refresh_after_scan: false,
   last_scan_display: '',
   last_error: '',
@@ -830,18 +832,19 @@ function uniqueRuntimeStrings(values) {
     .filter((value) => value && !seen.has(value) && seen.add(value));
 }
 
-function compactRuntimeAlbumDirectoryPaths(album) {
+// The folders to open, as `open_directory_ref` values: the server's, else one track per folder.
+function compactRuntimeAlbumDirectoryRefs(album) {
+  const refs = uniqueRuntimeStrings(album?.open_directory_ref);
+  if (refs.length) return refs;
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  const directories = tracks
-    .map((track) => String(track?.path || '').trim())
-    .filter(Boolean)
-    .map((trackPath) => {
-      const normalized = trackPath.replaceAll('\\', '/');
-      const slashIndex = normalized.lastIndexOf('/');
-      if (slashIndex <= 0) return '';
-      return trackPath.slice(0, slashIndex);
-    });
-  return uniqueRuntimeStrings(directories);
+  const seenFolders = new Set();
+  return uniqueRuntimeStrings(tracks.map((track) => {
+    const trackRef = String(track?.path || '').trim();
+    const folder = String(track?.folder_id || trackRef);
+    if (!trackRef || seenFolders.has(folder)) return '';
+    seenFolders.add(folder);
+    return `${trackRef}::0`;
+  }));
 }
 
 function compactRuntimeMoveAvailability(availability) {
@@ -911,7 +914,7 @@ function compactRuntimeAlbumPayload(album) {
         album.track_count_preview,
         Array.isArray(album.tracks) ? album.tracks.length : 0,
       ),
-      open_directory_paths: uniqueRuntimeStrings(album.open_directory_paths),
+      open_directory_ref: uniqueRuntimeStrings(album.open_directory_ref),
     };
   }
   const tracks = Array.isArray(album.tracks) ? album.tracks : [];
@@ -924,7 +927,7 @@ function compactRuntimeAlbumPayload(album) {
     has_duplicate_files: normalizeRuntimeBoolean(album.has_duplicate_files, duplicateSources.length > 0),
     duplicate_sources: [],
     tracks: [],
-    open_directory_paths: compactRuntimeAlbumDirectoryPaths(album),
+    open_directory_ref: compactRuntimeAlbumDirectoryRefs(album),
     preview_only: true,
   };
 }
@@ -1454,6 +1457,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     scan_total: normalizeRuntimeNumber(source.scan_total, base.scan_total),
     scan_percent: normalizeRuntimeNumber(source.scan_percent, base.scan_percent),
     scan_current_path: normalizeRuntimeString(source.scan_current_path, base.scan_current_path),
+    scan_current_file: normalizeRuntimeString(source.scan_current_file, base.scan_current_file),
     scan_elapsed_seconds: normalizeRuntimeNumber(source.scan_elapsed_seconds, base.scan_elapsed_seconds),
     scan_estimated_remaining_seconds: normalizeRuntimeNumber(source.scan_estimated_remaining_seconds, base.scan_estimated_remaining_seconds),
     scan_files_per_second: normalizeRuntimeNumber(source.scan_files_per_second, base.scan_files_per_second),
@@ -1474,6 +1478,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     covers_total: normalizeRuntimeNumber(source.covers_total, base.covers_total),
     covers_downloaded: normalizeRuntimeNumber(source.covers_downloaded, base.covers_downloaded),
     covers_current_folder: normalizeRuntimeString(source.covers_current_folder, base.covers_current_folder),
+    covers_current_folder_name: normalizeRuntimeString(source.covers_current_folder_name, base.covers_current_folder_name),
     pending_cover_refresh_after_scan: normalizeRuntimeBoolean(source.pending_cover_refresh_after_scan, base.pending_cover_refresh_after_scan),
     last_scan_display: normalizeRuntimeString(source.last_scan_display, base.last_scan_display),
     last_error: normalizeRuntimeString(source.last_error, base.last_error),
@@ -3504,7 +3509,7 @@ function buildLoaderStatusLines(data, options = {}) {
   }
   if (data.scan_in_progress) {
     const scanPhase = String(data.scan_phase || '').trim().toLowerCase();
-    const currentFile = String(data.scan_current_path || '').split(/[\\/]/).pop();
+    const currentFile = String(data.scan_current_file || '');
     const estimateParts = buildScanEstimateParts(data);
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
@@ -3543,7 +3548,7 @@ function buildLoaderStatusLines(data, options = {}) {
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
-    const currentFolder = String(data.covers_current_folder || '').split(/[\\/]/).pop();
+    const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({
       title: data.covers_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
         : data.covers_outcome === 'failed' ? 'Cover search failed'
@@ -3622,12 +3627,12 @@ function buildStatusIndicatorTitleParts(data = {}) {
     const scanPhase = String(data.scan_phase || '').trim().toLowerCase();
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
-    const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path);
+    const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path || data.scan_current_file);
     if (scanPhase === 'discovering') {
       parts.push('Discovering music files');
       parts.push(`Found so far: ${scanTotal}`);
-      if (data.scan_current_path) {
-        parts.push(`Current file: ${data.scan_current_path}`);
+      if (data.scan_current_path || data.scan_current_file) {
+        parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
     } else if (hasScanProgress) {
       progressText.value = `${scanProcessed} / ${scanTotal}`;
@@ -3641,8 +3646,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
       if (Number(data.scan_album_folders_total || 0) > 0) {
         parts.push(`Album folders: ${Number(data.scan_album_folders_processed || 0)} / ${Number(data.scan_album_folders_total || 0)}`);
       }
-      if (data.scan_current_path) {
-        parts.push(`Current file: ${data.scan_current_path}`);
+      if (data.scan_current_path || data.scan_current_file) {
+        parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
     } else {
       parts.push('Preparing library scan');
@@ -3664,8 +3669,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
     parts.push(`Updating cover art: ${Number(data.covers_completed ?? data.covers_processed ?? 0)} / ${Number(data.covers_total || 0)} cover searches completed`);
     if (data.covers_spotify_quota_exceeded) parts.push('Spotify quota reached — skipped for this run');
     parts.push(`Downloaded covers: ${Number(data.covers_downloaded || 0)}`);
-    if (data.covers_current_folder) {
-      parts.push(`Current album folder: ${data.covers_current_folder}`);
+    if (data.covers_current_folder || data.covers_current_folder_name) {
+      parts.push(`Current album folder: ${data.covers_current_folder || data.covers_current_folder_name}`);
     }
   }
   const watcherProblems = Array.isArray(data?.watcher_health?.problems)
@@ -11780,10 +11785,15 @@ function knownStreamingSampleRate(track) {
   return streamingEngineState().trackSampleRates?.get(String(track?.path || '')) || 0;
 }
 
+// A FLAC may be sent as 320 kbps MP3; the track says its format (its name is an opaque reference).
+function isFlacStreamingTrack(track) {
+  return String(track?.fileFormat || '').toLowerCase() === 'flac';
+}
+
 function chooseStreamingQuality(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  if (!path.toLowerCase().endsWith('.flac') || !engine.encodedCodecs?.includes('mp3')) {
+  if (!isFlacStreamingTrack(track) || !engine.encodedCodecs?.includes('mp3')) {
     return 'original';
   }
   if (engine.roles.current?.track?.path === track?.path) {
@@ -11808,7 +11818,7 @@ function chooseStreamingQuality(track) {
 function streamingQualityNeedsTrackSize(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  return path.toLowerCase().endsWith('.flac')
+  return isFlacStreamingTrack(track)
     && Boolean(engine.encodedCodecs?.includes('mp3'))
     && engine.qualityPreference !== 'original' && engine.qualityPreference !== '320'
     && Number(engine.transferMs) > 0 && Number(track.durationSeconds) > 0
@@ -16948,12 +16958,13 @@ async function takeOverAtConfirmedPlace() {
   return playTrackFromPayload(payload, { startSeconds, ownershipClaimed: true });
 }
 
-function takenOverTrack({ path, track_id: trackId = '', track, position }) {
+function takenOverTrack({ path, track_id: trackId = '', file_format: fileFormat = '', track, position }) {
   const song = normalizePlaybackOwnershipTrack(track);
   return {
     src: `/track?path=${encodeURIComponent(path)}`,
     path,
     trackId,
+    fileFormat,
     title: song.title || 'Track',
     artist: song.artist,
     albumArtist: '',
@@ -17368,7 +17379,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
     const problematicAlbum = getProblematicAlbumForTrackPath(trackPath);
     const displayPath = String(item.display_path || '').trim();
     const metadataTitle = String(item.title || '').trim();
-    const filename = String(item.filename || trackPath.split(/[\\/]/).pop() || '').trim();
+    const filename = String(item.filename || item.file_name || '').trim();
     const title = metadataTitle && metadataTitle.toLocaleLowerCase() !== 'unknown track'
       ? metadataTitle
       : filename || 'Unknown track';
@@ -17378,6 +17389,8 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       : '';
     return {
       path: trackPath,
+      trackId: String(item.track_id || ''),
+      fileFormat: String(item.file_format || ''),
       title,
       playbackTitle: title,
       artist: String(item.artist || ''),
@@ -17389,7 +17402,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       originalDuration: duration,
       trackNumber: rowIndex,
       secondaryArtist,
-      displayPath: displayPath || trackPath,
+      displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
       isProblematic: Boolean(problematicAlbum || item.is_problematic),
@@ -19554,6 +19567,7 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
   return {
     ...album,
     tracks: Array.isArray(source?.tracks) ? source.tracks : [],
+    open_directory_ref: [],
     open_directory_paths: folderPath ? [folderPath] : [],
   };
 }
@@ -24174,15 +24188,13 @@ function buildDiscogsSearchUrl(album) {
   return `https://www.discogs.com/search/?${params.toString()}`;
 }
 
-function getFileTypeFromPath(path) {
-  const filename = String(path || '').split(/[\\/]/).pop() || '';
-  const dotIndex = filename.lastIndexOf('.');
-  if (dotIndex < 0 || dotIndex === filename.length - 1) return '';
-  return filename.slice(dotIndex + 1).trim().toUpperCase();
+// Tracks are named by opaque references: the server sends each file's name and format with it.
+function getTrackFileType(item) {
+  return String(item?.file_format || '').trim().toUpperCase();
 }
 
-function getFilenameFromPath(path) {
-  return String(path || '').split(/[\\/]/).pop() || '';
+function getTrackFileName(item) {
+  return String(item?.file_name || item?.filename || '');
 }
 
 function getProblematicAlbumFileTypes(album) {
@@ -24190,12 +24202,12 @@ function getProblematicAlbumFileTypes(album) {
     return album.file_types.map((value) => String(value || '')).filter(Boolean);
   }
   return Array.from(new Set((Array.isArray(album?.tracks) ? album.tracks : [])
-    .map((track) => getFileTypeFromPath(track.path))
+    .map((track) => getTrackFileType(track))
     .filter(Boolean))).sort((a, b) => a.localeCompare(b));
 }
 
 function getRepairRowFileType(row) {
-  return getFileTypeFromPath(row?.path);
+  return getTrackFileType(row);
 }
 
 // END js/runtime/problematic-album-helpers.js
@@ -24964,6 +24976,7 @@ function buildCompactDataTable(config = {}) {
 function buildAlbumTrackPlayButtonHtml(track = {}) {
   const trackPath = String(track.path || '');
   const trackId = String(track.trackId || '');
+  const fileFormat = String(track.fileFormat || track.file_format || '');
   const title = String(track.playbackTitle || track.title || 'Track');
   const artist = String(track.artist || '');
   const albumArtist = String(track.albumArtist || track.album_artist || '');
@@ -24975,7 +24988,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   const icon = ButtonComponent.renderIconSvg(iconName, {
     className: `album-track-table__play-icon ui-icon--${iconName}`,
   });
-  return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-id="${escapeHtml(trackId)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
+  return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
 function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
@@ -24990,7 +25003,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const problemHtml = track.isProblematic
     ? `<button class="track-problem-link" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(trackPath)}" title="Open this track in Problematic Files" aria-label="Open this track in Problematic Files">!</button>`
     : '';
-  const displayPath = String(track.displayPath || track.display_path || trackPath).trim();
+  const displayPath = String(track.displayPath || track.display_path || track.file_name || '').trim();
   return {
     key: trackPath || `${index + 1}`,
     className: classes.join(' '),
@@ -25545,7 +25558,7 @@ function buildDetectedProblemsHtml(album) {
   const rows = (Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : []).map(row => ({ ...row }));
   const proposals = getVisibleProblemSuggestions(album);
   proposals.forEach(proposal => {
-    if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getFilenameFromPath(proposal.path), reasons: [], ignorable_reasons: [] });
+    if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getTrackFileName(proposal), reasons: [], ignorable_reasons: [] });
   });
   const selectedFilters = (state.utility.selectedProblemFilters || []).map(normalizeProblemFilterReason);
   const visibleReason = reason => !selectedFilters.length || selectedFilters.includes(normalizeProblemFilterReason(reason));
@@ -25571,7 +25584,7 @@ function buildDetectedProblemsHtml(album) {
     return {
       key: String(row.path || ''), dataAttributes: { 'problematic-track-path': String(row.path || '') },
       cells: {
-        filename: `<span class="utility-track-problem-file" data-problematic-track-path="${escapeHtml(row.path || '')}">${escapeHtml(track.title || row.filename || getFilenameFromPath(row.path) || 'Unknown file')}</span><span class="utility-detail-meta">${escapeHtml([track.artist, row.file_type].filter(Boolean).join(' · '))}</span>`,
+        filename: `<span class="utility-track-problem-file" data-problematic-track-path="${escapeHtml(row.path || '')}">${escapeHtml(track.title || getTrackFileName(row) || 'Unknown file')}</span><span class="utility-detail-meta">${escapeHtml([track.artist, row.file_type].filter(Boolean).join(' · '))}</span>`,
         reason: `<span class="utility-track-problem-labels">${reasons.map(reason => {
           const match = (row.ignorable_reasons || []).find(item => item.reason === reason);
           const rowKey = String(match?.row_key || '');
@@ -29421,8 +29434,8 @@ function buildProblemExclusionItemFromAlbum(album, rowKey) {
       row_key: key,
       scope: 'file',
       path: String(row.path || ''),
-      filename: String(row.filename || (typeof getFilenameFromPath === 'function'
-        ? getFilenameFromPath(row.path)
+      filename: String(row.filename || (typeof getTrackFileName === 'function'
+        ? getTrackFileName(row)
         : '')),
       artist: String(album?.album_artist || album?.raw_album_artist || ''),
       album: String(album?.name || album?.raw_name || ''),
@@ -34932,7 +34945,7 @@ function openRepairConfirmModal() {
     if (els.title) { els.title.hidden = false; els.title.textContent = 'Apply suggested edits?'; }
     if (els.text) els.text.textContent = pending.proposals.map(proposal => {
       const track = (getSelectedProblematicAlbum()?.tracks || []).find(item => item.path === proposal.path);
-      return `${track?.title || getFilenameFromPath(proposal.path)} — ${formatProblemSuggestionLabel(proposal)}`;
+      return `${track?.title || getTrackFileName(proposal)} — ${formatProblemSuggestionLabel(proposal)}`;
     }).join('\n');
     if (els.cancel) { els.cancel.textContent = 'Cancel'; els.cancel.disabled = false; }
     if (els.accept) { els.accept.textContent = 'Apply'; els.accept.disabled = false; }
@@ -34998,7 +35011,7 @@ function openRepairConfirmModal() {
       const selected = new Set(ignoredRows);
       const targets = [];
       (album?.album_problem_rows || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${album.name || 'Album'} — ${item.display_reason || item.reason}`));
-      (album?.track_problem_rows || []).forEach(row => (row.ignorable_reasons || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${row.filename || getFilenameFromPath(row.path)} — ${item.reason}`)));
+      (album?.track_problem_rows || []).forEach(row => (row.ignorable_reasons || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${getTrackFileName(row)} — ${item.reason}`)));
       els.text.textContent = `Create an exclusion rule for ${targets.join('; ')}? These problems will be hidden. You can revert this rule in Rules.`;
       if (els.accept) els.accept.textContent = 'Create Exception';
     } else {
@@ -35175,7 +35188,7 @@ function applyTagEditsToNonAlbumView(album, updates) {
         ? String(edits.custom_collection_name || '').trim()
         : String(track?.custom_collection_name || '').trim(),
       reason_label: exceptionType,
-      display_path: String(track?.display_path || normalizedPath),
+      display_path: String(track?.display_path || track?.file_name || ''),
     });
   });
   view.non_album_tracks = Array.from(nextByPath.values());
@@ -35427,22 +35440,15 @@ function parseOptionalInteger(value) {
 function inferOptimisticBlankAlbumMembership(target, tracks) {
   if (String(target?.album || '').trim()) return '';
   const targetNumber = parseOptionalInteger(String(target?.track_number ?? '').split('/', 1)[0]);
-  const containerParts = (track) => {
-    const parts = String(track?.path || '').replaceAll('\\', '/').split('/').filter(Boolean);
-    parts.pop();
-    if (/(?:^|[^a-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?:$|[^a-z0-9])/i.test(parts.at(-1) || '')) {
-      parts.pop();
-    }
-    return parts.map((part) => part.toLocaleLowerCase());
-  };
-  const targetContainer = containerParts(target);
-  if (targetNumber == null || targetNumber <= 0 || !targetContainer.length) return '';
-  const targetPath = String(target?.path || '').replaceAll('/', '\\').toLocaleLowerCase();
+  // Same album folder (disc folders count as their parent): the server names it opaquely.
+  const targetFolder = String(target?.folder_id || '');
+  if (targetNumber == null || targetNumber <= 0 || !targetFolder) return '';
+  const targetPath = String(target?.path || '');
   const siblings = tracks.flatMap((candidate) => {
-    const candidatePath = String(candidate?.path || '').replaceAll('/', '\\').toLocaleLowerCase();
+    const candidatePath = String(candidate?.path || '');
     const candidateAlbum = String(candidate?.album || '').trim();
     const candidateNumber = parseOptionalInteger(String(candidate?.track_number ?? '').split('/', 1)[0]);
-    const sameContainer = JSON.stringify(containerParts(candidate)) === JSON.stringify(targetContainer);
+    const sameContainer = String(candidate?.folder_id || '') === targetFolder;
     const meaningfulAlbum = candidateAlbum
       && !['unknown', 'unknown artist', 'unknown album', 'none', 'null'].includes(candidateAlbum.toLocaleLowerCase())
       && !/^[!\-\s[(]*non[\s_-]*album(?:\b.*)?$/i.test(candidateAlbum);
@@ -35454,12 +35460,7 @@ function inferOptimisticBlankAlbumMembership(target, tracks) {
   const albumNames = new Map(siblings.map(([name]) => [name.toLocaleLowerCase(), name]));
   if (siblings.length < 2 || albumNames.size !== 1) return '';
   if (!siblings.some(([, number]) => Math.abs(number - targetNumber) === 1)) return '';
-  const inferredAlbum = albumNames.values().next().value;
-  const folderKey = (value) => String(value || '').toLocaleLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '');
-  const albumKey = folderKey(inferredAlbum);
-  return albumKey && targetContainer.some((part) => folderKey(part).includes(albumKey))
-    ? inferredAlbum
-    : '';
+  return albumNames.values().next().value;
 }
 
 function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
@@ -35794,9 +35795,11 @@ function renderTagEditorArtwork(selectedPaths) {
     : (selectedPaths[0] || '');
   const track = (state.tagEditor.tracks || []).find((item) => String(item.path || '') === focusedPath);
   const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
-  const label = getFilenameFromPath(focusedPath) || track?.title || 'selected track';
-  const separatorIndex = Math.max(focusedPath.lastIndexOf('/'), focusedPath.lastIndexOf('\\'));
-  const folderPath = separatorIndex > 0 ? focusedPath.slice(0, separatorIndex) : '';
+  const label = getTrackFileName(track) || track?.title || 'selected track';
+  // Only an actor who may read paths gets a track's real location (`display_path`).
+  const displayPath = String(track?.display_path || '');
+  const separatorIndex = Math.max(displayPath.lastIndexOf('/'), displayPath.lastIndexOf('\\'));
+  const folderPath = separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
   const artwork = coverRef
     ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
@@ -35974,10 +35977,10 @@ function renderTagEditor(options = {}) {
   } else {
     const rows = tracks.map((track) => {
       const path = String(track.path || '');
-      const fileType = getFileTypeFromPath(path);
-      const filename = getFilenameFromPath(path) || track.title || path;
+      const fileType = getTrackFileType(track);
+      const filename = getTrackFileName(track) || track.title || '';
       return `
-        <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(path)}">
+        <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(track.display_path || filename)}">
           <span class="tag-editor-track-accent" aria-hidden="true"></span>
           <button class="tag-editor-reorder-grip" type="button" draggable="true" data-tag-editor-reorder-grip="${escapeHtml(path)}" aria-label="Reorder ${escapeHtml(filename)}; use Arrow Up or Arrow Down"><span aria-hidden="true">⋮⋮</span></button>
           <button class="tag-editor-track-select" type="button" aria-pressed="${selectedPathSet.has(path) ? 'true' : 'false'}">
@@ -40162,8 +40165,8 @@ function compareAlbumTrackExactText(left, right) {
   return leftText < rightText ? -1 : 1;
 }
 function getAlbumTrackFilename(track) {
-  const path = String(track?.path || '');
-  return path.split(/[\\/]/).pop() || String(track?.title || track?.key || '');
+  // A track is named by an opaque reference; the server sends its file name alongside.
+  return String(track?.file_name || track?.title || '');
 }
 
 function getAlbumTrackDisplayNumber(track, index) {
@@ -42538,6 +42541,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       return {
         path: trackPath,
         trackId: String(track.track_id || ''),
+        fileFormat: String(track.file_format || ''),
         src,
         title: displayTitle,
         playbackTitle: String(track.title || '').trim(),
@@ -42566,7 +42570,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   });
   if (typeof buildAlbumTrackTableHtml !== 'function') {
     return componentGroups.flatMap((group) => group.tracks).map((track) => (
-      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
+      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-format="${escapeHtml(track.fileFormat)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
     )).join('');
   }
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
@@ -42594,6 +42598,7 @@ function buildPlayerTrackPayload(track, album = null) {
     src: `/track?path=${encodeURIComponent(track.path)}`,
     path: String(track.path || ''),
     ...(track.track_id ? { trackId: String(track.track_id) } : {}),
+    ...(track.file_format ? { fileFormat: String(track.file_format) } : {}),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',
@@ -43029,7 +43034,8 @@ async function playerTracksFromDevice(saved) {
     if (typeof path !== 'string' || !path) return null;
     rememberPlaybackResumeToken(path, track.resumeToken);
     const { resumeToken: _token, ...shown } = track;
-    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}) };
+    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}),
+      ...(answer.file_format ? { fileFormat: String(answer.file_format) } : {}) };
   });
 }
 
@@ -43169,6 +43175,7 @@ function restorePersistedPlaybackQueue(parsedState, currentTrackPath) {
           src: String(track.src || ''),
           path: String(track.path || ''),
           ...(track.trackId ? { trackId: String(track.trackId) } : {}),
+          ...(track.fileFormat ? { fileFormat: String(track.fileFormat) } : {}),
           title: String(track.title || ''),
           artist: String(track.artist || ''),
           ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
@@ -50111,6 +50118,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     src,
     path: trackPath,
     trackId: btn.getAttribute('data-track-id') || '',
+    fileFormat: btn.getAttribute('data-track-format') || '',
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

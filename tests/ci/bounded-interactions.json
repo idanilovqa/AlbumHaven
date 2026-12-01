@@ -12926,7 +12926,7 @@
     },
     {
       "id": "py:services/cover_reference_boundary.py#CoverReferenceBoundary.__call__",
-      "action": "Rewrite cover paths to references and add track references in each JSON/HTML response, and cover references to paths in each JSON request body, one batched store call each",
+      "action": "Rewrite cover and track paths to references (withholding gated location fields) in each JSON/HTML response, and references back to paths in each JSON request body and query string, one batched store call each",
       "entrypoints": [
         "py:music_app/services/cover_reference_boundary.py#CoverReferenceBoundary.__call__:middleware:MIDDLEWARE asgi"
       ],
@@ -12960,7 +12960,7 @@
     },
     {
       "id": "py:services/cover_reference_boundary.py#publish_track_references",
-      "action": "Add the track reference after every track path in one response body with a single batched store call (called per response by the boundary, not a background job)",
+      "action": "Replace every track path in one response body with its reference with a single batched store call (called per response by the boundary, not a background job)",
       "entrypoints": [
         "py:music_app/services/cover_reference_boundary.py#publish_track_references:publisher:name"
       ],

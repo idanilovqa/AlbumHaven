@@ -1150,12 +1150,13 @@ async function takeOverAtConfirmedPlace() {
   return playTrackFromPayload(payload, { startSeconds, ownershipClaimed: true });
 }
 
-function takenOverTrack({ path, track_id: trackId = '', track, position }) {
+function takenOverTrack({ path, track_id: trackId = '', file_format: fileFormat = '', track, position }) {
   const song = normalizePlaybackOwnershipTrack(track);
   return {
     src: `/track?path=${encodeURIComponent(path)}`,
     path,
     trackId,
+    fileFormat,
     title: song.title || 'Track',
     artist: song.artist,
     albumArtist: '',

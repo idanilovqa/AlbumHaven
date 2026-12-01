@@ -355,6 +355,7 @@ def test_build_status_payload_reflects_current_state_counters(app):
         "covers_total": 0,
         "covers_downloaded": 0,
         "covers_current_folder": "",
+        "covers_current_folder_name": "",
         "pending_cover_refresh_after_scan": True,
         "last_scan_display": format_timestamp(1716000000.0),
         "last_error": "scan warning",

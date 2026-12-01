@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test as base } from './baseFixtures.js';
+import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
 import { selectedPerformanceContractName } from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
@@ -796,11 +797,21 @@ export const test = base.extend({
         || fixture.tracks.length !== 12) {
       throw new Error(`Invalid gapless playback fixture manifest: ${manifestPath}`);
     }
-    await use(Object.freeze({
-      ...fixture,
-      manifestPath,
-      tracks: Object.freeze(fixture.tracks.map((track) => Object.freeze({ ...track }))),
-    }));
+    // Pages, the player and its socket name each song by the opaque reference the server gave
+    // its file; the fixture names its songs the same way (`path`) and keeps the file (`filePath`).
+    // The library may still be scanning them: wait, bounded, until every file is in its inventory.
+    const filePaths = fixture.tracks.map((track) => track.path);
+    let references = await trackReferencesForPaths(filePaths);
+    for (const deadline = Date.now() + 60000; references.size < filePaths.length && Date.now() < deadline;) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      references = await trackReferencesForPaths(filePaths);
+    }
+    const tracks = fixture.tracks.map((track) => {
+      const reference = references.get(track.path);
+      if (!reference) throw new Error(`Gapless fixture track is not in the library: ${track.title}`);
+      return Object.freeze({ ...track, path: reference, filePath: track.path });
+    });
+    await use(Object.freeze({ ...fixture, manifestPath, tracks: Object.freeze(tracks) }));
   },
 
   scanStatusSampler: async ({}, use) => {

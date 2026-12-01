@@ -181,3 +181,38 @@ def test_an_actor_that_cannot_be_resolved_reads_no_paths():
     app = Starlette()
     scope = {"type": "http", "app": app, "headers": [], "method": "GET", "path": "/", "query_string": b""}
     assert asyncio.run(boundary._reads_paths(scope)) is False
+
+
+def _websocket(app):
+    return {"type": "websocket", "app": app, "path": "/playback/pcm", "query_string": b"", "headers": []}
+
+
+def test_a_websocket_first_after_start_up_resolves_references_and_warms_the_cache(monkeypatch, references):
+    reference = references.reference(WINDOWS_TRACK)
+    middleware, app, seen = _boundary(monkeypatch, reads_paths=False, response_body=json.dumps(
+        {"path": WINDOWS_TRACK}).encode())
+    assert getattr(app.state, "track_path_references", None) is None
+
+    _run(middleware, _websocket(app), [
+        {"type": "websocket.receive", "text": json.dumps({"type": "open", "path": reference})}])
+    assert json.loads(seen["frame"]) == {"type": "open", "path": WINDOWS_TRACK}
+    assert isinstance(app.state.track_path_references, TrackPathReferences)
+
+    received = json.loads(_run(middleware, _http(app), [{"type": "http.request", "body": b"", "more_body": False}]))
+    assert received == {"path": reference}
+
+
+def test_an_http_request_first_after_start_up_publishes_references_and_a_websocket_then_resolves_them(
+        monkeypatch, references):
+    reference = references.reference(WINDOWS_TRACK)
+    middleware, app, seen = _boundary(monkeypatch, reads_paths=False, response_body=json.dumps(
+        {"path": WINDOWS_TRACK}).encode())
+    assert getattr(app.state, "track_path_references", None) is None
+
+    received = json.loads(_run(middleware, _http(app), [{"type": "http.request", "body": b"", "more_body": False}]))
+    assert received == {"path": reference}
+    assert isinstance(app.state.track_path_references, TrackPathReferences)
+
+    _run(middleware, _websocket(app), [
+        {"type": "websocket.receive", "text": json.dumps({"type": "open", "path": reference})}])
+    assert json.loads(seen["frame"]) == {"type": "open", "path": WINDOWS_TRACK}

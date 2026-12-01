@@ -471,6 +471,7 @@ export class CoverLookupActions {
       resolution: String(card.querySelector(selectors.resolution)?.textContent || '').trim(),
       source: String(card.querySelector(selectors.source)?.textContent || '').trim(),
       selected: card.classList.contains('is-active'),
+      suggested: card.classList.contains('is-suggested'),
     })), {
       image: this.coverLookup.remoteCoverImageWithinCardSelector,
       name: this.coverLookup.remoteCoverNameWithinCardSelector,
@@ -593,74 +594,76 @@ export class CoverLookupActions {
     };
   }
 
-  async reopenUntilSavedRemoteCoverIsActive(
-    openGallery,
-    expectedSource,
-    expectedCandidateId,
-    options = {},
-  ) {
-    const timeout = options.timeout || 30000;
-    let summaries = [];
-    let source = '';
-    await expect.poll(async () => {
-      if (!(await this.coverLookup.modal.isVisible())) {
-        await openGallery();
-        await this.waitForModalResultsReady({ timeout });
-      }
-      summaries = await this.readRemoteCandidateSummaries();
-      const savedCard = this.coverLookup.savedRemoteCoverCard;
-      if (!(await savedCard.isVisible())) {
-        await this.closeModal();
-        return false;
-      }
-      source = String(
-        await this.coverLookup.remoteCoverSourceWithin(savedCard).textContent() || '',
-      ).trim();
-      const active = String(await savedCard.getAttribute('class') || '')
-        .split(/\s+/)
-        .includes('is-active');
-      const retainedCandidate = summaries.find(
-        (candidate) => candidate.id === String(expectedCandidateId || ''),
-      );
-      const ready = active
-        && source.toLocaleLowerCase() === String(expectedSource).toLocaleLowerCase()
-        && retainedCandidate?.selected === false;
-      if (!ready) await this.closeModal();
-      return ready;
-    }, {
-      message: `Expected ${expectedSource} to persist as the selected linked remote cover with its retained candidate after reopen.`,
-      timeout,
-      intervals: [2000, 3000, 5000],
-    }).toBe(true);
-    return { source, remoteCandidates: summaries };
+  // Every painted LOCAL frame shows exactly these names in this order, the saved one alone selected, no loading
+  // placeholder, and none of them (nor a temporary picture) under Other art. Frames come from
+  // CoverLookup.startLocalCoverOrderObservation, which also records empty and loading frames.
+  expectLocalFramesShowOnly(samples, names, label, activeName = names.at(-1)) {
+    expect(samples.length, `${label}: painted frames`).toBeGreaterThan(0);
+    for (const sample of samples) {
+      const detail = `${label}: ${JSON.stringify(sample)}`;
+      expect(sample.names, `${detail}: the final names in the final order`).toEqual(names);
+      expect(sample.activeIndexes, `${detail}: only the saved cover is selected`).toEqual([names.indexOf(activeName)]);
+      expect(sample.localPlaceholders, `${detail}: no LOCAL loading placeholder`).toBe(0);
+      expect(sample.otherArtNames.filter(name => /^(?:unknown|image\.)/i.test(name) || names.includes(name)),
+        `${detail}: no LOCAL cover or temporary picture under Other art`).toEqual([]);
+    }
   }
 
-  async reopenUntilLocalCoverIsActive(openGallery, options = {}) {
-    const timeout = options.timeout || 30000;
-    let activeLocalCover = null;
-    let remoteCandidates = [];
-    await expect.poll(async () => {
-      if (!(await this.coverLookup.modal.isVisible())) {
-        await openGallery();
-        await this.waitForModalResultsReady({ timeout });
-      }
-      const hasActiveLocalCover = await this.coverLookup.activeLocalCoverCard.count() === 1;
-      activeLocalCover = hasActiveLocalCover
-        ? await this.readLocalCoverCardEvidence(
-          this.coverLookup.activeLocalCoverCard,
-          'active local cover',
-        )
-        : null;
-      remoteCandidates = await this.readRemoteCandidateSummaries();
-      const ready = /[\\/]cover\.jpg$/i.test(activeLocalCover?.sourcePath || '')
-        && !remoteCandidates.some((candidate) => candidate.selected);
-      if (!ready) await this.closeModal();
-      return ready;
-    }, {
-      message: 'Expected downloaded cover art to reopen as canonical local cover.jpg.',
-      timeout,
-      intervals: [2000, 3000, 5000],
-    }).toBe(true);
+  // Owner (B10/UI-2): one reopen shows the saved cover; a second open is never needed. Every painted frame of
+  // that one opening is recorded: no frame selects any other cover, and once LOCAL has loaded (UI-3: until then
+  // nothing reads Selected) every frame selects the saved one.
+  static localLoaded(sample) {
+    return !sample.loadingLines && !sample.localPlaceholders;
+  }
+
+  async observeOneOpening(openGallery, options = {}) {
+    const observation = await this.coverLookup.startOpeningObservation();
+    let samples;
+    try {
+      await openGallery();
+      await this.waitForModalResultsReady({ timeout: options.timeout || 30000 });
+    } finally {
+      samples = await this.coverLookup.finishOpeningObservation(observation);
+    }
+    return samples.filter(sample => sample.local + sample.remote > 0);
+  }
+
+  async reopenOnceAndReadSavedRemoteCover(openGallery, expectedSource, expectedCandidateId, options = {}) {
+    const painted = await this.observeOneOpening(openGallery, options);
+    const savedCard = this.coverLookup.savedRemoteCoverCard;
+    await expect(savedCard, `Expected ${expectedSource} to reopen as the selected linked remote cover.`)
+      .toHaveClass(/\bis-active\b/);
+    const source = String(await this.coverLookup.remoteCoverSourceWithin(savedCard).textContent() || '').trim();
+    expect(source.toLocaleLowerCase()).toBe(String(expectedSource).toLocaleLowerCase());
+    const remoteCandidates = await this.readRemoteCandidateSummaries();
+    expect(remoteCandidates.find(candidate => candidate.id === String(expectedCandidateId || ''))?.selected)
+      .toBe(false);
+    expect(painted.length).toBeGreaterThan(0);
+    expect(painted.filter(sample => sample.activeLocal || sample.activeRemote
+      || (CoverLookupActions.localLoaded(sample) && !sample.savedRemoteActive)),
+    'every painted frame of the one reopen selects the saved remote cover once LOCAL has loaded, and nothing else')
+      .toEqual([]);
+    return { source, remoteCandidates };
+  }
+
+  async reopenOnceAndReadCanonicalLocalCover(openGallery, options = {}) {
+    const painted = await this.observeOneOpening(openGallery, options);
+    await expect(this.coverLookup.activeLocalCoverCard,
+      'Expected downloaded cover art to reopen as canonical local cover.jpg.').toHaveCount(1);
+    const activeLocalCover = await this.readLocalCoverCardEvidence(
+      this.coverLookup.activeLocalCoverCard,
+      'active local cover',
+    );
+    expect(activeLocalCover.sourcePath).toMatch(/[\\/]cover\.jpg$/i);
+    const remoteCandidates = await this.readRemoteCandidateSummaries();
+    expect(remoteCandidates.filter(candidate => candidate.selected)).toEqual([]);
+    const reference = await this.coverReferences.coverReferenceForPath(activeLocalCover.sourcePath);
+    expect(painted.length).toBeGreaterThan(0);
+    expect(painted.filter(sample => sample.activeRemote || sample.savedRemoteActive
+      || (sample.activeLocal && sample.activeLocal !== reference)
+      || (CoverLookupActions.localLoaded(sample) && sample.activeLocal !== reference)),
+    'every painted frame of the one reopen selects the canonical local cover once LOCAL has loaded, and nothing else')
+      .toEqual([]);
     return { activeLocalCover, remoteCandidates };
   }
 
@@ -1506,6 +1509,34 @@ export class CoverLookupActions {
     return candidates;
   }
 
+  async readOtherArtCoverCandidates() {
+    const candidates = [];
+    const count = await this.coverLookup.otherArtItems.count();
+    for (let index = 0; index < count; index += 1) {
+      candidates.push(await this.readLocalCoverCardEvidence(
+        this.coverLookup.otherArtItems.nth(index),
+        `Other art cover candidate ${index + 1}`,
+      ));
+    }
+    return candidates;
+  }
+
+  // Owner (COVER-PASTE-SCROLL-TO-MATCH): extracting a picture the lookup already lists adds no card; the
+  // lookup scrolls to the existing card and it glows as the suggestion.
+  async expectExistingCardRevealedAndSuggested(card) {
+    await expect(card).toHaveClass(/\bis-suggested\b/);
+    await expect.poll(() => this.coverLookup.isCardInsideModalBody(card), {
+      message: 'Expected the matching card to be scrolled into the lookup.',
+    }).toBe(true);
+    // INT-028: a suggested card that is also selected keeps its blue frame with the green ring outside it.
+    if (/\bis-active\b/.test(await card.getAttribute('class') || '')) {
+      await expect(card).toHaveCSS('border-top-color', 'rgb(96, 165, 250)');
+      await expect(card).toHaveCSS('box-shadow', /^rgb\(52, 211, 153\) 0px 0px 0px 3px/);
+    } else {
+      await expect(card).toHaveCSS('border-top-color', 'rgb(52, 211, 153)');
+    }
+  }
+
   async readActiveLocalCoverEvidence(options = {}) {
     const timeout = options.timeout || 30000;
     await expect(this.coverLookup.activeLocalCoverCard).toHaveCount(1, { timeout });
@@ -1696,6 +1727,7 @@ export class CoverLookupActions {
       candidateFullSize,
       selectedCoverPath,
       updatedAlbum: payload.updated_album || null,
+      replacedCoverBackup: payload.replaced_cover_backup || null,
       immediateCoverState,
     };
   }

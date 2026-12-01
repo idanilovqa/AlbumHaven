@@ -1038,6 +1038,8 @@ function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true 
     state.coverLookup.modal.localInventoryLoaded = gallery.local_inventory_complete !== false;
   }
   if ('remote_cover' in gallery) state.coverLookup.modal.remoteCover = gallery.remote_cover || null;
+  // B10/UI-2: when the saved cover is a linked remote one, no local file stays selected from an earlier listing.
+  if (gallery.remote_cover && !state.coverLookup.modal.artboxSlot) state.coverLookup.modal.activeLocalSelectionRef = '';
   const task = gallery.task && typeof gallery.task === 'object' ? gallery.task : null;
   const candidateSnapshot = normalizeCoverLookupCandidateSnapshot(gallery.candidate_snapshot);
   state.coverLookup.modal.candidateSnapshot = candidateSnapshot;
@@ -2956,26 +2958,29 @@ function keepsDecodedCoverLookupPreview(current, next) {
     && previewSource(current) === previewSource(next);
 }
 
-function patchCoverLookupChildren(parent, incomingParent) {
-  const keyed = new Map();
-  parent.childNodes.forEach((child) => {
-    const key = coverLookupPatchKey(child);
-    if (key) keyed.set(key, child);
-  });
+// `shown` holds every keyed card and shell of the whole render, so a card whose gallery moved (a progress block or
+// a provider group appearing ahead of it, or its group run splitting) is moved, not rebuilt (FTC-COVERS-017, 036).
+function patchCoverLookupChildren(parent, incomingParent, shown) {
   let cursor = parent.firstChild;
   Array.from(incomingParent.childNodes).forEach((next) => {
     const key = coverLookupPatchKey(next);
-    const current = key ? keyed.get(key) : cursor;
-    keyed.delete(key);
+    const current = key ? shown.get(key) : cursor;
+    shown.delete(key);
     const reusable = current && current.nodeName === next.nodeName && coverLookupPatchKey(current) === key
       && !(next.classList?.contains('cover-lookup-art-preview-image') && !keepsDecodedCoverLookupPreview(current, next));
+    if (!reusable && !key && next.querySelector?.('[data-cover-lookup-item-key]')) {
+      // A new container (such as a provider group's gallery) still takes the shown cards it lists.
+      const container = parent.insertBefore(next.cloneNode(false), cursor);
+      patchCoverLookupChildren(container, next, shown);
+      return;
+    }
     if (!reusable) {
       parent.insertBefore(next, cursor);
       return;
     }
     if (current === cursor) cursor = cursor.nextSibling;
     else parent.insertBefore(current, cursor);
-    patchCoverLookupNode(current, next);
+    patchCoverLookupNode(current, next, shown);
   });
   while (cursor) {
     const stale = cursor;
@@ -2984,7 +2989,7 @@ function patchCoverLookupChildren(parent, incomingParent) {
   }
 }
 
-function patchCoverLookupNode(current, next) {
+function patchCoverLookupNode(current, next, shown) {
   if (current.nodeType !== 1) {
     if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
     return;
@@ -3005,7 +3010,7 @@ function patchCoverLookupNode(current, next) {
   Array.from(next.attributes).forEach(({ name, value }) => {
     if (current.getAttribute(name) !== value) current.setAttribute(name, value);
   });
-  patchCoverLookupChildren(current, next);
+  patchCoverLookupChildren(current, next, shown);
 }
 
 function replaceCoverLookupModalMarkup(body, markup) {
@@ -3019,7 +3024,13 @@ function replaceCoverLookupModalMarkup(body, markup) {
     // never reload.
     const incoming = document.createElement('template');
     incoming.innerHTML = markup;
-    patchCoverLookupChildren(body, incoming.content);
+    const shown = new Map();
+    body.querySelectorAll('[data-cover-lookup-item-key]').forEach((card) => {
+      shown.set(coverLookupPatchKey(card), card);
+      const shellKey = coverLookupPatchKey(card.parentElement);
+      if (shellKey) shown.set(shellKey, card.parentElement);
+    });
+    patchCoverLookupChildren(body, incoming.content, shown);
   } else {
     body.innerHTML = markup;
   }
@@ -3064,17 +3075,19 @@ function buildCoverLookupGalleryLoadingMarkup(modalState) {
       String(candidate?.thumbnail_url || candidate?.url || '').trim()
     ))
     : [];
+  // FTC-COVERS-062 (BUGFIX-19): cached candidates already show in their final place under POSSIBLE MATCHES, so
+  // REMOTE holds placeholders only for the saved remote cover and for candidates not known yet.
   const remoteCount = Math.max(
     Number(modalState?.expectedRemoteCount || 0) || 0,
     Array.isArray(modalState?.possibleMatches) ? modalState.possibleMatches.length : 0,
-  ) + savedRemoteCount;
-  const section = (title, key, count, cards = '') => count > 0 ? `
+  ) + savedRemoteCount - cachedRemoteCandidates.length;
+  const section = (title, key, count) => count > 0 ? `
     <section class="cover-lookup-section">
       <h4 class="cover-lookup-section-title">${title} · ${formatCoverLookupImageCount(count)}</h4>
       <div class="cover-lookup-gallery cover-lookup-gallery-loading">
-        ${cards}${buildCoverLookupGalleryLoadingCards(
+        ${buildCoverLookupGalleryLoadingCards(
           key,
-          count - (key === 'remote' ? cachedRemoteCandidates.length : 0),
+          count,
           key === 'local' ? buildCoverLookupSelectedCoverPreviewUrl(album) : '',
         )}
       </div>
@@ -3089,12 +3102,7 @@ function buildCoverLookupGalleryLoadingMarkup(modalState) {
   `;
   return `<div role="status" aria-label="Loading cover art">
     ${localMarkup}
-    ${section(
-      'REMOTE',
-      'remote',
-      remoteCount,
-      cachedRemoteCandidates.map((candidate) => buildCoverLookupCard(candidate, 'remote')).join(''),
-    )}
+    ${section('REMOTE', 'remote', remoteCount)}
   </div>`;
 }
 
@@ -4302,6 +4310,23 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
   return previousGallery;
 }
 
+// A linked-only remote save writes no file: the next opening shows that cover as the selected REMOTE card at once,
+// with no LOCAL file selected, instead of the gallery from before the save.
+function cacheOptimisticLinkedRemoteCoverGallery(album, remoteCover) {
+  const previousGallery = cachedCoverLookupGalleryPayload(album);
+  if (!previousGallery || !remoteCover || typeof remoteCover !== 'object') return null;
+  const unselected = (covers) => (Array.isArray(covers) ? covers : []).map((cover) => ({ ...cover, is_active: false }));
+  cacheCoverLookupGalleryPayload(album, {
+    ...previousGallery,
+    active_cover_ref: '',
+    selected_source_cover_ref: '',
+    remote_cover: remoteCover,
+    local_covers: unselected(previousGallery.local_covers),
+    other_art: unselected(previousGallery.other_art),
+  });
+  return previousGallery;
+}
+
 function restoreCoverLookupGalleryAfterRemoteSaveFailure(album, pendingRemoteSave, taskId) {
   const currentGallery = cachedCoverLookupGalleryPayload(album);
   const currentSelectionPath = String(
@@ -5473,7 +5498,8 @@ async function saveLocalCoverFromLookup(sourceRef) {
   if (!album || !sourceRef || state.coverLookup.modal.saving || isCoverLookupMutationBlockingControls(album)
       || repeatsPendingCoverLookupSave(album, choice)) return;
   const inventoryKey = buildCoverLookupGalleryCacheKey(album);
-  const listedCovers = state.coverLookup.modal.localCovers;
+  // An Other art picture chosen as the cover keeps its name in the reopened LOCAL section (FTC-COVERS-061).
+  const listedCovers = [...(state.coverLookup.modal.localCovers || []), ...(state.coverLookup.modal.otherArt || [])];
   let previousAlbum = null;
   let previousGallery = null;
   let previousInventoryMutationSnapshot = null;
@@ -5871,12 +5897,9 @@ async function saveRemoteCoverFromLookup() {
     const acceptedTaskId = String(data.task?.id || taskId || '').trim();
     let previousGallery = null;
     if (acceptedTaskId && selectedMatch) {
-      previousGallery = cacheOptimisticRemoteCoverGallery(
-        album,
-        selectedMatch,
-        optimisticCoverRef,
-        acceptedTaskId,
-      );
+      previousGallery = optimisticCoverRef
+        ? cacheOptimisticRemoteCoverGallery(album, selectedMatch, optimisticCoverRef, acceptedTaskId)
+        : cacheOptimisticLinkedRemoteCoverGallery(album, data.optimistic_remote_cover);
       const acceptedTask = data.task && typeof data.task === 'object' ? data.task : null;
       if (acceptedTask) {
         const optimisticPreviewUrl = String(

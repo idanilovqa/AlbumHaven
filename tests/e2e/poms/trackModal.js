@@ -35,6 +35,7 @@ export class TrackModal extends BasePage {
     this.discTotals = this.dialog.locator('.album-track-table__disc-total');
     this.coverImage = page.locator(this.coverImageSelector);
     this.detailedCoverImage = page.locator(this.detailedCoverImageSelector);
+    this.artQualityAlert = page.locator(this.artQualityAlertSelector);
     this.coverPlaceholder = page.locator(this.coverPlaceholderSelector);
     this.missingArtbox = page.locator(this.missingArtboxSelector);
     this.playButtons = page.locator(this.playButtonSelector);
@@ -301,6 +302,47 @@ export class TrackModal extends BasePage {
 
   get detailedCoverImageSelector() {
     return this.coverImageSelector;
+  }
+
+  get artQualityAlertSelector() {
+    return '#track-modal .album-details-art-quality-alert';
+  }
+
+  // COV-009: records, in every painted frame, whether Album Details shows the poor-art alert and which cover it shows.
+  async startArtQualityAlertObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record the rendered Album Details alert per frame.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const alert = document.querySelector(selectors.alert);
+        const image = document.querySelector(selectors.cover);
+        const entry = {
+          alert: Boolean(alert && alert.getClientRects().length),
+          coverSrc: String(image?.getAttribute('data-production-cover-src') || image?.getAttribute('src') || ''),
+        };
+        const previous = observation.samples.at(-1);
+        if (!previous || previous.alert !== entry.alert || previous.coverSrc !== entry.coverSrc) {
+          observation.samples.push(entry);
+        }
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { alert: this.artQualityAlertSelector, cover: this.detailedCoverImageSelector });
+  }
+
+  async finishArtQualityAlertObservation(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the Album Details alert frames.
+      return await handle.evaluate((observation) => {
+        observation.stop();
+        return observation.samples;
+      });
+    } finally {
+      await handle.dispose();
+    }
   }
 
   get coverPlaceholderSelector() {

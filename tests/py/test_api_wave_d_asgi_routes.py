@@ -4511,6 +4511,7 @@ def test_asgi_cover_lookup_save_remote_queues_selected_candidate(app, monkeypatc
     assert payload["optimistic_remote_album_url"] == ""
     assert payload["optimistic_remote_width"] == 1000
     assert payload["optimistic_remote_height"] == 1000
+    assert payload["optimistic_remote_cover"] is None
     assert payload["task"]["selected_candidate_id"] == "candidate-1"
     assert "gallery" not in payload
     assert update_calls[0]["config"] is app.config
@@ -4527,6 +4528,59 @@ def test_asgi_cover_lookup_save_remote_queues_selected_candidate(app, monkeypatc
     assert queued_calls[0]["kwargs"]["library_state"] is asgi_app.state.library_state
     assert queued_calls[0]["kwargs"]["user_agent"] == app.config["MUSICBRAINZ_USER_AGENT"]
     assert queued_calls[0]["kwargs"]["cover_selection_origin"] == "user"
+
+
+def test_asgi_cover_lookup_save_remote_returns_the_linked_remote_card_for_a_display_only_cover(app, monkeypatch):
+    # B10/UI-2: a linked-only cover writes no file, so Cover Look Up reopens with this REMOTE card selected at once.
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+    from music_app.services import cover_lookup_tasks
+    from music_app.services.cover_state import active_remote_cover_for_track_paths
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Linked Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    app.library_state["file_cache"][str(track_path)] = {"path": str(track_path)}
+    reset_cover_lookup_runtime_state()
+    task_id, _ = cover_lookup_tasks.create_cover_lookup_task(_album_payload(track_path), {str(track_path)})
+    candidate = {
+        "id": "spotify-1",
+        "art_kind": "cover",
+        "url": "https://images.example/spotify.jpg",
+        "thumbnail_url": "https://images.example/spotify-thumb.jpg",
+        "source": "spotify",
+        "source_label": "Spotify",
+        "album_url": "https://open.example/album/1",
+        "width": 640,
+        "height": 640,
+        "display_only": True,
+    }
+    cover_lookup_tasks.update_cover_lookup_task(task_id, status="completed", possible_matches=[candidate])
+    monkeypatch.setattr(asgi_routes, "queue_cover_lookup_save_remote_task", lambda *args, **kwargs: None)
+    asgi_app = _make_wave_d_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app,
+        "POST",
+        "/utilities/cover-lookup/save-remote",
+        json_body={"album": _album_payload(track_path), "task_id": task_id, "candidate_id": "spotify-1"},
+    )
+
+    assert status == 200
+    payload = _decode_json(body)
+    assert payload["optimistic_cover_path"] == ""
+    # The same card the gallery lists once the worker persists the linked cover.
+    persisted = active_remote_cover_for_track_paths({str(track_path): {
+        "remote_cover_url": candidate["url"],
+        "remote_cover_thumbnail_url": candidate["thumbnail_url"],
+        "remote_cover_source": candidate["source"],
+        "remote_cover_source_label": candidate["source_label"],
+        "remote_cover_album_url": candidate["album_url"],
+        "remote_cover_width": candidate["width"],
+        "remote_cover_height": candidate["height"],
+    }}, {str(track_path)})
+    assert payload["optimistic_remote_cover"] == persisted
+    assert payload["optimistic_remote_cover"]["resolution"] == "640x640"
 
 
 @pytest.mark.parametrize(

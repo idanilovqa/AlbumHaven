@@ -184,7 +184,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
 
     const reopened = await stepLogger.step(
       'Verify the saved Spotify link remains active after reopening Cover Lookup',
-      async () => coverLookupActions.reopenUntilSavedRemoteCoverIsActive(
+      async () => coverLookupActions.reopenOnceAndReadSavedRemoteCover(
         () => trackModalActions.openCoverLookup(),
         'SPOTIFY',
         selectedCandidate.id,

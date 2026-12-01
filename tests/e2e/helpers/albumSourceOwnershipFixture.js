@@ -95,7 +95,7 @@ export async function removeAlbumSourceOwnershipFixture(fixture) {
   await fs.rm(resolved, { recursive: true });
 }
 
-export async function createUndersizedAlbumArtwork(coverPath, token) {
+export async function createUndersizedAlbumArtwork(coverPath, token, edge = 640) {
   if (!/^[a-z0-9]+$/u.test(token)) throw new Error('Invalid artwork ownership token');
   const root = path.resolve(resolveWritableFixtureMediaRoot());
   const folder = path.dirname(path.resolve(coverPath));
@@ -103,7 +103,8 @@ export async function createUndersizedAlbumArtwork(coverPath, token) {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Artwork must belong to generated fixture media');
   const artworkPath = path.join(folder, `e2e-undersized-${token}.png`);
   await execFileAsync(resolvePlaywrightPython(process.env), ['-c',
-    'from PIL import Image; import sys; Image.new("RGB", (640, 640), "green").save(sys.argv[1])', artworkPath],
+    'from PIL import Image; import sys; edge = int(sys.argv[2]); Image.new("RGB", (edge, edge), "green").save(sys.argv[1])',
+    artworkPath, String(edge)],
   { windowsHide: true });
   return { artworkPath, cleanup: () => fs.unlink(artworkPath) };
 }

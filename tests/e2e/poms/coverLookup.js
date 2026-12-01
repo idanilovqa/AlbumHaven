@@ -555,6 +555,16 @@ export class CoverLookup extends BasePage {
     return card.locator(this.localCoverResolutionWithinCardSelector).first();
   }
 
+  // A card is revealed when it lies wholly inside the modal body's visible scroll box.
+  isCardInsideModalBody(card) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the card and modal body geometry only.
+    return card.evaluate((element, bodySelector) => {
+      const body = document.querySelector(bodySelector)?.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return Boolean(body && box.height > 0 && box.top >= body.top - 0.5 && box.bottom <= body.bottom + 0.5);
+    }, this.modalBodySelector);
+  }
+
   localCoverCardByName(name) {
     return this.localCoverCards.filter({
       has: this.page.getByText(name, { exact: true }),
@@ -637,6 +647,18 @@ export class CoverLookup extends BasePage {
             .some(element => element.textContent.includes('No local cover art')),
           activeLocal: String(body.querySelector('[data-cover-lookup-local-active]')
             ?.getAttribute('data-select-local-cover') || ''),
+          activeRemote: String(body.querySelector('[data-select-remote-cover].is-active')
+            ?.getAttribute('data-select-remote-cover') || ''),
+          savedRemoteActive: Boolean(body.querySelector('[data-cover-lookup-saved-remote].is-active')),
+          // INT-028: the lookup opens at its top row with the selected cover in view.
+          scrollTop: body.scrollTop,
+          activeInView: (() => {
+            const active = body.querySelector('.cover-lookup-art-card.is-active');
+            if (!active) return null;
+            const box = active.getBoundingClientRect();
+            const view = body.getBoundingClientRect();
+            return box.height > 0 && box.top >= view.top - 0.5 && box.bottom <= view.bottom + 0.5;
+          })(),
           selectedImageComplete: Boolean(selectedImage?.complete && selectedImage.naturalWidth > 0),
         });
       };
@@ -671,33 +693,230 @@ export class CoverLookup extends BasePage {
     }
   }
 
+  // Owner (2026-11-15, 2026-11-29): a reopen paints every LOCAL card at once, in its final order and with its
+  // final name. Every painted frame while the modal is shown is recorded, including frames whose LOCAL section is
+  // still empty or loading, so a late first paint or a transient name is caught.
   async startLocalCoverOrderObservation() {
-    // parity-check: allow-read-only-measurement-evaluate -- record every rendered LOCAL order without driving app state.
-    return this.modalBody.evaluateHandle((body) => {
-      const observation = { samples: [] };
+    // parity-check: allow-read-only-measurement-evaluate -- record every rendered LOCAL frame without driving app state.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const text = (element) => String(element?.textContent || '').replace(/\s+/g, ' ').trim();
       const sample = () => {
-        const modal = body.closest('#cover-lookup-modal');
-        if (!modal || modal.hidden) return;
+        const modal = document.getElementById('cover-lookup-modal');
+        const body = document.getElementById('cover-lookup-modal-body');
+        if (!modal || !body || modal.hidden || modal.hasAttribute('data-awaiting-identity')
+          || !body.getClientRects().length) return;
         const localSection = Array.from(body.querySelectorAll('.cover-lookup-section')).find((section) => (
-          /^LOCAL(?:\s|В·|$)/.test(String(section.querySelector('.cover-lookup-section-title')?.textContent || '').trim())
+          /^LOCAL(?:\s|·|$)/.test(text(section.querySelector('.cover-lookup-section-title')))
         ));
         const cards = Array.from(
           localSection?.querySelector(':scope > .cover-lookup-gallery')
             ?.querySelectorAll('[data-select-local-cover]') || [],
         );
-        if (!cards.length) return;
-        observation.samples.push({
+        const otherArtTitle = Array.from(body.querySelectorAll('.cover-lookup-subsection-title'))
+          .find((title) => text(title).startsWith('Other art'));
+        let otherArtGallery = otherArtTitle?.nextElementSibling || null;
+        while (otherArtGallery && !otherArtGallery.classList.contains('cover-lookup-gallery')) {
+          otherArtGallery = otherArtGallery.nextElementSibling;
+        }
+        const entry = {
           paths: cards.map(card => String(card.getAttribute('data-select-local-cover') || '').trim()),
+          names: cards.map(card => text(card.querySelector('.cover-lookup-art-name'))),
           activeIndexes: cards.flatMap((card, index) => (
             card.hasAttribute('data-cover-lookup-local-active') ? [index] : []
           )),
-        });
+          localPlaceholders: body.querySelectorAll('[data-cover-lookup-loading-section="local"]').length,
+          otherArtNames: Array.from(otherArtGallery?.querySelectorAll('[data-cover-lookup-item-key]') || [])
+            .map(item => text(item.querySelector('.cover-lookup-art-name')) || text(item)),
+          saveEnabled: (() => {
+            const save = document.querySelector(selectors.save);
+            return Boolean(save && !save.disabled && save.getAttribute('aria-disabled') !== 'true');
+          })(),
+        };
+        const previous = observation.samples.at(-1);
+        if (previous && JSON.stringify(previous) === JSON.stringify(entry)) return;
+        observation.samples.push(entry);
       };
-      observation.observer = new MutationObserver(sample);
-      observation.observer.observe(body, { childList: true, subtree: true });
-      sample();
+      const frame = () => {
+        if (!running) return;
+        sample();
+        requestAnimationFrame(frame);
+      };
+      // A DOM change samples in its next frame, and every frame samples, so each painted state is recorded once.
+      observation.observer = new MutationObserver(() => requestAnimationFrame(sample));
+      observation.observer.observe(document.getElementById('cover-lookup-modal') || document.body, {
+        attributes: true, childList: true, subtree: true,
+      });
+      requestAnimationFrame(frame);
       return observation;
+    }, { save: this.saveRemoteButtonSelector });
+  }
+
+  // UI-3 / COV-004: which REMOTE cards are suggested (green) and which are selected (blue) in every painted frame.
+  async startRemoteSuggestionObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record rendered suggestion and selection frames only.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const modal = document.querySelector(selectors.modal);
+        if (modal && !modal.hidden && !modal.hasAttribute('data-awaiting-identity')) {
+          const cards = Array.from(document.querySelectorAll(`${selectors.body} [data-select-remote-cover]`));
+          const ids = (className) => cards.filter(card => card.classList.contains(className))
+            .map(card => String(card.getAttribute('data-select-remote-cover') || ''));
+          const entry = { suggested: ids('is-suggested'), active: ids('is-active'), remote: cards.length };
+          if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(entry)) observation.samples.push(entry);
+        }
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { modal: this.modalSelector, body: this.modalBodySelector });
+  }
+
+  // NEW-LOOKUP-CARD: the notification titles in drawer order, in every painted frame.
+  async startDrawerOrderObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record the rendered drawer order per frame.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const titles = Array.from(document.querySelectorAll(selectors.card))
+          .filter(card => card.getClientRects().length)
+          .map(card => String(card.querySelector(selectors.title)?.textContent || '').trim());
+        if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(titles)) observation.samples.push(titles);
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector });
+  }
+
+  async finishFrameObservation(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read a frame observer.
+      return await handle.evaluate((observation) => {
+        observation.stop();
+        return observation.samples;
+      });
+    } finally {
+      await handle.dispose();
+    }
+  }
+
+  // UI-032: the album-name link's hover presentation.
+  readAlbumDetailsLinkStyle() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the hovered link's computed style only.
+    return this.albumDetailsLink.evaluate((link) => {
+      const style = getComputedStyle(link);
+      return { background: style.backgroundColor, decoration: style.textDecorationLine };
     });
+  }
+
+  // Records the album's notification card text in every painted frame, so a brief wrong label is caught.
+  async startTaskStatusObservation(taskTitle) {
+    // parity-check: allow-read-only-measurement-evaluate -- record the rendered notification card text per frame.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const card = Array.from(document.querySelectorAll(selectors.card)).find(item => (
+          String(item.querySelector(selectors.title)?.textContent || '').includes(selectors.taskTitle)
+        ));
+        const status = String(card?.textContent || '').replace(/\s+/g, ' ').trim();
+        if (observation.samples.at(-1) !== status) observation.samples.push(status);
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector, taskTitle });
+  }
+
+  // UI-3 / COV-004: which REMOTE cards are suggested (green) and which are selected (blue) in every painted frame.
+  async startRemoteSuggestionObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record rendered suggestion and selection frames only.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const modal = document.querySelector(selectors.modal);
+        if (modal && !modal.hidden && !modal.hasAttribute('data-awaiting-identity')) {
+          const cards = Array.from(document.querySelectorAll(`${selectors.body} [data-select-remote-cover]`));
+          const ids = (className) => cards.filter(card => card.classList.contains(className))
+            .map(card => String(card.getAttribute('data-select-remote-cover') || ''));
+          const entry = { suggested: ids('is-suggested'), active: ids('is-active'), remote: cards.length };
+          if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(entry)) observation.samples.push(entry);
+        }
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { modal: this.modalSelector, body: this.modalBodySelector });
+  }
+
+  // NEW-LOOKUP-CARD: the notification titles in drawer order, in every painted frame.
+  async startDrawerOrderObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record the rendered drawer order per frame.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const titles = Array.from(document.querySelectorAll(selectors.card))
+          .filter(card => card.getClientRects().length)
+          .map(card => String(card.querySelector(selectors.title)?.textContent || '').trim());
+        if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(titles)) observation.samples.push(titles);
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector });
+  }
+
+  async finishFrameObservation(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read a frame observer.
+      return await handle.evaluate((observation) => {
+        observation.stop();
+        return observation.samples;
+      });
+    } finally {
+      await handle.dispose();
+    }
+  }
+
+  // UI-032: the album-name link's hover presentation.
+  readAlbumDetailsLinkStyle() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the hovered link's computed style only.
+    return this.albumDetailsLink.evaluate((link) => {
+      const style = getComputedStyle(link);
+      return { background: style.backgroundColor, decoration: style.textDecorationLine };
+    });
+  }
+
+  // Records the album's notification card text in every painted frame, so a brief wrong label is caught.
+  async startTaskStatusObservation(taskTitle) {
+    // parity-check: allow-read-only-measurement-evaluate -- record the rendered notification card text per frame.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const card = Array.from(document.querySelectorAll(selectors.card)).find(item => (
+          String(item.querySelector(selectors.title)?.textContent || '').includes(selectors.taskTitle)
+        ));
+        const status = String(card?.textContent || '').replace(/\s+/g, ' ').trim();
+        if (observation.samples.at(-1) !== status) observation.samples.push(status);
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector, taskTitle });
   }
 
   readOtherArtLocalPaths() {
@@ -711,6 +930,7 @@ export class CoverLookup extends BasePage {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- stop and read the rendered LOCAL order observer.
       return await handle.evaluate((observation) => {
+        observation.stop();
         observation.observer.disconnect();
         return observation.samples;
       });

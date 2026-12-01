@@ -8085,6 +8085,67 @@ require('node:test')('failed accepted remote save restores the previously cached
   );
 });
 
+require('node:test')('a linked-only remote save reopens with its REMOTE card selected and no LOCAL file selected', async () => {
+  const album = { key: 'fleet-foxes', tracks: [{ path: 'N:/Music/Fleet Foxes/01.flac' }] };
+  const remoteCover = {
+    id: 'saved-remote:abc',
+    url: 'https://images.example/spotify.jpg',
+    thumbnail_url: 'https://images.example/spotify-thumb.jpg',
+    source: 'spotify',
+    width: 640,
+    height: 640,
+    resolution: '640x640',
+  };
+  const context = loadHelper({
+    deepCloneJson: value => JSON.parse(JSON.stringify(value)),
+    getAlbumPathSignature: () => 'fleet-foxes',
+    getAlbumRequestKey: value => String(value?.key || ''),
+    showToast: () => {},
+  });
+  context.cacheCoverLookupGalleryPayload(album, {
+    ok: true,
+    local_inventory_complete: true,
+    active_cover_ref: 'N:/Music/Fleet Foxes/cover.jpg',
+    selected_source_cover_ref: 'N:/Music/Fleet Foxes/cover.jpg',
+    local_covers: [{ candidate_cover_ref: 'N:/Music/Fleet Foxes/cover.jpg', is_active: true }],
+    other_art: [],
+  });
+  context.state.coverLookup.tasks = [{ id: 'fleet-save', status: 'completed' }];
+  context.state.coverLookup.optimisticAlbumCovers = {};
+  context.state.coverLookup.modal = {
+    album,
+    taskId: 'fleet-save',
+    selectedRemoteId: 'spotify-1',
+    possibleMatches: [{ id: 'spotify-1', url: remoteCover.url, source: 'spotify', display_only: true }],
+  };
+  context.closeCoverLookupModal = () => {};
+  context.syncCoverLookupAlbumReferences = () => {};
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  context.ensureCoverLookupPolling = () => {};
+  context.renderCoverLookupDrawer = () => {};
+  context.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      optimistic_cover_ref: '',
+      optimistic_remote_cover: remoteCover,
+      task: { id: 'fleet-save', status: 'running', save_generation: 'linked-save' },
+    }),
+  });
+
+  await context.saveRemoteCoverFromLookup();
+
+  const cached = JSON.parse(JSON.stringify(context.cachedCoverLookupGalleryPayload(album)));
+  assert.deepEqual(cached.remote_cover, remoteCover);
+  assert.equal(cached.selected_source_cover_ref, '');
+  assert.deepEqual(cached.local_covers.map(cover => cover.is_active), [false]);
+
+  // A LOCAL selection read from an earlier listing never outlives the saved linked remote cover.
+  context.state.coverLookup.modal = { album, activeLocalSelectionRef: 'N:/Music/Fleet Foxes/cover.jpg', localCovers: [] };
+  context.applyCoverLookupGalleryPayload({ ...cached, local_covers: [{ ...cached.local_covers[0] }] });
+  assert.equal(context.state.coverLookup.modal.activeLocalSelectionRef, '');
+});
+
 require('node:test')('an unowned remote save cannot mutate the cached LOCAL gallery', () => {
   const album = { key: 'fleet-foxes' };
   const originalGallery = {
@@ -8918,6 +8979,46 @@ require('node:test')('progressive provider rendering appends without moving exis
     laterCandidates.map(candidate => candidate.id),
     'new provider cards append after every card already visible in the modal',
   );
+});
+
+require('node:test')('loading Cover Lookup shows each cached candidate once, in its final POSSIBLE MATCHES place', () => {
+  const bodyElement = { innerHTML: '', scrollTop: 0 };
+  const context = loadHelper({ escapeHtml: (value) => String(value ?? '') });
+  context.getCoverLookupModalElements = () => ({
+    overlay: {},
+    body: bodyElement,
+    subtitle: { textContent: '' },
+    status: null,
+    saveRemote: null,
+  });
+  const candidates = ['first', 'second', 'third'].map((id) => ({
+    id,
+    source: 'apple',
+    art_kind: 'cover',
+    url: `https://images.example/${id}.jpg`,
+    thumbnail_url: `https://images.example/${id}-thumb.jpg`,
+  }));
+  context.state.coverLookup.modal = {
+    album: { album_artist: 'Artist', name: 'Album' },
+    loading: true,
+    expectedRemoteCount: 3,
+    localCovers: [],
+    pastedImages: [],
+    otherArt: [],
+    possibleMatches: candidates,
+  };
+
+  context.renderCoverLookupModal();
+
+  for (const { id } of candidates) {
+    assert.equal(
+      (bodyElement.innerHTML.match(new RegExp(`data-select-remote-cover="${id}"`, 'g')) || []).length,
+      1,
+      `${id} renders once while LOCAL loads`,
+    );
+  }
+  assert.doesNotMatch(bodyElement.innerHTML, />REMOTE ·/);
+  assert.match(bodyElement.innerHTML, />POSSIBLE MATCHES · 3 images</);
 });
 
 require('node:test')('loading Cover Lookup renders only known gallery card placeholders', () => {
@@ -9955,4 +10056,54 @@ require('node:test')('LOCAL cover delete buttons use the shared Button disabled 
   });
   context.syncCoverLookupSaveButton();
   assert.deepEqual(deleteButtons.map((item) => [item.disabled, item.attributes['aria-disabled']]), [[false, 'false'], [false, 'false']]);
+});
+
+require('node:test')('FTC-COVERS-061: an Other art picture saved as the cover reopens in LOCAL under its own name', async () => {
+  const sourcePath = 'C:/music/Mastodon/Art/Front-Larger.jpg';
+  const album = {
+    key: 'mastodon::crack-the-skye::2009',
+    cover_ref: 'C:/music/Mastodon/cover.jpg',
+    tracks: [{ path: 'C:/music/Mastodon/01.flac' }],
+  };
+  const signature = (value) => (value?.tracks || []).map((track) => String(track?.path || '')).join('|');
+  const context = loadHelper({
+    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
+    showToast: () => {},
+    buildTrackPathSignature: signature,
+    getAlbumPathSignature: signature,
+    persistCoverLookupNotificationTasks: () => {},
+    buildCoverUrl: () => '/cover?chosen',
+    fetch: () => new Promise(() => {}),
+  });
+  const otherArt = { candidate_cover_ref: sourcePath, filename: 'Front-Larger.jpg', relative_path: 'Art\Front-Larger.jpg' };
+  context.state.coverLookup = {
+    modal: {
+      album,
+      taskId: '',
+      pendingLocalRef: sourcePath,
+      selectedRemoteId: '',
+      localCovers: [{ candidate_cover_ref: album.cover_ref, relative_path: 'cover.jpg', is_active: true }],
+      otherArt: [otherArt],
+    },
+    tasks: [],
+    optimisticAlbumCovers: {},
+  };
+  context.closeCoverLookupModal = () => {};
+  context.markAlbumCoverRefsFresh = () => {};
+  context.syncCoverLookupAlbumReferences = () => {};
+  context.refreshCoverLookupAlbumArtwork = () => {};
+  context.cacheCoverLookupGalleryPayload(album, {
+    ok: true,
+    local_inventory_complete: true,
+    selected_source_cover_ref: album.cover_ref,
+    local_covers: context.state.coverLookup.modal.localCovers,
+    other_art: [otherArt],
+  });
+
+  context.saveLocalCoverFromLookup(sourcePath);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const active = context.cachedCoverLookupGalleryPayload(album).local_covers.find((cover) => cover.is_active);
+  assert.equal(active.candidate_cover_ref, sourcePath);
+  assert.equal(active.relative_path, 'Art\Front-Larger.jpg', 'the reopened card is never an unnamed "Cover art" card');
 });

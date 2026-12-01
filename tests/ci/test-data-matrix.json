@@ -1874,18 +1874,24 @@
     "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-032 current 1200px cover clears stale poor-quality alert",
     "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
     "executionWave": 1,
     "databaseScenarios": [
       "cover-quality:stale-dimensions"
     ],
     "filesystemScenarios": [
-      "covers:approved-existing-pool"
+      "covers:approved-existing-pool",
+      "media-copy:poor-art-alert-clears"
     ],
     "expectedContracts": [
-      "current-cover-dimensions"
+      "current-cover-dimensions",
+      "album-details-poor-art-alert-follows-saved-cover"
     ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:poor-art-alert-clears",
+      "filesystemCopy": "media/cases/poor-art-alert-clears"
+    },
     "ownerApproval": "approved"
   },
   {
@@ -4194,6 +4200,63 @@
       "notification-drawer-remains-open-behind-cover-lookup"
     ],
     "globalMutationReason": "Requires a managed application restart after persisting provider candidates.",
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-061 a clipboard-pasted cover reopens as one saved card at once and after waiting",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:clipboard-paste-reopen"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:clipboard-paste-reopen"
+    ],
+    "expectedContracts": [
+      "clipboard-paste-reopen-paints-final-cards",
+      "repeat-paste-reveals-existing-card",
+      "other-art-kept-after-paste",
+      "other-art-choice-lists-only-in-local"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:clipboard-paste-reopen",
+      "filesystemCopy": "media/cases/clipboard-paste-reopen"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-062 a new search card opens fast and its suggestion stays green until picked",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:suggestion-and-opening"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:suggestion-and-opening"
+    ],
+    "expectedContracts": [
+      "new-search-card-first-at-once",
+      "searching-card-opens-within-budget",
+      "suggestion-green-never-selected-until-picked",
+      "lookup-opens-at-top-with-selection-in-view",
+      "album-link-underline-only"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:suggestion-and-opening",
+      "filesystemCopy": "media/cases/suggestion-and-opening"
+    },
     "ownerApproval": "approved"
   },
   {

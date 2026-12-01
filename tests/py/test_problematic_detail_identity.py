@@ -155,6 +155,8 @@ def test_problematic_detail_without_a_matching_album_runs_no_whole_library_dupli
         {"ALBUM_HAVEN_APP_DATABASE_URL": "pf-no-key-duplicates"}, connect=lambda _url: Connection(),
     )
     monkeypatch.setattr(repository, "queue_utility_projection_prewarm", lambda _kind: None)
+    # A migrated database: the year key's own keyed duplicate read (its album only) may run.
+    monkeypatch.setattr(browse, "_DUPLICATE_IDENTITY_HELPERS_READY", {"pf-no-key-duplicates"})
 
     rows = repository._load_problematic_file_rows(album_key="nobody::no such album::year::2001")
 

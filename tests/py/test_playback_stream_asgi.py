@@ -895,8 +895,37 @@ def test_waveform_route_rejects_simultaneous_path_and_loop_id_before_resolution(
     )
 
     assert status == 400
-    assert decode_json(body) == {"error": "Provide either path or loop_id, not both"}
+    assert decode_json(body) == {"error": "Provide one of path, track or loop_id"}
     assert resolver_calls == []
+
+
+def test_waveform_route_finds_a_track_by_its_reference_and_refuses_an_unknown_one(playback_app, media_path):
+    from music_app.services.waveform_peaks import WaveformPeaks
+    from tests.py.asgi_testing import name_track_file
+
+    class RegistryDouble:
+        def __init__(self) -> None:
+            self.calls: list[Path] = []
+
+        async def run(self, path: Path, *, bins: int, current: bool = False) -> WaveformPeaks:
+            self.calls.append(path)
+            return WaveformPeaks(left=(0.5,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    registry = RegistryDouble()
+    playback_app.state.waveform_peaks_registry = registry
+    reference = name_track_file(playback_app, media_path)
+    foreign = name_track_file(playback_app, media_path, library_id=2)
+
+    status, _headers, _body = run_asgi_request(playback_app, "GET", "/playback/waveform", query={"track": reference})
+    unknown = [run_asgi_request(playback_app, "GET", "/playback/waveform", query={"track": value})[0]
+               for value in (foreign, "TrackReference00000404", "../../../../etc/passwd")]
+    both = run_asgi_request(playback_app, "GET", "/playback/waveform",
+                            query={"track": reference, "path": str(media_path)})[0]
+
+    assert status == 200
+    assert registry.calls == [media_path]
+    assert unknown == [404, 404, 404]
+    assert both == 400
 
 
 @pytest.mark.parametrize("loop_id", ["missing-loop", "../outside"])
@@ -3948,3 +3977,77 @@ def test_waveform_route_answers_a_finished_playing_song_build_without_streaming(
         assert payload == {"left": [0.75] * 720, "right": [0.5] * 720, "sampleCount": 720}
     else:
         assert payload == {"error": "waveform peak job already active"}
+
+
+def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknown_ones(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    from tests.py.asgi_testing import name_track_file
+
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_sample_rate",
+        lambda path: 44_100 if path == media_path else 0,
+    )
+    reference = name_track_file(playback_app, media_path)
+    foreign = name_track_file(playback_app, media_path, library_id=2)
+    by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
+
+    async def opened() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json({"type": "probe", "requestId": 7, "track": reference})
+            assert (await socket.receive_json())["sampleRate"] == 44_100
+            await socket.send_json({**by_reference, "track": reference})
+            assert (await socket.receive_json())["type"] == "metadata"
+
+    async def refused(control: dict[str, object], code: int) -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(control)
+            assert await socket.receive_close() == code
+
+    asyncio.run(opened())
+    assert [decoder.command.path for decoder in decoder_factory.instances] == [media_path]
+    asyncio.run(refused({**by_reference, "track": foreign}, 4404))
+    asyncio.run(refused({"type": "probe", "requestId": 8, "track": "TrackReference00000404"}, 4404))
+    asyncio.run(refused({"type": "probe", "requestId": 9, "track": "../outside.wav"}, 4400))
+    asyncio.run(refused({**by_reference, "track": "../outside.wav"}, 4400))
+    asyncio.run(refused({"type": "probe", "requestId": 10, "track": reference, "path": str(media_path)}, 4400))
+    asyncio.run(refused({**by_reference, "track": reference, "path": str(media_path)}, 4400))
+
+
+def test_pcm_socket_refuses_a_track_reference_when_the_actor_switched_library_while_it_resolved(
+    playback_app,
+    media_path,
+    decoder_factory,
+):
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
+    from tests.py.asgi_testing import name_track_file
+
+    class SwitchingResolver:
+        library_id = 1
+
+        def resolve(self, _token):
+            return CurrentActor(
+                state=ActorState.ACTIVE, account_id=41, session_id=73, username_display="Listener",
+                current_library_id=self.library_id,
+                library_relationships=(LibraryRelationship(1, "member", False), LibraryRelationship(2, "member", False)),
+                capability_grants=(CapabilityGrant("library.media.read", "library", 1),
+                                   CapabilityGrant("library.media.read", "library", 2)),
+            )
+
+    resolver = SwitchingResolver()
+    playback_app.state.current_actor_resolver = resolver
+    reference = name_track_file(playback_app, media_path)
+    by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
+
+    async def scenario():
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            # The socket's actor names library 1's track; the open's refresh finds library 2.
+            resolver.library_id = 2
+            await socket.send_json({**by_reference, "track": reference})
+            assert await socket.receive_close() == 4404
+
+    asyncio.run(scenario())
+    assert decoder_factory.instances == []

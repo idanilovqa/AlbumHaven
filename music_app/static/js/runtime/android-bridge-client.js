@@ -125,19 +125,14 @@ function sendAndroidBridgeCommand(name, payload = {}) {
   });
 }
 
-function foregroundDocumentHealthy() {
-  const loader = document.getElementById?.('library-loader');
-  const loadingSelection = loader && !loader.hidden
-    && document.getElementById?.('library-loader-title')?.textContent === 'Loading selection';
-  return document.visibilityState !== 'hidden' && !loadingSelection;
-}
-
 // The native shell replaces a foregrounded document only when it cannot paint and report healthy.
+// A page that paints is alive, also while it waits on a slow server ("Loading selection"): its
+// requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable).
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (foregroundDocumentHealthy()) {
+    if (document.visibilityState !== 'hidden') {
       void sendAndroidBridgeCommand('shell.foregroundReady', { token }).catch(() => {});
     } else if (Date.now() < deadline) {
       setTimeout(afterPaint, 100);
@@ -563,6 +558,7 @@ function androidNativeStoredTrack(track) {
   return {
     src: String(track.src || ''),
     path: String(track.path || ''),
+    ...(track.trackId ? { trackId: String(track.trackId) } : {}),
     title: String(track.title || ''),
     artist: String(track.artist || ''),
     ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),

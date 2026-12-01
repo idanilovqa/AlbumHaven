@@ -8,7 +8,7 @@ import { openCapabilityFixtureAlbum } from '../actions/capabilityEditorActions.j
 for (const [id, profiles] of [['016', ROLE_PROFILES], ['017', CAPABILITY_PROFILES], ['018', UNION_PROFILES], ['019', CLIENT_PROFILES]]) {
   for (const profile of profiles) {
     test.describe(profile.name, () => {
-      if (profile.userAgent) test.use({ userAgent: profile.userAgent });
+      if (profile.userAgent) test.use({ userAgent: profile.userAgent, hasTouch: Boolean(profile.hasTouch) });
       test(`FTC-CAP-AUDIT-${id} ${profile.name} shows allowed UI and hides forbidden controls`, async ({
         page, freshBrowserSession, galleryActions, trackModalActions, globalPlayerActions, playbackEvidence,
         utilityLoopsActions, settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions,

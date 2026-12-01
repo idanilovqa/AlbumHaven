@@ -59,7 +59,7 @@ def save_library_settings_and_start_refresh(
         raw_payload = {**raw_payload, METADATA_CORRECTIONS_KEY: previous[METADATA_CORRECTIONS_KEY]}
     normalized = save_root_settings(config, raw_payload, **scope)
     roots_changed = library_root_settings_identity(normalized) != library_root_settings_identity(previous)
-    watched_roots = _watched_roots(normalized)
+    watched_roots = _roots_by_category(normalized)
     watcher_warning = None
     if replace_watch_roots is not None:
         try:
@@ -70,7 +70,7 @@ def save_library_settings_and_start_refresh(
             logging.getLogger(__name__).warning("Unable to attach updated library watchers (%s).", type(exc).__name__)
             watcher_warning = "Automatic library updates are unavailable. Run Full Rescan after library changes."
     if roots_changed and reconcile_root_changes is not None:
-        previous_roots = _watched_roots(previous)
+        previous_roots = _roots_by_category(previous)
         added = [root for root in watched_roots if _root_key(root) not in {_root_key(r) for r in previous_roots}]
         removed = [root for root in previous_roots if _root_key(root) not in {_root_key(r) for r in watched_roots}]
         return {
@@ -102,7 +102,7 @@ def save_library_settings_and_start_refresh(
     }
 
 
-def _watched_roots(settings: dict[str, object]) -> list[dict[str, object]]:
+def _roots_by_category(settings: dict[str, object]) -> list[dict[str, object]]:
     return [
         {**root, "category": category}
         for category in _WATCHED_ROOT_SETTING_KEYS

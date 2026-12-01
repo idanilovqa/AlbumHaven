@@ -23,7 +23,7 @@ def reconcile_root_changes(
     added_roots: Iterable[Mapping[str, object]],
     removed_roots: Iterable[Mapping[str, object]],
     *,
-    reconcile_target: Callable[[str, Path], object],
+    reconcile_target: Callable[..., object],
     reconcile_unreachable_root: Callable[[str], object],
     folder_is_readable: Callable[[Path], bool],
     stop_requested: Callable[[], bool],
@@ -42,12 +42,14 @@ def reconcile_root_changes(
             readable.append((root_id, root_path))
         else:
             reconcile_unreachable_root(root_id)
-    passes = [(root_id, folder) for root_id, root_path in readable for folder in root_change_targets(root_path)[:-1]]
-    passes += [(root_id, root_path) for root_id, root_path in readable]
-    for root_id, target in passes:
+    passes = [(root_id, folder, False) for root_id, root_path in readable
+              for folder in root_change_targets(root_path)[:-1]]
+    passes += [(root_id, root_path, True) for root_id, root_path in readable]
+    for root_id, target, whole_root in passes:
         if stop_requested():
             return reconciled
-        reconcile_target(root_id, target)
+        # Folder passes only publish; the whole-root pass also finds the root's files gone from disk.
+        reconcile_target(root_id, target, whole_root=whole_root)
         reconciled += 1
     if added or list(removed_roots):
         drain_journal()

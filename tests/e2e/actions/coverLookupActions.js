@@ -1200,6 +1200,46 @@ export class CoverLookupActions {
     await this.coverLookup.taskOpenButtonByTitle(taskTitle).click();
   }
 
+  // Opens a notification once (owner: "on the first click") and records every frame from the click until the
+  // expected surface has settled for SETTLE_MS: 'chooser' for a split album, 'lookup' for any other.
+  async openTaskByIdRecordingSurfaces(taskId, surface, options = {}) {
+    if (!['chooser', 'lookup'].includes(surface)) throw new Error(`Unknown notification surface: ${surface}`);
+    const settleMs = options.settleMs ?? 1000;
+    const recording = await this.coverLookup.startNotificationSurfaceFrames();
+    let frames;
+    try {
+      await this.openTaskById(taskId);
+      if (surface === 'chooser') {
+        await expect(this.coverLookup.splitReleaseChooser).toBeVisible({ timeout: options.timeout || 10000 });
+      } else {
+        await expect(this.coverLookup.modal).toBeVisible({ timeout: options.timeout || 10000 });
+        await this.waitForModalResultsReady();
+      }
+      // The surface must stay; a later replacement by the other surface is part of what is recorded.
+      await this.coverLookup.page.waitForTimeout(settleMs);
+    } finally {
+      frames = await this.coverLookup.finishNotificationSurfaceFrames(recording);
+    }
+    return frames;
+  }
+
+  async closeSplitReleaseChooser() {
+    await this.coverLookup.splitReleaseChooser.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(this.coverLookup.splitReleaseChooser).toBeHidden();
+  }
+
+  async startTaskStatusRecording(taskId) {
+    return this.coverLookup.startTaskStatusFrames(taskId);
+  }
+
+  async readTaskStatusRecording(handle) {
+    return this.coverLookup.readTaskStatusFrames(handle);
+  }
+
+  async finishTaskStatusRecording(handle) {
+    return this.coverLookup.finishTaskStatusFrames(handle);
+  }
+
   async openTaskById(taskId) {
     const button = this.coverLookup.taskOpenButtonById(taskId);
     await button.scrollIntoViewIfNeeded();

@@ -2696,6 +2696,19 @@ function joinCompleteDestinationAlbum(bucket, sourceTrackPaths) {
   delete bucket.track_rows;
 }
 
+// Owner (2026-11-29, TRACK-ARTIST-FEATURED): an edited credit shows on its Album Details row at Save. The server's
+// row is stale, so the row is rebuilt from the edited track: its own title, and its artist when that artist is
+// not the album's. The server's row replaces it once the save is read back.
+function buildOptimisticCreditTrackRow(sourceTrackRow, track, albumArtist) {
+  const artist = String(track?.artist || '').trim();
+  const ownsAlbum = artist.toLocaleLowerCase() === String(albumArtist || '').trim().toLocaleLowerCase();
+  return {
+    ...deepCloneJson(sourceTrackRow),
+    title: String(track?.title || '').trim() || sourceTrackRow.title,
+    secondary_artist: artist && !ownsAlbum ? artist : null,
+  };
+}
+
 function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
   const sourceTracks = deepCloneJson(Array.isArray(album?.tracks) ? album.tracks : []) || [];
   if (!sourceTracks.length) return [];
@@ -2852,8 +2865,10 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
         Object.prototype.hasOwnProperty.call(edits, field)
       )),
     );
-    if (sourceTrackRow && !invalidatesServerTrackRow && Array.isArray(bucket.track_rows)) {
-      bucket.track_rows.push(deepCloneJson(sourceTrackRow));
+    if (sourceTrackRow && Array.isArray(bucket.track_rows)) {
+      bucket.track_rows.push(invalidatesServerTrackRow
+        ? buildOptimisticCreditTrackRow(sourceTrackRow, track, bucket.album_artist)
+        : deepCloneJson(sourceTrackRow));
     }
     bucket.total_duration_seconds += Number(track?.duration_seconds || 0);
     if (!bucket.cover_ref && track?.cover_ref) bucket.cover_ref = track.cover_ref;

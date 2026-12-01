@@ -756,6 +756,7 @@ def test_selected_artist_album_payload_preserves_disc_total_and_subtitle():
         "disc_number_raw": "2/2",
         "total_discs": 2,
         "disc_subtitle": "Bonus",
+        "album_type": "Live",
     }
 
     track = browse._selected_artist_album_payloads([row], "Sherlock")[0]["tracks"][0]
@@ -764,6 +765,8 @@ def test_selected_artist_album_payload_preserves_disc_total_and_subtitle():
     assert track["disc_number_raw"] == "2/2"
     assert track["total_discs"] == 2
     assert track["disc_subtitle"] == "Bonus"
+    # UI-037 (owner): the Album Type round-trips into Edit Tags.
+    assert track["album_type"] == "Live"
 
 
 @pytest.mark.parametrize(
@@ -3894,6 +3897,7 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
                 "disc_number_raw": None,
             "total_discs": None,
             "disc_subtitle": None,
+            "album_type": None,
             "track_number": 1,
             "duration_seconds": 215,
             "duration_display": "3m 35s",
@@ -11987,6 +11991,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                         "disc_number_raw": None,
                     "total_discs": None,
                     "disc_subtitle": None,
+                    "album_type": None,
                         "track_number": 1,
                         "duration_seconds": 120,
                         "duration_display": "2m 00s",
@@ -12157,6 +12162,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                     "disc_number_raw": None,
                         "total_discs": None,
                         "disc_subtitle": None,
+                        "album_type": None,
                     "track_number": 2,
                     "duration_seconds": 122,
                     "duration_display": "2m 02s",

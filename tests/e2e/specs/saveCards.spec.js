@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '../support/baseFixtures.js';
 import { SaveCardFrames } from '../poms/saveCardFrames.js';
+import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
+import { expectShownWithinBudgetAndKept } from '../helpers/editTagsFrameExpectations.js';
 import {
-  albumFilenames, createSaveCardsFixture, makeFixtureFilesReadOnly, makeFixtureFilesWritable,
+  albumFilenames, createSaveCardsFixture, makeFixtureFilesReadOnly, makeFixtureFilesWritable, readFixtureFileStamps,
   removeSaveCardsFixture,
 } from '../helpers/saveCardsFixture.js';
 import {
@@ -12,6 +14,8 @@ import {
 // Owner, 2026-11-22: cards change 150 ms after the Save click, with 200 ms of grace.
 const BUDGET_MS = 150 + 200;
 const SAVE_PATH = '**/utilities/edit-tags';
+const SAVED_NOTICE = /^Saved changes to \d+ tracks? in “.+”\.$/u;
+const RUNNING_NOTICE = /^Updating \d+ tracks? in “.+”\.$/u;
 const FOLD_UNCHECKED = /fold couldn.t be checked/iu;
 const TWIN = 'Twin Release';
 // After TWIN by name: a scan numbers albums by name, and an equal-size fold keeps the older album's card.
@@ -92,11 +96,11 @@ async function clickSave({ page, galleryActions, tagEditorActions }, album, edit
 
 // A Full Rescan marks more albums than a request evaluates inline, so a scanned pair's marker follows
 // the index's background pass: a precondition here, not what any of these cases is about.
-async function waitForSeededPair(galleryActions) {
+async function waitForSeededPair(galleryActions, album = TWIN) {
   const { albumCard } = galleryActions.galleryPage;
   await expect.poll(async () => {
     await openArtist(galleryActions);
-    return albumCard.duplicateMarkerByAlbumName(TWIN).count();
+    return albumCard.duplicateMarkerByAlbumName(album).count();
   }, { timeout: 60000, intervals: [1000, 2000, 5000] }).toBe(1);
 }
 
@@ -147,8 +151,23 @@ test.describe('Cards change at Save', () => {
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER]);
     await holdSave();
+    // SAVED-ON-ACCEPT (owner, 11-24): the card's track count is right from its first frame, and the save says
+    // Saved when the server accepts it.
+    const structure = new GalleryStructureFrames(page);
+    await structure.start();
+    const notices = await tagEditorActions.tagEditor.startRepairAlertLifecycleObservation();
     const frames = await clickSave({ page, galleryActions, tagEditorActions }, OTHER, renameTo(NEW));
     await expectKeptThroughCompletion(frames, page, [TWIN, NEW]);
+    const cardCounts = frame => frame.sections.flatMap(({ blocks }) => blocks.flatMap(({ albums }) => albums))
+      .sort(([left], [right]) => left.localeCompare(right));
+    expectShownWithinBudgetAndKept((await structure.stop()).frames,
+      frame => JSON.stringify(cardCounts(frame)) === JSON.stringify([[NEW, 2], [TWIN, 2]]), 'Both cards with 2 tracks');
+    await expect(tagEditorActions.tagEditor.repairAlertMessage).toHaveText(SAVED_NOTICE);
+    // UI-001: the save is acknowledged while it runs, then says Saved.
+    const shown = (await notices.finish()).filter(sample => sample.visible && sample.shown).map(({ text }) => text);
+    const saving = shown.findIndex(text => RUNNING_NOTICE.test(text));
+    expect(saving, `The save was never acknowledged while it ran: ${JSON.stringify(shown)}`).toBeGreaterThanOrEqual(0);
+    expect(shown.slice(saving).some(text => SAVED_NOTICE.test(text)), 'The save never said Saved.').toBe(true);
   });
 
   test('FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards', { tag: '@area:tag-edit' }, async ({
@@ -266,6 +285,15 @@ test.describe('Cards change at Save', () => {
     expect(await readCount()).toBe(countBefore);
     await expect(tagEditorActions.tagEditor.repairAlert).toBeVisible();
     await expect(tagEditorActions.tagEditor.repairAlert).toContainText(/read.only|permission|denied|could ?n.t (write|save)/iu);
+    // E2: the failure links to Log History.
+    await expect(tagEditorActions.tagEditor.repairAlertLogHistory).toBeVisible();
+    // FAILED-SAVE-GALLERY / SMALL-EDITTAGS-DELAYED-FAILURE (owner): for 10 s after the failure, without a reload, the
+    // album never re-splits in any frame, the tree never regains the moved artist and the editor never reopens.
+    await tagEditorActions.expectEditorStaysClosed({ forMs: 10000 });
+    await expectFromTheClick(frames, [TWIN]);
+    await frames.stop();
+    await expect(treeEntry).toHaveCount(0);
+    expect(await readCount()).toBe(countBefore);
     await makeFixtureFilesWritable(ownedFixture);
   });
 
@@ -312,5 +340,41 @@ test.describe('Cards change at Save', () => {
     await expectKept();
     await finishSave(page);
     await expectKept();
+  });
+
+  // LIB-007 / SMALL-DUPLICATE-PAIR / FTC-TAGS-033 (owner, 11-01..11-15): two scanned copies of one release whose
+  // album tags differ only in letter case and accents are one card with the Duplicate files marker, before and
+  // after a reload; each copy keeps its own album tag, and showing them as one never rewrites a file.
+  test('FTC-TAGS-055 two scanned copies whose album tags differ only in case and accents show as one card with the Duplicate files marker and keep their own tags', { tag: '@area:tag-edit' }, async ({
+    page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
+  }) => {
+    const upper = "Non Al Denaro Non All'amore Nè Al Cielo";
+    const lower = "Non al denaro non all'amore né al cielo";
+    await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [upper, lower]);
+    const stamps = await readFixtureFileStamps(ownedFixture);
+    const { albumCard } = galleryActions.galleryPage;
+    await expect.poll(async () => {
+      await openArtist(galleryActions);
+      return albumCard.duplicateMarkers.count();
+    }, { message: 'The scanned pair is one card with the marker.', timeout: 60000, intervals: [1000, 2000, 5000] }).toBe(1);
+    for (const reload of [false, true]) {
+      if (reload) {
+        await page.reload();
+        await galleryActions.waitForGalleryReady();
+      }
+      await expect(albumCard.cards).toHaveCount(1);
+      await expect(albumCard.duplicateMarkers).toHaveCount(1);
+    }
+    const [shown] = await albumCard.visibleTitles.allTextContents();
+    await galleryActions.openAlbumTagEditorFromContextMenu(shown.trim());
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
+    // The card lists one copy; its files and its own album tag, exactly as tagged.
+    const files = (await tagEditorActions.readSummary()).trackFilenames;
+    const copyIndex = JSON.stringify(files) === JSON.stringify(albumFilenames(0)) ? 0 : 1;
+    expect(files).toEqual(albumFilenames(copyIndex));
+    await tagEditorActions.selectAllTracks();
+    expect((await tagEditorActions.readEditableValues(['album'])).album).toBe([upper, lower][copyIndex]);
+    await tagEditorActions.close();
+    expect(await readFixtureFileStamps(ownedFixture), 'Showing the pair as one card rewrote a file.').toEqual(stamps);
   });
 });

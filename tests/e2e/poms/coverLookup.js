@@ -693,6 +693,94 @@ export class CoverLookup extends BasePage {
     }
   }
 
+  // UI-5 / BUGFIX-05 (owner): a split album's notification opens only the release chooser, a merged album's
+  // only Cover Look Up. Records, on every animation frame until finished, which of the two is on screen, so a
+  // surface painted for a single frame before the right one is caught.
+  async startNotificationSurfaceFrames() {
+    // parity-check: allow-read-only-measurement-evaluate -- record which notification surface each frame paints
+    return this.page.evaluateHandle((selectors) => {
+      const startedAt = performance.now();
+      const frames = [];
+      let running = true;
+      const shown = (node) => Boolean(node && !node.hidden && node.getClientRects().length
+        && getComputedStyle(node).visibility !== 'hidden');
+      const sample = () => {
+        if (!running) return;
+        const modal = document.querySelector(selectors.modal);
+        const form = document.querySelector(selectors.chooser);
+        const frame = {
+          lookup: shown(modal) && !modal.hasAttribute('data-awaiting-identity'),
+          chooser: shown(form) && Boolean(form.querySelector(selectors.choice)),
+          subtitle: String(document.querySelector(selectors.subtitle)?.textContent || '').replace(/\s+/gu, ' ').trim(),
+        };
+        const last = frames.at(-1);
+        if (!last || last.lookup !== frame.lookup || last.chooser !== frame.chooser
+          || (frame.lookup && last.subtitle !== frame.subtitle)) {
+          frames.push({ at: Math.round(performance.now() - startedAt), ...frame });
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return { finish() { running = false; return frames; } };
+    }, {
+      modal: this.modalSelector,
+      chooser: '#app-form-modal',
+      choice: '[data-cover-lookup-split-release]',
+      subtitle: this.modalSubtitleSelector,
+    });
+  }
+
+  async finishNotificationSurfaceFrames(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the notification surface frames
+      return await handle.evaluate(observation => observation.finish());
+    } finally {
+      await handle.dispose();
+    }
+  }
+
+  // UI-5 #3 (owner, 11-11): a task card's status label must say what the lookup is doing. Records every
+  // distinct label the card shows, per animation frame, while the card is rendered.
+  async startTaskStatusFrames(taskId) {
+    // parity-check: allow-read-only-measurement-evaluate -- record a task card's status label per animation frame
+    return this.page.evaluateHandle(({ opener, status }) => {
+      const startedAt = performance.now();
+      const labels = [];
+      let running = true;
+      const sample = () => {
+        if (!running) return;
+        const card = document.querySelector(opener)?.parentElement;
+        const label = card ? String(card.querySelector(status)?.textContent || '').trim() : '';
+        if (label && labels.at(-1)?.label !== label) {
+          labels.push({ at: Math.round(performance.now() - startedAt), label });
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return {
+        read: () => labels,
+        finish() { running = false; return labels; },
+      };
+    }, {
+      opener: `[data-open-cover-lookup-task="${String(taskId || '').replaceAll('"', '\\"')}"]`,
+      status: this.taskStatusWithinCardSelector,
+    });
+  }
+
+  async readTaskStatusFrames(handle) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the recorded status labels
+    return handle.evaluate(observation => observation.read());
+  }
+
+  async finishTaskStatusFrames(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the recorded status labels
+      return await handle.evaluate(observation => observation.finish());
+    } finally {
+      await handle.dispose();
+    }
+  }
+
   // Owner (2026-11-15, 2026-11-29): a reopen paints every LOCAL card at once, in its final order and with its
   // final name. Every painted frame while the modal is shown is recorded, including frames whose LOCAL section is
   // still empty or loading, so a late first paint or a transient name is caught.

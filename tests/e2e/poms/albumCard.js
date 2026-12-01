@@ -43,6 +43,14 @@ export class AlbumCard extends BasePage {
     return this.versionPickerDialog.locator('#app-form-submit');
   }
 
+  get versionPickerClose() {
+    return this.versionPickerDialog.locator('#app-form-close');
+  }
+
+  contextMenuItem(label) {
+    return this.contextMenu.getByRole('button', { name: label, exact: true });
+  }
+
   get cardSelector() {
     return '#artist-groups .album-card';
   }

@@ -226,6 +226,7 @@ class ScanCacheAdapter(Protocol):
         expected_cover_mutation_revision: int | None = None,
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
+        rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
     ) -> dict[str, object]:
         ...
 

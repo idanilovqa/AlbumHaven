@@ -50,8 +50,8 @@ test('Edit Tags post-edit target uses the production synthetic-large application
   assert.equal(contractTarget.fixtureMode, 'preloaded-release');
   assert.equal(contractTarget.runnerClass, 'synthetic');
   assert.deepEqual(performanceTimes['edit-tags-post-edit.tagEditorOpenMs'], {
-    local: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
-    ci: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
+    local: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
+    ci: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
   });
 });
 

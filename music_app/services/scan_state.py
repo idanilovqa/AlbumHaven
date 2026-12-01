@@ -210,6 +210,21 @@ def _published_entry_is_newer(published: object, scanned: object) -> bool:
         return False
 
 
+def _without_newer_publications(
+    scanned: Mapping[str, dict[str, object]],
+    latest: Mapping[str, object],
+) -> dict[str, dict[str, object]]:
+    """The scanned entries no other publication rewrote after the scan read them.
+
+    A progressive batch publishes a folder up to seconds after reading it: a tag edit saved in between wrote
+    newer tags (and a later mtime), which the batch's older read must not put back (FTC-TAGS-061).
+    """
+    return {
+        path: entry for path, entry in scanned.items()
+        if not _published_entry_is_newer(latest.get(path), entry)
+    }
+
+
 def _merge_newer_published_inventory(
     adapter,
     publication_state: dict[str, object],
@@ -516,7 +531,11 @@ def refresh_library_state(
         if library_state.get(QUEUED_ROOT_CHANGE_KEY):
             # A batch carries no identity: once the roots changed, the queued scan publishes instead.
             return {}
-        return publish_folders(root_id=root_id, active_file_entries=entries)
+        return publish_folders(
+            root_id=root_id,
+            active_file_entries=entries,
+            rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
+        )
 
     progressive_publisher = (
         ProgressiveScanPublisher(

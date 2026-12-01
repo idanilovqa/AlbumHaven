@@ -699,13 +699,13 @@
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genre::before { margin: 0 6px 0 0; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below > .gallery-bar__actions { grid-row: 2; block-size: auto; align-self: center; margin: 0; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below .gallery-bar__artist-mobile-summary { align-self: center; margin-top: 0; margin-inline-end: 4px; }
-  /* Every phone header's hamburger and Back are the Gallery hamburger: no border, fill or ring, hovered or not. */
-  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, #mobile-back-button, [data-settings-nav-toggle]) {
+  /* Every phone header hamburger is the Gallery hamburger: no border, fill or ring, hovered or not. */
+  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]) {
     border: 0 !important; background: transparent !important; box-shadow: none !important;
     color: inherit;
   }
-  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, #mobile-back-button, [data-settings-nav-toggle]):not(:focus-visible) { outline: none !important; }
-  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, #mobile-back-button, [data-settings-nav-toggle]):focus-visible { outline: 1px solid currentColor !important; outline-offset: -3px; }
+  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]):not(:focus-visible) { outline: none !important; }
+  :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]):focus-visible { outline: 1px solid currentColor !important; outline-offset: -3px; }
   :root .gallery-bar .gallery-action-button:focus {
     outline: 1px solid var(--appearance-ink, var(--text)); outline-offset: -1px;
   }

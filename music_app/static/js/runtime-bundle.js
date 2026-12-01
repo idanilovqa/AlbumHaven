@@ -24197,7 +24197,24 @@ function retainRootGalleryAnchorMetadata(currentPage = {}, nextPage = {}) {
   };
 }
 
+// The startup page holds its first continuation until the browser is idle after the first render,
+// so fetching and appending the next page never competes with the first visible artwork.
+let rootGalleryContinuationHeldForStartup = false;
+function holdRootGalleryContinuationUntilIdle() {
+  rootGalleryContinuationHeldForStartup = true;
+  const release = () => {
+    rootGalleryContinuationHeldForStartup = false;
+    void loadNextRootGalleryPage();
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(release, { timeout: 500 });
+  } else {
+    scheduleBrowserTimeout(release, 0);
+  }
+}
+
 async function loadNextRootGalleryPage() {
+  if (rootGalleryContinuationHeldForStartup) return false;
   const view = state.view;
   const page = view?.gallery_page;
   const scroll = document.getElementById('albums-scroll');
@@ -65135,11 +65152,7 @@ if (shouldTreatStartupPreviewAsVisibleReady) {
   renderView();
 }
 if (typeof initGalleryMain === 'function') initGalleryMain();
-if (hasPagedRootInitialView) {
-  scheduleBrowserAnimationFrame(() => {
-    scheduleBrowserAnimationFrame(() => { void loadNextRootGalleryPage(); });
-  });
-}
+if (hasPagedRootInitialView) holdRootGalleryContinuationUntilIdle();
 if (typeof initMobileNavigation === 'function') initMobileNavigation();
 if (typeof syncMobileHome === 'function') syncMobileHome();
 startupMetrics.markInitialRender(state.view);

@@ -402,6 +402,9 @@ test('FTC-UTIL-PROBLEMS-021 a search shows why each entry matched and the detail
   const TRACK_WORD = 'Comfortably';
   const TRACK_ALBUM = 'Neal Morse Plays Pink Floyd';
   const ENCODING_ALBUM = 'Encoding And Missing Metadata';
+  // The functional-core fixture's repaired track: its artist and title tags are mojibake of these.
+  const REPAIRED_ARTIST = 'Track Artist Signal';
+  const REPAIRED_TITLE = 'Broken Encoding Signal';
   let albumDetailsEditTags;
   await stepLogger.step('Read the Album Details Edit Tags button', async () => {
     await galleryActions.goto('/?surface=albums');
@@ -467,17 +470,40 @@ test('FTC-UTIL-PROBLEMS-021 a search shows why each entry matched and the detail
     await utilityProblematicFilesActions.search(ENCODING_ALBUM);
     await utilityProblematicFilesActions.waitForSearchResults(ENCODING_ALBUM);
     await utilityProblematicFilesActions.selectAlbumByTitle(ENCODING_ALBUM);
+    // Owner (2026-12-01, "Switch all, keep arrow"): original mode shows each repaired value as the file holds it;
+    // converted mode shows "original → converted".
     const readShownTags = async () => (await utilityProblematicFilesActions.readDetectedTrackTable()).rows
       .map((row) => `${row.label} ${row.values}`);
+    const readHeader = async () => {
+      const { title, artist } = await utilityProblematicFilesActions.readSelectedDetailSummary();
+      return { title, artist };
+    };
     const convertedTags = await readShownTags();
+    const convertedHeader = await readHeader();
+    const repairedRow = convertedTags.find((row) => row.includes(`→ ${REPAIRED_ARTIST}`));
+    expect(repairedRow, 'the repaired track row shows its artist as original → converted').toBeTruthy();
+    expect(repairedRow).toContain(`→ ${REPAIRED_TITLE}`);
+    const fileArtist = repairedRow.match(new RegExp(`Artist: (.+?) → ${REPAIRED_ARTIST}`, 'u'))[1];
+    const fileTitle = repairedRow.match(new RegExp(`Title: (.+?) → ${REPAIRED_TITLE}`, 'u'))[1];
+    expect([fileArtist, fileTitle]).not.toContain(REPAIRED_ARTIST);
     const first = await utilityProblematicFilesActions.readTagDisplayToggle();
     expect(first.text).toBe('Displaying: converted tags');
     const original = await utilityProblematicFilesActions.toggleTagDisplay();
     expect(original.text).toBe('Displaying: original tags');
-    expect(await readShownTags(), 'the shown tags switch').not.toEqual(convertedTags);
+    const originalTags = await readShownTags();
+    const originalRow = originalTags[convertedTags.indexOf(repairedRow)];
+    expect(originalRow, 'original mode shows the file artist and title').toContain(`Artist: ${fileArtist}`);
+    expect(originalRow).toContain(`Title: ${fileTitle}`);
+    expect(originalRow, 'original mode shows no converted value').not.toMatch(
+      new RegExp(`→|${REPAIRED_ARTIST}|${REPAIRED_TITLE}`, 'u'));
+    expect(originalTags.filter((row) => row !== originalRow), 'only repaired values switch')
+      .toEqual(convertedTags.filter((row) => row !== repairedRow));
+    // This album's repairs are its tracks'; its header name and artist read the same in both modes.
+    expect(await readHeader()).toEqual(convertedHeader);
     const back = await utilityProblematicFilesActions.toggleTagDisplay();
     expect(back.text).toBe('Displaying: converted tags');
     expect(await readShownTags()).toEqual(convertedTags);
+    expect(await readHeader()).toEqual(convertedHeader);
     for (const state of [original, back]) {
       expect({ color: state.color, opacity: state.opacity, cursor: state.cursor, disabled: state.disabled })
         .toEqual({ color: first.color, opacity: first.opacity, cursor: first.cursor, disabled: false });

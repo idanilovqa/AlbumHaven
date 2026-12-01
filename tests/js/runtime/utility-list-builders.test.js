@@ -9489,3 +9489,50 @@ test('an album-only split whose new album takes its track artist still renders a
 
   assert.notEqual(JSON.stringify(context.state.view), before);
 });
+
+// Owner (2026-12-01, "Switch all, keep arrow"): the tag display toggle switches every repaired value in the
+// track rows. Original mode shows each value as the file holds it; converted mode keeps "original → converted".
+test('the tag display toggle switches every repaired track value between the file value and original → converted', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.state.utility.selectedProblemFilters = [];
+  context.state.utility.searchQuery = '';
+  const repaired = 'C:\Music\Enc\01 - Track 1.mp3';
+  const numbered = 'C:\Music\Enc\02 - Track 2.mp3';
+  const album = {
+    key: 'enc', has_encoding_repairs: true, problem_reasons: ['Encoding problem'], album_problem_rows: [], allowed_actions: {},
+    tracks: [{ path: repaired, title: 'Broken Signal' }, { path: numbered, title: 'Fixed Title', track_number: 2 }],
+    repair_preview_rows: [
+      { path: repaired, field: 'artist', original: 'Ãrtist', repaired: 'Artist' },
+      { path: repaired, field: 'title', original: 'BrÃ¶ken', repaired: 'Broken Signal' },
+      { path: numbered, field: 'title', original: 'FÃ¯xed', repaired: 'Fixed Title' },
+    ],
+    suggested_edits: [
+      { id: 'a', path: repaired, field: 'artist', type: 'artist', original: 'Ãrtist', corrected: 'Artist' },
+      { id: 't', path: repaired, field: 'title', type: 'title', original: 'BrÃ¶ken', corrected: 'Broken Signal' },
+    ],
+    track_problem_rows: [
+      { path: repaired, filename: '01 - Track 1.mp3', reasons: ['Encoding problem'], ignorable_reasons: [] },
+      { path: numbered, filename: '02 - Track 2.mp3', reasons: ['Encoding problem'], ignorable_reasons: [],
+        current_values: [{ field: 'title', label: 'Title', value: 'FÃ¯xed' }] },
+    ],
+  };
+  const shown = () => {
+    const html = context.buildDetectedProblemsHtml(album);
+    return {
+      labels: [...html.matchAll(/class="utility-track-problem-file"[^>]*>([^<]*)</g)].map(match => match[1]),
+      html,
+      current: [...html.matchAll(/data-problem-current-values>([^<]*)</g)].map(match => match[1]),
+    };
+  };
+  context.state.utility.showRepairedDisplay = true;
+  const converted = shown();
+  assert.deepEqual(converted.labels, ['01 - Track 1.mp3', '02. Fixed Title']);
+  assert.deepEqual(converted.current, ['Title: FÃ¯xed → Fixed Title']);
+  assert.ok(converted.html.includes('Artist: Ãrtist → Artist') && converted.html.includes('Title: BrÃ¶ken → Broken Signal'));
+  context.state.utility.showRepairedDisplay = false;
+  const original = shown();
+  assert.deepEqual(original.labels, ['01 - Track 1.mp3', '02. FÃ¯xed']);
+  assert.deepEqual(original.current, ['Title: FÃ¯xed']);
+  assert.ok(original.html.includes('Artist: Ãrtist<') && original.html.includes('Title: BrÃ¶ken<'));
+  assert.ok(!original.html.includes('→'), 'original mode shows no converted value');
+});

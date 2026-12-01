@@ -16514,7 +16514,15 @@ function isLibraryLooseTracksSearchPending(view = state.view || {}) {
   if (!String(view.query || '').trim()) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
   return view.library_non_album_tracks_hydrated_scope !== scopeKey
-    && view.library_non_album_search_probe_scope !== scopeKey;
+    && view.library_non_album_search_probe_scope !== scopeKey
+    // A wait for a store still being prepared that ran out settles the search as well.
+    && !libraryNonAlbumWaitExhausted();
+}
+
+// The gallery's loader shows "Searching" while a search's loose tracks are unknown; each answer that settles them
+// redraws it, or it would spin on under (and after closing) the Loose Tracks page a loose-only match opened.
+function renderLooseTracksSearchSettled() {
+  if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
 }
 
 // While the server still builds Loose Tracks, the rows it stored so far are shown (owner, 2026-11-22).
@@ -16666,7 +16674,10 @@ function scheduleDeferredNonAlbumRetry(kind, scopeKey, isCurrentScope, retry) {
   const delay = DEFERRED_NON_ALBUM_RETRY_DELAYS_MS[attempt];
   if (delay === undefined) {
     deferredNonAlbumRetries.set(kind, { scopeKey, attempt, timer: 0, exhausted: true });
-    if (kind === 'library') rerenderOpenLibraryNonAlbumModal();
+    if (kind === 'library') {
+      rerenderOpenLibraryNonAlbumModal();
+      renderLooseTracksSearchSettled();
+    }
     return;
   }
   const entry = { scopeKey, attempt, timer: 0, retrying: false };
@@ -16805,7 +16816,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       state.view.library_non_album_search_probe_scope = scopeKey;
       // The search is settled: an empty gallery may now say "Nothing found".
-      if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
+      renderLooseTracksSearchSettled();
       if (!resolveLibrary) {
         if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
         return [];
@@ -16824,6 +16835,8 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
     if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
+    // After the page opens over it, so a loose-only match never shows a "Nothing found" frame (FTC-LOOSE-OWNER-003).
+    if (searching) renderLooseTracksSearchSettled();
     return tracks;
   })().finally(() => {
     if (libraryNonAlbumHydrationRequest !== request) return;

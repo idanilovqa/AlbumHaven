@@ -1143,6 +1143,45 @@ test('library-wide Loose Tracks keep the whole library when a search found no lo
   assert.equal(context.hasNonAlbumSearchMatches({ libraryWide: true }), false);
 });
 
+test('a loose-only search match redraws the searching loader after Loose Tracks opens over it', async () => {
+  // FTC-LOOSE-SEARCH-001: the loader kept "Searching" forever once a search's loose tracks matched.
+  const { context } = loadHelper();
+  const calls = [];
+  context.updateGalleryMainControls = () => {};
+  context.URL = URL;
+  context.buildApiUrl = (view) => `/view-data?surface=albums&q=${encodeURIComponent(view.query || '')}&category=main_library`;
+  context.fetch = async () => ({ ok: true, status: 200, json: async () => ({
+    library_non_album_tracks: [{ path: 'C:/Music/Rarity/01.mp3', title: 'Apply Rarity Here' }],
+  }) });
+  context.openLooseTracksForLooseOnlySearch = () => calls.push('open Loose Tracks');
+  context.renderLibraryLoader = () => calls.push(['loader', context.isLibraryLooseTracksSearchPending()]);
+  context.state.view = { query: 'Apply Rarity Here', selected_artist: '' };
+  assert.equal(context.isLibraryLooseTracksSearchPending(), true);
+
+  await context.hydrateDeferredNonAlbumTracks({ libraryWide: true });
+
+  assert.deepEqual(calls, ['open Loose Tracks', ['loader', false]]);
+});
+
+test('a search whose Loose Tracks wait runs out stops searching', () => {
+  const { context } = loadHelper();
+  const loaders = [];
+  context.URL = URL;
+  context.buildApiUrl = (view) => `/view-data?surface=albums&q=${encodeURIComponent(view.query || '')}`;
+  context.renderLibraryLoader = () => loaders.push(context.isLibraryLooseTracksSearchPending());
+  context.state.view = { query: 'still preparing', selected_artist: '' };
+  const scopeKey = context.getLibraryNonAlbumScopeKey();
+  const timers = [];
+  context.scheduleBrowserTimeout = (callback) => timers.push(callback);
+  // Every back-off step is taken; the last one finds no step left.
+  const retry = () => context.scheduleDeferredNonAlbumRetry('library', scopeKey, () => true, retry);
+  retry();
+  while (timers.length) timers.shift()();
+
+  assert.equal(context.isLibraryLooseTracksSearchPending(), false);
+  assert.deepEqual(loaders, [false]);
+});
+
 test('a search starts its Loose Tracks request with the search and the indicator reuses it', async () => {
   // The follow-up used to start only after the gallery committed: a second
   // round trip (~0.5 s synthetic, 1-2 s real library) before the search settled.

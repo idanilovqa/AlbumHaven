@@ -14,13 +14,13 @@ const EXPECTED_CONFIGS = Object.freeze([
 ]);
 const EXPECTED_SHARDS = Object.freeze([
   ['gallery-search-visual-1', 44],
-  ['gallery-search-visual-2', 72],
+  ['gallery-search-visual-2', 87],
   ['cover-providers-1', 30],
-  ['cover-providers-2', 21],
+  ['cover-providers-2', 24],
   ['metadata-mutations', 46],
-  ['playback-utilities-1', 26],
-  ['playback-utilities-2', 24],
-  ['playback-utilities-3', 24],
+  ['playback-utilities-1', 35],
+  ['playback-utilities-2', 33],
+  ['playback-utilities-3', 30],
 ]);
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
@@ -210,7 +210,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 287) errors.push(`functional contract owns ${owned.length} cases; expected 287`);
+  if (owned.length !== 329) errors.push(`functional contract owns ${owned.length} cases; expected 329`);
   return errors;
 }
 
@@ -246,7 +246,7 @@ function loadFunctionalCaseMatrix(repoRoot) {
 
 function executionWavesForShard(shard, matrixRows) {
   const maximumWave = shard.name.startsWith('playback-utilities-')
-    ? 5
+    ? 6
     : shard.name === 'metadata-mutations'
       ? 3
       : 4;

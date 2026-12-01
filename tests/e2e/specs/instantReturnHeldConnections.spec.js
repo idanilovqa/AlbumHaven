@@ -1,0 +1,78 @@
+// Instant return behind a server that takes every connection and answers none (FTC-IAR-W26): what
+// was seen opens from the device, what was never seen says Offline after one bounded wait and loads
+// again by itself. Through the real UI, with the app's service worker allowed and the real server,
+// reached through a real relay that holds every connection as a tunnel does for its stopped server.
+import { expect, test } from '../support/baseFixtures.js';
+import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
+import {
+  albumNeverRequested, keptDataKeys, primeCopy, requestedAlbumKeys,
+} from '../helpers/instantReturnHelpers.js';
+import { startNetworkRelay } from '../helpers/networkRelay.js';
+
+test.use({ serviceWorkers: 'allow' });
+
+const OFFLINE_BUDGET = defineTimingBudget({ metricId: 'instant-return.heldDetailsOfflineMs', targetMaximum: 10_000, graceMs: 400 });
+
+test(`FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Offline. Can't load the details, check your network or try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload`, {
+  tag: '@area:gallery-search',
+}, async ({ page, galleryActions, trackModalActions }, testInfo) => {
+  test.setTimeout(150_000);
+  const { trackModal } = trackModalActions;
+  const requested = requestedAlbumKeys(page);
+  // Each request for an album's details, with when the page sent it.
+  const detailRequests = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/album-details') detailRequests.push({ key: url.searchParams.get('album_key'), at: Date.now() });
+  });
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
+  try {
+    await primeCopy(page, galleryActions, relay.origin);
+
+    // Seen: its details were opened online and are on the device.
+    const [artist] = (await galleryActions.readArtistHeadings()).map(heading => heading.trim());
+    const [seen] = await galleryActions.readAlbumNamesByHeading(artist);
+    const seenKey = await galleryActions.readAlbumKeyByName(seen);
+    await galleryActions.clickAlbumDetailsByArtistAndAlbum(artist, seen);
+    await trackModalActions.waitForLoadedSummary();
+    const seenTracks = await trackModalActions.readTrackTitles();
+    expect(seenTracks.length).toBeGreaterThan(0);
+    await trackModalActions.close();
+    await expect.poll(async () => (await keptDataKeys(page))
+      .map(key => new URL(key, page.url()).searchParams.get('album_key')), { timeout: 15_000 }).toContain(seenKey);
+
+    let loads = 0;
+    page.on('load', () => { loads += 1; });
+    await relay.hang();
+
+    // Nothing answers, so these tracks can come only from the device.
+    await galleryActions.clickAlbumDetailsByArtistAndAlbum(artist, seen);
+    await trackModalActions.waitForLoadedSummary();
+    await expect(trackModal.unreachableNotice).toHaveCount(0);
+    expect(await trackModalActions.readTrackTitles()).toEqual(seenTracks);
+    await trackModalActions.close();
+
+    // Never seen: chosen under the hold, so no earlier request can have kept it.
+    const never = await albumNeverRequested(galleryActions, requested);
+    const neverKey = await galleryActions.readAlbumKeyByName(never);
+    await galleryActions.clickAlbumDetailsByAlbumName(never);
+    await expect(trackModal.unreachableTitle).toHaveText('Offline', { timeout: 20_000 });
+    const shownAt = Date.now();
+    await expect(trackModal.title).toContainText(never);
+    await expect(trackModal.unreachableDetail).toHaveText("Can't load the details, check your network or try again later");
+    await expect(trackModal.loadingRow).toHaveCount(0);
+    const sent = detailRequests.filter(request => request.key === neverKey && request.at <= shownAt);
+    expect(sent, 'one request before Offline shows').toHaveLength(1);
+    expectTimingBudget(expect, shownAt - sent[0].at, OFFLINE_BUDGET, 'Offline after the one request');
+
+    // The server answers again: the same window fills in by itself.
+    await relay.restore();
+    await expect(trackModal.unreachableNotice).toHaveCount(0, { timeout: 15_000 });
+    await expect(trackModal.title).toContainText(never);
+    await expect(trackModal.trackRows.first()).toBeVisible();
+    expect(loads, 'no reload').toBe(0);
+  } finally {
+    await relay.restore();
+    relay.close();
+  }
+});

@@ -354,6 +354,12 @@ function buildGalleryEmptySelectionHtml(message = 'Select at least one artist in
   return `<div class="gallery-empty-selection" data-gallery-empty-selection role="status">${escapeHtml(message)}</div>`;
 }
 
+// A view the server could not be reached for: the centered OfflineNotice message in place of its
+// albums, [detail] under the "Offline" title.
+function buildGalleryUnreachableHtml(detail) {
+  return `<div class="gallery-unreachable" data-gallery-unreachable>${buildOfflineNoticeHtml({ variant: 'message', title: SERVER_UNREACHABLE_TITLE, message: detail })}</div>`;
+}
+
 function buildGalleryDividerHtml(config = {}) {
   return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
 }

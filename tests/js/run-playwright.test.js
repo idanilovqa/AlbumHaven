@@ -4111,6 +4111,60 @@ for (const cleanupFails of [false, true]) {
   });
 }
 
+test('a managed restart may start the app with its device copy switched off, and only a restart may', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-copy-off-'));
+  const started = [];
+  let pid = 5700;
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(pid), ports: [4320, 4322], autoStart: false,
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv, options) {
+        started.push(activeEnv.ALBUM_HAVEN_APP_COPY);
+        pid += 1;
+        const child = createFakeChildProcess(pid);
+        options.onSpawnFn(child);
+        return child;
+      },
+    });
+    const request = (body) => fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body));
+    request({ nonce: 'copy-off', appCopy: 'off' });
+    await controller.processPendingRequest();
+    request({ nonce: 'copy-back' });
+    await controller.processPendingRequest();
+    assert.deepEqual(started, ['off', undefined], 'the next plain restart starts the app as configured');
+
+    request({ nonce: 'copy-on', appCopy: 'on' });
+    await assert.rejects(controller.processPendingRequest(), /only switch the device copy off/);
+    assert.equal(controller.getCurrentChild().pid, pid);
+  } finally {
+    await controller?.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+test('a managed stop never carries a device copy switch', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-stop-copy-off-'));
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(5720), ports: [4320, 4322], autoStart: false,
+      async stopManagedIsolatedAppFn() { assert.fail('an invalid request must not stop the app'); },
+      async startManagedIsolatedAppFn() { assert.fail('an invalid request must not start the app'); },
+    });
+    fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'),
+      JSON.stringify({ nonce: 'stop-copy-off', action: 'stop', appCopy: 'off' }));
+    await assert.rejects(controller.processPendingRequest(), /only switch the device copy off/);
+    assert.equal(controller.getCurrentChild().pid, 5720);
+  } finally {
+    await controller?.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
 test('managed isolated restart failure is fail-closed and retains the spawned child for final cleanup', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-failure-'));
   const oldChild = createFakeChildProcess(5664);

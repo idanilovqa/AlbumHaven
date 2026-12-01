@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-126:] == [
+    assert migration_names[-127:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -581,6 +581,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0188_create_problematic_files_index.sql",
         "0200_create_cover_references.sql",
         "0201_backfill_cover_references.sql",
+        "0202_create_playback_last_played.sql",
         "0210_create_schema_migration_attestations.sql",
         "0266_mark_problematic_albums_named_by_rule_keys.sql",
         "0267_trust_relation_publication_marker.sql",
@@ -694,6 +695,20 @@ def test_local_cover_inventory_root_index_migration_adds_exactly_two_checked_c_c
         "grant ", "insert into", "update library", "delete from", "drop ",
     ):
         assert forbidden not in sql
+
+
+def test_playback_last_played_migration_is_one_keyed_record_per_account_and_library():
+    sql = (MIGRATIONS_DIR / "0202_create_playback_last_played.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split()).lower()
+
+    assert "create table if not exists app.playback_last_played" in normalized
+    assert "primary key (account_id, library_id)" in normalized
+    assert "references app.accounts(id) on delete cascade" in normalized
+    assert "references library.libraries(id) on delete cascade" in normalized
+    assert "check ((position_ms is null) = (duration_ms is null))" in normalized
+    assert "grant select, insert, update, delete on app.playback_last_played to album_haven_app" in normalized
+    # No token, holder or credential: only the song and the place it was last heard at.
+    assert "token" not in normalized and "client_id" not in normalized
 
 
 def test_gallery_projection_artist_lookup_migration_indexes_anchor_and_boundary_queries():

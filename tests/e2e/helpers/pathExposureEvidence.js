@@ -88,7 +88,10 @@ export function observePathExposure(page, { origin, markers }) {
   const received = [];
   const bodies = new Map();
   const onResponse = (response) => {
-    if (new URL(response.url()).origin !== origin) return;
+    const url = new URL(response.url());
+    // A blob: URL keeps its page's origin, but the page made it from what it had already received (the
+    // player's worklet source in its own script), and Playwright cannot read its body: nothing the server sent.
+    if (url.protocol === 'blob:' || url.origin !== origin) return;
     const contentType = String(response.headers()['content-type'] || '');
     const entry = {
       source: 'response',

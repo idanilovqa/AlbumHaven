@@ -1604,6 +1604,11 @@ def test_live_stray_soundtrack_copy_is_duplicate_not_gallery_album(
         for duplicate_source in source["duplicate_sources"]
         for track in duplicate_source["tracks"]
     )
+    # SMALL-SOUNDTRACK-GUEST: the guest copy has its own Duplicate files row in the soundtrack's open entry.
+    guest_rows = [row for row in source["track_problem_rows"]
+                  if row["path"].endswith("Ofra Haza & Eden Riegel - Deliver Us.flac")]
+    assert [row["reasons"] for row in guest_rows] == [["Duplicate files"]], source["track_problem_rows"]
+    assert guest_rows[0]["path"] in source["problematic_track_paths"]
 
     from music_app.services.scoped_relation_projection import (
         _refresh_stray_duplicate_ownership,

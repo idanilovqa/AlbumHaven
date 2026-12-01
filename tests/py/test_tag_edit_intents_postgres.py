@@ -114,9 +114,11 @@ def test_mark_terminal_in_transaction_uses_callers_connection_without_committing
 
 
 def test_complete_in_transaction_persists_exception_values_before_terminal_marker():
+    """Under the save's inventory lock, overrides kept earlier as intents apply first (none here)."""
     connection = FakeConnection(
         [
             FakeCursor(row={"ready": True}),
+            FakeCursor(rows=[]),
             FakeCursor(),
             FakeCursor(row={"id": "intent-1"}),
         ]
@@ -130,15 +132,17 @@ def test_complete_in_transaction_persists_exception_values_before_terminal_marke
 
     assert connection.events == []
     bootstrap_sql = connection.calls[0][0]
-    override_sql = connection.calls[1][0]
+    assert "from library.exception_override_intents" in connection.calls[1][0]
+    assert "for update of intents" in connection.calls[1][0]
+    override_sql = connection.calls[2][0]
     assert "from app.bootstrap_owners" in bootstrap_sql
     assert "app.bootstrap_owners.owner_key = 'local-bootstrap-owner'" in bootstrap_sql
     assert "app.bootstrap_owners.is_local" not in bootstrap_sql
     assert "insert into library.exception_overrides" in override_sql
     assert "app.bootstrap_owners.owner_key = 'local-bootstrap-owner'" in override_sql
     assert "app.bootstrap_owners.is_local" not in override_sql
-    assert "update library.tag_edit_intents" in connection.calls[2][0]
-    assert connection.calls[1][1] == {
+    assert "update library.tag_edit_intents" in connection.calls[3][0]
+    assert connection.calls[2][1] == {
         "track_key": "X:/SyntheticMusic/Fictional Artist/track.mp3",
         "override_payload": {"exception_type": ""},
     }

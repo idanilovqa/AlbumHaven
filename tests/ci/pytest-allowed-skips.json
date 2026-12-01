@@ -10,9 +10,5 @@
   {
     "nodeIdPattern": "^tests\\.py\\.test_duplicate_candidates_postgres17::test_(?:non_ascii_spellings_of_one_release_are_duplicate_candidates\\[pg17-emulated-(?:sharp-s|final-sigma|ligature)\\]|ascii_only_identities_add_no_superset_candidates\\[pg17-emulated\\]|casefold_insensitive_non_ascii_identities_add_no_superset_candidates\\[pg17-emulated\\])$",
     "reasonPattern": "^PostgreSQL 17 runs the arm natively \\(the 'native' case\\)$"
-  },
-  {
-    "nodeIdPattern": "^tests\\.py\\.test_problematic_index_two_writers_postgres::test_(?:an_exception_override_write_started_during_a_save|a_save_started_during_an_exception_override_write)_never_deadlocks_with_it$",
-    "reasonPattern": "^exception overrides: bounded-intent design pending \\(6\\.5 backlog\\)$"
   }
 ]

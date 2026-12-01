@@ -273,7 +273,7 @@ export async function expectAnchorFollowsUnfold(page, surfaces) {
       const triggerStyle = getComputedStyle(trigger);
       const ringInner = trigger.getBoundingClientRect().left + parseFloat(triggerStyle.borderLeftWidth)
         + parseFloat(getComputedStyle(trigger, '::after').left) + (parseFloat(style.getPropertyValue('--trigger-anchor-line')) || 2);
-      return { offset: Math.abs(openLeft - ringInner), devicePixelRatio: window.devicePixelRatio,
+      return { offset: Math.abs(openLeft - ringInner), devicePixelRatio,
         visible: !panel.hidden && style.visibility !== 'hidden' && box.width > 0 && box.height > 0 };
     };
     // Production registered its observer when the panel opened. This observer

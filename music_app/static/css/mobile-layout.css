@@ -696,7 +696,7 @@
   }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres { display: contents; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__summary { display: none; }
-  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genre::before { margin: 0 6px 0 0; }
+  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres::before { margin-left: 0; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below > .gallery-bar__actions { grid-row: 2; block-size: auto; align-self: center; margin: 0; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below .gallery-bar__artist-mobile-summary { align-self: center; margin-top: 0; margin-inline-end: 4px; }
   /* Every phone header hamburger is the Gallery hamburger: no border, fill or ring, hovered or not. */

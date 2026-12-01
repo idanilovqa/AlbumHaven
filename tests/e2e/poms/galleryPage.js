@@ -282,7 +282,8 @@ export class GalleryPage extends BasePage {
     this.galleryContextSummary = page.locator('[data-gallery-context-summary]');
     // The two-line artist header's second line: "N albums • genre" (the album count left the title line).
     this.galleryContextSummaryCount = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__summary-count:visible');
-    this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genre:visible').first();
+    // Owner (2026-12-01): the genres group draws the one fat dot before its first shown genre.
+    this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genres:visible');
     this.artistInfoTrigger = this.galleryContext.locator('[data-artist-info-trigger]');
     this.artistInfoPanel = page.locator('[data-artist-info-overlay]');
     this.artistInfoHeading = this.artistInfoPanel.locator('h2');

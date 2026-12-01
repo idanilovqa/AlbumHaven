@@ -879,7 +879,12 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span>/,
     'desktop keeps count and ranked genres on its second line');
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-bar__artist-country::before\s*\{[^}]*content:/s);
-  assert.match(galleryMainCssSource, /\.gallery-bar__artist-genre::before\s*\{[^}]*content:\s*"\\2022"/s);
+  // Owner (2026-12-01): one fat dot, owned by the genres group and shown only before a visible genre; no dot
+  // between genres, which are spaced by the group's gap.
+  assert.match(galleryMainCssSource, /\.gallery-bar__artist-genres:has\(> \.gallery-bar__artist-genre:not\(\[hidden\]\)\)::before\s*\{[^}]*content:\s*"\\2022"/s);
+  assert.match(galleryMainCssSource, /\.gallery-bar__artist-genres\s*\{[^}]*gap:\s*6px/s);
+  assert.doesNotMatch(galleryMainCssSource + mobileLayoutCssSource, /\.gallery-bar__artist-genre::(?:before|after)/,
+    'no separator on each genre');
   assert.match(galleryMainCssSource, /\.gallery-bar__summary\s*\{[^}]*display:\s*flex;[^}]*white-space:\s*nowrap/s);
   assert.doesNotMatch(galleryMainCssSource + mobileLayoutCssSource, /\.gallery-bar__artist-metadata\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.equal((markup.match(/data-gallery-context-mobile-summary/g) || []).length, 1, 'mobile metadata has one owner');

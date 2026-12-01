@@ -29,6 +29,9 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
     test.setTimeout(900000);
     const gallery = new GallerySourceSwitch(page);
     const samples = [];
+    let saveAndIndexMs;
+    let galleryReflectsRootsMs;
+    let missingMarksVisibleMs;
     let before;
     let fixture;
     try {
@@ -43,9 +46,14 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
           await fixture.album({ directory: path.join(root, album), artist: ARTIST, album, year: 2020, titles: [`${label} Signal`] });
           await libraryRootsActions.chooseRoot(label, path.basename(root));
         }
-        await libraryRootsActions.saveAndIndex();
+        // Owner, 2026-12-01: nothing the user sees waits for the scan's missing-file marks, which follow it in
+        // the background. Save and index returns, its scan finishes and the gallery shows the new roots promptly.
+        const savedAt = Date.now();
+        await libraryRootsActions.saveAndIndex({ timeout: 60000 });
+        saveAndIndexMs = Date.now() - savedAt;
         await galleryActions.goto('/?surface=albums');
-        await galleryActions.waitForGalleryReady({ timeout: 120000 });
+        await galleryActions.waitForGalleryReady({ timeout: 60000 });
+        galleryReflectsRootsMs = Date.now() - savedAt;
       });
 
       for (let round = 1; round <= ROUNDS; round += 1) {
@@ -75,13 +83,28 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
           }
         });
       }
+
+      await stepLogger.step('Files absent from disk show as missing once their marks land', async () => {
+        // The synthetic library's database-only files are absent from disk: the full rescan's deferred marks
+        // flag their albums missing shortly after the scan, never before Save and index returned.
+        const startedAt = Date.now();
+        await expect.poll(async () => {
+          await galleryActions.goto('/?surface=albums');
+          await galleryActions.waitForGalleryReady({ timeout: 60000 });
+          return page.locator('[data-album-artbox-state="missing"]').count();
+        }, { timeout: 600000, intervals: [5000, 15000, 30000] }).toBeGreaterThan(0);
+        missingMarksVisibleMs = Date.now() - startedAt;
+      });
     } finally {
       if (before) await libraryRootsActions.restore(before);
       fixture?.cleanup();
     }
 
     const maximumSelectionReadyMs = Math.max(...samples.map((sample) => sample.selectionReadyMs));
-    gallerySourceSwitchReport.setMetricsPayload({ samples, sampleCount: samples.length, maximumSelectionReadyMs });
+    gallerySourceSwitchReport.setMetricsPayload({
+      samples, sampleCount: samples.length, maximumSelectionReadyMs,
+      saveAndIndexMs, galleryReflectsRootsMs, missingMarksVisibleMs,
+    });
     gallerySourceSwitchReport.recordTerminalTimingOutcome(
       SELECTION_READY_BUDGET.metricId,
       'maximumSelectionReadyMs',

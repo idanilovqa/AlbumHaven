@@ -1,0 +1,78 @@
+"""A full scan's missing-file marks, written after the scan has published and finished (owner, 2026-12-01).
+
+Marking a file missing rewrites its row: tens of thousands of files that are gone from disk took 40 s in one
+statement, under the inventory publication lock, so the scan reported busy and every save waited behind it.
+A scan now publishes what it read and finishes; the files it did not find are marked here, in the
+background, in short batches of ``BATCH_FILES``. Each batch is its own transaction under the inventory
+publication lock, so a save or another publication waits at most one batch. Albums and tracks already shown
+stay as they are until their files' marks arrive; a file seen again since the scan (a newer publication
+wrote its row) is never marked. A small set is still marked inside the scan's own publication.
+
+The batches run one job at a time on one background thread, in the order the scans queued them, and stop at
+the next batch when the app shuts down (the rest is marked by the next full scan, which finds them again).
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+import logging
+from typing import Any
+
+from music_app.services.runtime_shutdown import create_daemon_executor, runtime_shutdown_requested
+
+_LOGGER = logging.getLogger(__name__)
+# About 0.7 s of row rewrites and index updates per batch on the synthetic-large library.
+BATCH_FILES = 1000
+_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-missing-marks")
+
+
+@dataclass(frozen=True)
+class MissingMarkJob:
+    candidates: tuple[Mapping[str, object], ...]
+    unreachable_root_ids: tuple[str, ...]
+    unreachable_paths: tuple[str, ...]
+    # The publication's transaction time: a file whose row was written after it was seen again.
+    published_at: datetime
+
+
+def defer(candidates: Sequence[Mapping[str, object]]) -> bool:
+    """Whether a scan's missing candidates are marked in the background rather than in its publication."""
+    return len(candidates) > BATCH_FILES
+
+
+def queue(config: Mapping[str, object], job: MissingMarkJob, *, connect: Callable[[], Any],
+          after_batches: Callable[[], object] | None = None):
+    """Queue the job; returns its future. ``connect`` opens a connection whose block commits on success."""
+    return _EXECUTOR.submit(run, job, connect=connect, after_batches=after_batches)
+
+
+def batches(job: MissingMarkJob) -> Iterable[tuple[Mapping[str, object], ...]]:
+    ordered = sorted(job.candidates, key=lambda row: int(row["id"]))
+    for start in range(0, len(ordered), BATCH_FILES):
+        yield tuple(ordered[start:start + BATCH_FILES])
+
+
+def run(job: MissingMarkJob, *, connect: Callable[[], Any], mark_batch: Callable[..., object] | None = None,
+        after_batches: Callable[[], object] | None = None, stop: Callable[[], bool] = runtime_shutdown_requested,
+        step_aside: Callable[[], object] | None = None) -> dict[str, int]:
+    """Mark the job's files in id order, one committed batch at a time. Returns the batches and files done."""
+    if mark_batch is None:
+        from music_app.services.scan_cache_persistence import mark_deferred_missing_batch as mark_batch
+    if step_aside is None:
+        from music_app.services.foreground_requests import step_aside
+    done = {"batches": 0, "files": 0, "stopped": 0}
+    for batch in batches(job):
+        if stop():
+            done["stopped"] = 1
+            _LOGGER.info("Missing-file marking stopped for shutdown after %s batches", done["batches"])
+            break
+        step_aside()
+        with connect() as connection:
+            mark_batch(connection, batch, job)
+        done["batches"] += 1
+        done["files"] += len(batch)
+    if done["batches"] and after_batches is not None:
+        after_batches()
+    _LOGGER.info("Missing-file marking finished batches=%s files=%s", done["batches"], done["files"])
+    return done

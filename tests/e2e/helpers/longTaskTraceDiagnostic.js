@@ -11,7 +11,7 @@ export async function startLongTaskTrace(page) {
   return browser;
 }
 
-export async function printLongTaskTrace(browser, label, minMs = 150) {
+export async function printLongTaskTrace(browser, label, minMs = 80) {
   const buffer = await browser.stopTracing();
   const { traceEvents = [] } = JSON.parse(buffer.toString('utf8'));
   const names = new Map();
@@ -20,7 +20,7 @@ export async function printLongTaskTrace(browser, label, minMs = 150) {
   }
   const mainThreads = new Set([...names].filter(([, name]) => name === 'CrRendererMain').map(([key]) => key));
   const complete = traceEvents.filter(event => event.ph === 'X' && mainThreads.has(`${event.pid}:${event.tid}`));
-  const base = Math.min(...traceEvents.filter(event => event.ts > 0).map(event => event.ts));
+  const base = traceEvents.reduce((low, event) => (event.ts > 0 && event.ts < low ? event.ts : low), Infinity);
   const tasks = complete.filter(event => /RunTask$/.test(event.name) && event.dur >= minMs * 1000);
   const report = tasks.map((task) => {
     const end = task.ts + task.dur;

@@ -17916,6 +17916,69 @@
       ],
       "workClass": "affected-set",
       "proof": "static"
+    },
+    {
+      "id": "py:__init__.py#run_root_changes",
+      "action": "Index a Save and index root change: reconcile each added root folder by folder through the targeted publication, then drain the journal",
+      "entrypoints": [
+        "py:music_app/__init__.py#create_asgi_app.<locals>.lifespan.<locals>.run_root_changes:background:executor"
+      ],
+      "owners": [
+        "music_app/__init__.py",
+        "music_app/services/root_change_reconciliation.py",
+        "music_app/services/targeted_library_reconciliation.py",
+        "music_app/services/scan_cache_persistence.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 400
+      },
+      "budgets": {
+        "sql_statements": 125
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_root_change_bounded_contracts.py::test_the_root_change_worker_publishes_an_added_root_with_flat_statements",
+      "testIdentity": "test_the_root_change_worker_publishes_an_added_root_with_flat_statements",
+      "rollback": "Revert to the full rescan after a root change: Save and index then reads every root and publishes the whole snapshot."
+    },
+    {
+      "id": "py:services/root_change_reconciliation.py#reconcile_root_changes",
+      "action": "Order an added root's folder passes before its whole-root pass and drain the journal once",
+      "entrypoints": [
+        "py:music_app/services/root_change_reconciliation.py#reconcile_root_changes:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/root_change_reconciliation.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 400
+      },
+      "budgets": {
+        "sql_statements": 125
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_root_change_bounded_contracts.py::test_the_root_change_orchestrator_reconciles_only_the_added_roots_folders",
+      "testIdentity": "test_the_root_change_orchestrator_reconciles_only_the_added_roots_folders",
+      "rollback": "Revert to the full rescan after a root change."
     }
   ]
 }

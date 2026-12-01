@@ -9,7 +9,7 @@ def _run(added, removed, *, readable=lambda _path: True, stop=lambda: False):
     calls = []
     count = reconcile_root_changes(
         added, removed,
-        reconcile_target=lambda root_id, target: calls.append(("target", root_id, Path(target).name)),
+        reconcile_target=lambda root_id, target, whole_root: calls.append(("target" if not whole_root else "root", root_id, Path(target).name)),
         reconcile_unreachable_root=lambda root_id: calls.append(("unreachable", root_id)),
         folder_is_readable=readable, stop_requested=stop,
         drain_journal=lambda: calls.append(("drain",)),
@@ -26,7 +26,7 @@ def test_an_added_root_publishes_folder_by_folder_then_covers_the_root(tmp_path)
     calls, count = _run([{"id": "hoard", "path": str(root)}], [])
 
     # Each folder directly under the root first (its albums appear as it is read), the root's own files last.
-    assert calls == [("target", "hoard", "A-artist"), ("target", "hoard", "b-artist"), ("target", "hoard", "Hoard"),
+    assert calls == [("target", "hoard", "A-artist"), ("target", "hoard", "b-artist"), ("root", "hoard", "Hoard"),
                      ("drain",)]
     assert count == 3
 
@@ -39,7 +39,7 @@ def test_every_added_roots_folders_publish_before_any_whole_root_pass(tmp_path):
     calls, _ = _run([{"id": "hoard", "path": str(hoard)}, {"id": "arrivals", "path": str(arrivals)}], [])
 
     assert calls == [("target", "hoard", "Hoard Album"), ("target", "arrivals", "Arrival Album"),
-                     ("target", "hoard", "Hoard"), ("target", "arrivals", "Arrivals"), ("drain",)]
+                     ("root", "hoard", "Hoard"), ("root", "arrivals", "Arrivals"), ("drain",)]
 
 
 def test_a_removed_root_only_drains_its_journaled_albums():

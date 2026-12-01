@@ -1076,19 +1076,21 @@ def create_asgi_app():
                 runtime.logger.warning("Root change journal left for its owner: %s", refusal)
             runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
 
-            def reconcile_target(root_id, target) -> None:
+            def reconcile_target(root_id, target, *, whole_root=False) -> None:
                 wait_for_scan()
                 step = time.monotonic()
+                # A folder pass publishes what it reads; only the whole-root pass looks for files gone from
+                # disk (its subtree lookups read the root's stored files, which a folder pass need not).
                 result = targeted_reconciler.reconcile(
                     TargetedReconciliationRequest(root_id=root_id, paths=frozenset({target}),
-                                                  deleted_subtrees=frozenset({target})),
+                                                  deleted_subtrees=frozenset({target}) if whole_root else frozenset()),
                     root_healthy=True, publication_guard=None, reuse_unchanged_entries=True,
                     interrupted=scan_in_progress, require_stable_writes=False,
                 )
                 runtime.logger.info(
-                    "Library root change target published root=%s folder=%s health=%s elapsed_ms=%.0f since_save_ms=%.0f",
+                    "Library root change target published root=%s folder=%s health=%s elapsed_ms=%.0f since_save_ms=%.0f steps=%s",
                     root_id, Path(target).name, getattr(result, "health", ""), (time.monotonic() - step) * 1000,
-                    (time.monotonic() - saved_at) * 1000)
+                    (time.monotonic() - saved_at) * 1000, dict(getattr(result, "timings", ()) or ()))
 
             def reconcile_unreachable_root(root_id) -> None:
                 # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.

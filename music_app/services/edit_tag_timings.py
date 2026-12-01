@@ -199,3 +199,19 @@ def persistence_stage(name: str) -> Iterator[None]:
         yield
     finally:
         stages[name] = stages.get(name, 0.0) + (perf_counter() - started_at) * 1000
+
+
+def persistence_lap():
+    """A lap timer over `persistence_stage`'s collector: each call records the time since the previous one
+    under its name. Free when unobserved (it returns a no-op)."""
+    stages = _PERSISTENCE_STAGES.get()
+    if stages is None:
+        return lambda _name: None
+    last = [perf_counter()]
+
+    def lap(name: str) -> None:
+        now = perf_counter()
+        stages[name] = stages.get(name, 0.0) + (now - last[0]) * 1000
+        last[0] = now
+
+    return lap

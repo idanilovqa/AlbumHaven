@@ -13811,6 +13811,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/cover_refresh_runtime.py#is_cover_refresh_cancelable",
+      "action": "Run refresh is_cover_refresh_cancelable",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_runtime.py#is_cover_refresh_cancelable:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_runtime.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_refresh_runtime.py#_handle_cover_refresh_failure",
       "action": "Run refresh _handle_cover_refresh_failure",
       "entrypoints": [
@@ -14870,6 +14886,22 @@
       "command": "python -m pytest tests/py/test_library_watch_suppression.py::test_suppression_contract_resolves_only_the_written_paths_however_many_are_suppressed",
       "testIdentity": "test_suppression_contract_resolves_only_the_written_paths_however_many_are_suppressed",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:services/local_cover_inventory.py#_record_published_cover_hashes",
+      "action": "Run publisher _record_published_cover_hashes",
+      "entrypoints": [
+        "py:music_app/services/local_cover_inventory.py#_record_published_cover_hashes:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/local_cover_inventory.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:services/local_cover_inventory.py#LocalCoverInventoryRepository.publish",

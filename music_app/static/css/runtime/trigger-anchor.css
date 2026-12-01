@@ -58,7 +58,7 @@
   /* The ring keeps the open accent on every edge: the pointer is still over the
      trigger after the opening click, and hover or focus never recolour it. */
   --trigger-anchor-cap: var(--trigger-anchor-accent);
-  --trigger-anchor-extension: calc(var(--trigger-anchor-gap, 0px) + 2px);
+  --trigger-anchor-extension: calc(var(--trigger-anchor-gap, 0px) + var(--trigger-anchor-line, 2px));
   transition: --trigger-anchor-cap 220ms ease;
   position: relative;
   /* Joined controls paint above the shared menu layer (105), including its shadow. */
@@ -86,16 +86,18 @@
   border-radius: 0; background: var(--trigger-anchor-background); pointer-events: none;
 }
 :root .trigger-anchor-surface::after {
-  content: ''; position: absolute; inset: 0 0 auto; height: 2px; padding: 0;
-  /* Anchor geometry uses the outer border box, not the inset padding box. */
-  left: -1px; right: -1px;
+  content: ''; position: absolute; inset: 0 0 auto; height: var(--trigger-anchor-line, 2px); padding: 0;
+  /* Anchor geometry uses the outer border box, not the inset padding box.
+     trigger-anchor.js moves the box onto whole device pixels (the line-shift values). */
+  left: calc(-1px + var(--trigger-anchor-line-shift-left, 0px)); right: calc(-1px + var(--trigger-anchor-line-shift-right, 0px));
+  translate: 0 var(--trigger-anchor-line-shift-y, 0px);
   border: 0; border-radius: 0; pointer-events: none; mask: none; clip-path: none;
   /* trigger-anchor.js measures the trigger's interior in this box. The line also
      covers the trigger's ring, which the panel may paint over, and stays open
      across the interior. */
-  background: linear-gradient(var(--trigger-anchor-background), var(--trigger-anchor-background)) var(--trigger-anchor-left) top / var(--trigger-anchor-width) var(--trigger-top-line-width, 2px) no-repeat,
-    var(--trigger-anchor-line-left) left top / var(--trigger-anchor-left) var(--trigger-top-line-width, 2px) no-repeat,
-    var(--trigger-anchor-line-right) right top / var(--trigger-anchor-right) var(--trigger-top-line-width, 2px) no-repeat;
+  background: linear-gradient(var(--trigger-anchor-background), var(--trigger-anchor-background)) var(--trigger-anchor-left) top / var(--trigger-anchor-width) var(--trigger-top-line-width, var(--trigger-anchor-line, 2px)) no-repeat,
+    var(--trigger-anchor-line-left) left top / var(--trigger-anchor-left) var(--trigger-top-line-width, var(--trigger-anchor-line, 2px)) no-repeat,
+    var(--trigger-anchor-line-right) right top / var(--trigger-anchor-right) var(--trigger-top-line-width, var(--trigger-anchor-line, 2px)) no-repeat;
 }
 :root .trigger-anchor-open[data-trigger-anchor-edge="bottom"] {
   --trigger-anchor-direction: to top;
@@ -117,7 +119,7 @@
   content: ''; position: absolute;
   left: var(--trigger-anchor-inset-left, 0px); right: var(--trigger-anchor-inset-right, 0px);
   top: var(--trigger-anchor-inset-top, 0px);
-  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - 2px);
+  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - var(--trigger-anchor-line, 2px));
   /* The insets size the outline; a trigger's own pseudo-element (a selected
      filter's dot, a dropdown's chevron) must not leave a size or transform behind. */
   width: auto; height: auto; transform: none;
@@ -128,9 +130,9 @@
   /* The opaque interior extends past the outline's open end. Separate image
      clips at the same fractional pixel would otherwise leave a colored seam. */
   content: ''; position: absolute;
-  left: calc(var(--trigger-anchor-inset-left, 0px) + 2px); right: calc(var(--trigger-anchor-inset-right, 0px) + 2px);
-  top: calc(var(--trigger-anchor-inset-top, 0px) + 2px);
-  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - 4px);
+  left: calc(var(--trigger-anchor-inset-left, 0px) + var(--trigger-anchor-line, 2px)); right: calc(var(--trigger-anchor-inset-right, 0px) + var(--trigger-anchor-line, 2px));
+  top: calc(var(--trigger-anchor-inset-top, 0px) + var(--trigger-anchor-line, 2px));
+  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - 2 * var(--trigger-anchor-line, 2px));
   width: auto; height: auto; transform: none;
   border: 0; border-radius: 6px 6px 0 0; z-index: 1; pointer-events: none;
   background: var(--trigger-anchor-background);
@@ -141,10 +143,10 @@
   border-color: transparent !important; background: transparent !important; box-shadow: none !important; outline: none !important;
 }
 :root .trigger-anchor-open[data-trigger-anchor-edge="bottom"]::after {
-  top: calc(-1 * var(--trigger-anchor-gap, 0px) - 2px); bottom: var(--trigger-anchor-inset-bottom, 0px);
+  top: calc(-1 * var(--trigger-anchor-gap, 0px) - var(--trigger-anchor-line, 2px)); bottom: var(--trigger-anchor-inset-bottom, 0px);
 }
 :root .trigger-anchor-open[data-trigger-anchor-edge="bottom"]::before {
-  top: calc(-1 * var(--trigger-anchor-gap, 0px) - 4px); bottom: calc(var(--trigger-anchor-inset-bottom, 0px) + 2px);
+  top: calc(-1 * var(--trigger-anchor-gap, 0px) - 2 * var(--trigger-anchor-line, 2px)); bottom: calc(var(--trigger-anchor-inset-bottom, 0px) + var(--trigger-anchor-line, 2px));
   border-radius: 0 0 6px 6px;
 }
 :root .trigger-anchor-surface { border-color: var(--border); }
@@ -155,12 +157,13 @@
 }
 
 /* A popup's shadow must not darken the connected button or their shared join.
-   Keep room for the side/bottom shadow without clipping the menu contents. */
+   Keep room for the side/bottom shadow without clipping the menu contents.
+   The joining edge's clip follows the line where it moves outward onto a device pixel. */
 :root .trigger-anchor-surface:not(.artist-family-panel):not(.artist-info-overlay) {
-  clip-path: inset(0 -80px -80px -80px);
+  clip-path: inset(min(0px, var(--trigger-anchor-line-shift-y, 0px)) -80px -80px -80px);
 }
 :root .trigger-anchor-surface:not(.artist-family-panel):not(.artist-info-overlay)[data-trigger-anchor-edge="bottom"] {
-  clip-path: inset(-80px -80px 0 -80px);
+  clip-path: inset(-80px -80px min(0px, -1 * var(--trigger-anchor-line-shift-y, 0px)) -80px);
 }
 :root .artist-info-overlay.trigger-anchor-surface {
   clip-path: inset(0 -80px -80px -80px);
@@ -175,7 +178,7 @@
 :root .trigger-anchor-surface[data-trigger-anchor-side]:not([data-trigger-anchor-side="none"])::before {
   display: block;
   top: 0; bottom: auto; left: var(--trigger-anchor-side-left, -1px);
-  width: 2px; height: min(210px, 100%);
+  width: var(--trigger-anchor-line, 2px); height: min(210px, 100%);
   z-index: 1;
   border: 0;
   --trigger-edge-direction: to bottom;
@@ -201,12 +204,12 @@
   clip-path: inset(-1px 0 100% 0);
 }
 :root .artist-family-panel.trigger-anchor-surface.is-open {
-  clip-path: inset(-1px 0 0 0);
+  clip-path: inset(calc(-1px + min(0px, var(--trigger-anchor-line-shift-y, 0px))) 0 0 0);
 }
 :root .artist-family-panel.trigger-anchor-surface::after {
   top: -1px;
-  height: 2px;
-  --trigger-top-line-width: 2px;
+  height: var(--trigger-anchor-line, 2px);
+  --trigger-top-line-width: var(--trigger-anchor-line, 2px);
   z-index: 2;
 }
 
@@ -265,7 +268,7 @@
   }
   :root .gallery-bar :is(.action-button, .gallery-action-button, .gallery-view-choice, .gallery-view-cluster):not(.trigger-anchor-open):is(:hover, :active) { background: transparent !important; box-shadow: none !important; }
   /* Keep the joining line's row above the panel: the line stays 2px. */
-  :root .artist-family-panel.trigger-anchor-surface { clip-path: inset(-1px -80px -80px -80px) !important; }
+  :root .artist-family-panel.trigger-anchor-surface { clip-path: inset(calc(-1px + min(0px, var(--trigger-anchor-line-shift-y, 0px))) -80px -80px -80px) !important; }
 }
 
 @media (max-width: 900px) {
@@ -280,8 +283,8 @@
    with the panel color while the two outer segments retain the shared accent. */
 /* The clip keeps the line's upper row, above the panel, so the line stays 2px. */
 :root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"] {
-  border-top-width: 0; clip-path: inset(-1px -80px -80px -80px);
+  border-top-width: 0; clip-path: inset(calc(-1px + min(0px, var(--trigger-anchor-line-shift-y, 0px))) -80px -80px -80px);
 }
 :root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"]::after {
-  top: -1px; height: 2px; --trigger-top-line-width: 2px; z-index: 2;
+  top: -1px; height: var(--trigger-anchor-line, 2px); --trigger-top-line-width: var(--trigger-anchor-line, 2px); z-index: 2;
 }

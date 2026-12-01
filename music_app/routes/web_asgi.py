@@ -1343,25 +1343,6 @@ async def refresh(request: Request) -> RedirectResponse:
     return RedirectResponse(location, status_code=302)
 
 
-@router.get("/track")
-def track(request: Request, path: str = "") -> FileResponse:
-    # Only track files of the actor's library: any other file under a root (a cover, a booklet)
-    # is not a track (design: opaque track references). Each use is logged, never the path, so the
-    # route's retirement can wait until no client still asks for it.
-    store = getattr(request.app.state, "track_reference_store", None)
-    library_id = cover_library_id(getattr(request.state, "current_actor", None))
-    resolved = (
-        resolve_configured_media_path(_app_config(request), path)
-        if path and store is not None and library_id is not None and store.is_track_file(library_id, path)
-        else None
-    )
-    if resolved is None:
-        _app_logger(request).info("track: refused a legacy path request")
-        return _not_found()
-    _app_logger(request).info("track: served a legacy path request")
-    return _conditional_file_response(request, resolved)
-
-
 @router.get("/loops/media/{loop_id}")
 async def saved_loop_media(request: Request, loop_id: str) -> FileResponse:
     resolved = await run_in_threadpool(resolve_loop_media_path, _app_config(request), loop_id, **(await saved_loop_scope(request)))

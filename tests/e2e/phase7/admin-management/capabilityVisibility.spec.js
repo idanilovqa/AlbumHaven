@@ -4,7 +4,8 @@ import { signIn } from '../actions/authActions.js';
 import { authenticatedPageGet } from '../../helpers/authenticatedPageRequest.js';
 import { expect, test } from '../support/baseFixtures.js';
 
-const MISSING_TRACK = '/track?path=capability-audit-no-such-track.mp3';
+// A media read (library.media.read) of a track this library does not have.
+const MISSING_TRACK = '/playback/waveform?track=capability-audit-no-such-track';
 
 // Additive production-app scenarios. Existing permission and functional specs
 // remain unchanged; accounts are created and configured through the real UI.

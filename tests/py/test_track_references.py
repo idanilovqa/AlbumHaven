@@ -24,9 +24,7 @@ class Recorder:
     def execute(self, sql, params):
         self.statements.append(" ".join(sql.split())[:6])
         rows = [{"private_path": TRACK, "reference": "TrackReference00000001"}] if params[0] == 1 and TRACK in params[1] else []
-        if sql.lstrip().startswith("select 1"):
-            rows = [{"?column?": 1}] if params == (1, TRACK) else []
-        return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: rows[0] if rows else None})()
+        return type("Result", (), {"fetchall": lambda _self: rows})()
 
 
 def test_a_path_that_is_no_track_is_asked_again_only_after_its_miss_expires():
@@ -45,22 +43,6 @@ def test_a_path_that_is_no_track_is_asked_again_only_after_its_miss_expires():
     assert len(recorder.statements) > asked
 
 
-def test_the_legacy_track_check_asks_the_inventory_and_never_trusts_a_miss():
-    recorder = Recorder()
-    store = TrackReferenceStore({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, connect=recorder)
-    store.references_for(1, [FOLDER])
-
-    assert not store.is_track_file(1, FOLDER)
-    assert recorder.statements[-1] == "select"
-    assert store.is_track_file(1, TRACK)
-    store.references_for(1, [TRACK])
-    asked = len(recorder.statements)
-    # A named file answers from memory.
-    assert store.is_track_file(1, TRACK)
-    assert len(recorder.statements) == asked
-    assert not store.is_track_file(2, TRACK)
-
-
 def test_a_database_that_cannot_answer_makes_every_track_lookup_not_found():
     import psycopg
 
@@ -75,4 +57,3 @@ def test_a_database_that_cannot_answer_makes_every_track_lookup_not_found():
                          current_library_id=1, library_relationships=(LibraryRelationship(1, "owner", True),))
 
     assert track_path_for_actor(store, actor, "TrackReference00000001") is None
-    assert store.is_track_file(1, TRACK) is False

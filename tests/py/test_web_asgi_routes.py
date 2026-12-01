@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import logging
 from pathlib import Path
 import re
 import threading
@@ -13,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from music_app.services import startup_bootstrap
 from music_app.services.loops import loop_previews_dir, loops_dir, save_loops
-from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file
+from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
 from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
@@ -199,13 +198,14 @@ def test_asgi_web_routes_register_natively(asgi_app):
     for route_path in (
         "/",
         "/bootstrap-data",
-        "/track",
         "/cover",
         "/cover/{reference}",
         "/loops/media/{loop_id}",
         "/loops/pitch-preview/{preview_id}",
     ):
         assert route_path in route_paths
+    # Retired: track bytes stream over `/playback/pcm` by reference, never by path.
+    assert "/track" not in route_paths
 
 
 @pytest.mark.parametrize("path", ["/", "/bootstrap-data"])
@@ -1464,8 +1464,7 @@ def test_asgi_view_data_omit_sidebar_skips_cached_library_hydration_for_follow_u
     assert build_calls == [[]]
 
 
-def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch, caplog):
-    caplog.set_level(logging.INFO)
+def test_asgi_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch):
     _authorize_loop_fixture(monkeypatch)
     from music_app.services.library_roots import normalize_library_root_settings
 
@@ -1514,10 +1513,8 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
         lambda seam_id, config: SimpleNamespace(seam_id=seam_id, effective_backend="postgres"),
     )
 
-    track_path = (Path(app.config["MUSIC_DIR"]) / "Artist" / "Album" / "song.mp3").resolve()
-    track_path.parent.mkdir(parents=True, exist_ok=True)
-    track_path.write_bytes(b"track-bytes")
-    cover_path = track_path.with_name("cover.jpg")
+    cover_path = (Path(app.config["MUSIC_DIR"]) / "Artist" / "Album" / "cover.jpg").resolve()
+    cover_path.parent.mkdir(parents=True, exist_ok=True)
     cover_path.write_bytes(b"cover-bytes")
     outside_path = (Path(app.config["MUSIC_DIR"]).parent / "Outside" / "song.mp3").resolve()
     outside_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1540,28 +1537,6 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
 
     asgi_app = _make_asgi_app(app)
     asgi_app.state.flask_app = _FatalFlaskBridge()
-    name_track_file(asgi_app, track_path)
-    name_track_file(asgi_app, outside_path)
-    name_track_file(asgi_app, cover_path, library_id=2)
-    track_status, track_headers, track_body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/track",
-        query={"path": str(track_path)},
-    )
-    rejected_track_status, _rejected_track_headers, _rejected_track_body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/track",
-        query={"path": str(outside_path)},
-    )
-    # An image under the root is not a track of this library (only another's): never served.
-    non_track_status, _non_track_headers, _non_track_body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/track",
-        query={"path": str(cover_path)},
-    )
     cover_status, cover_headers, cover_body = _run_asgi_request(
         asgi_app,
         "GET",
@@ -1589,13 +1564,6 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
             query={},
             headers={"if-modified-since": cover_headers["last-modified"]},
         )
-    )
-    revalidated_track_status, revalidated_track_headers, revalidated_track_body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/track",
-        query={"path": str(track_path)},
-        headers={"if-modified-since": track_headers["last-modified"]},
     )
     loop_status, loop_headers, loop_body = _run_asgi_request(asgi_app, "GET", "/loops/media/loop-1")
     revalidated_loop_status, revalidated_loop_headers, revalidated_loop_body = _run_asgi_request(
@@ -1626,16 +1594,6 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
         "/loops/pitch-preview/missing-preview",
     )
 
-    assert track_status == 200
-    assert track_body == b"track-bytes"
-    assert track_headers.get("cache-control") == "private, no-store"
-    assert track_headers.get("content-disposition") == 'inline; filename="song.mp3"'
-    assert revalidated_track_status == 304
-    assert revalidated_track_headers.get("cache-control") == "private, no-store"
-    assert revalidated_track_body == b""
-    assert rejected_track_status == 404
-    assert non_track_status == 404
-    _assert_flask_like_private_media_not_found(_rejected_track_headers, _rejected_track_body)
     assert cover_status == 200
     assert cover_body == b"cover-bytes"
     assert "max-age=300" in cover_headers.get("cache-control", "")
@@ -1668,10 +1626,6 @@ def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monke
     assert revalidated_preview_body == b""
     assert missing_preview_status == 404
     _assert_flask_like_private_media_not_found(missing_preview_headers, missing_preview_body)
-    # Every legacy `/track?path=` use is counted in the log, never with its path.
-    assert caplog.text.count("track: served a legacy path request") == 2
-    assert caplog.text.count("track: refused a legacy path request") == 2
-    assert str(track_path) not in caplog.text and str(outside_path) not in caplog.text
 
 
 def test_asgi_saved_loop_media_uses_owned_stored_legacy_artifact(

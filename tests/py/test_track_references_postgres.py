@@ -47,8 +47,6 @@ def test_only_track_files_of_the_library_are_named_once_and_survive_a_restart(pl
     assert restarted.references_for(library_id(fixture), tracks) == first
     assert restarted.paths_for(library_id(fixture), first.values()) == {reference: path for path, reference in first.items()}
     assert named_rows(fixture, [*tracks, folder, not_scanned]) == len(tracks)
-    assert restarted.is_track_file(library_id(fixture), tracks[0])
-    assert not store_for(fixture).is_track_file(library_id(fixture), folder)
 
 
 def test_references_do_not_cross_libraries_and_malformed_ones_never_reach_the_database(playback_inventory):
@@ -59,7 +57,6 @@ def test_references_do_not_cross_libraries_and_malformed_ones_never_reach_the_da
 
     assert store_for(fixture).references_for(other_library, [track]) == {}
     assert store_for(fixture).paths_for(other_library, [reference]) == {}
-    assert not store_for(fixture).is_track_file(other_library, track)
 
     def refuse(*_args, **_kwargs):
         raise AssertionError("a malformed reference must not open a connection")
@@ -80,7 +77,6 @@ def test_one_response_costs_one_connection_and_a_named_or_missing_path_costs_non
     folder = str(Path(fixture.paths[0]).parent)
     store.references_for(library_id(fixture), [*fixture.paths, folder])
     store.references_for(library_id(fixture), [*fixture.paths, folder])
-    assert store.is_track_file(library_id(fixture), fixture.paths[0])
 
     assert leases == ["track-references"]
 

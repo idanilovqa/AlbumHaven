@@ -312,9 +312,6 @@ class InMemoryTrackReferences:
         return {self.reference(path, library): path for library, path in self.files
                 if library == library_id and self.reference(path, library) in set(references)}
 
-    def is_track_file(self, library_id, path):
-        return (library_id, str(path)) in self.files
-
 
 def name_track_file(asgi_app, path, library_id: int = 1) -> str:
     """Make `path` a track file of the test library and return its reference."""

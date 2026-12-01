@@ -21,6 +21,8 @@ export class AlbumSourceMarkers extends BasePage {
     super(page, testInfo);
     this.albumDetails = page.locator('#track-modal');
     this.detailsArt = page.locator('#track-modal-cover');
+    // The artwork itself: the cover column also holds the service links below it.
+    this.detailsArtwork = page.locator('#track-modal-cover .track-modal-cover-shell');
     this.detailsTrackTable = this.albumDetails.locator('.album-track-table').first();
     this.detailsHeading = this.albumDetails.locator('.album-details-header__primary').first();
   }

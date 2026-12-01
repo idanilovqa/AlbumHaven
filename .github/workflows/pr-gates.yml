@@ -448,6 +448,16 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: npm run test:component
 
+      # Screenshot failures keep their expected, actual and diff images for owner review.
+      - name: Upload component test failure results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-test-results-${{ github.run_attempt }}
+          path: test-results/playwright-artifacts/components
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Upload component foundation version manifest
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

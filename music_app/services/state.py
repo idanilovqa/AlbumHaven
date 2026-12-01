@@ -524,6 +524,10 @@ def _drain_watcher_cover_refresh_queue(
 ) -> None:
     while True:
         with _CACHE_LOCK:
+            if library_state.get("scan_in_progress"):
+                # The paths stay queued; the scan worker resubmits them when it ends.
+                library_state["_watcher_cover_refresh_scheduled"] = False
+                return
             pending = library_state.setdefault(
                 "_watcher_cover_refresh_pending_track_paths",
                 set(),

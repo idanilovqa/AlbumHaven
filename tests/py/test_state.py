@@ -786,6 +786,7 @@ def test_watcher_cover_refresh_waits_for_a_scan_that_starts_during_lookup(
     assert len(submissions) == 1
     assert library_state["_watcher_cover_refresh_attempts_by_track_path"]["track-a"] == 0
     assert library_state["_watcher_cover_refresh_pending_track_paths"] == {"track-a"}
+    assert library_state["_watcher_cover_refresh_attempts_by_track_path"] == {"track-a": 0}
     assert library_state["_watcher_cover_refresh_album_keys_by_track_path"] == {
         "track-a": {"artist::album"}
     }
@@ -847,6 +848,116 @@ def test_watcher_cover_refresh_outlasts_an_album_that_is_still_being_copied(
     assert len(refreshes) == 6, "the lookup runs again once the copied album settles"
     assert library_state["_watcher_cover_refresh_pending_track_paths"] == set()
     assert library_state["_watcher_cover_refresh_settle_retries"] == 0
+
+
+def test_watcher_cover_refresh_waits_out_a_long_scan_and_runs_when_it_ends(
+    config,
+    logger,
+    monkeypatch,
+):
+    # Production: a full rescan ran for over an hour; every watcher cover
+    # refresh failed as stale three times in a row within milliseconds and the
+    # new folders were dropped, keeping their 200 px download covers.
+    library_state = {"scan_in_progress": True, "scan_generation": 4}
+    submissions = []
+    refreshed = []
+
+    class ExecutorStub:
+        @staticmethod
+        def submit(callback):
+            submissions.append(callback)
+
+    class RepositoryStub:
+        def __init__(self, _config):
+            pass
+
+        def build_track_file_entries_by_paths(self, track_paths):
+            return {path: {"path": path} for path in track_paths}
+
+        def build_album_payloads_by_track_paths(self, _track_paths):
+            return []
+
+    def refresh(**kwargs):
+        refreshed.append(set(kwargs["get_state"]()["file_cache"]))
+        return {"changed": False, "failed": 0}
+
+    def finish_scan(state, _config, _logger, *, force):
+        state["scan_in_progress"] = False
+        state["scan_generation"] = 5
+
+    monkeypatch.setattr(state_module, "_COVER_EXECUTOR", ExecutorStub())
+    monkeypatch.setattr(state_module, "PostgresLibraryBrowseRepository", RepositoryStub)
+    monkeypatch.setattr(state_module, "refresh_cover_artwork_request", refresh)
+    monkeypatch.setattr(state_module, "refresh_library_for_state", finish_scan)
+
+    state_module.queue_watcher_cover_refresh_for_track_paths_for_state(
+        library_state, config, logger, {"track-a"},
+    )
+    for _ in range(state_module._WATCHER_COVER_REFRESH_MAX_ATTEMPTS + 1):
+        if submissions:
+            submissions.pop(0)()
+
+    assert refreshed == []
+    assert submissions == []
+    assert library_state["_watcher_cover_refresh_pending_track_paths"] == {"track-a"}
+    assert library_state["_watcher_cover_refresh_attempts_by_track_path"] == {"track-a": 0}
+
+    state_module._refresh_library_worker(library_state, config, logger, False)
+
+    assert len(submissions) == 1
+    submissions.pop(0)()
+    assert refreshed == [{"track-a"}]
+    assert library_state["_watcher_cover_refresh_pending_track_paths"] == set()
+    assert library_state["_watcher_cover_refresh_scheduled"] is False
+
+
+def test_watcher_cover_refresh_retries_a_changed_inventory_without_spending_attempts(
+    config,
+    logger,
+    monkeypatch,
+):
+    library_state = {"inventory_mutation_revision": 11}
+    submissions = []
+    refreshed = []
+    concurrent_saves = state_module._WATCHER_COVER_REFRESH_MAX_ATTEMPTS + 2
+
+    class ExecutorStub:
+        @staticmethod
+        def submit(callback):
+            submissions.append(callback)
+
+    class RepositoryStub:
+        def __init__(self, _config):
+            pass
+
+        def build_track_file_entries_by_paths(self, track_paths):
+            return {path: {"path": path} for path in track_paths}
+
+        def build_album_payloads_by_track_paths(self, _track_paths):
+            return []
+
+    def refresh(**kwargs):
+        refreshed.append(kwargs["get_state"]()["inventory_mutation_revision"])
+        if len(refreshed) <= concurrent_saves:
+            library_state["inventory_mutation_revision"] += 1
+        return {"changed": False, "failed": 0}
+
+    monkeypatch.setattr(state_module, "_COVER_EXECUTOR", ExecutorStub())
+    monkeypatch.setattr(state_module, "PostgresLibraryBrowseRepository", RepositoryStub)
+    monkeypatch.setattr(state_module, "refresh_cover_artwork_request", refresh)
+    # Each reread waits one settle interval (the candidate's case-65 retry), run at once here.
+    monkeypatch.setattr(state_module, "_schedule_watcher_cover_refresh_retry", lambda _delay, callback: callback())
+
+    state_module.queue_watcher_cover_refresh_for_track_paths_for_state(
+        library_state, config, logger, {"track-a"},
+    )
+    while submissions:
+        submissions.pop(0)()
+
+    assert refreshed == list(range(11, 11 + concurrent_saves + 1))
+    assert library_state["_watcher_cover_refresh_pending_track_paths"] == set()
+    assert library_state.get("_watcher_cover_refresh_attempts_by_track_path", {}) == {}
+    assert not logger.exception_messages
 
 
 def test_watcher_cover_refresh_retries_failed_provider_work(

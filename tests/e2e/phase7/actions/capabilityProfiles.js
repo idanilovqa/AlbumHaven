@@ -32,7 +32,8 @@ export const UNION_PROFILES = [
   { name: 'Owner plus Admin', roles: ['Owner', 'Admin'], visible: ['play', 'covers', 'delete', 'edit', 'admin', 'create', 'savedCreate', 'practice', 'repair', 'scan', 'integrations', 'folder', 'loopManagement'] },
 ];
 export const CLIENT_PROFILES = [
-  { name: 'mobile', roles: ['Owner', 'Admin'],
+  // A phone has touch input: a touchless browser is the web layout whatever its user agent says (7fe829cd5, owner 11-08).
+  { name: 'mobile', roles: ['Owner', 'Admin'], hasTouch: true,
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
     visible: ['play', 'covers', 'admin', 'practice', 'repair', 'scan', 'integrations'] },
   { name: 'TV', roles: ['Owner', 'Admin'],

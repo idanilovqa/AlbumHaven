@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-124:] == [
+    assert migration_names[-125:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -602,6 +602,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0312_retire_library_relation_views_copy.sql",
         "0313_index_remote_cover_previews_by_age.sql",
         "0317_keep_problematic_track_paths_index_without_pending_list.sql",
+        "0319_index_album_cover_paths.sql",
     ]
 
 
@@ -612,6 +613,16 @@ def test_problematic_track_paths_index_migration_only_drops_its_pending_list():
     assert sql == (
         "alter index library.problematic_index_items_track_paths_idx set (fastupdate = off); "
         "select gin_clean_pending_list('library.problematic_index_items_track_paths_idx'::regclass);"
+    )
+
+
+def test_album_cover_path_migration_adds_only_the_cover_path_index():
+    """The inventory publish finds the albums whose cover it hashed by exact path, never by a table sweep."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0319_index_album_cover_paths.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists local_albums_cover_path_idx "
+        "on library.local_albums (library_id, cover_path) where cover_path is not null;"
     )
 
 

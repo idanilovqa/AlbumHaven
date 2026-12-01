@@ -369,6 +369,13 @@ tracks through indexes (0045, 0294 and this one) and reads only those, never eve
 It changes no rows; the tables' existing grants cover both. For rollback, roll back the application first;
 the index and columns can stay unused.
 
+Migration `0319_index_album_cover_paths.sql` adds the partial index `local_albums_cover_path_idx` on
+`library.local_albums (library_id, cover_path)`. When the local cover inventory publishes a folder's images
+with their hashes, the application sets `cover_revision` (the hash of the file `cover_path` names) on the
+albums whose cover is one of those images, found through this index, and copies it into their track entries.
+An album row an older scan wrote may have had no revision. No cover ownership or selection field changes.
+The migration changes no rows. For rollback, roll back the application first; the index can stay unused.
+
 Migration `0317_keep_problematic_track_paths_index_without_pending_list.sql` turns GIN fast update off
 for `library.problematic_index_items_track_paths_idx` (0310) and flushes its pending list once. Loose Tracks
 looks up each listed track path through that index; with fast update, entries written since the last vacuum

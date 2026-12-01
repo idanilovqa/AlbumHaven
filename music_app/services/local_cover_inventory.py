@@ -612,6 +612,8 @@ class LocalCoverInventoryRepository:
                     and revision = %(revision)s returning root_path""",
                 {"root": root_key(root), "revision": revision, "candidates": Jsonb(candidates)},
             ).fetchone()
+            if row is not None:
+                _record_published_cover_revisions(connection, candidates)
             connection.commit()
         return row is not None
 
@@ -625,6 +627,36 @@ class LocalCoverInventoryRepository:
                 {"root": root_key(root), "revision": revision, "delay": delay_seconds},
             )
             connection.commit()
+
+
+def _record_published_cover_revisions(connection, candidates):
+    """Keep each album's cover_revision the hash of the image its cover_path names.
+
+    A row an older scan wrote may have none, so its gallery card and its Cover Look Up card named one
+    file two ways. Only albums whose cover is one of the published images change, and only their revision;
+    their track entries then take the album's cover fields, as after a cover save. Cover ownership and
+    selection stay as they are.
+    """
+    hashes = {
+        str(candidate["path"]): str(candidate["sha256"])
+        for candidate in candidates
+        if candidate.get("path") and candidate.get("sha256")
+    }
+    if not hashes:
+        return
+    album_keys = [row["album_key"] for row in connection.execute(
+        f"""update library.local_albums as albums
+            set metadata = albums.metadata || jsonb_build_object('cover_revision', published.sha256)
+            from unnest(%(paths)s::text[], %(hashes)s::text[]) as published(path, sha256)
+            where albums.library_id = ({_LIBRARY}) and albums.cover_path = published.path
+              and albums.metadata ->> 'cover_revision' is distinct from published.sha256
+            returning albums.album_key""",
+        {"paths": list(hashes), "hashes": list(hashes.values())},
+    ).fetchall()]
+    if album_keys:
+        from music_app.services.scan_cache_persistence import _synchronize_album_cover_file_entries_sql
+
+        connection.execute(_synchronize_album_cover_file_entries_sql(), {"album_keys": album_keys})
 
 
 def discover_local_cover_inventory(root, config, *, cancel_requested=None):

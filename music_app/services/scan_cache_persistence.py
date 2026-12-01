@@ -51,7 +51,7 @@ from music_app.services.metadata import normalize_exception_value
 from music_app.services.music_identity_matching import same_artist_credit_spelling
 from music_app.services.non_album_view_payloads import _album_container, infer_blank_album_membership
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
-from music_app.services.edit_tag_timings import persistence_stage
+from music_app.services.edit_tag_timings import persistence_lap, persistence_stage
 from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     RELATION_PROJECTION_METADATA_KEY,
@@ -672,9 +672,12 @@ class PostgresScanCacheAdapter:
                 source_path
             )
 
+        lap = persistence_lap()
         with self._connect_to_database() as connection, ExitStack() as publication_stack:
+            lap("targeted.connect")
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
+            lap("targeted.locks")
             _ensure_bootstrap_context(connection)
             from music_app.services.gallery_projection_postgres import gallery_projection_context
             gallery_context_before = gallery_projection_context(connection)
@@ -721,6 +724,7 @@ class PostgresScanCacheAdapter:
                     (publication_guard or guard_destructive_library_publication)(connection, sorted(affected_roots))
                 )
             separate_release_keys = _load_separate_release_keys(connection)
+            lap("targeted.prepare")
             context_seed_paths = set(file_cache)
             stale_context_paths: set[str] = set()
             for stale_targets in stale_by_root.values():
@@ -824,6 +828,7 @@ class PostgresScanCacheAdapter:
                 context_entry = context_row.get("file_entry") or _fallback_file_entry(context_row)
                 if isinstance(context_entry, dict) and context_entry.get("path"):
                     membership_context[str(context_entry["path"])] = dict(context_entry)
+            lap("targeted.membership_context")
             file_cache = _restore_structurally_inherited_covers(
                 file_cache,
                 membership_context,
@@ -857,6 +862,7 @@ class PostgresScanCacheAdapter:
                 file_cache,
                 albums,
             )
+            lap("targeted.build_rows")
             album_memberships = [row for row in existing_memberships if row.get('album_key')]
             _remap_targeted_album_identity_rows(
                 album_rows=album_rows,
@@ -883,6 +889,7 @@ class PostgresScanCacheAdapter:
                 for row in (*album_rows, *existing_memberships)
                 if str(row.get("album_key") or "").strip()
             }
+            lap("targeted.identity_remap")
             _execute_pipeline_batches(
                 connection, _upsert_local_artist_sql(preserve_existing_identity=True), artist_rows,
             )
@@ -913,6 +920,7 @@ class PostgresScanCacheAdapter:
                 _upsert_local_track_file_sql(),
                 track_file_rows,
             )
+            lap("targeted.upserts")
             inventory_changed = bool(file_cache)
             missing_file_ids: list[int] = []
             for stale_root_id, stale_targets in sorted(stale_by_root.items()):
@@ -959,6 +967,7 @@ class PostgresScanCacheAdapter:
                     "new_track_paths": new_track_paths,
                     **({"identity_conflicts": identity_conflicts} if identity_conflicts else {}),
                 }
+            lap("targeted.missing_and_retire")
             published_albums = _publish_album_credits(
                 connection, self._build_albums, separate_release_keys, affected_album_keys,
                 with_cover_and_year=True,
@@ -970,6 +979,7 @@ class PostgresScanCacheAdapter:
             revision = int(
                 _row_mapping(revision_row).get("inventory_mutation_revision") or 0
             )
+            lap("targeted.album_credits_and_ratings")
             from music_app.services.scoped_relation_projection import publish_affected_relation_projection_or_defer
             publish_affected_relation_projection_or_defer(
                 connection, album_keys=affected_album_keys,
@@ -978,9 +988,11 @@ class PostgresScanCacheAdapter:
                 config=self._config,
                 expected_gallery_generation=(gallery_context_before or {}).get("generation"),
             )
+            lap("targeted.relation_publication")
             if before_commit is not None:
                 before_commit(connection)
             connection.commit()
+            lap("targeted.commit")
             return {
                 "inventory_mutation_revision": revision,
                 "affected_album_keys": sorted(affected_album_keys),

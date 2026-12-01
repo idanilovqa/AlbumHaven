@@ -290,6 +290,7 @@ class TargetedLibraryReconciler:
             reservation = self._reservation_acquirer(
                 structural_tag_edit_resource_keys(None, reservation_paths)
             )
+        prepared_ms = (perf_counter() - pass_started) * 1000
         try:
             disposition = self._stable_targets_disposition(active_by_path) if require_stable_writes else (
                 "cancelled" if self._stop_event.is_set() else "ready")
@@ -399,7 +400,8 @@ class TargetedLibraryReconciler:
             if self._after_commit is not None and result.revision:
                 self._after_commit(result)
             return replace(result, timings=(
-                ("read_ms", round(read_ms, 1)), ("persist_ms", round(persist_ms, 1)),
+                ("expand_and_reserve_ms", round(prepared_ms, 1)), ("read_ms", round(read_ms - prepared_ms, 1)),
+                ("persist_ms", round(persist_ms, 1)),
                 *((f"persist.{name}", round(value, 1)) for name, value in sorted(persistence_stages.items())),
                 ("after_commit_ms", round((perf_counter() - after_commit_started) * 1000, 1)),
             ))

@@ -56,6 +56,8 @@
   {% include "partials/appearance-bootstrap.html" %}
   <style>
     html[data-client-layout-pending="true"] body { visibility: hidden; }
+    /* The hidden page is not laid out again on every frame the startup overlay animates while it parses. */
+    html[data-client-layout-pending="true"] body > :not(.startup-progress) { content-visibility: hidden; }
     html[data-client-layout-pending="true"],
     html[data-client-layout-pending="true"] *,
     html[data-client-layout-pending="true"] *::before,

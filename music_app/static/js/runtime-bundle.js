@@ -52525,6 +52525,27 @@ const galleryCoverPreviewCache = new GalleryCoverPreviewCache();
 globalThis.__ALBUM_HAVEN_GALLERY_COVER_CACHE__ = galleryCoverPreviewCache.diagnostics;
 const galleryCoverImageRequestTokens = new WeakMap();
 
+// Covers the server's startup preview has already decoded, by production URL. The gallery card
+// that replaces a preview card shows the same decoded image at once, instead of blanking it until
+// the cover's cached copy resolves. Read once, before the first gallery render replaces the preview.
+const startupDecodedGalleryCovers = new Map();
+globalThis.document?.querySelectorAll?.('[data-startup-preview-card] .cover img[src]').forEach((image) => {
+  if (!(image instanceof HTMLImageElement) || !image.complete || Number(image.naturalWidth || 0) <= 0) return;
+  const productionUrl = galleryCoverPreviewCache.normalizeProductionUrl(image.getAttribute('src'));
+  if (productionUrl) startupDecodedGalleryCovers.set(productionUrl, image.currentSrc || image.src);
+});
+
+function takeStartupDecodedGalleryCover(productionUrl) {
+  const normalizedUrl = galleryCoverPreviewCache.normalizeProductionUrl(productionUrl);
+  const displayUrl = startupDecodedGalleryCovers.get(normalizedUrl) || '';
+  startupDecodedGalleryCovers.delete(normalizedUrl);
+  return displayUrl;
+}
+
+function releaseStartupDecodedGalleryCovers() {
+  startupDecodedGalleryCovers.clear();
+}
+
 function beginGalleryCoverImageRequest(image, productionUrl) {
   if (!(image instanceof HTMLImageElement)) return null;
   if (typeof markAlbumDisplayCoverImagePending === 'function') {
@@ -55515,6 +55536,22 @@ class VirtualArtistGrid {
       if (!(image instanceof HTMLImageElement)) return;
       const productionUrl = String(image.getAttribute('data-gallery-cover-src') || '').trim();
       if (!productionUrl || image.getAttribute('data-gallery-cover-loading') === '1') return;
+      const startupDisplayUrl = typeof takeStartupDecodedGalleryCover === 'function'
+        ? takeStartupDecodedGalleryCover(productionUrl)
+        : '';
+      if (startupDisplayUrl) {
+        // The startup preview already decoded this cover: show it now, and still store it for later visits.
+        image.removeAttribute('data-gallery-cover-src');
+        image.loading = 'eager';
+        image.setAttribute('src', startupDisplayUrl);
+        if (typeof galleryCoverLoadScheduler !== 'undefined') {
+          galleryCoverLoadScheduler.enqueue(productionUrl, {
+            generation: this._coverLoadGeneration,
+            priority: 'background',
+          });
+        }
+        return;
+      }
       image.setAttribute('data-gallery-cover-loading', '1');
       image.removeAttribute('data-gallery-cover-src');
       if (typeof galleryCoverLoadScheduler !== 'undefined') {
@@ -55529,6 +55566,9 @@ class VirtualArtistGrid {
         image.setAttribute('src', productionUrl);
       }
     });
+    if (rootEl === this.containerEl && typeof releaseStartupDecodedGalleryCovers === 'function') {
+      releaseStartupDecodedGalleryCovers();
+    }
   }
 
   scheduleSelectedFamilyCoverPrefetch() {

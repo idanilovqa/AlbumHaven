@@ -836,6 +836,27 @@ const galleryCoverPreviewCache = new GalleryCoverPreviewCache();
 globalThis.__ALBUM_HAVEN_GALLERY_COVER_CACHE__ = galleryCoverPreviewCache.diagnostics;
 const galleryCoverImageRequestTokens = new WeakMap();
 
+// Covers the server's startup preview has already decoded, by production URL. The gallery card
+// that replaces a preview card shows the same decoded image at once, instead of blanking it until
+// the cover's cached copy resolves. Read once, before the first gallery render replaces the preview.
+const startupDecodedGalleryCovers = new Map();
+globalThis.document?.querySelectorAll?.('[data-startup-preview-card] .cover img[src]').forEach((image) => {
+  if (!(image instanceof HTMLImageElement) || !image.complete || Number(image.naturalWidth || 0) <= 0) return;
+  const productionUrl = galleryCoverPreviewCache.normalizeProductionUrl(image.getAttribute('src'));
+  if (productionUrl) startupDecodedGalleryCovers.set(productionUrl, image.currentSrc || image.src);
+});
+
+function takeStartupDecodedGalleryCover(productionUrl) {
+  const normalizedUrl = galleryCoverPreviewCache.normalizeProductionUrl(productionUrl);
+  const displayUrl = startupDecodedGalleryCovers.get(normalizedUrl) || '';
+  startupDecodedGalleryCovers.delete(normalizedUrl);
+  return displayUrl;
+}
+
+function releaseStartupDecodedGalleryCovers() {
+  startupDecodedGalleryCovers.clear();
+}
+
 function beginGalleryCoverImageRequest(image, productionUrl) {
   if (!(image instanceof HTMLImageElement)) return null;
   if (typeof markAlbumDisplayCoverImagePending === 'function') {

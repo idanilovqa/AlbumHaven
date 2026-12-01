@@ -2,7 +2,7 @@
 // renderer main thread's long tasks with what ran inside them.
 const CATEGORIES = [
   'toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8.execute', 'blink', 'loading',
-  'audio', 'media', 'navigation', 'blink.user_timing',
+  'audio', 'media', 'fonts', 'disabled-by-default-fonts', 'navigation', 'blink.user_timing',
 ].join(',');
 
 export async function startLongTaskTrace(page) {
@@ -25,9 +25,9 @@ export async function printLongTaskTrace(browser, label, minMs = 80) {
   const report = tasks.map((task) => {
     const end = task.ts + task.dur;
     const inner = complete
-      .filter(event => event !== task && event.ts >= task.ts && event.ts + (event.dur || 0) <= end && event.dur >= 20000)
+      .filter(event => event !== task && event.ts >= task.ts && event.ts + (event.dur || 0) <= end && event.dur >= 10000)
       .sort((a, b) => b.dur - a.dur)
-      .slice(0, 12)
+      .slice(0, 25)
       .map(event => ({
         name: event.name,
         ms: Math.round(event.dur / 1000),
@@ -36,7 +36,7 @@ export async function printLongTaskTrace(browser, label, minMs = 80) {
     return { pid: task.pid, atMs: Math.round((task.ts - base) / 1000), ms: Math.round(task.dur / 1000), inner };
   });
   const audio = traceEvents
-    .filter(event => /audio|AudioContext|WebAudio/i.test(`${event.name} ${event.cat}`) && (event.dur || 0) >= 5000)
+    .filter(event => /audio|AudioContext|WebAudio|font/i.test(`${event.name} ${event.cat}`) && (event.dur || 0) >= 5000)
     .slice(0, 30)
     .map(event => ({ name: event.name, cat: event.cat, atMs: Math.round((event.ts - base) / 1000), ms: Math.round((event.dur || 0) / 1000), thread: names.get(`${event.pid}:${event.tid}`) }));
   console.log(`[long-task-trace] ${label} ${JSON.stringify({ tasks: report, audio })}`);

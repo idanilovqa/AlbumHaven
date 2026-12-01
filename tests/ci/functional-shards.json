@@ -1041,37 +1041,37 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/coverLookup.spec.js",
-        "case": "FTC-COVERS-041 unhydrated notification opens the optimistic split chooser immediately",
-        "area": "cover-providers"
-      },
-      {
-        "config": "playwright.config.js",
-        "project": "functional",
-        "test": "tests/e2e/specs/coverLookup.spec.js",
-        "case": "FTC-COVERS-047 split re-merge redirects unanswered split chooser notification to the survivor",
-        "area": "cover-providers"
-      },
-      {
-        "config": "playwright.config.js",
-        "project": "functional",
-        "test": "tests/e2e/specs/coverLookup.spec.js",
-        "case": "FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification",
-        "area": "cover-providers"
-      },
-      {
-        "config": "playwright.config.js",
-        "project": "functional",
-        "test": "tests/e2e/specs/coverLookup.spec.js",
-        "case": "FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up",
-        "area": "cover-providers"
-      },
-      {
-        "config": "playwright.config.js",
-        "project": "functional",
-        "test": "tests/e2e/specs/coverLookup.spec.js",
-        "case": "FTC-COVERS-047 split re-merge redirects chosen split release notification to the survivor",
-        "area": "cover-providers"
-      },
+              "case": "FTC-COVERS-041 unhydrated notification opens the optimistic split chooser immediately",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-047 split re-merge redirects unanswered split chooser notification to the survivor",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-049 an in-app split from search results opens the split chooser from the notification",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-060 a split notification opened on a fresh page goes to the release chooser without showing Cover Look Up",
+              "area": "cover-providers"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/coverLookup.spec.js",
+              "case": "FTC-COVERS-047 split re-merge redirects chosen split release notification to the survivor",
+              "area": "cover-providers"
+            },
             {
               "config": "playwright.config.js",
               "project": "functional",
@@ -1221,7 +1221,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/albumTagRename.spec.js",
-              "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
+              "case": "FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed\u2014choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser",
               "area": "tag-edit"
             },
             {
@@ -1585,6 +1585,20 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/albumSourceMarkers.functional.spec.js",
+              "case": "FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/splitAlbums.functional.spec.js",
+              "case": "FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/libraryRootRemoval.functional.spec.js",
               "case": "FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back",
               "area": "integrations"
@@ -1733,6 +1747,55 @@
               "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
               "case": "FTC-MBID-003 an Unconfirmed match and its filter are in the first Problematic Files page",
               "area": "problematic-files"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+              "case": "FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+              "case": "FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1.25",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+              "case": "FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 2",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+              "case": "FTC-ANCHOR-JOIN-002 every phone dropdown joins its trigger in one square outline at 390 px",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js",
+              "case": "FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Library subsections at 1440 px",
+              "area": "integrations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js",
+              "case": "FTC-SETTINGS-I05 phone Integrations sections keep PF headings and golden Library subsections at 390 px",
+              "area": "integrations"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js",
+              "case": "FTC-SETTINGS-I06 golden subsection labels keep 4.5:1 contrast in every light theme and stay unchanged in dark",
+              "area": "integrations"
             }
           ]
         },
@@ -1864,6 +1927,34 @@
               "test": "tests/e2e/specs/playerArtworkSearchContext.spec.js",
               "case": "FTC-PLAYER-015 player artwork reopens the playing album after selecting an unrelated search result",
               "area": "playback"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/pageHeaders.functional.spec.js",
+              "case": "FTC-PAGE-HEADERS-001 desktop account and admin page headers are the Gallery header at 1440 px",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/pageHeaders.functional.spec.js",
+              "case": "FTC-PAGE-HEADERS-002 phone Settings and admin headers keep the Gallery hamburger slot then Back then the title at 360 390 and 412 px",
+              "area": "settings"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/pageHeaders.functional.spec.js",
+              "case": "FTC-PAGE-HEADERS-003 phone artist header centres hamburger name and info on one line with the count under the name",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/sharedSpinner.functional.spec.js",
+              "case": "FTC-SHARED-SPINNER-001 every spinner the library shell mounts is the shared spinner",
+              "area": "settings"
             },
             {
               "config": "playwright.config.js",

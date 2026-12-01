@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { SettingsIntegrations } from '../poms/settingsIntegrations.js';
 import {
   createUnreadableCreditFixture,
   readFixtureTrackArtists,
@@ -73,7 +74,7 @@ test(
   'FTC-LIBRARY-CORRECTIONS-001 an unreadable track artist shows the album artist, is a problem, and Write in tags fixes the tags',
   { tag: '@area:tag-edit' },
   async ({
-    galleryActions, librarySettingsActions, navigationPanelActions, searchToolbarActions,
+    page, galleryActions, librarySettingsActions, navigationPanelActions, searchToolbarActions,
     settingsModalAppBarActions, stepLogger, utilityLogHistoryActions, utilityProblematicFilesActions, utilityTabBarActions,
   }) => {
     test.setTimeout(600000);
@@ -138,6 +139,23 @@ test(
       await utilityProblematicFilesActions.waitForReady();
       await utilityProblematicFilesActions.search(ownedFixture.album);
       await utilityProblematicFilesActions.waitForNoSearchResults(ownedFixture.album, { timeout: 120000 });
+      await settingsModalAppBarActions.closeSettings();
+    });
+
+    // Owner (SETTINGS-CORRECTIONS-RESET): another Library settings save, after a reload, must not put the
+    // corrections back to Display only.
+    await stepLogger.step('Another Library settings save after a reload keeps Write in tags', async () => {
+      const integrations = new SettingsIntegrations(page);
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await settingsModalAppBarActions.openSettings();
+      await librarySettingsActions.open();
+      await librarySettingsActions.save();
+      expect((await integrations.readSettings()).metadata_corrections).toBe('write_tags');
+      await settingsModalAppBarActions.closeSettings();
+      await settingsModalAppBarActions.openSettings();
+      await librarySettingsActions.open();
+      expect((await librarySettingsActions.readDataCorrections()).options.map((option) => option.checked)).toEqual([false, true]);
       await settingsModalAppBarActions.closeSettings();
     });
   },

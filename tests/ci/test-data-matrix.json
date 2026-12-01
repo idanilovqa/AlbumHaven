@@ -17279,5 +17279,355 @@
       "per-type-actionable-detail"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "two artboxes stay square inside the cover column (new Add art box)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "two-artboxes-stay-square-inside-the-cover-column-new-add-art-box"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "two artboxes stay square inside the cover column (saved art with links)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "two-artboxes-stay-square-inside-the-cover-column-saved-art-with-links"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+    "case": "FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:anchored-dropdowns-desktop-dpr-1"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "anchor-join-continuous-outline",
+      "anchor-join-square-corners",
+      "anchor-join-hover-keeps-open-ring",
+      "pf-filter-icon-stays-put"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+    "case": "FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1.25",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:anchored-dropdowns-desktop-dpr-1.25"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "anchor-join-continuous-outline",
+      "anchor-join-square-corners",
+      "anchor-join-hover-keeps-open-ring",
+      "pf-filter-icon-stays-put"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+    "case": "FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 2",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:anchored-dropdowns-desktop-dpr-2"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "anchor-join-continuous-outline",
+      "anchor-join-square-corners",
+      "anchor-join-hover-keeps-open-ring",
+      "pf-filter-icon-stays-put"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/anchoredDropdowns.functional.spec.js",
+    "case": "FTC-ANCHOR-JOIN-002 every phone dropdown joins its trigger in one square outline at 390 px",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:anchored-dropdowns-phone"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "anchor-join-continuous-outline",
+      "anchor-join-square-corners",
+      "anchor-join-hover-keeps-open-ring",
+      "pf-filter-icon-stays-put",
+      "appearance-picker-shared-dropdown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js",
+    "case": "FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Library subsections at 1440 px",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:integrations-layout"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "integrations-pf-section-headings",
+      "integrations-golden-subsections-no-divider-no-indent",
+      "integrations-add-path-on-label-line",
+      "integrations-regular-sections",
+      "integrations-copy",
+      "lastfm-status-under-scrobbling",
+      "import-ratings-beside-description"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js",
+    "case": "FTC-SETTINGS-I05 phone Integrations sections keep PF headings and golden Library subsections at 390 px",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:integrations-layout-phone"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "integrations-pf-section-headings",
+      "integrations-golden-subsections-no-divider-no-indent",
+      "integrations-add-path-on-label-line",
+      "lastfm-status-under-scrobbling"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js",
+    "case": "FTC-SETTINGS-I06 golden subsection labels keep 4.5:1 contrast in every light theme and stay unchanged in dark",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "appearance:light-palette-gold-contrast"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "gold-label-light-contrast-4-5",
+      "gold-label-dark-unchanged",
+      "appearance-preferences-restored"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:settings-gold-contrast"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/pageHeaders.functional.spec.js",
+    "case": "FTC-PAGE-HEADERS-001 desktop account and admin page headers are the Gallery header at 1440 px",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:page-headers-desktop"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "settings-page-header-is-gallery-header",
+      "no-web-back",
+      "header-stays-pinned"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/pageHeaders.functional.spec.js",
+    "case": "FTC-PAGE-HEADERS-002 phone Settings and admin headers keep the Gallery hamburger slot then Back then the title at 360 390 and 412 px",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:page-headers-phone"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-header-hamburger-gallery-slot",
+      "phone-header-back-after-hamburger",
+      "phone-header-title-line-alignment",
+      "hamburger-no-outline",
+      "subtext-close-under-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/pageHeaders.functional.spec.js",
+    "case": "FTC-PAGE-HEADERS-003 phone artist header centres hamburger name and info on one line with the count under the name",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "search:phone-artist-header"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "phone-artist-header-centre-line",
+      "info-right-after-name",
+      "count-under-name",
+      "buttons-on-top-line",
+      "two-lines-at-most"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/sharedSpinner.functional.spec.js",
+    "case": "FTC-SHARED-SPINNER-001 every spinner the library shell mounts is the shared spinner",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "settings:shared-spinner"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-functional-core"
+    ],
+    "expectedContracts": [
+      "shell-spinners-are-shared-spinner"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumSourceMarkers.functional.spec.js",
+    "case": "FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-source-markers",
+    "databaseScenarios": [
+      "settings:owned-hoard-and-new-arrivals-roots"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-source-marker-albums"
+    ],
+    "expectedContracts": [
+      "details-marker-is-gallery-badge",
+      "marker-widens-smoothly-without-grey",
+      "marker-focus-expands",
+      "marker-attached-to-artwork",
+      "phone-marker-bottom-left",
+      "phone-tap-moves-nothing"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:album-source-markers",
+      "filesystemCopy": "settings-root-picker-fixture/source markers"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/splitAlbums.functional.spec.js",
+    "case": "FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "split-albums-switch",
+    "databaseScenarios": [
+      "settings:owned-new-arrivals-root"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-split-release"
+    ],
+    "expectedContracts": [
+      "split-release-in-both-discographies",
+      "split-switch-cycles-show-separate-hide",
+      "split-switch-middle-colour",
+      "split-hide-removes-release",
+      "split-switch-only-with-split-release"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:split-albums-switch",
+      "filesystemCopy": "settings-root-picker-fixture/Split albums switch"
+    },
+    "ownerApproval": "approved"
   }
 ]

@@ -23,9 +23,9 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['cover-providers-1', 29],
   ['cover-providers-2', 20],
   ['metadata-mutations', 36],
-  ['playback-utilities-1', 20],
-  ['playback-utilities-2', 17],
-  ['playback-utilities-3', 20],
+  ['playback-utilities-1', 22],
+  ['playback-utilities-2', 24],
+  ['playback-utilities-3', 24],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 241-case assignment', () => {
+test('functional shard contract pins the approved eight-way 254-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 241-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 241);
+  assert.equal(total, 254);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -915,6 +915,16 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating',
       'FTC-UTIL-PROBLEMS-021 a search shows why each entry matched and the detail controls match Album Details',
       'FTC-UTIL-PROBLEMS-022 the phone Problematic Files list scrolls by touch past its first screen',
+      'FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1',
+      'FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1.25',
+      'FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 2',
+      'FTC-ANCHOR-JOIN-002 every phone dropdown joins its trigger in one square outline at 390 px',
+      'FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Library subsections at 1440 px',
+      'FTC-SETTINGS-I05 phone Integrations sections keep PF headings and golden Library subsections at 390 px',
+      'FTC-PAGE-HEADERS-001 desktop account and admin page headers are the Gallery header at 1440 px',
+      'FTC-PAGE-HEADERS-002 phone Settings and admin headers keep the Gallery hamburger slot then Back then the title at 360 390 and 412 px',
+      'FTC-PAGE-HEADERS-003 phone artist header centres hamburger name and info on one line with the count under the name',
+      'FTC-SHARED-SPINNER-001 every spinner the library shell mounts is the shared spinner',
     ].sort(),
   );
   assert.deepEqual(
@@ -925,6 +935,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-001 rolls back failed exclusion creation and reversion',
       'FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload',
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',
+      'FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone',
+      'FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide',
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)), [
@@ -988,9 +1000,9 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
     ['cover-providers-1', { cases: 29, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 20, waves: [1, 2] }],
     ['metadata-mutations', { cases: 36, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 20, waves: [1, 2, 3, 4] }],
-    ['playback-utilities-2', { cases: 17, waves: [1, 2, 5] }],
-    ['playback-utilities-3', { cases: 20, waves: [1, 2] }],
+    ['playback-utilities-1', { cases: 22, waves: [1, 2, 3, 4] }],
+    ['playback-utilities-2', { cases: 24, waves: [1, 2, 5] }],
+    ['playback-utilities-3', { cases: 24, waves: [1, 2] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

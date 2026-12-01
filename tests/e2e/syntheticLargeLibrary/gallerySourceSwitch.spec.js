@@ -30,9 +30,11 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
     const gallery = new GallerySourceSwitch(page);
     const samples = [];
     let saveAndIndexMs;
-    let galleryReflectsRootsMs;
-    let missingMarksVisibleMs;
+    let firstAddedAlbumMs;
+    let lastAddedAlbumMs;
+    let removedRootGoneMs;
     let before;
+    const chosen = {};
     let fixture;
     try {
       await stepLogger.step('Save a Hoard and a New Arrivals root, each holding one album', async () => {
@@ -44,16 +46,30 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
         for (const [label, album] of Object.entries(ALBUMS)) {
           const root = fixture.root(`Roots E2E Switch ${label}`);
           await fixture.album({ directory: path.join(root, album), artist: ARTIST, album, year: 2020, titles: [`${label} Signal`] });
-          await libraryRootsActions.chooseRoot(label, path.basename(root));
+          chosen[label] = await libraryRootsActions.chooseRoot(label, path.basename(root));
         }
-        // Owner, 2026-12-01: nothing the user sees waits for the scan's missing-file marks, which follow it in
-        // the background. Save and index returns, its scan finishes and the gallery shows the new roots promptly.
+        // Owner, 2026-12-01: "Yes, only changed folders". Save and index reconciles only the added roots, each
+        // folder publishing as it is read, with no full scan; the missing-file marks of a Full Rescan never run here.
         const savedAt = Date.now();
-        await libraryRootsActions.saveAndIndex({ timeout: 60000 });
+        const saved = await libraryRootsActions.saveResult();
+        expect(saved.status).toBe(200);
+        const appeared = {};
+        await expect.poll(async () => {
+          await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(ARTIST)}`);
+          await galleryActions.waitForGalleryReady({ timeout: 30000 });
+          for (const album of Object.values(ALBUMS)) {
+            if (!(album in appeared) && await galleryActions.galleryPage.albumCard.cardByAlbumName(album).count()) {
+              appeared[album] = Date.now() - savedAt;
+            }
+          }
+          return Object.keys(appeared).length;
+        }, { timeout: 60000, intervals: [100, 250, 500] }).toBe(Object.keys(ALBUMS).length);
+        firstAddedAlbumMs = Math.min(...Object.values(appeared));
+        lastAddedAlbumMs = Math.max(...Object.values(appeared));
+        await libraryRootsActions.appBarActions.waitForIncrementalScanComplete({ timeout: 60000 });
         saveAndIndexMs = Date.now() - savedAt;
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady({ timeout: 60000 });
-        galleryReflectsRootsMs = Date.now() - savedAt;
       });
 
       for (let round = 1; round <= ROUNDS; round += 1) {
@@ -84,16 +100,19 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
         });
       }
 
-      await stepLogger.step('Files absent from disk show as missing once their marks land', async () => {
-        // The synthetic library's database-only files are absent from disk: the full rescan's deferred marks
-        // flag their albums missing shortly after the scan, never before Save and index returned.
-        const startedAt = Date.now();
+      await stepLogger.step('A removed root album is gone as soon as the root is saved', async () => {
+        await libraryRootsActions.open();
+        await libraryRootsActions.removeRoot('Hoard', chosen.Hoard);
+        const removedAt = Date.now();
+        const saved = await libraryRootsActions.saveResult();
+        expect(saved.status).toBe(200);
         await expect.poll(async () => {
-          await galleryActions.goto('/?surface=albums');
-          await galleryActions.waitForGalleryReady({ timeout: 60000 });
-          return page.locator('[data-album-artbox-state="missing"]').count();
-        }, { timeout: 600000, intervals: [5000, 15000, 30000] }).toBeGreaterThan(0);
-        missingMarksVisibleMs = Date.now() - startedAt;
+          await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(ARTIST)}`);
+          await galleryActions.waitForGalleryReady({ timeout: 30000 });
+          return galleryActions.galleryPage.albumCard.cardByAlbumName(ALBUMS.Hoard).count();
+        }, { timeout: 10000, intervals: [100, 250, 500] }).toBe(0);
+        removedRootGoneMs = Date.now() - removedAt;
+        await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(ALBUMS['New Arrivals']).first()).toBeVisible();
       });
     } finally {
       if (before) await libraryRootsActions.restore(before);
@@ -103,7 +122,7 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
     const maximumSelectionReadyMs = Math.max(...samples.map((sample) => sample.selectionReadyMs));
     gallerySourceSwitchReport.setMetricsPayload({
       samples, sampleCount: samples.length, maximumSelectionReadyMs,
-      saveAndIndexMs, galleryReflectsRootsMs, missingMarksVisibleMs,
+      saveAndIndexMs, firstAddedAlbumMs, lastAddedAlbumMs, removedRootGoneMs,
     });
     gallerySourceSwitchReport.recordTerminalTimingOutcome(
       SELECTION_READY_BUDGET.metricId,

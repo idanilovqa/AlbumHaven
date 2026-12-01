@@ -572,6 +572,8 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "scan_mode": str(library_state.get("scan_mode") or "idle"),
         "scan_outcome": str(library_state.get("scan_outcome") or "idle"),
         "relations_in_progress": bool(library_state.get("relations_in_progress")),
+        # Save and index's reconciliation of the changed roots (owner, 2026-12-01: only changed folders).
+        "roots_reconciling": bool(library_state.get("roots_reconciling")),
         "relations_processed": int(library_state.get("relations_processed") or 0),
         "relations_total": int(library_state.get("relations_total") or 0),
         "relations_percent": _state_percent(

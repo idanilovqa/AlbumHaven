@@ -291,6 +291,39 @@ class InMemoryCoverReferences:
         return self.named.get((library_id, str(path)), ("", ""))[1] == "cover"
 
 
+class InMemoryTrackReferences:
+    """Test double of `TrackReferenceStore`: a file is a track of a library once `add`ed, as if scanned."""
+
+    def __init__(self):
+        self.files: set[tuple[int, str]] = set()
+
+    def add(self, library_id: int, *paths) -> None:
+        self.files.update((library_id, str(path)) for path in paths)
+
+    @staticmethod
+    def reference(path, library_id: int = 1) -> str:
+        # As in Postgres, one file named in two libraries has two references.
+        return InMemoryCoverReferences.reference(f"track:{library_id}:{path}")
+
+    def references_for(self, library_id, paths):
+        return {path: self.reference(path, library_id) for path in paths if (library_id, path) in self.files}
+
+    def paths_for(self, library_id, references):
+        return {self.reference(path, library): path for library, path in self.files
+                if library == library_id and self.reference(path, library) in set(references)}
+
+    def is_track_file(self, library_id, path):
+        return (library_id, str(path)) in self.files
+
+
+def name_track_file(asgi_app, path, library_id: int = 1) -> str:
+    """Make `path` a track file of the test library and return its reference."""
+    configure_test_bootstrap_actor(asgi_app)
+    store = asgi_app.state.track_reference_store
+    store.add(library_id, path)
+    return store.reference(str(path), library_id)
+
+
 def cover_reference_url(asgi_app, path, library_id: int = 1) -> str:
     """Name `path` as a cover of the test library and return its `/cover/<reference>` route."""
     configure_test_bootstrap_actor(asgi_app)
@@ -310,6 +343,8 @@ def configure_test_bootstrap_actor(asgi_app) -> None:
             asgi_app.state.media_host_library_id = 1
     if getattr(asgi_app.state, "cover_reference_store", None) is None:
         asgi_app.state.cover_reference_store = InMemoryCoverReferences()
+    if getattr(asgi_app.state, "track_reference_store", None) is None:
+        asgi_app.state.track_reference_store = InMemoryTrackReferences()
     if not hasattr(asgi_app.state, "auth_policy_config"):
         asgi_app.state.auth_policy_config = {
             "hmac": {

@@ -26,29 +26,36 @@ function parseControlFrame(payload) {
 // by that path, as every assertion reads it.
 const TRACK_REFERENCE_PAIR = /"path":\s*("(?:[^"\\]|\\.)*"),\s*"track_id":\s*"([A-Za-z0-9_-]{22})"/g;
 
-function observeTrackReferencePaths(page) {
+// One store per page, shared by every observer on it: one started later (after the album opened)
+// still names the references the fixture's observer saw arrive.
+const trackReferenceStores = new WeakMap();
+
+function trackReferencePaths(page) {
+  if (trackReferenceStores.has(page)) return trackReferenceStores.get(page);
   const paths = new Map();
   const failures = [];
-  const onResponse = (response) => {
-    if (!/json|html/.test(response.headers()['content-type'] || '')) return;
-    void response.text().then((text) => {
-      for (const [, path, reference] of text.matchAll(TRACK_REFERENCE_PAIR)) paths.set(reference, JSON.parse(path));
-    }, error => failures.push(`${response.url()}: ${error.message}`));
-  };
-  page.on('response', onResponse);
-  return {
+  const store = {
+    learn(response) {
+      if (!/json|html/.test(response.headers?.()['content-type'] || '')) return;
+      void response.text().then((text) => {
+        for (const [, path, reference] of text.matchAll(TRACK_REFERENCE_PAIR)) paths.set(reference, JSON.parse(path));
+      }, error => failures.push(`${response.url()}: ${error.message}`));
+    },
+    pathFor(reference) {
+      const path = paths.get(reference);
+      if (!path && failures.length) {
+        throw new Error(`Track reference ${reference} has no known path; unread sources: ${failures.join('; ')}`);
+      }
+      return path || '';
+    },
     named(control) {
       if (typeof control?.track !== 'string' || 'path' in control) return control;
-      const path = paths.get(control.track);
-      if (!path && failures.length) {
-        throw new Error(`Track reference ${control.track} has no known path; unread sources: ${failures.join('; ')}`);
-      }
+      const path = this.pathFor(control.track);
       return path ? { ...control, path } : control;
     },
-    stop() {
-      page.off('response', onResponse);
-    },
   };
+  trackReferenceStores.set(page, store);
+  return store;
 }
 
 function parsePcmFrame(payload) {
@@ -215,7 +222,7 @@ async function readPlaybackRendererCheckpoint(page) {
 }
 
 export function observePlaybackPcmTraffic(page) {
-  const trackReferences = observeTrackReferencePaths(page);
+  const trackReferences = trackReferencePaths(page);
   const sockets = [];
   const controls = [];
   const events = [];
@@ -258,6 +265,7 @@ export function observePlaybackPcmTraffic(page) {
     }
   };
   const onResponse = (response) => {
+    trackReferences.learn(response);
     const record = diagnosticRequest(response.request());
     if (!record) return;
     events.push({
@@ -440,7 +448,6 @@ export function observePlaybackPcmTraffic(page) {
     },
     stop() {
       stopped = true;
-      trackReferences.stop();
       page.off('websocket', onSocket);
       page.off('request', onRequest);
       page.off('response', onResponse);
@@ -459,6 +466,7 @@ export function observePlaybackPcmTraffic(page) {
 }
 
 export function observeWaveformTraffic(page) {
+  const trackReferences = trackReferencePaths(page);
   const requests = [];
   const waiters = new Set();
   const matches = (record, criteria) => (
@@ -483,13 +491,14 @@ export function observeWaveformTraffic(page) {
     requests.push({
       cachedOnly: url.searchParams.get('cachedOnly') === '1',
       priority: url.searchParams.get('priority') || '',
-      path: String(url.searchParams.get('path') || ''),
+      path: String(url.searchParams.get('path') || trackReferences.pathFor(url.searchParams.get('track'))),
       requestedAtEpochMs: Date.now(),
       request,
       response: null,
     });
   };
   const onResponse = async (response) => {
+    trackReferences.learn(response);
     const request = response.request();
     const record = requests.find((candidate) => candidate.request === request);
     if (!record) return;

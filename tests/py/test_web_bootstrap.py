@@ -16,7 +16,7 @@ import pytest
 from music_app.services import startup_bootstrap
 from music_app.services.library_roots import library_root_cache_identity
 from music_app.services.loops import loop_previews_dir, loops_dir, save_loops
-from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app
+from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import collect_route_paths
 from tests.py.asgi_testing import decode_json
 from tests.py.asgi_testing import runtime_app_from_asgi_app
@@ -1804,6 +1804,7 @@ def test_asgi_track_and_loop_media_routes_preserve_private_file_policy(app, asgi
     track_path = (Path(app.config["MUSIC_DIR"]) / "Artist" / "Album" / "song.mp3").resolve()
     track_path.parent.mkdir(parents=True, exist_ok=True)
     track_path.write_bytes(b"track-bytes")
+    name_track_file(asgi_app, track_path)
 
     loop_path = (loops_dir(app.config, account_id=1, library_id=1) / "loop-1.mp3").resolve()
     loop_path.write_bytes(b"loop-bytes")

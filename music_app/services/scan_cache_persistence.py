@@ -6947,14 +6947,28 @@ def _inherited_cover_repair_guard_sql(existing_album: str, incoming_metadata: st
     ), false)"""
 
 
+def _kept_user_cover_path_sql(existing_album: str, incoming_cover_path: str, incoming_metadata: str) -> str:
+    """A kept user choice whose path was lost takes back the very file it recorded.
+
+    The album's own recorded cover revision must match the incoming cover's, which
+    proves the incoming file is the one the user chose; nothing else is inferred.
+    """
+    return f"""coalesce({existing_album}.cover_path, case
+                when nullif({existing_album}.metadata ->> 'remote_cover_url', '') is null
+                 and nullif({existing_album}.metadata ->> 'cover_revision', '') = {incoming_metadata} ->> 'cover_revision'
+                then {incoming_cover_path}
+              end)"""
+
+
 def _upsert_local_album_sql(
     *, preserve_existing_cover_authority: bool = True
 ) -> str:
     inherited_repair_guard = _inherited_cover_repair_guard_sql("library.local_albums", "excluded.metadata")
+    kept_user_cover_path = _kept_user_cover_path_sql("library.local_albums", "excluded.cover_path", "excluded.metadata")
     cover_path_update = (
         f"""case
                 when library.local_albums.metadata ->> 'cover_selection_origin' = 'user' and not {inherited_repair_guard}
-                then library.local_albums.cover_path
+                then {kept_user_cover_path}
                 else excluded.cover_path
               end"""
         if preserve_existing_cover_authority
@@ -7015,6 +7029,7 @@ def _upsert_local_album_sql(
 
 def _update_targeted_album_aggregate_sql() -> str:
     inherited_repair_guard = _inherited_cover_repair_guard_sql("album", "(%(cover_metadata)s::jsonb)")
+    kept_user_cover_path = _kept_user_cover_path_sql("album", "%(cover_path)s", "(%(cover_metadata)s::jsonb)")
     return f"""
         update library.local_albums as album
         set release_year = case
@@ -7022,7 +7037,7 @@ def _update_targeted_album_aggregate_sql() -> str:
               then album.release_year else %(release_year)s end,
             cover_path = case
               when album.metadata ->> 'cover_selection_origin' = 'user' and not {inherited_repair_guard}
-              then album.cover_path else %(cover_path)s end,
+              then {kept_user_cover_path} else %(cover_path)s end,
             metadata = album.metadata || %(metadata)s || case
               when album.metadata ->> 'cover_selection_origin' = 'user' and not {inherited_repair_guard}
               then '{{}}'::jsonb else %(cover_metadata)s::jsonb end

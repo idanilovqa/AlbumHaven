@@ -9372,7 +9372,8 @@
       ],
       "owners": [
         "music_app/routes/api_read_asgi_routes.py",
-        "music_app/services/move_planner.py"
+        "music_app/services/move_planner.py",
+        "music_app/services/track_references.py"
       ],
       "rules": [
         "BI-04",
@@ -12000,7 +12001,8 @@
         "py:music_app/routes/playback_stream_asgi.py#playback_pcm_socket:route:WEBSOCKET /playback/pcm"
       ],
       "owners": [
-        "music_app/routes/playback_stream_asgi.py"
+        "music_app/routes/playback_stream_asgi.py",
+        "music_app/services/track_references.py"
       ],
       "rules": [
         "BI-03",
@@ -12017,7 +12019,8 @@
       ],
       "owners": [
         "music_app/routes/playback_stream_asgi.py",
-        "music_app/services/library_roots.py"
+        "music_app/services/library_roots.py",
+        "music_app/services/track_references.py"
       ],
       "rules": [
         "BI-04",
@@ -12526,7 +12529,8 @@
       ],
       "owners": [
         "music_app/routes/web_asgi.py",
-        "music_app/services/library_roots.py"
+        "music_app/services/library_roots.py",
+        "music_app/services/track_references.py"
       ],
       "rules": [
         "BI-04",
@@ -13059,13 +13063,14 @@
     },
     {
       "id": "py:services/cover_reference_boundary.py#CoverReferenceBoundary.__call__",
-      "action": "Rewrite cover paths to references in each JSON/HTML response and references to paths in each JSON request body, one batched store call each",
+      "action": "Rewrite cover paths to references and add track references in each JSON/HTML response, and cover references to paths in each JSON request body, one batched store call each",
       "entrypoints": [
         "py:music_app/services/cover_reference_boundary.py#CoverReferenceBoundary.__call__:middleware:MIDDLEWARE asgi"
       ],
       "owners": [
         "music_app/services/cover_reference_boundary.py",
-        "music_app/services/cover_references.py"
+        "music_app/services/cover_references.py",
+        "music_app/services/track_references.py"
       ],
       "rules": [
         "BI-03",
@@ -13082,6 +13087,23 @@
       ],
       "owners": [
         "music_app/services/cover_reference_boundary.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_reference_boundary.py#publish_track_references",
+      "action": "Add the track reference after every track path in one response body with a single batched store call (called per response by the boundary, not a background job)",
+      "entrypoints": [
+        "py:music_app/services/cover_reference_boundary.py#publish_track_references:publisher:name"
+      ],
+      "owners": [
+        "music_app/services/cover_reference_boundary.py",
+        "music_app/services/track_references.py"
       ],
       "rules": [
         "BI-07",

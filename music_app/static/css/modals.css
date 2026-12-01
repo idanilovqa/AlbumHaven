@@ -415,8 +415,6 @@ body.modal-open { overflow: hidden; }
   justify-content: center;
   padding: 20px;
   background: rgba(2, 6, 23, 0.92);
-  /* Pinches and drags belong to the picture; the page under it never zooms or scrolls. */
-  touch-action: none;
 }
 .image-lightbox[hidden] {
   display: none;

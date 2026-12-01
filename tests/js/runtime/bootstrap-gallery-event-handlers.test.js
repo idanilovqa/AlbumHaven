@@ -1050,8 +1050,11 @@ test('a picture dragged far while zoomed drifts back as the wheel zooms out and 
     'at fit the picture is centred where it opened');
 });
 
-test('the open picture view keeps the page itself from zooming under a pinch', () => {
-  const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'modals.css'), 'utf8');
+test('the open picture view keeps every touch from the browser, in the stylesheet the app page loads', () => {
+  const app = path.join(__dirname, '..', '..', '..', 'music_app');
+  const stylesheet = 'css/runtime/track-modal-and-lightbox.css';
+  assert.ok(fs.readFileSync(path.join(app, 'templates', 'index.html'), 'utf8').includes(`filename='${stylesheet}'`));
+  const css = fs.readFileSync(path.join(app, 'static', stylesheet), 'utf8');
   assert.match(css, /\.image-lightbox\s*\{[^}]*touch-action:\s*none/);
 });
 

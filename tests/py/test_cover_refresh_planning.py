@@ -80,8 +80,7 @@ def test_conflicting_album_ids_do_not_share_selected_remote_artwork(
         require_missing_cover=True,
     )
 
-    assert len(jobs) == 1
-    assert jobs[0]["needs_cover_fetch"] is True
+    assert jobs == [], "a folder holding two albums is not queued, so neither album borrows the other's cover"
 
 
 @pytest.mark.parametrize("selected_first", [True, False])
@@ -251,7 +250,7 @@ def test_conflicting_album_ids_do_not_supply_selected_cover_to_folder_job(tmp_pa
         "cover_selection_origin": "user", "selected_cover_path": selected,
     } for index in (12, 13)}
     monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: False)
-    assert cover_refresh_planning.build_cover_refresh_jobs(entries)[0]["selected_cover_path"] is None
+    assert cover_refresh_planning.build_cover_refresh_jobs(entries) == []
 
 
 def test_build_cover_refresh_jobs_groups_folder_tracks_and_logs_summary(tmp_path: Path):
@@ -593,3 +592,15 @@ def test_cover_refresh_planning_contract_checks_each_cover_once_regardless_of_tr
         growth=("stat_calls", 0),
     )
     assert small == production
+
+
+def test_loose_track_folder_is_not_queued_but_the_same_album_folder_is(tmp_path):
+    loose = tmp_path / "Artist" / "!Non album"
+    real = tmp_path / "Artist" / "2001 - Album"
+    jobs = cover_refresh_planning.build_cover_refresh_jobs({
+        str(loose / "01 Song.mp3"): {"album_artist": "Artist", "album": "Album", "album_id": 12},
+        str(loose / "02 Other.mp3"): {"album_artist": "Artist", "album": "Single", "album_id": 13},
+        str(real / "01 Song.mp3"): {"album_artist": "Artist", "album": "Album", "album_id": 12},
+    })
+    assert [job["folder"] for job in jobs] == [real]
+    assert jobs[0]["album_id"] == 12

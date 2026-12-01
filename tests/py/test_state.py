@@ -4136,12 +4136,12 @@ def test_planned_cover_folder_checks_identity_before_provider_search(
     assert len(searches) == len(expected_searches)
     assert writes == []
     assert entries == baseline
-    assert result["processed"] == 2, "ambiguous selected jobs need an explicit terminal outcome"
+    # A folder holding several albums is left out at planning, so it is neither
+    # searched nor counted; the other folder is still searched.
+    assert len(jobs) == len(expected_searches)
+    assert result["processed"] == len(expected_searches)
     assert result["downloaded"] == 0
-    if album_ids == (12, 13):
-        assert sum(item["reason"] == "mixed_album_folder" for item in result["job_results"]) == 1
-    else:
-        assert all(item["reason"] == "remote_search_returned_no_candidate" for item in result["job_results"])
+    assert all(item["reason"] == "remote_search_returned_no_candidate" for item in result["job_results"])
 
 
 @pytest.mark.parametrize("album_ids", [(12, 13), (12, 12), (None, None)], ids=["mixed", "same", "missing"])
@@ -4169,11 +4169,13 @@ def test_recovered_cover_planned_folder_requires_album_identity_agreement(
     }
     monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: False)
     jobs = cover_refresh_planning.build_cover_refresh_jobs(case.entries)
-    assert len(jobs) == 2
-    assert jobs[0]["track_paths"] == case.tracks
-    assert jobs[0]["selected_cover_path"] == (
-        str(case.cover.parent / "old-cover.jpg") if album_ids == (12, 12) else None
-    )
+    # A folder holding several albums is left out at planning, never searched or counted.
+    assert len(jobs) == (1 if mixed else 2)
+    if not mixed:
+        assert jobs[0]["track_paths"] == case.tracks
+        assert jobs[0]["selected_cover_path"] == (
+            str(case.cover.parent / "old-cover.jpg") if album_ids == (12, 12) else None
+        )
     case.kwargs["jobs"] = jobs
     monkeypatch.setattr(
         cover_refresh_execution, "AlbumCoverCandidatePublisher",
@@ -4200,7 +4202,7 @@ def test_recovered_cover_planned_folder_requires_album_identity_agreement(
     result = cover_refresh_execution.run_cover_jobs(**case.kwargs)
 
     assert processed == ([next_folder] if mixed else [case.cover.parent, next_folder])
-    assert result["processed"] == 2
+    assert result["processed"] == (1 if mixed else 2)
     assert result["downloaded"] == 0
     assert case.state["covers_downloaded"] == 0
     assert persisted == ([] if mixed else [(set(case.tracks), case.cover)]) + [({next_track}, next_cover)]
@@ -4208,16 +4210,14 @@ def test_recovered_cover_planned_folder_requires_album_identity_agreement(
     assert case.cover.read_bytes() == b"recovered-cover-bytes"
     assert next_cover.read_bytes() == b"independent-cover-bytes"
     outcomes = [fields for action, fields in events if action == "Cover fetch outcome"]
-    assert len(outcomes) == 2
+    assert len(outcomes) == (1 if mixed else 2)
     assert outcomes[0]["downloaded"] is False
-    assert outcomes[0]["terminal_category"] == ("failed" if mixed else "skipped")
     if mixed:
         assert {path: case.entries[path] for path in case.tracks} == baseline
         assert {path: case.state["file_cache"][path] for path in case.tracks} == baseline
-        assert result["job_results"][0]["selection_conflict"] is True
-        assert result["job_results"][0]["reason"] == "mixed_album_folder"
-        assert outcomes[0]["reason"] == "mixed_album_folder"
+        assert all(outcome["folder"] == str(next_folder) for outcome in outcomes)
     else:
+        assert outcomes[0]["terminal_category"] == "skipped"
         assert not result["job_results"][0].get("recovery_conflict", False)
         assert all(case.entries[path]["cover_path"] == str(case.cover) for path in case.tracks)
         assert outcomes[0]["reason"] == "satisfactory_local_cover_present"
@@ -4249,13 +4249,13 @@ def test_mixed_cover_folder_does_not_suppress_independent_missing_cover_report(r
 
     result = cover_refresh_execution.run_cover_jobs(**case.kwargs)
 
-    assert sorted(item["reason"] for item in result["job_results"]) == [
-        "mixed_album_folder", "selected_cover_file_missing",
-    ], "the unrelated album still reports its missing file"
+    assert [item["reason"] for item in result["job_results"]] == [
+        "selected_cover_file_missing",
+    ], "the unrelated album still reports its missing file; the mixed folder is not queued"
     assert case.entries[independent_path]["cover_path"] == "missing-cover.jpg"
     assert {path: case.entries[path] for path in case.tracks} == mixed_baseline
     assert case.cover.read_bytes() == b"recovered-cover-bytes"
-    assert result["processed"] == 2
+    assert result["processed"] == 1
 
 
 def test_recovered_cover_direct_guard_rejects_mixed_album_ids(recovered_cover_case, monkeypatch):

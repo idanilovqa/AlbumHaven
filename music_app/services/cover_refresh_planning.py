@@ -16,6 +16,7 @@ def build_cover_refresh_jobs(
     logger=None,
 ) -> list[dict[str, object]]:
     jobs_by_folder: dict[str, dict[str, object]] = {}
+    album_ids_by_folder: dict[str, set[int]] = {}
     skipped_folders: list[dict[str, object]] = []
     cover_needs_fetch: dict[tuple[str, str | None, int], bool] = {}
     query_keys: dict[tuple[str, str, str | None, int | None], str] = {}
@@ -63,6 +64,8 @@ def build_cover_refresh_jobs(
         track_paths = job.get("track_paths")
         if isinstance(track_paths, list):
             track_paths.append(raw_path)
+        if entry_album_id is not None:
+            album_ids_by_folder.setdefault(folder_key, set()).add(entry_album_id)
         if not job.get("artist"):
             job["artist"] = str(entry.get("album_artist") or entry.get("artist") or "").strip()
         if not job.get("album"):
@@ -169,11 +172,24 @@ def build_cover_refresh_jobs(
             job["needs_cover_fetch"] = False
 
     jobs: list[dict[str, object]] = []
-    for job in jobs_by_folder.values():
+    for folder_key, job in jobs_by_folder.items():
         job.pop("selected_cover_path_conflict", None)
         artist = str(job.get("artist") or "").strip()
         album = str(job.get("album") or "").strip()
         needs_cover_fetch = bool(job.get("needs_cover_fetch"))
+        if len(album_ids_by_folder.get(folder_key, ())) > 1:
+            # A loose-track folder holding songs of several albums has no single
+            # cover to look up. Each of those albums keeps its own real folder job.
+            skipped_folders.append(
+                {
+                    "folder": str(job.get("folder") or ""),
+                    "artist": artist,
+                    "album": album,
+                    "track_count": len(job.get("track_paths") or []),
+                    "reason": "mixed_album_folder",
+                }
+            )
+            continue
         if artist and album:
             selected_user_cover = (
                 job.get("cover_selection_origin") == "user"

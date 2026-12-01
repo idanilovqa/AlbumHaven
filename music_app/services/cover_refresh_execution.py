@@ -587,20 +587,11 @@ def _run_cover_jobs(
         for job in reachable_jobs if job.get("selected_cover_path")
     }
 
-    mixed_folder_jobs = {
-        id(job) for job in reachable_jobs
-        if len({
-            entry["album_id"] for path in job.get("track_paths") or []
-            if isinstance(entry := file_cache.get(str(path)), dict)
-            and type(entry.get("album_id")) is int and entry["album_id"] > 0
-        }) > 1
-    }
     # Jobs without a known album id are resolved together, over one connection,
-    # not with one query per job.
+    # not with one query per job. Planning already left out mixed-album folders.
     unresolved_jobs = [
         job for job in reachable_jobs
-        if id(job) not in mixed_folder_jobs
-        and not (isinstance(job.get("album_id"), int) and job["album_id"] > 0)
+        if not (isinstance(job.get("album_id"), int) and job["album_id"] > 0)
     ]
     resolved_album_ids: dict[int, int | None] = {}
     if unresolved_jobs:
@@ -615,8 +606,6 @@ def _run_cover_jobs(
         except Exception as exc:
             logger.warning("Automatic candidate snapshot album lookup failed error=%r", exc)
     for job in reachable_jobs:
-        if id(job) in mixed_folder_jobs:
-            continue
         album_id = job.get("album_id")
         try:
             repository = AlbumCoverCandidateSnapshotRepository(config)
@@ -1035,14 +1024,7 @@ def _run_cover_jobs(
                 "message": _library_root_unavailable_message(label),
                 "resolver_trace": [],
             })
-    not_searched = mixed_folder_jobs | set(unreachable_roots)
-    for index, job in enumerate(jobs, start=1):
-        if id(job) in mixed_folder_jobs:
-            apply_job_result(index, job, None, False, {
-                "reason": "mixed_album_folder",
-                "selection_conflict": True,
-                "resolver_trace": [],
-            })
+    not_searched = set(unreachable_roots)
     if effective_job_workers > 1:
         for index, job in enumerate(jobs, start=1):
             logger.verbose(

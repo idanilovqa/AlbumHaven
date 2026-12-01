@@ -9480,7 +9480,7 @@
     "config": "playwright.mobile-feedback.config.js",
     "project": "",
     "test": "tests/e2e/mobile-feedback/mobileHeaderRegression.spec.js",
-    "case": "Home hamburger glyph aligns with Recent and Top tracks text at narrow phone widths",
+    "case": "Home Top tracks row lines up under the Recent tab at narrow phone widths",
     "profile": null,
     "setupScope": "isolated",
     "stateMode": "global-mutation",
@@ -9491,7 +9491,7 @@
       "generated:extended-mobile-media"
     ],
     "expectedContracts": [
-      "Home hamburger glyph aligns with Recent and Top tracks text at narrow phone widths"
+      "Home Top tracks row lines up under the Recent tab at narrow phone widths"
     ],
     "ownerApproval": "approved",
     "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."

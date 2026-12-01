@@ -2626,19 +2626,22 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     expect(selectedLocalCover.sourcePath).not.toBe(originalActiveCover.sourcePath);
   });
 
-  await stepLogger.step('Keep nested local-cover previews in app data', async () => {
+  // Owner-approved 2026-11-30: previews follow the storage setting, Art subfolders included. Under the
+  // default album_folders policy the nested Art/Front.jpg preview is written beside its source, never to app data.
+  await stepLogger.step('Keep nested local-cover previews next to their source per the storage setting', async () => {
     const tempRoot = path.resolve(String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || ''));
     expect(String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '')).not.toBe('');
     expect(selectedLocalCover.sourcePath).toMatch(/[\\/]Art[\\/]Front\.jpg$/i);
-    expect(fs.existsSync(path.join(tempRoot, 'app-data', 'display-cover-cache'))).toBe(true);
-    // Earlier cases in this shard may save art here, so only this case's previews count.
+    const previewsUnder = (folder, sinceMs = 0) => (fs.existsSync(folder)
+      ? fs.readdirSync(folder, { recursive: true })
+        .map((name) => path.join(folder, String(name)))
+        .filter((file) => fs.statSync(file).isFile() && fs.statSync(file).mtimeMs >= sinceMs)
+      : []);
+    // An earlier case in this shard may already have written the same preview, so any preview here counts.
     const nestedPreviewRoot = path.join(path.dirname(selectedLocalCover.sourcePath), '.album-haven');
-    const previewsWrittenHere = fs.existsSync(nestedPreviewRoot)
-      ? fs.readdirSync(nestedPreviewRoot, { recursive: true })
-        .map((name) => path.join(nestedPreviewRoot, String(name)))
-        .filter((file) => fs.statSync(file).isFile() && fs.statSync(file).mtimeMs >= testStartedAtMs)
-      : [];
-    expect(previewsWrittenHere).toEqual([]);
+    expect(previewsUnder(nestedPreviewRoot).length).toBeGreaterThan(0);
+    // Only previews this case wrote count against app data; earlier cases in the shard are not its evidence.
+    expect(previewsUnder(path.join(tempRoot, 'app-data', 'display-cover-cache'), testStartedAtMs)).toEqual([]);
   });
 
   await stepLogger.step('Save nested Front.jpg over canonical cover.jpg and verify every immediate surface', async () => {

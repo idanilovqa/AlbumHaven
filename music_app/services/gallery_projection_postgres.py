@@ -840,13 +840,13 @@ def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_me
     return _queue(config, key, build, trailing=True, allow_shared=incremental_membership)
 
 
-def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
-                                    recheck_after_join=False):
+def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):
     """Share one background preparation across startup and queued refreshes.
 
-    ``recheck_after_join`` (startup, the scopes' owner): a preparation this call joins may have run while the
-    relations were not yet servable and published nothing (a scan that began before startup's build, FTC-OPS-016).
-    After it ends, startup checks again and builds any scope still missing; the check is keyed header reads."""
+    A caller that joins a preparation already running checks again once it ends: that preparation read the
+    library before this caller's change (a scan's final publication queues its refresh while startup is still
+    building, FTC-OPS-016), so its scopes can be a generation behind, or it published nothing while the
+    relations were not servable. The check is keyed header reads; only scopes still missing are built."""
     from music_app.services.relation_projection_postgres import _raise_if_projection_cancelled
 
     if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
@@ -870,11 +870,9 @@ def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=No
             except FutureTimeoutError:
                 if future.done():
                     raise
-        if not recheck_after_join:
-            return joined
+        del joined  # the shared preparation's result describes the library it read, not the current one
         return ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
-            recheck_after_join=True,
         )
     try:
         result = _ensure_gallery_projection_ready(

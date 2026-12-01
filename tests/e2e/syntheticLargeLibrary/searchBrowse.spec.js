@@ -108,10 +108,22 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
   }) => {
     requirePostgresRuntimeEnv('the search browse benchmark');
 
+    const diagStarted = Date.now();
     await stepLogger.step('Warm the real app root before exercising the visible search path', async () => {
       await galleryActions.goto('/');
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
+    // DIAGNOSTIC ONLY (throwaway branch).
+    // parity-check: allow-read-only-measurement-evaluate: reads the startup state of the warm root.
+    const diag = await page.evaluate(() => ({
+      marker: document.querySelector('meta[name="album-haven-app-copy"]')?.getAttribute('content') ?? null,
+      reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      progressHidden: document.querySelector('[data-startup-progress]')?.hidden ?? null,
+      controlled: Boolean(navigator.serviceWorker?.controller),
+      now: Math.round(performance.now()),
+      marks: (window.__ALBUM_HAVEN_STARTUP_METRICS__?.marks && Object.entries(window.__ALBUM_HAVEN_STARTUP_METRICS__.marks).map(([k, v]) => `${k}=${Math.round(v?.atMs ?? v?.startTime ?? v ?? 0)}`).join(',')) || '',
+    }));
+    console.log(`[DIAG-SB] warm root ready +${Date.now() - diagStarted} ms; ${JSON.stringify(diag)}`);
 
     const searchQuery = pickSearchableArtistName(await navigationPanelActions.readSidebarArtistNames());
     await galleryActions.waitForDisplayedArtistSections([searchQuery]);

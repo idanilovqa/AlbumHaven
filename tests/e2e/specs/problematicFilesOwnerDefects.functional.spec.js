@@ -325,7 +325,7 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
 
     let untaggedFolder = '';
     let artistOnlyFolder = '';
-    // Each loose track's own problems (its Problematic Files row) and its folder entry's problems.
+    // Each loose track's own problems (its Problematic Files row) and its folder entry's listed problems.
     const looseRowReasons = new Map();
     const looseEntryReasons = new Map();
     await stepLogger.step('The watcher indexes a file without artist or album tags and one with an artist only', async () => {
@@ -338,8 +338,11 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
         album: '', folderName: 'PF Loose Artist Only', year: '', trackTitles: [ARTIST_ONLY],
         trackArtist: LOOSE_ARTIST, albumArtist: '',
       })).albumDirectory;
-      await utilityProblematicFilesActions.waitForServerListing(UNTAGGED, (items) => items.length === 1);
-      await utilityProblematicFilesActions.waitForServerListing(ARTIST_ONLY, (items) => items.length === 1);
+      // The folder entries' problems as the list names them (the detail shows some with their values).
+      for (const title of [UNTAGGED, ARTIST_ONLY]) {
+        const [entry] = await utilityProblematicFilesActions.waitForServerListing(title, (items) => items.length === 1);
+        looseEntryReasons.set(title, entry.problem_reasons);
+      }
     });
 
     await stepLogger.step('Problematic Files shows each folder as a Loose Tracks card with its folder and artist', async () => {
@@ -362,7 +365,6 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
         expect(row.label).toBe(`01. ${title}`);
         expect(row.reasons).toContain(reason);
         looseRowReasons.set(title, row.reasons);
-        looseEntryReasons.set(title, (await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons);
       }
       await settingsModalAppBarActions.closeSettings();
     });

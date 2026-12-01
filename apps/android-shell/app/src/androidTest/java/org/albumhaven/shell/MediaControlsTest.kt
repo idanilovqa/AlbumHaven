@@ -166,8 +166,13 @@ class MediaControlsTest {
         device.waitForIdle()
         // The app's card is the one Recents centres; a fling up dismisses it.
         assertTrue(device.swipe(device.displayWidth / 2, device.displayHeight / 2, device.displayWidth / 2, device.displayHeight / 10, 8))
+        // ActivityScenario starts the app's screen from a bootstrap activity of the test, so the task
+        // is told by the screen it shows, not by being the app's only one.
         val tasks = phone.context.getSystemService(ActivityManager::class.java)
-        waitUntil("the app's task gone from Recents", RECENTS_WAIT_MS) { tasks.appTasks.isEmpty() }
+        val shownTasks = { tasks.appTasks.mapNotNull { it.taskInfo.topActivity?.className } }
+        waitUntil({ "the app's task gone from Recents; tasks show ${shownTasks()}" }, RECENTS_WAIT_MS) {
+            ShellActivity::class.java.name !in shownTasks()
+        }
         waitUntil("the app's screen closed") { app.state == Lifecycle.State.DESTROYED }
         val removed = Instant.now()
         device.pressHome()
@@ -218,9 +223,13 @@ class MediaControlsTest {
         phone.context.stopService(Intent(phone.context, PlaybackService::class.java))
         waitUntil("the playback service gone", SERVICE_WAIT_MS) { !phone.playbackServiceRunning() }
 
+        // Injected as a key reaches Android from a keyboard or headset, so the system routes it to the
+        // last media session's button receiver; the app's own process has no session left to send it.
         val keyAt = SystemClock.elapsedRealtime()
-        phone.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-        waitUntil("the media key started the playback service", SERVICE_WAIT_MS) { phone.playbackServiceRunning() }
+        phone.shell("input keyevent KEYCODE_MEDIA_PLAY")
+        waitUntil({ "the media key started the playback service; ${mediaButtonRouting()}" }, SERVICE_WAIT_MS) {
+            phone.playbackServiceRunning()
+        }
         waitUntil("the media card shows the saved song playing", SERVICE_WAIT_MS) {
             phone.mediaCard() == MediaCard(LONG_TRACK, PlaybackState.STATE_PLAYING)
         }
@@ -258,16 +267,19 @@ class MediaControlsTest {
         waitUntil("the media card shows $title paused") { phone.mediaCard() == MediaCard(title, PlaybackState.STATE_PAUSED) }
     }
 
-    /** Paused by Android's controls: the native player, then (once its fade-out settled) the page and the media card. */
+    /** Paused by Android's controls: the native player, then the page and the media card. */
     private fun waitPaused(app: ActivityScenario<ShellActivity>, title: String) {
         waitUntil("$title paused", KEY_WAIT_MS) { phone.playback().state == NativePlaybackState.PAUSED }
-        // The pause fades out over a few milliseconds of output first.
-        Thread.sleep(FADE_MS)
         waitShownPaused(app, title)
     }
 
-    /** Nothing is heard for [holdMs]: the player stays paused where it is, and the page's time (when [app] is given) stays put. */
+    /**
+     * Nothing is heard for [holdMs]: the player stays paused where it is, and the page's time (when
+     * [app] is given) stays put. The hold starts once the pause's fade-out, a few dozen milliseconds
+     * of output played after the player reports paused, has settled.
+     */
     private fun assertHeld(app: ActivityScenario<ShellActivity>?, what: String, holdMs: Long = HOLD_MS) {
+        Thread.sleep(FADE_MS)
         val heldAt = phone.playback().positionMs
         val shownAt = app?.let { phone.player(it).shownSeconds }
         val since = SystemClock.elapsedRealtime()
@@ -279,6 +291,21 @@ class MediaControlsTest {
         }
         if (app != null) assertEquals("the page's time moved $what", shownAt, phone.player(app).shownSeconds)
     }
+
+    /** [waitUntil], with a timeout message read only when it times out. */
+    private fun waitUntil(what: () -> String, timeoutMs: Long, condition: () -> Boolean) {
+        try {
+            waitUntil("", timeoutMs, condition)
+        } catch (timedOut: AssertionError) {
+            throw AssertionError("Timed out waiting for ${what()}", timedOut)
+        }
+    }
+
+    /** Where Android sends media keys now, from its media session service's own report. */
+    private fun mediaButtonRouting(): String =
+        phone.shell("dumpsys media_session").lines()
+            .filter { "media button" in it.lowercase() || "mediabuttonreceiver" in it.lowercase() }
+            .joinToString(" | ") { it.trim() }
 
     /** A paired Bluetooth device's button: its AVRCP commands reach the playing session's controller as media button events. */
     private fun bluetooth(keyCode: Int) {

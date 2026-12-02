@@ -135,24 +135,23 @@ function normalizeVersionTitle(value) {
     .replace(/[([][^)\]]*[)\]]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
+// A gallery album lists its credited artists, or none (an empty list): then its album artist names it.
+function versionPickerArtists(album) {
+  const artists = Array.isArray(album?.artists) && album.artists.length ? album.artists : [album?.album_artist];
+  return artists.map((value) => String(value || '').trim()).filter(Boolean);
+}
+
 function getVersionPickerCandidates(sourceAlbum) {
   const sourceKey = String(sourceAlbum?.key || '');
   const sourceTitle = normalizeVersionTitle(sourceAlbum?.name);
-  const sourceArtists = new Set(
-    (Array.isArray(sourceAlbum?.artists) ? sourceAlbum.artists : [sourceAlbum?.album_artist])
-      .map((value) => String(value || '').trim())
-      .filter(Boolean),
-  );
+  const sourceArtists = new Set(versionPickerArtists(sourceAlbum));
   const seen = new Set();
   if (!sourceTitle) return [];
   return flattenVisibleAlbums()
     .filter((item) => (
       String(item?.key || '') !== sourceKey
       && normalizeVersionTitle(item?.name) === sourceTitle
-      && (Array.isArray(item?.artists) ? item.artists : [item?.album_artist])
-        .map((value) => String(value || '').trim())
-        .filter(Boolean)
-        .some((artist) => sourceArtists.has(artist))
+      && versionPickerArtists(item).some((artist) => sourceArtists.has(artist))
     ))
     .filter((item) => {
       const key = String(item?.key || '');

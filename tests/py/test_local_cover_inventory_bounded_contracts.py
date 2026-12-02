@@ -275,7 +275,7 @@ def _scan(monkeypatch, library, checked_at: dict[str, float], *, full_rescan=Fal
         scan_music_incremental=scan,
         refresh_relation_views=lambda **_options: None,
         start_manual_cover_refresh=lambda **_options: {},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
     assert state["scan_outcome"] == "completed"
     assert logged.count("Library scan cache loaded file_count=%d elapsed_ms=%.1f") == 1
@@ -483,7 +483,7 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
         scan_music_incremental=scan,
         refresh_relation_views=lambda **_options: None,
         start_manual_cover_refresh=lambda **_options: {},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert state["scan_outcome"] == "completed"

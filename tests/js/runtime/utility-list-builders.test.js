@@ -8940,13 +8940,14 @@ test('Edit Tags orders untagged multi-disc files by the disc in their folder, th
 
 test('Problematic Files names tagged tracks with their number and untagged tracks by file name', () => {
   const context = loadHelpers();
-  context.getFilenameFromPath = (value) => String(value || '').split(/[\/]/).pop();
+  // Main's track references (owner, 2026-12-02): a row carries its file name, never a path to read it from.
+  context.getTrackFileName = (item) => String(item?.file_name || item?.filename || '');
   assert.equal(
     context.formatProblematicTrackLabel({ title: 'Bruit, silence - Bruit, repos', track_number: 1 }, { filename: '01 - Bruit.flac' }),
     '01. Bruit, silence - Bruit, repos',
   );
   assert.equal(
-    context.formatProblematicTrackLabel({ title: 'Trio', track_number: null }, { path: 'C:/Music/Art Zoyd/03 - Trio.flac' }),
+    context.formatProblematicTrackLabel({ title: 'Trio', track_number: null }, { path: 'TrackReference00000001', file_name: '03 - Trio.flac' }),
     '03 - Trio.flac',
   );
   assert.equal(context.formatProblematicTrackLabel({}, { filename: '07 - Untitled.mp3' }), '07 - Untitled.mp3');

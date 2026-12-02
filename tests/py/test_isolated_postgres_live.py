@@ -2317,7 +2317,7 @@ def _live_quick_scan(fixture, previous, scanned, changed):
         library_state, config=config, logger=logging.getLogger("quick-scan"), force=True, cache_lock=Lock(),
         scan_music_incremental=walk, refresh_relation_views=no_full_publication,
         finish_quick_scan=lambda **options: state_service.finish_quick_scan_for_state(library_state, config, **options),
-        start_manual_cover_refresh=lambda **_options: {}, start_background_cover_refresh=lambda: None,
+        start_manual_cover_refresh=lambda **_options: {}, start_background_cover_refresh=lambda **_: None,
     )
     assert library_state["scan_outcome"] == "completed", library_state.get("last_error")
     _finish_live_reconciliation(config)

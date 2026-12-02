@@ -211,7 +211,7 @@ class _FilesystemCoverInventory:
     @staticmethod
     def root_for_tracks(paths):
         # The inventory stores the physical album folder: a disc folder's parent.
-        from music_app.services.album_local_membership import _DISC_FOLDER
+        from music_app.services.album_local_membership import DISC_FOLDER as _DISC_FOLDER
 
         roots = set()
         for path in paths or ():

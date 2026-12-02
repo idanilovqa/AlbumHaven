@@ -311,6 +311,28 @@ def install_confirmed(device: Device, origin: Origin, button: str, new_version: 
     return origin.hold_after
 
 
+def open_from_the_launcher(device: Device) -> float:
+    """The user opens the app as its icon does; returns when."""
+    opened_at = time.time()
+    device.shell(f"am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {ACTIVITY}")
+    return opened_at
+
+
+def shows_the_update_page(device: Device, origin: Origin, after: float, what: str):
+    """The app asked for the update page, and only it (never Home), the page itself answered, and its
+    own text is on the app's screen."""
+    wait(f"{what}: the update page's handshake", lambda: UPDATE_PAGE in origin.reported("handshake", after=after), 60)
+    pages = origin.pages_after(after)
+    expect(pages and all(page == UPDATE_PAGE for page in pages), f"{what}: opened {pages}, not only {UPDATE_PAGE}")
+    handshakes = origin.reported("handshake", after=after)
+    expect(all(page == UPDATE_PAGE for page in handshakes), f"{what}: pages answered from {handshakes}, not only {UPDATE_PAGE}")
+    wait(
+        f"{what}: the update page's own text on the app's screen",
+        lambda: any(node.get("package") == PACKAGE and node.get("text") == "Update Target" for node in device.nodes()),
+        30,
+    )
+
+
 def lose_the_replace_broadcast(device: Device):
     """What Android does when it starts the app's screen from the removed package as it replaces it:
     that process fails, and the replacement broadcast with it."""
@@ -337,6 +359,17 @@ def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_ve
     reopened = origin.pages_after(installed_at)
     expect(reopened[:1] == [UPDATE_PAGE], f"reopened on {reopened}, not {UPDATE_PAGE}")
     wait("the reopened page", lambda: UPDATE_PAGE in origin.reported("handshake", after=installed_at), 60)
+    shows_the_update_page(device, origin, installed_at, "the reopened app")
+
+
+def reopens_on_the_update_page_after_its_first_process_ended(device: Device, origin: Origin, old: Path, new_version: int):
+    device.install_fresh(old, overlay=True)
+    button = press_update_once(device, origin, decline_overlay=False)
+    install_confirmed(device, origin, button, new_version)
+    wait("the updated app's page request", origin.held.is_set, 60)
+    # Android ends the new version's first process while its page is still loading.
+    device.shell(f"am force-stop {PACKAGE}")
+    shows_the_update_page(device, origin, open_from_the_launcher(device), "the next launch")
 
 
 def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, new_version: int, broadcast_lost: bool = False):
@@ -354,6 +387,8 @@ def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, ne
     time.sleep(5)
     expect(not origin.pages_after(installed_at), "the app opened itself without Appear on top")
     expect(not device.resumed(), "the app is on screen without Appear on top")
+    # The notification opens the app as its icon does.
+    shows_the_update_page(device, origin, open_from_the_launcher(device), "opening the updated app")
 
 
 def failure_details(device: Device) -> str:
@@ -407,6 +442,10 @@ def main():
     cases = [
         ("one press installs; the update reopens on its page without the old picture", reopens_on_the_update_page),
         ("one press installs; without Appear on top a notification offers the update", notifies_without_appear_on_top),
+        (
+            "one press installs; when the updated app ends before its page shows, the next launch opens that page",
+            reopens_on_the_update_page_after_its_first_process_ended,
+        ),
         (
             "one press installs; with Android's replacement broadcast lost, the update still reopens on its page",
             lambda *args: reopens_on_the_update_page(*args, broadcast_lost=True),

@@ -2837,7 +2837,10 @@ class PostgresScanCacheAdapter:
             # As every publication: a whole-library save prepared before this one rebases instead of overwriting it.
             connection.execute(_increment_inventory_mutation_revision_sql())
             publication_commit_guard(connection.commit)
-        from music_app.services.gallery_projection_postgres import drain_journaled_relations, queue_journaled_relation_drain
+        from music_app.services.gallery_projection_postgres import (
+            drain_journaled_relations,
+            queue_journaled_relation_drain,
+        )
 
         # The scan's albums and these marks, by key, on the scan's thread.
         drain_journaled_relations(self._config, connect=self._connect, progress=progress)

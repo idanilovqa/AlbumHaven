@@ -220,6 +220,8 @@ class NativePlaybackController(
     private val cache: TrackCache? = null,
     /** Varies each retry's wait while the server cannot be reached (see [OfflineRetry]); a value in [0, 1). */
     private val random: () -> Double = Math::random,
+    /** Hears one path-free line per stall of the heard output: how long it lasted and what the socket delivered meanwhile. */
+    private val stalls: (String) -> Unit = {},
 ) {
     private val decoders: EncodedDecoders? = decoders?.invoke { task -> post(task) }
 
@@ -345,6 +347,13 @@ class NativePlaybackController(
     private var itemMarker = 0L
     private var itemHeardBase = 0L
     private var itemUnderruns = 0
+
+    /**
+     * A stall of the heard output (an underrun after its first frame, also a gap before the next song):
+     * when it began, and the socket bytes since. The line names the item where sound came back.
+     */
+    private var stallSinceMs: Long? = null
+    private var stallBytes = 0L
 
     /** Accepted frame where a queued successor took over; [advanced] has not applied it yet. */
     private var boundaryFrame: Long? = null
@@ -524,6 +533,8 @@ class NativePlaybackController(
             // could not be asked about, is heard. A fade that can no longer be heard ends at once: the claim
             // is given back only after it.
             val wasPausing = pausing()
+            // The pass that runs dry still writes its last frames: only a later pass's audio ends a stall.
+            val stalled = stallSinceMs != null
             val audible = mayBeHeard()
             if (loaded && wasPausing && !audible) engine?.pause(immediate = true)
             written = if (loaded && audible) engine?.render(RENDER_CHUNK_FRAMES) ?: 0 else 0
@@ -533,6 +544,7 @@ class NativePlaybackController(
                 claims.publishNow()
             }
             if (written > 0) soundedAgain()
+            if (written > 0 && stalled) stallEnded()
             if (wasPausing && !pausing()) pauseSettled()
             if (timing.awaitingAudible) sink?.let { timing.heard(clock(), it.heardFrames()) }
             maybeFinishDrainedQueue()
@@ -906,7 +918,13 @@ class NativePlaybackController(
             is PcmEngineEvent.DecoderFailed -> failedCodecs += event.codec
             is PcmEngineEvent.Underrun -> {
                 if (measuring) itemUnderruns += 1
-                if (firstFrameHeard) lastStallAtMs = clock()
+                if (firstFrameHeard) {
+                    lastStallAtMs = clock()
+                    if (stallSinceMs == null) {
+                        stallSinceMs = lastStallAtMs
+                        stallBytes = 0
+                    }
+                }
             }
         }
     }
@@ -1017,6 +1035,8 @@ class NativePlaybackController(
         // next Play asks the server. A press elsewhere before then asks this one, which yields once silent.
         renewOnceHeard = false
         reconnectAtMs = null
+        // A pause is no stall: the silence it starts is wanted.
+        stallSinceMs = null
         retireClaim()
         setState(NativePlaybackState.PAUSED, if (gaveUp) OfflinePhase.GAVE_UP else null)
     }
@@ -1169,6 +1189,8 @@ class NativePlaybackController(
         boundaryFrame = null
         endDrainUntilMs = null
         startWaitSinceMs = null
+        // A gap a natural advance waits through is a stall; one a replaced or stopped stream leaves is not.
+        stallSinceMs = null
         if (loaded) engine?.stop(reason)
         loaded = false
         pendingRateChange = false
@@ -1188,7 +1210,12 @@ class NativePlaybackController(
                 if (epoch == transportEpoch && !answerHandover(text) && !heardClaimedElsewhere(text)) engine?.onServerText(text)
             }
             override fun onBinary(bytes: ByteArray) =
-                post { if (epoch == transportEpoch && loaded) engine?.onBinary(bytes) }
+                post {
+                    if (epoch == transportEpoch && loaded) {
+                        if (stallSinceMs != null) stallBytes += bytes.size
+                        engine?.onBinary(bytes)
+                    }
+                }
             override fun onClosed(code: Int) = post { if (epoch == transportEpoch) transportClosed(code) }
         })
     }
@@ -1571,6 +1598,17 @@ class NativePlaybackController(
         measuring = true
         itemMarker = acceptedFrames(output)
         boundaryFrame = null
+    }
+
+    /**
+     * The output plays again after a stall: one line says how long it was silent and how many bytes the
+     * socket brought meanwhile, so a device log tells a link that delivered nothing from a phone that did not play.
+     */
+    private fun stallEnded() {
+        val since = stallSinceMs ?: return
+        stallSinceMs = null
+        val socket = if (transportOpen) "open" else "closed"
+        stalls("stall item=$index positionMs=${positionMs()} stalledMs=${clock() - since} receivedBytes=$stallBytes socket=$socket")
     }
 
     private fun resetItemMeasurement() {

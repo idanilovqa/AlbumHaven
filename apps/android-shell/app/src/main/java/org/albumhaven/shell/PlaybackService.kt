@@ -367,6 +367,8 @@ class PlaybackService : MediaLibraryService() {
             startGate = focusPolicy,
             // Path-free and once per start, so release builds log it too; off the playback thread.
             startTimings = { line -> main.post { Log.i(StartTiming.LOG_TAG, line) } },
+            // One line per stall of the heard output, path-free: the device log tells a link that delivered nothing from a phone that did not play.
+            stalls = { line -> main.post { Log.i(StartTiming.LOG_TAG, line) } },
             decoders = { post -> ThreadedEncodedDecoders(post) },
             codecs = { verifiedCodecs },
             cache = trackCache,

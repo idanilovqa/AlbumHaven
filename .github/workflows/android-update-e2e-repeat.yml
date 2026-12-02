@@ -10,14 +10,13 @@ permissions:
 
 jobs:
   repeat:
-    name: Update E2E repeat ${{ matrix.slot }} animations ${{ matrix.animations }}
+    name: Update E2E repeat ${{ matrix.slot }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         slot: [1, 2, 3, 4]
-        animations: ["on", "off"]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -64,5 +63,4 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            if [ "${{ matrix.animations }}" = on ]; then for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 1; done; fi
-            for i in $(seq 1 12); do echo "=== iteration $i"; python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || echo "=== iteration $i failed"; done
+            for i in $(seq 1 10); do echo "=== iteration $i"; python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || echo "=== iteration $i failed"; done

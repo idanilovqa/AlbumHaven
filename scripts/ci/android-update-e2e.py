@@ -5,6 +5,8 @@ One press of Update downloads, verifies and installs the newer APK (Android's ow
 the only other tap); once Android has replaced the package, the new version reopens itself on the
 page Update was pressed on when "Appear on top" is allowed, without showing the old version's
 picture of that page; without it, and with notifications allowed, it posts "Album Haven updated".
+Both still happen when Android loses its replacement broadcast, as it does when it starts the app's
+screen from the removed package mid-replacement.
 
 A local server, reached by the device through `adb reverse`, is the debug build's origin
 (-PalbumHavenDevOrigin=http://127.0.0.1:18765): it serves the page, which drives the bridge as the
@@ -31,6 +33,8 @@ from urllib.parse import parse_qs, urlsplit
 
 PACKAGE = "org.albumhaven.app"
 ACTIVITY = f"{PACKAGE}/org.albumhaven.shell.ShellActivity"
+# Hears Android's replacement broadcast (MY_PACKAGE_REPLACED); a disabled component stays disabled in the update.
+UPDATED_RECEIVER = f"{PACKAGE}/org.albumhaven.shell.updates.UpdatedReceiver"
 DEV_PORT = 18765
 ORIGIN = f"http://127.0.0.1:{DEV_PORT}"
 UPDATE_PAGE = "/library?artist=Update%20Target"
@@ -307,8 +311,17 @@ def install_confirmed(device: Device, origin: Origin, button: str, new_version: 
     return origin.hold_after
 
 
-def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_version: int):
+def lose_the_replace_broadcast(device: Device):
+    """What Android does when it starts the app's screen from the removed package as it replaces it:
+    that process fails, and the replacement broadcast with it."""
+    disabled = device.shell(f"pm disable {UPDATED_RECEIVER}")
+    expect("disabled" in disabled, f"the replacement broadcast's receiver was not disabled: {disabled!r}")
+
+
+def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_version: int, broadcast_lost: bool = False):
     device.install_fresh(old, overlay=True)
+    if broadcast_lost:
+        lose_the_replace_broadcast(device)
     button = press_update_once(device, origin, decline_overlay=False)
     # Leaving for Android's confirmation pictured the page; the old version's picture must not show.
     about = device.shell(f"run-as {PACKAGE} cat cache/last-screen.properties", check=False)
@@ -325,9 +338,11 @@ def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_ve
     wait("the reopened page", lambda: UPDATE_PAGE in origin.reported("handshake", after=installed_at), 60)
 
 
-def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, new_version: int):
+def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, new_version: int, broadcast_lost: bool = False):
     # Installed with -g, so notifications are allowed.
     device.install_fresh(old, overlay=False)
+    if broadcast_lost:
+        lose_the_replace_broadcast(device)
     button = press_update_once(device, origin, decline_overlay=True)
     installed_at = install_confirmed(device, origin, button, new_version)
     wait(
@@ -391,6 +406,14 @@ def main():
     cases = [
         ("one press installs; the update reopens on its page without the old picture", reopens_on_the_update_page),
         ("one press installs; without Appear on top a notification offers the update", notifies_without_appear_on_top),
+        (
+            "one press installs; with Android's replacement broadcast lost, the update still reopens on its page",
+            lambda *args: reopens_on_the_update_page(*args, broadcast_lost=True),
+        ),
+        (
+            "one press installs; with Android's replacement broadcast lost, a notification still offers the update",
+            lambda *args: notifies_without_appear_on_top(*args, broadcast_lost=True),
+        ),
     ]
     failures = 0
     for name, case in cases:

@@ -12,14 +12,24 @@ import org.albumhaven.shell.R
 import org.albumhaven.shell.ShellActivity
 import org.albumhaven.shell.ShellPreferences
 
-/**
- * Android ends the app to replace it. After an in-app update (one that kept the page Update was
- * pressed on), the new version opens itself on that page when it may appear on top; otherwise a
- * notification offers to open it.
- */
+/** Android ends the app to replace it; the updated app hears it here and follows up. */
 class UpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED || !ShellPreferences(context).hasUpdatePage) return
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) UpdatedFollowUp.run(context)
+    }
+}
+
+/**
+ * After an in-app update (one that kept the page Update was pressed on), the new version opens
+ * itself on that page when it may appear on top; otherwise a notification offers to open it.
+ * Android's replacement broadcast normally starts it; [UpdateFollowUpJob] starts it when Android
+ * lost that broadcast. Whichever comes first follows up, once.
+ */
+object UpdatedFollowUp {
+    fun run(context: Context) {
+        UpdateFollowUpJob.stopWatching(context)
+        val preferences = ShellPreferences(context)
+        if (!preferences.hasUpdatePage || !preferences.takeUpdateFollowUp()) return
         val activity = Intent(context, ShellActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         // "Appear on top" exempts the app from Android's block on starting from the background.
         if (Settings.canDrawOverlays(context)) {
@@ -48,9 +58,7 @@ class UpdatedReceiver : BroadcastReceiver() {
         notifications.notify(NOTIFICATION_ID, notification)
     }
 
-    private companion object {
-        const val CHANNEL_ID = "app_updates"
-        const val NOTIFICATION_ID = 7301
-        const val TIMEOUT_MS = 10L * 60 * 1000
-    }
+    private const val CHANNEL_ID = "app_updates"
+    private const val NOTIFICATION_ID = 7301
+    private const val TIMEOUT_MS = 10L * 60 * 1000
 }

@@ -15,15 +15,18 @@ from music_app.services import library_indexing
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 
 
-def test_cooperative_scan_yield_releases_request_threads_at_bounded_intervals(monkeypatch):
+@pytest.mark.parametrize("busy, expected", [(True, [0.001, 0.001]), (False, [0, 0])])
+def test_cooperative_scan_yield_releases_request_threads_at_bounded_intervals(monkeypatch, busy, expected):
+    # Measured 2026-12-02: a timed sleep is about 1.5 ms on Windows; with nobody browsing it only switches threads.
     sleeps: list[float] = []
     monkeypatch.setattr(library_indexing.time, "sleep", sleeps.append)
+    monkeypatch.setattr(library_indexing.foreground_requests, "busy", lambda: busy)
 
     library_indexing._cooperative_scan_yield(4)
     library_indexing._cooperative_scan_yield(5)
     library_indexing._cooperative_scan_yield(10)
 
-    assert sleeps == [0.001, 0.001]
+    assert sleeps == expected
 
 
 def test_ordered_scan_metadata_entries_read_each_disk_sequentially_and_disks_in_parallel(
@@ -1386,10 +1389,12 @@ def test_large_album_projection_has_exact_yield_cadence_without_changing_output_
         }
 
     sleeps = []
-    monkeypatch.setattr(library.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
     albums = library.build_albums_from_file_cache(file_cache)
 
-    assert sleeps == [0] * 28
+    # Every 250 items of each whole-build pass, the grouping, bucket, classification and duplicate passes too
+    # (measured 2026-12-02: a gallery read waited seconds behind an 11 s pass without a pause).
+    assert sleeps == [0] * 96
     assert len(albums) == 1000
     assert [album.name for album in albums[:3]] == ["Album 0000", "Album 0001", "Album 0002"]
     assert [track.title for track in albums[0].tracks] == ["Track 1", "Track 2", "Track 3"]
@@ -1408,7 +1413,7 @@ def test_album_projection_yields_zero_times_below_large_build_threshold(monkeypa
         for index in range(999)
     }
     sleeps = []
-    monkeypatch.setattr(library.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
 
     albums = library.build_albums_from_file_cache(file_cache)
 
@@ -1429,12 +1434,12 @@ def test_filtered_large_projection_still_yields_by_source_input_cadence(monkeypa
             "exception_type": "non_album" if index % 2 == 0 else "",
         }
     sleeps = []
-    monkeypatch.setattr(library.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
 
     albums = library.build_albums_from_file_cache(file_cache)
 
     assert albums == []
-    assert sleeps == [0] * 12
+    assert sleeps == [0] * 24
 
 
 def test_scan_library_file_cache_bounds_projection_rebuilds_and_keeps_exact_final_state(
@@ -1945,6 +1950,39 @@ def test_scan_rejects_shared_art_for_multiple_releases_in_one_folder(tmp_path: P
     assert all(entry["cover_path"] is None for entry in updated.values())
 
 
+
+
+def test_scan_reports_files_the_folder_cover_rule_changed_without_a_disk_change(tmp_path: Path):
+    # Owner, 2026-12-01: a quick scan publishes only what it reports changed. The shared-art rule runs after the
+    # walk, so files whose cover it cleared are reported then, though their stat matched the cache.
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+
+    folder = tmp_path / "Loose tracks"
+    folder.mkdir()
+    art = folder / "AlbumArt_{GUID}_Large.jpg"
+    Image.new("RGB", (200, 200), "blue").save(art)
+    previous = {}
+    for name in ("first", "second"):
+        path = folder / f"{name}.mp3"
+        path.write_bytes(name.encode())
+        previous[str(path)] = {
+            "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size,
+            "album": f"{name} album", "album_artist": f"{name} artist", "artist": f"{name} artist",
+            "title": name, "cover_path": str(art), "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+            "release_date": None, "compilation_tag": None,
+        }
+    reports = []
+
+    updated, _ = library_indexing.scan_library_file_cache(
+        {"file_cache": previous, "albums": [object()]}, roots=[folder], supported_extensions={".mp3"},
+        image_extensions={".jpg"}, exception_overrides={},
+        root_definitions=[{"id": "loose", "path": str(folder), "category": "hoard_roots"}],
+        on_entries_ready=lambda root_id, folders, complete, changed: reports.append((root_id, set(changed))),
+    )
+
+    assert all(entry["cover_path"] is None for entry in updated.values())
+    assert ("loose", set()) in reports, "the walk itself changed nothing"
+    assert ("loose", set(previous)) in reports, "the rule's files are reported changed once it ran"
 
 
 def test_interleave_by_disk_alternates_disks_and_keeps_each_disk_order(tmp_path: Path):

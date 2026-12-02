@@ -816,28 +816,34 @@ def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_me
     options = {"connect": connect}
 
     def build():
-        from music_app.services.relation_projection_postgres import RelationReconciliationRequired
-        from music_app.services.relation_reconciliation import request_relation_reconciliation
-        from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
-
         if not incremental_membership:
             return ensure_gallery_projection_ready(config, **options)
-        try:
-            # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
-            result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True)
-        except RelationReconciliationRequired as refusal:
-            _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
-            request_relation_reconciliation(config)
-            return {"initialized": True, "updated": False, "reconciliation_requested": True}
-        if not result.get("initialized"):
-            # Startup owns initialization; a write's owner has nothing to drain until then.
-            return result
-        if result.get("gallery_rebuild_required"):
-            # The relations are published; membership is rebuilt from them in full.
-            return ensure_gallery_projection_ready(config, connect=connect)
-        return result
+        return drain_journaled_relations(config, connect=connect)
 
     return _queue(config, key, build, trailing=True, allow_shared=incremental_membership)
+
+
+def drain_journaled_relations(config, *, connect=None, progress=None):
+    """The keyed incremental drain of the journaled albums, on the caller's thread: the queued drain's body,
+    and a quick scan's end, which reports the scan finished only once its albums' relations are published."""
+    from music_app.services.relation_projection_postgres import RelationReconciliationRequired
+    from music_app.services.relation_reconciliation import request_relation_reconciliation
+    from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
+    try:
+        # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
+        result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True, progress=progress)
+    except RelationReconciliationRequired as refusal:
+        _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
+        request_relation_reconciliation(config)
+        return {"initialized": True, "updated": False, "reconciliation_requested": True}
+    if not result.get("initialized"):
+        # Startup owns initialization; a write's owner has nothing to drain until then.
+        return result
+    if result.get("gallery_rebuild_required"):
+        # The relations are published; membership is rebuilt from them in full.
+        return ensure_gallery_projection_ready(config, connect=connect)
+    return result
 
 
 def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):

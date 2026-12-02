@@ -2778,6 +2778,82 @@ class PostgresScanCacheAdapter:
             committed_relation_state["repaired_cover_entries"] = repaired_cover_entries
         return committed_relation_state
 
+    def finish_quick_scan(
+        self,
+        *,
+        missing_paths: Iterable[str],
+        root_identity: object,
+        last_scan: float,
+        observed_library_root_ids: set[str],
+        unreachable_scope: Mapping[str, Iterable[str]],
+        publication_commit_guard: Callable[[Callable[[], object]], object],
+        cover_inventory_checked_at: dict[str, float] | None = None,
+        progress: Callable[[dict[str, object]], None] | None = None,
+    ) -> dict[str, int]:
+        """A quick scan's end (owner, 2026-12-01): its batches already published each album whose files changed.
+
+        Here only the published files the walk no longer found are marked missing, read by path, and the scan's
+        time is recorded. No album is republished, no relation is rebuilt or fingerprinted and no gallery scope is
+        refreshed: the batches and the marks journal their albums, and the keyed drain publishes them before the
+        scan reports its end, so the gallery it then refreshes shows them. More than a batch of marks runs after
+        the scan, as a Full Rescan's do. Files already missing keep their reason until a Full Rescan.
+        """
+        unreachable_root_ids = sorted(str(value) for value in unreachable_scope.get("root_ids") or ())
+        unreachable_paths = sorted(str(value) for value in unreachable_scope.get("paths") or ())
+        deferred_missing_job = None
+        with self._connect_to_database() as connection:
+            connection.execute(_inventory_publication_advisory_lock_sql())
+            _ensure_bootstrap_context(connection)
+            missing_candidates = connection.execute(_quick_scan_missing_candidates_sql(), {
+                "paths": sorted(set(missing_paths)), "source": _SOURCE,
+                "root_ids": sorted(set(observed_library_root_ids) | set(unreachable_root_ids)),
+            }).fetchall()
+            if deferred_missing_marks.defer(missing_candidates):
+                deferred_missing_job = deferred_missing_marks.MissingMarkJob(
+                    candidates=tuple(dict(_row_mapping(row)) for row in missing_candidates),
+                    unreachable_root_ids=tuple(unreachable_root_ids),
+                    unreachable_paths=tuple(unreachable_paths),
+                    published_at=_first_row(connection.execute("select now() as published_at"))["published_at"],
+                )
+            elif missing_candidates:
+                _mark_missing_track_files(
+                    connection, missing_candidates,
+                    unreachable_root_ids=unreachable_root_ids, unreachable_paths=unreachable_paths,
+                )
+                remove_untouched_deleted(connection, (int(_row_mapping(row)["id"]) for row in missing_candidates))
+            scan_cache = {
+                "source": _SOURCE,
+                "library_root_identity": str(root_identity),
+                "last_scan": float(last_scan or 0.0),
+                "written_at": datetime.now(timezone.utc).isoformat(),
+            }
+            parameters = {"scan_cache": _jsonb(scan_cache)}
+            if cover_inventory_checked_at:
+                parameters["cover_inventory_checked_at"] = _jsonb(cover_inventory_checked_at)
+            connection.execute(
+                _save_scan_snapshot_sql(record_cover_check=bool(cover_inventory_checked_at), merge=True), parameters,
+            )
+            connection.execute(_clear_pending_root_change_sql(), {"root_identity": str(root_identity)})
+            # As every publication: a whole-library save prepared before this one rebases instead of overwriting it.
+            connection.execute(_increment_inventory_mutation_revision_sql())
+            publication_commit_guard(connection.commit)
+        from music_app.services.gallery_projection_postgres import (
+            drain_journaled_relations,
+            queue_journaled_relation_drain,
+        )
+
+        # The scan's albums and these marks, by key, on the scan's thread.
+        drain_journaled_relations(self._config, connect=self._connect, progress=progress)
+        if deferred_missing_job is not None:
+            deferred_missing_marks.queue(
+                self._config, deferred_missing_job, connect=self._connect_to_database,
+                after_batches=lambda: queue_journaled_relation_drain(self._config, connect=self._connect),
+            )
+        with self._connect_to_database() as connection:
+            # The status's relations step reports the published artists, as a full publication's end does: one
+            # count over the projection's primary key, no rebuild.
+            return {"artist_count": int(_first_row(connection.execute(_published_artist_count_sql()))["artists"])}
+
     def _connect_to_database(self) -> Any:
         if not self._database_url:
             raise RuntimeError("ALBUM_HAVEN_APP_DATABASE_URL is required for Postgres scan_cache persistence.")
@@ -8553,12 +8629,17 @@ def _load_cover_inventory_checked_at_sql() -> str:
     """
 
 
-def _save_scan_snapshot_sql(*, record_cover_check: bool = False) -> str:
+def _save_scan_snapshot_sql(*, record_cover_check: bool = False, merge: bool = False) -> str:
     # Merged per root and beside scan_cache: a root change, or a scan that could not read a root, keeps its time.
     cover_check = """
                || jsonb_build_object('cover_inventory_checked_at',
                     coalesce(library.libraries.metadata -> 'cover_inventory_checked_at', '{}'::jsonb)
                     || %(cover_inventory_checked_at)s::jsonb)""" if record_cover_check else ""
+    # A quick scan records only its own fields; the stored relation metadata stays as the publications left it.
+    scan_cache = (
+        "coalesce(library.libraries.metadata -> 'scan_cache', '{}'::jsonb) || %(scan_cache)s::jsonb"
+        if merge else "%(scan_cache)s::jsonb"
+    )
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -8572,7 +8653,8 @@ def _save_scan_snapshot_sql(*, record_cover_check: bool = False) -> str:
         )
         update library.libraries
            -- 0312: the relation views live only in their indexed rows; no writer keeps a copy here.
-           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb - 'relation_views'){cover_check},
+           set metadata = library.libraries.metadata
+                 || jsonb_build_object('scan_cache', ({scan_cache}) - 'relation_views'){cover_check},
                updated_at = now()
         from bootstrap_context
         where library.libraries.id = bootstrap_context.library_id;
@@ -9254,6 +9336,43 @@ def _scan_missing_candidates_sql() -> str:
               select 1 from unnest(%(current_paths)s::text[]) as current_file(private_path)
               where current_file.private_path = library.local_track_files.private_path
             )
+    """
+
+
+def _published_artist_count_sql() -> str:
+    """The published relation projection's canonical artists (its 'artists' section), counted on its key."""
+    return f"""
+        select count(*) as artists from library.local_relation_projection_entries
+        where library_id = {_BOOTSTRAP_LIBRARY_ID_SQL} and section = 'artists'
+    """
+
+
+def _quick_scan_missing_candidates_sql() -> str:
+    """Published, not yet missing files of the scanned roots that a quick scan's walk did not find, read by path."""
+    return """
+        with bootstrap_context as (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        )
+          select files.id, files.private_path,
+            coalesce(nullif(roots.metadata ->> 'root_id', ''), files.metadata ->> 'library_root_id') as root_id,
+            roots.root_path
+          from unnest(%(paths)s::text[]) as missing(private_path)
+          join library.local_track_files files on files.private_path = missing.private_path
+          join library.local_tracks tracks on tracks.id = files.track_id
+          join bootstrap_context on bootstrap_context.library_id = tracks.library_id
+          join library.library_roots roots
+            on roots.id = files.library_root_id and roots.library_id = bootstrap_context.library_id
+          where files.scan_cache_stale is false
+            and coalesce(nullif(btrim(files.metadata #>> '{scan_cache,source}'), ''), %(source)s) = %(source)s
+            and coalesce(nullif(roots.metadata ->> 'root_id', ''), files.metadata ->> 'library_root_id')
+              = any(%(root_ids)s::text[])
     """
 
 

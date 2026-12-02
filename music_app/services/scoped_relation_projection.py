@@ -581,7 +581,7 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
-def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False):
+def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None):
     from music_app.services import relation_projection_postgres as relations
     context = _first_row(connection.execute(_CONTEXT))
     if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
@@ -611,7 +611,14 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     keys = set(album_keys)
     legacy_views = None
     if replay_pending:
-        dirty = connection.execute('select * from library.local_relation_dirty_albums where library_id=%s for update', (library_id,)).fetchall()
+        library_wide = _first_row(connection.execute(
+            'select 1 from library.local_relation_dirty_albums where library_id=%s and album_id<0 limit 1', (library_id,)))
+        # A batch of the journal by key; a library-wide replay (a marker, changed evidence) proves the whole of it.
+        batch = replay_batch_albums and not (fingerprint_changed or library_wide or prepare_compatibility)
+        dirty = connection.execute(
+            'select * from library.local_relation_dirty_albums where library_id=%s'
+            + (' order by album_id limit %s for update' if batch else ' for update'),
+            (library_id, replay_batch_albums) if batch else (library_id,)).fetchall()
         ids.update(row['album_id'] for row in dirty)
         keys.update(key for row in dirty for key in row['album_keys'])
         if fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility:
@@ -1274,23 +1281,60 @@ def run_relation_compatibility_backfill(config, evidence, *, attempted=None, con
     return result
 
 
-def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_requested=None, keyed_only=False):
-    """Replay journaled old-writer changes through the same atomic scoped path."""
+# Journaled albums one replay transaction publishes (2026-12-01): a replay of all 14,671 albums of the
+# synthetic-large library ran over 2 h as one transaction, holding the inventory lock that every save waits for.
+REPLAY_BATCH_ALBUMS = 250
+
+
+def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_requested=None, keyed_only=False,
+                                             progress=None):
+    """Replay journaled old-writer changes through the same atomic scoped path, a batch of albums at a time.
+
+    Each batch is its own short transaction under the inventory and relation locks, takes the next
+    ``REPLAY_BATCH_ALBUMS`` journaled albums by key and acknowledges only those, so a save waits at most one
+    batch; the replay steps aside for requests in flight between batches and reports each batch to
+    ``progress``. A library-wide marker or changed source evidence still replays the whole journal at once:
+    proving the legacy contract needs all of it."""
     from music_app.services import relation_projection_postgres as relations
+    from music_app.services.foreground_requests import step_aside
+
     connector = connect or relations._connect
+    replayed = {'batches': 0, 'albums': 0}
+    # One connection; each batch commits its own transaction, which releases both locks before the next.
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
-        connection.execute(relations.relation_projection_advisory_lock_sql())
-        context = _first_row(connection.execute(_CONTEXT))
-        if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
-            return {'initialized': False}
-        pending = _first_row(connection.execute('select 1 from library.local_relation_dirty_albums where library_id=%s limit 1',
-                                     (context['library_id'],)))
-        if pending is None:
-            return {'initialized': True, 'updated': False}
-        result = publish_affected_relation_projection(connection, config=config, reason='pending_source_changes',
-                                                      cancel_requested=cancel_requested, keyed_only=keyed_only)
-        return {'initialized': True, 'updated': True, **result}
+        while True:
+            connection.execute(relations.inventory_publication_advisory_lock_sql())
+            connection.execute(relations.relation_projection_advisory_lock_sql())
+            context = _first_row(connection.execute(_CONTEXT))
+            if context is None or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
+                return {'initialized': False}
+            pending = _first_row(connection.execute(
+                'select count(*) as albums from library.local_relation_dirty_albums where library_id=%s',
+                (context['library_id'],)))['albums']
+            if not pending:
+                return {'initialized': True, 'updated': False}
+            result = publish_affected_relation_projection(
+                connection, config=config, reason='pending_source_changes', cancel_requested=cancel_requested,
+                keyed_only=keyed_only, replay_batch_albums=REPLAY_BATCH_ALBUMS)
+            processed = len(result['processed_relation_album_ids'])
+            if not processed:
+                raise RuntimeError('A relation journal replay batch acknowledged no album; journal retained.')
+            connection.commit()
+            replayed['batches'] += 1
+            replayed['albums'] += processed
+            remaining = pending - processed
+            logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s',
+                                             replayed['batches'], processed, remaining)
+            if remaining <= 0:
+                # Albums journaled after this batch's count are the next drain's: their writers queue it.
+                if progress is not None:
+                    progress({'state': 'completed', 'step': replayed['albums'], 'steps': replayed['albums']})
+                return {'initialized': True, 'updated': True, **result, 'replayed': replayed}
+            if progress is not None:
+                progress({'state': 'running', 'phase': 'Publishing changed albums', 'step': replayed['albums'],
+                          'steps': replayed['albums'] + remaining})
+            relations._raise_if_projection_cancelled(cancel_requested)
+            step_aside()
 
 
 def initialize_scoped_relation_projection(config, *, connect=None):

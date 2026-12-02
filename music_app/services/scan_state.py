@@ -307,6 +307,7 @@ def refresh_library_state(
     cache_lock: Lock,
     scan_music_incremental: Callable[..., tuple[dict[str, dict[str, object]], float]],
     refresh_relation_views: Callable[..., None],
+    finish_quick_scan: Callable[..., None] | None = None,
     start_manual_cover_refresh: Callable[..., dict[str, object]],
     start_background_cover_refresh: Callable[[], None],
     start_added_album_cover_lookup: Callable[[list[object]], None] | None = None,
@@ -617,8 +618,25 @@ def refresh_library_state(
                 "first_published_at": progressive_publisher.first_published_at,
                 "max_batch_seconds": max((batch["seconds"] for batch in progressive_publisher.batches), default=0.0),
             }
+        # A quick scan (the status button: cached entries, no Full Rescan) publishes only what changed (owner,
+        # 2026-12-01): its batches wrote each folder with a file whose stat changed or that the folder cover rule
+        # changed, and its end only marks the files it no longer found.
+        quick_publication = bool(
+            finish_quick_scan is not None and progressive_publisher is not None and existing_cache
+            and not ignore_existing_cache and requested_scan_mode != "manual_full_rescan"
+            and not relations_need_refresh
+            # Batches skipped for a queued root change published nothing: the queued scan publishes in full.
+            and not library_state.get(QUEUED_ROOT_CHANGE_KEY)
+        )
         new_separate_release_keys = load_separate_release_keys(cfg)
-        rebuilt_albums = build_albums_from_file_cache(new_file_cache, set(new_separate_release_keys or set()))
+        # The walk's last step built these albums from this cache with the scan's keys; a whole-library build is
+        # about a minute at 160k files, so it runs again only when the separate releases changed meanwhile.
+        rebuilt_albums = (
+            publication_state["albums"]
+            if set(new_separate_release_keys or ()) == set(scan_separate_release_keys or ())
+            and publication_state.get("file_cache") == new_file_cache
+            else build_albums_from_file_cache(new_file_cache, set(new_separate_release_keys or set()))
+        )
         with cache_lock:
             generation_is_current = (
                 int(library_state.get("scan_generation") or 0) == scan_generation
@@ -633,7 +651,9 @@ def refresh_library_state(
             # A root left unchanged as incomplete still needs its repair.
             "scan_metadata_repair_required": bool(publication_state.get("scan_incomplete_root_ids")),
         })
-        publish_library_albums(publication_state, rebuilt_albums)
+        if rebuilt_albums is not publication_state.get("albums"):
+            # The walk already published these albums and their index (about 0.8 s, unpaused, at 160k files).
+            publish_library_albums(publication_state, rebuilt_albums)
         publish_current_browse_snapshot()
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:
@@ -652,62 +672,69 @@ def refresh_library_state(
                 scanned=new_file_cache,
                 readable_root_ids=readable_root_ids,
             )
-        relation_refresh_options: dict[str, object] = {
-            "final_scan_publication": True,
-            "expected_scan_generation": scan_generation,
-            "publication_state": publication_state,
-        }
-        if expected_cover_mutation_revision is not None:
-            relation_refresh_options["expected_cover_mutation_revision"] = (
-                expected_cover_mutation_revision
+        if quick_publication:
+            finish_quick_scan(
+                expected_scan_generation=scan_generation,
+                publication_state=publication_state,
+                previous_file_cache=existing_cache,
             )
-        if expected_inventory_mutation_revision is not None:
-            relation_refresh_options["expected_inventory_mutation_revision"] = (
-                expected_inventory_mutation_revision
-            )
-        for republish_attempt in range(_SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS + 1):
-            try:
-                refresh_relation_views(**relation_refresh_options)
-                break
-            except ScanCacheInventorySuperseded:
-                if republish_attempt == _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS:
-                    raise
-                revision = _merge_newer_published_inventory(
-                    scan_cache_adapter,
-                    publication_state,
-                    since=scan_started_at - _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS,
-                    separate_release_keys=new_separate_release_keys,
+        else:
+            relation_refresh_options: dict[str, object] = {
+                "final_scan_publication": True,
+                "expected_scan_generation": scan_generation,
+                "publication_state": publication_state,
+            }
+            if expected_cover_mutation_revision is not None:
+                relation_refresh_options["expected_cover_mutation_revision"] = (
+                    expected_cover_mutation_revision
                 )
-                if revision is None:
-                    raise
-                relation_refresh_options["expected_inventory_mutation_revision"] = revision
-                rebuilt_albums = publication_state["albums"]
-                new_file_cache = publication_state["file_cache"]
-                log_app_event(
-                    cfg, logger,
-                    "Library scan republishing over newer watcher or tag-edit changes",
-                    level="info", attempt=republish_attempt + 1,
+            if expected_inventory_mutation_revision is not None:
+                relation_refresh_options["expected_inventory_mutation_revision"] = (
+                    expected_inventory_mutation_revision
                 )
-            except ScanCachePublicationSuperseded:
-                prepared_revision = relation_refresh_options.get("expected_cover_mutation_revision")
-                if republish_attempt == _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS or prepared_revision is None:
-                    raise
-                revision = _adopt_newer_cover_selections(
-                    scan_cache_adapter,
-                    publication_state,
-                    since_revision=int(prepared_revision),
-                    separate_release_keys=new_separate_release_keys,
-                )
-                if revision is None:
-                    raise
-                relation_refresh_options["expected_cover_mutation_revision"] = revision
-                rebuilt_albums = publication_state["albums"]
-                new_file_cache = publication_state["file_cache"]
-                log_app_event(
-                    cfg, logger,
-                    "Library scan republishing with covers chosen while it ran",
-                    level="info", attempt=republish_attempt + 1,
-                )
+            for republish_attempt in range(_SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS + 1):
+                try:
+                    refresh_relation_views(**relation_refresh_options)
+                    break
+                except ScanCacheInventorySuperseded:
+                    if republish_attempt == _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS:
+                        raise
+                    revision = _merge_newer_published_inventory(
+                        scan_cache_adapter,
+                        publication_state,
+                        since=scan_started_at - _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS,
+                        separate_release_keys=new_separate_release_keys,
+                    )
+                    if revision is None:
+                        raise
+                    relation_refresh_options["expected_inventory_mutation_revision"] = revision
+                    rebuilt_albums = publication_state["albums"]
+                    new_file_cache = publication_state["file_cache"]
+                    log_app_event(
+                        cfg, logger,
+                        "Library scan republishing over newer watcher or tag-edit changes",
+                        level="info", attempt=republish_attempt + 1,
+                    )
+                except ScanCachePublicationSuperseded:
+                    prepared_revision = relation_refresh_options.get("expected_cover_mutation_revision")
+                    if republish_attempt == _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS or prepared_revision is None:
+                        raise
+                    revision = _adopt_newer_cover_selections(
+                        scan_cache_adapter,
+                        publication_state,
+                        since_revision=int(prepared_revision),
+                        separate_release_keys=new_separate_release_keys,
+                    )
+                    if revision is None:
+                        raise
+                    relation_refresh_options["expected_cover_mutation_revision"] = revision
+                    rebuilt_albums = publication_state["albums"]
+                    new_file_cache = publication_state["file_cache"]
+                    log_app_event(
+                        cfg, logger,
+                        "Library scan republishing with covers chosen while it ran",
+                        level="info", attempt=republish_attempt + 1,
+                    )
         publication_state.pop("cover_inventory_checked_at", None)
         publication_state.pop("scan_library_roots", None)
         with cache_lock:

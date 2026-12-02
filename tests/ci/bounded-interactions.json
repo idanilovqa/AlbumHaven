@@ -16883,7 +16883,7 @@
     },
     {
       "id": "py:services/relation_reconciliation.py#RelationReconciliationOwner._run",
-      "action": "Replay the journaled albums in the background until tag edits no longer wait for reconciliation, retrying with backoff",
+      "action": "Replay the journaled albums in the background, a keyed batch per transaction on one connection, until tag edits no longer wait for reconciliation, retrying with backoff",
       "entrypoints": [
         "py:music_app/services/relation_reconciliation.py#RelationReconciliationOwner._run:background:thread"
       ],
@@ -16893,11 +16893,26 @@
         "music_app/__init__.py"
       ],
       "rules": [
+        "BI-05",
         "BI-07",
         "BI-08"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 600
+      },
+      "budgets": {
+        "pool_leases": 2
+      },
+      "growth": {
+        "metric": "pool_leases",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_relation_replay_bounded_contracts.py::test_the_relation_replay_opens_one_connection_whatever_the_journal_size",
+      "testIdentity": "test_the_relation_replay_opens_one_connection_whatever_the_journal_size",
+      "rollback": "Revert the batched replay: the owner then replays the whole journal in one transaction again."
     },
     {
       "id": "py:services/relation_reconciliation.py#request_relation_reconciliation",

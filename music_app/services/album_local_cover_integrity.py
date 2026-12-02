@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 
+from music_app.services import foreground_requests
 from music_app.services.album_local_membership import physical_album_folder, physical_album_root
 from music_app.services.covers import image_dimensions, score_image
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
@@ -51,6 +52,8 @@ def _chosen_cover(entry: Mapping[str, object]) -> bool:
 
 def clear_ambiguous_folder_covers(
     file_cache: dict[str, dict[str, object]],
+    *,
+    cooperative: bool = False,
 ) -> dict[str, dict[str, object]]:
     """Drop inferred folder art when one physical folder contains multiple releases.
 
@@ -61,13 +64,18 @@ def clear_ambiguous_folder_covers(
 
     kept_split_covers = split_folder_covers(file_cache)
     strict_folders = strict_multi_album_folders(
-        {**entry, "path": str(entry.get("path") or cache_path)} for cache_path, entry in file_cache.items()
+        ({**entry, "path": str(entry.get("path") or cache_path)} for cache_path, entry in file_cache.items()),
+        cooperative=cooperative,
     )
     automatic_images_by_folder: dict[str, set[str]] = {}
     albums_by_folder: dict[str, set[str]] = {}
     folder_by_cache_path: dict[str, str] = {}
     roots_by_cover_path: dict[str, set[str]] = {}
-    for cache_path, entry in file_cache.items():
+    # Over a whole walk's cache (cooperative): each loop steps aside for requests (measured 2026-12-02: 7.7 s
+    # unpaused at 160k files).
+    for count, (cache_path, entry) in enumerate(file_cache.items(), start=1):
+        if cooperative:
+            foreground_requests.pause_every(count)
         path = str(entry.get("path") or cache_path).strip()
         if not path:
             continue
@@ -90,7 +98,9 @@ def clear_ambiguous_folder_covers(
         and not (folder in strict_folders and len(automatic_images_by_folder.get(folder, ())) == 1)
     }
     changed: dict[str, dict[str, object]] = {}
-    for cache_path, entry in file_cache.items():
+    for count, (cache_path, entry) in enumerate(file_cache.items(), start=1):
+        if cooperative:
+            foreground_requests.pause_every(count)
         path = str(entry.get("path") or cache_path).strip()
         cover_path = str(entry.get("cover_path") or "").strip()
         ambiguous_inferred_cover = (
@@ -128,10 +138,12 @@ def apply_scoped_local_cover(album, file_cache: Mapping[str, Mapping[str, object
     active = Path(album.cover_path) if album.cover_path else None
     inherited = False
     if active and not any(active.is_relative_to(root) for root in roots):
+        # Each rejected file by key: walking the whole cache per album was albums x files (four minutes of every
+        # 160k-file album build when covers sit outside their album folders; measured 2026-12-02).
         inherited = any(
-            str(entry.get("cover_path") or "") == str(active)
+            str((file_cache.get(path) or {}).get("cover_path") or "") == str(active)
             and active.is_relative_to(Path(physical_album_root(path)))
-            for path, entry in file_cache.items() if path in rejected_paths
+            for path in rejected_paths if path in file_cache
         )
     # Inventory reconstruction repairs proven source contamination only.
     # Cover discovery and quality upgrades belong to the cover workflow.

@@ -5,6 +5,7 @@ from collections import defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping, Iterable
 
+from music_app.services import foreground_requests
 from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
 
 # Older scans stored this label for any folder of two album names. The strict multi-album folder rule owns the
@@ -38,7 +39,9 @@ def physical_album_folder(path: object) -> str:
     return str(parent).casefold() if kind is PureWindowsPath else str(parent)
 
 
-def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[str, str]:
+def rejected_local_album_paths(
+    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False,
+) -> dict[str, str]:
     """Exclude redundant subset copies while preserving distinct tagged releases."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
@@ -46,7 +49,9 @@ def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[
     physical_sources: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
     untagged: dict[str, str] = {}
-    for entry in entries:
+    for count, entry in enumerate(entries, start=1):
+        if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
+            foreground_requests.pause_every(count)
         if (
             normalize_exception_value(entry.get("exception_type"))
             in NON_ALBUM_EXCEPTION_VALUES.values()

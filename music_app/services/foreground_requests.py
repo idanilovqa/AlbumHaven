@@ -8,7 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Condition
-from time import monotonic
+from time import monotonic, sleep
 
 _changed = Condition()
 _in_flight = 0
@@ -56,6 +56,15 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     started = monotonic()
     wait_until_idle(max_wait_seconds)
     return monotonic() - started
+
+
+def pause_every(count: int, interval: int = 250) -> None:
+    """A long in-memory loop's pause point every `interval` items: step aside for requests in flight, then hand
+    the interpreter to other threads. A whole-library album build ran up to 11 s between pauses, and gallery
+    reads during a scan waited seconds for it (measured 2026-12-02)."""
+    if count > 0 and count % interval == 0:
+        step_aside()
+        sleep(0)
 
 
 def wait_until_idle(timeout_seconds: float, stop=None) -> bool:

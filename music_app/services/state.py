@@ -1306,14 +1306,7 @@ def refresh_relation_views_for_state(
             target_state["relations_last_built"] = float(
                 committed_relation_state.get("relations_last_built") or 0.0
             )
-            canonical_artist_total = len(
-                target_state["relation_views"].get("artists") or []
-            )
-            target_state["relations_total"] = canonical_artist_total
-            target_state["relations_processed"] = canonical_artist_total
-            target_state["relations_phase"] = "Artist Family ready"
-            target_state["relations_source"] = "local"
-            target_state["relations_in_progress"] = False
+            target_state.update(_relations_ready_fields(len(target_state["relation_views"].get("artists") or [])))
         target_state["relation_projection_ready"] = True
         target_state["relation_projection_builder_version"] = RELATION_PROJECTION_BUILDER_VERSION
 
@@ -1350,6 +1343,52 @@ def refresh_relation_views_for_state(
         )
 
         ensure_gallery_projection_ready(config)
+
+
+def finish_quick_scan_for_state(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    *,
+    expected_scan_generation: int,
+    publication_state: dict[str, object],
+    previous_file_cache: Mapping[str, object],
+) -> None:
+    """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). Its
+    albums' relations are published first, with the relations step's progress, and the gallery scopes are made
+    current as a full publication's end makes them; the step then reports the published artists."""
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    from music_app.services.relation_reconciliation import relations_status_fields
+
+    finished = select_scan_cache_adapter(config).finish_quick_scan(
+        missing_paths=set(previous_file_cache) - set(publication_state.get("file_cache") or {}),
+        root_identity=publication_state.get("scan_root_identity") or library_root_cache_identity(config),
+        last_scan=float(publication_state.get("last_scan") or 0.0),
+        observed_library_root_ids={str(value) for value in publication_state.get("observed_library_root_ids") or ()},
+        unreachable_scope={
+            "root_ids": publication_state.get("unreachable_library_root_ids") or (),
+            "paths": publication_state.get("unreachable_library_paths") or (),
+        },
+        cover_inventory_checked_at=dict(publication_state.get("cover_inventory_checked_at") or {}),
+        publication_commit_guard=lambda commit_action: _run_scan_publication_commit_for_current_generation(
+            library_state, expected_scan_generation, commit_action,
+        ),
+        progress=lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"}),
+    )
+    # A startup preparation still running read the library before this scan (FTC-OPS-016); joining it checks
+    # again by keyed header reads and builds only the scopes still behind.
+    ensure_gallery_projection_ready(config)
+    publication_state.update(_relations_ready_fields(finished["artist_count"]))
+
+
+def _relations_ready_fields(canonical_artist_total: int) -> dict[str, object]:
+    """The status's relations step once a publication has made the library's relations current."""
+    return {
+        "relations_total": canonical_artist_total,
+        "relations_processed": canonical_artist_total,
+        "relations_phase": "Artist Family ready",
+        "relations_source": "local",
+        "relations_in_progress": False,
+    }
 
 
 def _run_snapshot_commit_for_current_generation(
@@ -1672,6 +1711,10 @@ def refresh_library_for_state(
                 **kwargs,
             ),
             refresh_relation_views=refresh_relation_views,
+            finish_quick_scan=(
+                (lambda **kwargs: finish_quick_scan_for_state(library_state, config, **kwargs))
+                if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else None
+            ),
             start_manual_cover_refresh=lambda *, force_search=False: start_manual_cover_refresh_request(
                 cache_lock=_CACHE_LOCK,
                 config=config,

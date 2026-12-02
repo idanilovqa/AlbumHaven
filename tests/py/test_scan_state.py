@@ -1716,6 +1716,64 @@ def test_a_failed_progressive_batch_is_published_again_and_a_second_failure_fail
     assert attempts == [["C:/m/A/01.flac"], ["C:/m/A/01.flac"]]
 
 
+@pytest.mark.parametrize("full_rescan", [False, True])
+def test_a_quick_scan_publishes_only_what_changed_and_a_full_rescan_publishes_everything(
+    runtime_config, runtime_logger, library_state, monkeypatch, full_rescan,
+):
+    # Owner, 2026-12-01: the status button's quick scan publishes only the albums whose files changed and marks the
+    # files it no longer found; only the user's Full Rescan runs the whole-library publication.
+    unchanged = {"path": "C:/m/Kept/01.flac", "title": "Kept", "library_root_id": "root-1"}
+    retitled = {"path": "C:/m/Changed/01.flac", "title": "Old", "library_root_id": "root-1"}
+    cover_rule = {"path": "C:/m/Cover/01.flac", "cover_path": "C:/m/Cover/front.jpg", "library_root_id": "root-1"}
+    gone = {"path": "C:/m/Gone/01.flac", "library_root_id": "root-1"}
+    previous = {entry["path"]: entry for entry in (unchanged, retitled, cover_rule, gone)}
+    library_state.update({"file_cache": deepcopy(previous), "albums": [], "last_scan": 50.0,
+                          "relation_views": {"artists": ["Owner"]}, "rescan_ignore_existing_cache": full_rescan,
+                          "scan_mode": "manual_full_rescan" if full_rescan else "background"})
+    adapter = _install_scan_cache_adapter(monkeypatch)
+    published = []
+
+    def persist_targeted_inventory_mutation(*, root_id, active_file_entries, rebase_under_lock):
+        published.append(sorted(rebase_under_lock({})))
+        return {"inventory_mutation_revision": 0}
+
+    adapter.persist_targeted_inventory_mutation = persist_targeted_inventory_mutation
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+    changed = {**retitled, "title": "New"}
+    scanned = {path: dict(entry) for path, entry in previous.items() if path != gone["path"]}
+    scanned[changed["path"]] = changed
+
+    def scan_music_incremental(*, on_entries_ready, **_kwargs):
+        on_entries_ready("root-1", {"Changed": {changed["path"]: changed}}, False, frozenset({changed["path"]}))
+        # The folder cover rule runs after the walk: the walk reports the file it changed without a disk change.
+        scanned[cover_rule["path"]] = {**cover_rule, "cover_path": None}
+        on_entries_ready("root-1", {"Cover": {cover_rule["path"]: scanned[cover_rule["path"]]}}, False,
+                         frozenset({cover_rule["path"]}))
+        return scanned, 60.0
+
+    full_publications, quick_finishes = [], []
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=scan_music_incremental,
+        refresh_relation_views=lambda **kwargs: full_publications.append(kwargs),
+        finish_quick_scan=lambda **kwargs: quick_finishes.append(kwargs),
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda: None,
+    )
+
+    assert library_state["scan_outcome"] == "completed"
+    # Only the reported files are written, in both modes; the unchanged ones never.
+    assert sorted(path for batch in published for path in batch) == sorted([changed["path"], cover_rule["path"]])
+    if full_rescan:
+        assert quick_finishes == [] and len(full_publications) == 1
+        return
+    assert full_publications == [], "no whole-library publication"
+    (quick,) = quick_finishes
+    assert quick["previous_file_cache"] == previous
+    assert set(quick["previous_file_cache"]) - set(quick["publication_state"]["file_cache"]) == {gone["path"]}
+
+
 def test_progressive_batch_keeps_a_tag_edit_saved_after_the_scan_read_the_folder():
     # FTC-TAGS-061 (owner, INT-018): a batch publishes a folder seconds after reading it. A save in between wrote
     # newer tags and a later mtime; under the inventory lock the batch keeps the save and publishes the rest.

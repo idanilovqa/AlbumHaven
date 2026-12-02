@@ -2475,6 +2475,39 @@ def test_postgres_scan_publication_waits_for_gallery_projection(config, monkeypa
     assert events == ["snapshot", ("gallery", config)]
 
 
+def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(config, monkeypatch):
+    """FTC-OPS-016: a startup preparation still running when a quick scan ended had read the library before the
+    scan, and the sidebar refreshed at the scan's end never showed the new artist."""
+    from music_app.services import gallery_projection_postgres
+
+    events = []
+
+    class Adapter:
+        def finish_quick_scan(self, *, missing_paths, progress, **_options):
+            events.append(("finish", missing_paths))
+            progress({"state": "running", "phase": "Publishing changed albums", "step": 1, "steps": 2})
+            events.append(("progress", dict(library_state)))
+            return {"artist_count": 3}
+
+    library_state = {"scan_generation": 7}
+    publication_state = {"file_cache": {"kept.flac": {}}, "scan_root_identity": "root"}
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+    monkeypatch.setattr(gallery_projection_postgres, "ensure_gallery_projection_ready",
+                        lambda selected_config: events.append(("gallery", selected_config)))
+
+    state_module.finish_quick_scan_for_state(
+        library_state, config, expected_scan_generation=7, publication_state=publication_state,
+        previous_file_cache={"kept.flac": {}, "gone.flac": {}},
+    )
+
+    assert events[0] == ("finish", {"gone.flac"})
+    assert events[1][1]["relations_in_progress"] is True
+    assert events[1][1]["relations_source"] == "local"
+    assert events[2] == ("gallery", config)
+    assert publication_state["relations_total"] == publication_state["relations_processed"] == 3
+    assert publication_state["relations_in_progress"] is False
+
+
 @pytest.mark.parametrize("guarded", [False, True])
 def test_postgres_cover_repair_publishes_committed_cache_and_rebuilds_albums(
     config, monkeypatch, guarded,

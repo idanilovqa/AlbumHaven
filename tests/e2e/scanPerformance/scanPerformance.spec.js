@@ -954,9 +954,13 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(scanStartStatus.scan_mode).toBe('background');
     expect(harnessMetrics.samples.some((sample) => sample.scanMode === 'background')).toBe(true);
     expect(sampleMetrics.scanStartSample).not.toBeNull();
-    expect(harnessMetrics.samples.some((sample) => (
-      sample.scanPhase === 'finalizing' || sample.relationsInProgress
-    ))).toBe(true);
+    // Owner, 2026-12-01 ("Fix before release"): a quick scan publishes only what changed, so its end takes a
+    // fraction of a second and the status samples may never see its finalizing phase. It must still reach its
+    // terminal finished state with the relations step complete and reporting every published artist.
+    expect(terminalStatus.scan_outcome).toBe('completed');
+    expect(terminalStatus.scan_phase).toBe('idle');
+    expect(terminalStatus.relations_phase).toBe('Artist Family ready');
+    expect(Number(terminalStatus.relations_processed || 0)).toBe(Number(terminalStatus.relations_total || 0));
     expect(sampleMetrics.scanStartMs).toBeGreaterThanOrEqual(0);
     expect(changedAlbumName).toBe('Album 001 Metadata Updated');
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount);

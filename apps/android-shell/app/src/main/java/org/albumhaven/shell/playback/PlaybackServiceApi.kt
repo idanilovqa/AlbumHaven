@@ -16,11 +16,17 @@ interface NativePlaybackPort {
     fun seek(queueRevision: Long, positionMs: Long): CommandResult
     fun setLoop(queueRevision: Long, range: LoopRange?): CommandResult
 
-    /** A document negotiated the bridge: it refreshes expiring references, and its first start finds warm connections. */
-    fun documentAttached()
+    /**
+     * [document] negotiated the bridge: it refreshes expiring references, counts revisions from one,
+     * and its first start finds warm connections.
+     */
+    fun documentAttached(document: Any)
 
-    /** The negotiated document is gone (a page started, or the Activity went); the next one counts revisions from one. */
-    fun documentDetached()
+    /**
+     * [document]'s page is gone (a page started, or the Activity went). An Activity that a relaunch
+     * replaced goes after the new one attached, so only the last document's going leaves none attached.
+     */
+    fun documentDetached(document: Any)
 }
 
 /** [controller] names the current origin's controller, which a sandbox switch replaces. */
@@ -38,12 +44,19 @@ class ControllerPlaybackPort(
     override fun seek(queueRevision: Long, positionMs: Long) = controller().seek(queueRevision, positionMs)
     override fun setLoop(queueRevision: Long, range: LoopRange?) = controller().setLoop(queueRevision, range)
 
-    override fun documentAttached() {
-        attachment(true)
+    /** The documents attached now, main thread only. */
+    private val documents = mutableSetOf<Any>()
+
+    override fun documentAttached(document: Any) {
+        if (!documents.add(document)) return
+        if (documents.size == 1) attachment(true)
+        // A new document counts revisions from one, also while the one it replaces is still going.
+        controller().documentDetached()
         controller().warmConnections()
     }
 
-    override fun documentDetached() {
+    override fun documentDetached(document: Any) {
+        if (!documents.remove(document) || documents.isNotEmpty()) return
         attachment(false)
         controller().documentDetached()
     }

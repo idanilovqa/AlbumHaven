@@ -757,11 +757,11 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
     await stepLogger.step('During a switch: Play here in the first, pressed just after the second presses another song, continues what the second was sounding', async () => {
       await second.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
       await second.trackModalActions.waitForInteractiveSummary();
-      // It sounds the song again from its start: opening the album took 55 s under load and the 60 s song it
-      // continued had ended before the press (hosted run 46817742360).
+      // It sounds another song of the album from its start: opening the album took 55 s under load and the 60 s
+      // song it continued had ended before the press (hosted run 46817742360). Pressing the song it plays pauses it.
       const mark = await second.playbackEvidence.playbackMark();
-      await second.trackModalActions.playTrackByTitle(SONG);
-      await second.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[SONG] });
+      await second.trackModalActions.playTrackByTitle(NEXT);
+      await second.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[NEXT] });
       await second.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 1 });
       const handover = await handOver({
         holder: second,
@@ -772,7 +772,7 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
         together: true,
         settle: () => second.trackModalActions.close(),
       });
-      expect([SONG, SWITCHED]).toContain(handover.song);
+      expect([NEXT, SWITCHED]).toContain(handover.song);
     });
 
     await stepLogger.step('While paused: the first pauses; Play here in the second continues its song at the paused place', async () => {

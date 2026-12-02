@@ -15,15 +15,18 @@ from music_app.services import library_indexing
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 
 
-def test_cooperative_scan_yield_releases_request_threads_at_bounded_intervals(monkeypatch):
+@pytest.mark.parametrize("busy, expected", [(True, [0.001, 0.001]), (False, [0, 0])])
+def test_cooperative_scan_yield_releases_request_threads_at_bounded_intervals(monkeypatch, busy, expected):
+    # Owner, 2026-12-02: a timed sleep is about 1.5 ms on Windows; with nobody browsing it only switches threads.
     sleeps: list[float] = []
     monkeypatch.setattr(library_indexing.time, "sleep", sleeps.append)
+    monkeypatch.setattr(library_indexing.foreground_requests, "busy", lambda: busy)
 
     library_indexing._cooperative_scan_yield(4)
     library_indexing._cooperative_scan_yield(5)
     library_indexing._cooperative_scan_yield(10)
 
-    assert sleeps == [0.001, 0.001]
+    assert sleeps == expected
 
 
 def test_ordered_scan_metadata_entries_read_each_disk_sequentially_and_disks_in_parallel(
@@ -1386,10 +1389,12 @@ def test_large_album_projection_has_exact_yield_cadence_without_changing_output_
         }
 
     sleeps = []
-    monkeypatch.setattr(library.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
     albums = library.build_albums_from_file_cache(file_cache)
 
-    assert sleeps == [0] * 28
+    # Every 250 items of each whole-build pass, the grouping, bucket, classification and duplicate passes too
+    # (owner, 2026-12-02: a gallery read waited seconds behind an 11 s pass without a pause).
+    assert sleeps == [0] * 96
     assert len(albums) == 1000
     assert [album.name for album in albums[:3]] == ["Album 0000", "Album 0001", "Album 0002"]
     assert [track.title for track in albums[0].tracks] == ["Track 1", "Track 2", "Track 3"]
@@ -1408,7 +1413,7 @@ def test_album_projection_yields_zero_times_below_large_build_threshold(monkeypa
         for index in range(999)
     }
     sleeps = []
-    monkeypatch.setattr(library.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
 
     albums = library.build_albums_from_file_cache(file_cache)
 
@@ -1429,12 +1434,12 @@ def test_filtered_large_projection_still_yields_by_source_input_cadence(monkeypa
             "exception_type": "non_album" if index % 2 == 0 else "",
         }
     sleeps = []
-    monkeypatch.setattr(library.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
 
     albums = library.build_albums_from_file_cache(file_cache)
 
     assert albums == []
-    assert sleeps == [0] * 12
+    assert sleeps == [0] * 24
 
 
 def test_scan_library_file_cache_bounds_projection_rebuilds_and_keeps_exact_final_state(

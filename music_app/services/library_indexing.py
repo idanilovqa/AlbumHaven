@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from music_app.services import foreground_requests
 from music_app.services.exception_overrides import apply_exception_override
 from music_app.services.covers import image_dimensions
 from music_app.services.cover_workflow import cover_revision_for_path
@@ -106,11 +107,11 @@ def resolve_scan_stage_elapsed_seconds(
 
 
 def _cooperative_scan_yield(processed: int) -> None:
-    if (
-        processed > 0
-        and processed % _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES == 0
-    ):
-        time.sleep(_SCAN_COOPERATIVE_YIELD_SECONDS)
+    """Every few files, hand the interpreter to request threads: a short sleep while a request is in flight, else
+    a bare switch. A timed sleep lasts about 1.5 ms on Windows: unconditional, it was 49 s of a 160k-file quick
+    scan with nobody browsing (owner, 2026-12-02)."""
+    if processed > 0 and processed % _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES == 0:
+        time.sleep(_SCAN_COOPERATIVE_YIELD_SECONDS if foreground_requests.busy() else 0)
 
 
 def _record_scan_file_error(

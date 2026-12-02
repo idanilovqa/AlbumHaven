@@ -6882,6 +6882,7 @@ const state = {
     rules: [],
     selectedRuleKey: 'version-exceptions',
     rulesLoaded: false,
+    rulesLoadFailed: false,
     rulesLoading: false,
     rulesLoadPromise: null,
       loops: [],
@@ -35209,7 +35210,9 @@ function renderUtilityRules() {
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
 
-  if (state.utility.rulesLoading) {
+  // Until the rules are read (or their read failed), the tab says it is loading: the tab paints before its
+  // read starts, and "No rules found." in that moment was a false answer (FTC-UTIL-RULES-002 took it as ready).
+  if (state.utility.rulesLoading || (!rules.length && !state.utility.rulesLoaded && !state.utility.rulesLoadFailed)) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading rules...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading rules...</div>';
     return;
@@ -38168,6 +38171,7 @@ async function loadUtilityRules(force = false) {
     ? readProblemExclusionMutationRevision()
     : 0;
   state.utility.rulesLoading = true;
+  state.utility.rulesLoadFailed = false;
   renderUtilityModalContent();
   state.utility.rulesLoadPromise = (async () => {
     try {
@@ -38190,6 +38194,7 @@ async function loadUtilityRules(force = false) {
       state.utility.rulesLoaded = true;
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to load rules.', error);
+      state.utility.rulesLoadFailed = true;
       state.utility.rules = mergePendingProblemExclusionRules([]);
       showToast('Unable to load utility rules.', 'error', 3200);
     } finally {

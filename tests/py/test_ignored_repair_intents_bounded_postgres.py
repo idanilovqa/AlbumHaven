@@ -97,7 +97,9 @@ def _counted(counts):
             cursor = original(self, query, params, *args, **kwargs)
             return cursor
         finally:
-            counts.count("sql_statements")
+            # The response boundary names the track paths a response carries (publish_track_references, its own
+            # interaction): its statement is counted apart from the route's, and bounded on its own below.
+            counts.count("track_reference_statements" if "library.track_references" in str(query) else "sql_statements")
             if PUBLICATION_LOCK in str(query):
                 counts.count("lock_wait_ms", (time.perf_counter() - started) * 1000)
             if cursor is not None and "select intents.id" in str(query):
@@ -255,7 +257,8 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
     measure_scale_pair(
         interaction_id="py:routes/api_wave_a_asgi_routes.py#utility_rules",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 2, "pending_intent_rows": 2}, growth=("sql_statements", 0),
+        budgets={"sql_statements": 2, "pending_intent_rows": 2, "track_reference_statements": 1},
+        growth=("sql_statements", 0),
     )
 
 

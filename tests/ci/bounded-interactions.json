@@ -10603,7 +10603,8 @@
       },
       "budgets": {
         "sql_statements": 2,
-        "pending_intent_rows": 2
+        "pending_intent_rows": 2,
+        "track_reference_statements": 1
       },
       "growth": {
         "metric": "sql_statements",

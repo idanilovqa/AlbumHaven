@@ -10991,6 +10991,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W14: without app-copy.js, a copy shown after no answer says Offline at once and drops it soon after the server answers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W14: without app-copy.js, a copy shown after no answer says Offline at once and drops it soon after the server answers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
     "case": "app copy service worker › IAR-W08: with storage full, every load still shows the server's page and no copy is kept",
     "profile": null,
     "setupScope": "suite",

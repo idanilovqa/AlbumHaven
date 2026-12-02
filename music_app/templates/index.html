@@ -95,6 +95,7 @@
           {{ offline_notice('Offline. Showing your library as last seen, changes are off until Album Haven can be reached', variant='line', class_name='app-bar-offline__full') }}
           {{ offline_notice('Offline', variant='line', class_name='app-bar-offline__short') }}
         </div>
+        {% if app_copy_enabled %}<script>{% include "inline-js/app-copy-offline-line.js" %}</script>{% endif %}
         <div class="toolbar-right">
           {% call action_button('Cover art lookups', class_name='cover-lookup-drawer-button', id='cover-lookup-drawer-button', title='Cover art lookups', attributes={'data-toggle-cover-lookup-drawer': '1'}) %}
             <span class="cover-lookup-drawer-glyph" aria-hidden="true">

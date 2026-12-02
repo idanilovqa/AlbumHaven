@@ -687,8 +687,10 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   test.setTimeout(10 * 60 * 1000);
   const [first, second] = playbackOwnershipSessions;
-  const SONG = 'Medium Cold Signal 01';
-  const NEXT = 'Eager Neighbour 03';
+  // The 300 s song and the 60 s one after it: under the load a step took a minute, and a 60 s song played on
+  // since the press before it ended under the checks after a hand-over (hosted run 46822799155).
+  const SONG = 'Long Cold Signal';
+  const NEXT = 'Eager Neighbour 01';
   const SWITCHED = 'Medium Cold Signal 02';
   const titles = [SONG, NEXT, SWITCHED];
   const SEEK_TO_SECONDS = 30;
@@ -715,7 +717,13 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
     });
 
     await stepLogger.step('After next: the song ends and the next one plays; Play here in the second continues the next one at its place', async () => {
-      await first.globalPlayerActions.seekToSeconds(56);
+      // A plain press near its end: the seek helper's check of the place within 1 s missed it when the press
+      // itself took 7.8 s and the song ended meanwhile (hosted runs 46822785683, 46822812691). The title
+      // turning to the next song is what this step waits for.
+      const timeline = first.globalPlayerActions.globalPlayer.timeline;
+      const songSeconds = (await first.globalPlayerActions.globalPlayer.readPlaybackTiming()).duration;
+      const bounds = await timeline.boundingBox();
+      await timeline.click({ position: { x: bounds.width * ((songSeconds - 4) / songSeconds), y: bounds.height / 2 } });
       const mark = await first.playbackEvidence.playbackMark();
       await expect(first.globalPlayerActions.globalPlayer.title).toContainText(NEXT, { timeout: 30_000 });
       await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[NEXT] });

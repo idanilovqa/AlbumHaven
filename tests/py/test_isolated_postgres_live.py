@@ -2347,7 +2347,7 @@ def test_live_quick_scan_publishes_only_the_albums_whose_files_changed(watcher_r
              "album_artist": "Newcomer"}
     changed = {**retitled, "title": "Retitled Track", "mtime": retitled["mtime"] + 5}
     scanned = {entry["path"]: entry for entry in (*unchanged, hoarded, changed, added)}
-    _live_quick_scan(fixture, previous, scanned, changed={changed["path"], added["path"]})
+    scan_state = _live_quick_scan(fixture, previous, scanned, changed={changed["path"], added["path"]})
 
     assert _row_versions(fixture, "owner::kept") == kept_before, "an unchanged album's rows are not rewritten"
     assert _row_versions(fixture, "owner::hoarded") == hoarded_before
@@ -2367,6 +2367,8 @@ def test_live_quick_scan_publishes_only_the_albums_whose_files_changed(watcher_r
     rebuilt = build_relation_views_from_postgres_rows(fixture.config, source_rows)
     assert set(published["artists"]) == set(rebuilt["artists"]) >= {"Owner", "Newcomer"}
     assert published == rebuilt, "the per-album relations equal a whole-library rebuild"
+    assert scan_state["relations_total"] == scan_state["relations_processed"] == len(rebuilt["artists"]), (
+        "the relations step reports the published artists after a quick scan")
 
 
 def test_live_quick_scan_with_no_change_writes_no_album_and_marks_nothing(watcher_repair_inventory):

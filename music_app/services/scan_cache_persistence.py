@@ -2788,7 +2788,7 @@ class PostgresScanCacheAdapter:
         unreachable_scope: Mapping[str, Iterable[str]],
         publication_commit_guard: Callable[[Callable[[], object]], object],
         cover_inventory_checked_at: dict[str, float] | None = None,
-    ) -> None:
+    ) -> dict[str, int]:
         """A quick scan's end (owner, 2026-12-01): its batches already published each album whose files changed.
 
         Here only the published files the walk no longer found are marked missing, read by path, and the scan's
@@ -2836,6 +2836,9 @@ class PostgresScanCacheAdapter:
             connection.execute(_clear_pending_root_change_sql(), {"root_identity": str(root_identity)})
             # As every publication: a whole-library save prepared before this one rebases instead of overwriting it.
             connection.execute(_increment_inventory_mutation_revision_sql())
+            # The status's relations step reports the published artists, as a full publication's end does: one
+            # count over the projection's primary key, no rebuild.
+            artist_count = int(_first_row(connection.execute(_published_artist_count_sql()))["artists"])
             publication_commit_guard(connection.commit)
         from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 
@@ -2849,6 +2852,7 @@ class PostgresScanCacheAdapter:
             )
         elif marked_in_publication:
             drain()
+        return {"artist_count": artist_count}
 
     def _connect_to_database(self) -> Any:
         if not self._database_url:
@@ -9332,6 +9336,14 @@ def _scan_missing_candidates_sql() -> str:
               select 1 from unnest(%(current_paths)s::text[]) as current_file(private_path)
               where current_file.private_path = library.local_track_files.private_path
             )
+    """
+
+
+def _published_artist_count_sql() -> str:
+    """The published relation projection's canonical artists (its 'artists' section), counted on its key."""
+    return f"""
+        select count(*) as artists from library.local_relation_projection_entries
+        where library_id = {_BOOTSTRAP_LIBRARY_ID_SQL} and section = 'artists'
     """
 
 

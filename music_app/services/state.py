@@ -1306,14 +1306,7 @@ def refresh_relation_views_for_state(
             target_state["relations_last_built"] = float(
                 committed_relation_state.get("relations_last_built") or 0.0
             )
-            canonical_artist_total = len(
-                target_state["relation_views"].get("artists") or []
-            )
-            target_state["relations_total"] = canonical_artist_total
-            target_state["relations_processed"] = canonical_artist_total
-            target_state["relations_phase"] = "Artist Family ready"
-            target_state["relations_source"] = "local"
-            target_state["relations_in_progress"] = False
+            target_state.update(_relations_ready_fields(len(target_state["relation_views"].get("artists") or [])))
         target_state["relation_projection_ready"] = True
         target_state["relation_projection_builder_version"] = RELATION_PROJECTION_BUILDER_VERSION
 
@@ -1360,8 +1353,9 @@ def finish_quick_scan_for_state(
     publication_state: dict[str, object],
     previous_file_cache: Mapping[str, object],
 ) -> None:
-    """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01)."""
-    select_scan_cache_adapter(config).finish_quick_scan(
+    """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). The
+    relations step then reports the published artists, as a full publication's end does."""
+    finished = select_scan_cache_adapter(config).finish_quick_scan(
         missing_paths=set(previous_file_cache) - set(publication_state.get("file_cache") or {}),
         root_identity=publication_state.get("scan_root_identity") or library_root_cache_identity(config),
         last_scan=float(publication_state.get("last_scan") or 0.0),
@@ -1375,6 +1369,18 @@ def finish_quick_scan_for_state(
             library_state, expected_scan_generation, commit_action,
         ),
     )
+    publication_state.update(_relations_ready_fields(finished["artist_count"]))
+
+
+def _relations_ready_fields(canonical_artist_total: int) -> dict[str, object]:
+    """The status's relations step once a publication has made the library's relations current."""
+    return {
+        "relations_total": canonical_artist_total,
+        "relations_processed": canonical_artist_total,
+        "relations_phase": "Artist Family ready",
+        "relations_source": "local",
+        "relations_in_progress": False,
+    }
 
 
 def _run_snapshot_commit_for_current_generation(

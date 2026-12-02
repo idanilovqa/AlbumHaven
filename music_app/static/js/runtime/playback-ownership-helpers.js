@@ -15,6 +15,10 @@ const PLAYBACK_SOUND_WITHOUT_SERVER_MS = 24 * 60 * 60 * 1000;
 const PLAYBACK_OWNERSHIP_RETRY_MS = 2000;
 // A burst of seeks (a held arrow key) tells the claim its first place at once and its last when it settles.
 const PLAYBACK_POSITION_PUBLISH_MS = 200;
+// Play here waits this long for its answer. The server carries a press out once it has it: it asks the playing
+// client, which stops, and moves the claim here, which took 15 s on a starved host (hosted
+// FTC-PLAYBACK-TAKEOVER-006). A press that gave up sooner left both devices silent.
+const PLAYBACK_TAKEOVER_ANSWER_MS = 30000;
 const PLAYBACK_HANDOFF_STORAGE_KEY = 'albumhaven.playbackHandoff.v1';
 const PLAYBACK_HANDOFF_WINDOW_MS = 15000;
 const PLAYBACK_HANDOFF_RETRY_MS = 100;
@@ -1106,7 +1110,7 @@ async function takeOverAtConfirmedPlace() {
   let result;
   try {
     result = await requestPlaybackClaim({ protocol: 1, state: 'playing', clientId: getPlaybackOwnershipTabId(),
-      clientSurface: native ? 'mobile' : 'private_web', takeover: true, confirm: true });
+      clientSurface: native ? 'mobile' : 'private_web', takeover: true, confirm: true }, PLAYBACK_TAKEOVER_ANSWER_MS);
   } catch (error) {
     if (version === ownership.requestVersion) {
       // Without the server nothing moves here, and the other tab plays on: the network is what failed.

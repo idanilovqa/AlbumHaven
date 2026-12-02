@@ -1615,6 +1615,40 @@ test('Play while another client plays, for an engine with its own claim, opens i
   assert.equal(context.state.player.playbackQueue, null, 'their song is not this tab\'s old queue');
 });
 
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 46790523991, 2026-12-02): on a starved host the server answered Play
+// here 15 s after the press, having stopped the other browser and moved the claim here; the press had given
+// up at 10 s, so nothing sounded anywhere.
+test('Play here waits for the server\'s answer past the heartbeat deadline, as the server carries the press out', async () => {
+  const timers = [];
+  let signal;
+  let answer;
+  const started = [];
+  const { context } = loadHelper({
+    state: playingElsewhereState(),
+    setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
+    currentPlaybackEngine: () => ({ holdsOwnClaim: true, takesOver: () => true,
+      claimClientId: () => '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70', ownsPlayback: () => false }),
+    playTrackFromPayload: async (track, options) => { started.push({ track, options }); return true; },
+    fetch: (_url, init = {}) => new Promise((resolve, reject) => {
+      signal = init.signal;
+      signal?.addEventListener('abort', () => reject(new Error('request aborted')), { once: true });
+      answer = () => resolve(jsonResponse({ protocol: 1, claimToken: 'phone-claim', expiresAt: '2099-01-01T00:00:00Z',
+        leaseMs: 30000, confirmed: true, path: 'C:/Music/their.flac',
+        track: { playbackRef: 'their-ref', title: 'Their Song', artist: 'Them', album: 'Their Album', artworkUrl: null },
+        position: { ms: 61500, durationMs: 300000 } }));
+    }),
+  });
+
+  const pressed = context.takeOverPlaybackHere();
+  await new Promise(resolve => setImmediate(resolve));
+  for (const timer of timers.filter(({ delay }) => delay <= 15000)) timer.callback();
+  assert.equal(signal.aborted, false, 'still waiting 15 s on');
+  answer();
+  assert.equal(await pressed, true);
+  assert.equal(started.length, 1);
+  assert.equal(started[0].options.startSeconds, 61.5);
+});
+
 test('a takeover claim asks to replace the other claim once and every claim request reports the place', async () => {
   const bodies = [];
   const { context } = loadHelper({

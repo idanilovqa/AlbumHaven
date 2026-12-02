@@ -25,7 +25,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -114,7 +113,11 @@ class PlaybackService : MediaLibraryService() {
     /** Whether a document negotiated the bridge, so it refreshes the references it handed over. */
     private var documentAttached = false
     private val focusPolicy = AudioFocusPolicy(::requestFocus) { audioManager.abandonAudioFocusRequest(focusRequest) }
-    private val port = ControllerPlaybackPort({ controller }) { attached -> documentAttached = attached }
+    private val port = ControllerPlaybackPort({ controller }) { attached ->
+        documentAttached = attached
+        // Coming back to the app tries a cover that stopped retrying.
+        if (attached && ::artwork.isInitialized) artwork.retry()
+    }
 
     // One executor per controller lifetime, so a retired controller's release reaches its own origin.
     private var playbackIo: ExecutorService = Executors.newSingleThreadExecutor()
@@ -187,7 +190,7 @@ class PlaybackService : MediaLibraryService() {
         artwork = SessionArtworkLoader(client) { session(origin) }
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
             .setSessionActivity(host.sessionActivity())
-            .setBitmapLoader(CacheBitmapLoader(artwork))
+            .setBitmapLoader(artwork)
             .build()
         // The Activity binds through its own intent, so the notification and foreground handling
         // start from this explicit registration rather than a controller's first bind.
@@ -444,6 +447,7 @@ class PlaybackService : MediaLibraryService() {
         if (event.snapshot.state == NativePlaybackState.PLAYING) player.showResumption(false)
         player.onEvent(event)
         if (event is NativePlaybackEvent.State) {
+            artwork.retry()
             apply(focusPolicy.onState(event.snapshot.state))
             network.follow(event.snapshot.state)
         }

@@ -6504,6 +6504,8 @@ def _persist_local_cover_selection_sql(
                 )
         """
     )
+    # A new cover without a measured size also drops the track's old size, so the
+    # cover planner measures the new image instead of trusting a stale size.
     file_entry_metadata = (
         """
                   coalesce(
@@ -6530,6 +6532,8 @@ def _persist_local_cover_selection_sql(
                       '{}'::jsonb
                     )
                     - array[
+                      'local_cover_width',
+                      'local_cover_height',
                       'remote_cover_url',
                       'remote_cover_thumbnail_url',
                       'remote_cover_source',

@@ -5056,3 +5056,17 @@ def test_targeted_reconciliation_does_not_reuse_invalid_relation_projection(monk
         connection, {}, reason='targeted_reconciliation')
     assert events == ['build', 'family', 'search']
     assert result['relations_last_built'] > 123.0
+
+
+@pytest.mark.parametrize("include_local_dimensions", [False, True])
+def test_cover_selection_drops_a_stale_track_cover_size_unless_it_writes_the_new_one(include_local_dimensions):
+    from music_app.services import scan_cache_persistence
+
+    sql = " ".join(scan_cache_persistence._persist_local_cover_selection_sql(
+        include_local_dimensions=include_local_dimensions,
+    ).split())
+    file_entry_update = sql[sql.index("updated_track_files as"):]
+    removed = file_entry_update[file_entry_update.index("- array["):file_entry_update.index("]::text[]")]
+    # The cover planner trusts a stored size only beside the cover it measured.
+    assert "'local_cover_width'" in removed and "'local_cover_height'" in removed
+    assert ("%(local_cover_width)s::integer" in file_entry_update) is include_local_dimensions

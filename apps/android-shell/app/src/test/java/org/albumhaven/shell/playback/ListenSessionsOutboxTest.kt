@@ -100,7 +100,7 @@ class ListenSessionsOutboxTest {
     @Test
     fun nowPlayingAndScrobbleWritesAreNeverKept() {
         listen(70.0)
-        sessions.position()
+        sessions.position(70.0)
         assertEquals(listOf("send:now-playing", "send:scrobble"), log)
         assertTrue(kept.isEmpty())
     }

@@ -126,6 +126,18 @@ def normalize_library_event(
     )
 
 
+def _ignore_access_time_changes() -> None:
+    """Stop Windows reporting a file as modified because it was read.
+
+    Watchdog's notify filter includes last-access changes, so with access-time
+    updates on, a library scan reading every file floods the watcher, which then
+    catches up whole roots and supersedes the scan's own save.
+    """
+    from watchdog.observers import winapi
+
+    winapi.WATCHDOG_FILE_NOTIFY_FLAGS &= ~winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS
+
+
 def watchdog_event_kind(event_type: object) -> LibraryEventKind | None:
     return {
         "created": LibraryEventKind.CREATED,
@@ -333,6 +345,9 @@ class WatchdogLibraryEventSource:
         from time import monotonic
         from watchdog.events import FileSystemEventHandler
         from watchdog.observers import Observer
+
+        if sys.platform == "win32":
+            _ignore_access_time_changes()
 
         observer = self._observer_factory() if self._observer_factory else Observer()
         clock = self._clock or monotonic

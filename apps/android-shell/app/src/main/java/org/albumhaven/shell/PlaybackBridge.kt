@@ -206,6 +206,7 @@ class PlaybackBridge(private val port: NativePlaybackPort) {
             .put("positionMs", snapshot.positionMs)
             .put("durationMs", snapshot.durationMs)
             .apply { snapshot.sampleRate?.let { put("sampleRate", it) } }
+            .apply { snapshot.offline?.let { put("offline", it.wire) } }
 
         /** The bridge event name and payload; every payload echoes the applied queue revision. */
         fun encode(event: NativePlaybackEvent): Pair<String, JSONObject> {

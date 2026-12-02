@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -604,6 +605,47 @@ def test_native_watcher_start_failure_records_health_and_cleans_partial_start(
             if emitter.ident is not None:
                 emitter.join(2)
         assert all(not emitter.is_alive() for emitter in scheduled)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory change notifications")
+def test_native_watcher_ignores_a_scan_reading_files_but_sees_their_writes(tmp_path: Path):
+    """A scan reads every file; that must not look like a library change."""
+    import os
+    import time
+
+    from watchdog.observers import winapi
+
+    from music_app.services.library_watch import LibraryEventKind, WatchdogLibraryEventSource
+
+    root = tmp_path / "library"
+    album = root / "Artist" / "Album"
+    album.mkdir(parents=True)
+    track = album / "01 - Song.mp3"
+    track.write_bytes(b"ID3" + bytes(4093))
+    long_ago = time.time() - 3 * 86400
+    os.utime(track, (long_ago, long_ago))
+    events = []
+    source = WatchdogLibraryEventSource([{"id": "library", "path": str(root)}])
+    source.start(events.append)
+    try:
+        time.sleep(0.5)
+        with track.open("rb") as media:
+            media.read()
+        time.sleep(1.5)
+        assert [event for event in events if event.path.name == track.name] == []
+        assert not winapi.WATCHDOG_FILE_NOTIFY_FLAGS & winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS
+
+        with track.open("ab") as media:
+            media.write(b"retagged")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not any(event.path.name == track.name for event in events):
+            time.sleep(0.1)
+        assert any(
+            event.kind is LibraryEventKind.MODIFIED and event.path.name == track.name
+            for event in events
+        )
+    finally:
+        source.stop(timeout=5)
 
 
 def _recording_watchdog_observer_factory(calls):

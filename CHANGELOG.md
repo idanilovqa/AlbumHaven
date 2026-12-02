@@ -17,6 +17,15 @@ Multi Root: a library can span several root folders (Main Library, Hoard, New Ar
 - Migrations: 0300 (Loose Tracks rows by artist), 0301 (remote cover previews), 0309 (pasted images), 0310 (Problematic Files items by track path, Loose Tracks build progress), 0311 (album cover size index), 0312 (retire the library-wide relation views copy), 0313 (remote cover previews by age), 0314 (New Arrivals auto-removal lookups), 0315 (revoke the unused copy-retirement function), 0316 (library root activity journaled by album), 0317 (Problematic Files track-path index without a pending list, so Loose Tracks' "!" lookups stay fast after a rebuild), 0318 (indexed loose-track search text, so a search knows whether a loose track matches without reading the whole Loose Tracks store), 0319 (album cover path index, so an older album's gallery cover is versioned by its file hash like Cover Look Up), 0320 (exception-override intents, so an override saved while a scan publishes is kept and applied after it instead of deadlocking on the publication lock), 0321 (track-file triggers once per statement, so a rescan that marks a removed root's files missing journals each album once), 0322 (accepted order of cover saves, so the newest accepted pick of an album or a shared cover file wins and a cover chosen during a scan survives it). Apply them as the migrator, then run `scripts/prepare_duplicate_results.py` before starting the app.
 - Test and CI only: tighter timing limits for 18 measured interactions, the FTC-TAGS-015 gallery timing measured inside the page, and stale unit stubs brought up to date.
 
+## 0.11.61 - 2026-12-01
+
+- A library scan running while the watcher is on now finishes and saves. On Windows with file access times turned on, the scan reading each file made the watcher think the file had changed; the flood of changes started a catch-up of whole library folders, and the scan then threw away everything it had read and reported "cancelled". The watcher now ignores a file being read and still reacts to files being written, added, renamed or deleted.
+- A cancelled scan now says why in the log.
+
+## 0.11.60 - 2026-12-01
+
+- On Android, losing the network no longer stops playback with "Playback could not connect.": the player waits, shown as buffering with "Waiting for connection" on the media card, and plays on once the network returns. Reconnects retry at once, then after 0.5, 1, 2, 4, 8 and 15 seconds, then every 30 seconds; a returning network, a Play or a seek retries at once. Audio that runs out while offline waits silently where it stopped instead of moving the bar over silence. Only refusals (sign-in, forbidden, missing media) still stop with an error.
+
 ## 0.11.59 - 2026-12-01
 
 - On Android, returning to the app no longer reloads a page that is still waiting on a slow server ("Loading selection"): a page that draws counts as alive, so the app keeps it instead of showing a black screen and then Connecting. A request to a server that stops answering already gives itself up after a few seconds.

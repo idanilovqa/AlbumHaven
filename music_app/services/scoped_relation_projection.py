@@ -1281,7 +1281,7 @@ def run_relation_compatibility_backfill(config, evidence, *, attempted=None, con
     return result
 
 
-# Journaled albums one replay transaction publishes (owner, 2026-12-01): a replay of all 14,671 albums of the
+# Journaled albums one replay transaction publishes (2026-12-01): a replay of all 14,671 albums of the
 # synthetic-large library ran over 2 h as one transaction, holding the inventory lock that every save waits for.
 REPLAY_BATCH_ALBUMS = 250
 

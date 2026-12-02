@@ -2390,7 +2390,7 @@ def test_live_quick_scan_with_no_change_writes_no_album_and_marks_nothing(watche
 
 
 def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batches(watcher_repair_inventory):
-    # Owner, 2026-12-01: one replay of a 14,671-album journal ran over 2 h as a single transaction, holding the
+    # Measured 2026-12-01: one replay of a 14,671-album journal ran over 2 h as a single transaction, holding the
     # inventory lock every save waits for; its gallery membership read compared every candidate album with every
     # eligible track. Each batch is now its own transaction of at most REPLAY_BATCH_ALBUMS albums by key.
     import time

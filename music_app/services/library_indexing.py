@@ -109,7 +109,7 @@ def resolve_scan_stage_elapsed_seconds(
 def _cooperative_scan_yield(processed: int) -> None:
     """Every few files, hand the interpreter to request threads: a short sleep while a request is in flight, else
     a bare switch. A timed sleep lasts about 1.5 ms on Windows: unconditional, it was 49 s of a 160k-file quick
-    scan with nobody browsing (owner, 2026-12-02)."""
+    scan with nobody browsing (measured 2026-12-02)."""
     if processed > 0 and processed % _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES == 0:
         time.sleep(_SCAN_COOPERATIVE_YIELD_SECONDS if foreground_requests.busy() else 0)
 
@@ -1021,10 +1021,10 @@ def scan_library_file_cache(
             if publish_partial_snapshot is not None:
                 publish_partial_snapshot()
 
-    ruled = clear_ambiguous_folder_covers(updated_file_cache, cooperative=True)
+    cover_rule_changes = clear_ambiguous_folder_covers(updated_file_cache, cooperative=True)
     if folder_completion is not None:
         # A file the folder cover rule changed publishes like a changed file: a quick scan writes only these.
-        folder_completion.report_changed(ruled)
+        folder_completion.report_changed(cover_rule_changes)
         folder_completion.finish()
     last_scan = time.time()
     library_state["scan_current_path"] = ""

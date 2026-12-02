@@ -50,7 +50,7 @@ def rejected_local_album_paths(
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
     untagged: dict[str, str] = {}
     for count, entry in enumerate(entries, start=1):
-        if cooperative:  # a whole-library build steps aside for requests (owner, 2026-12-02)
+        if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
             foreground_requests.pause_every(count)
         if (
             normalize_exception_value(entry.get("exception_type"))

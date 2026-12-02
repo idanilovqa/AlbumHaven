@@ -11031,7 +11031,7 @@ def _eligible_album_tracks_cte_sql(
     # The named albums' tracks, then each track's files, each read through its index (offset 0 keeps every
     # lookup keyed): cost follows the albums asked for. A join let the planner, misjudging the eligible rows,
     # pair each candidate album with a full read of the library's files: 2.3 billion comparisons for 14,671
-    # albums (owner, 2026-12-01).
+    # albums (measured 2026-12-01).
     return sql.replace(_LIBRARY_ELIGIBLE_TRACKS_FROM, _CANDIDATE_ELIGIBLE_TRACKS_FROM, 1).replace(
         "library.local_tracks.", "candidate_track.").replace("library.local_track_files.", "candidate_file.")
 
@@ -11083,7 +11083,7 @@ def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
         # below. The eligible tracks are already only the candidates' (their CTE joins them): driving from
         # their distinct albums needs no semi-join, which the planner ran as a nested loop over the
         # materialized tracks (estimated one row): 22 million comparisons for 2,000 albums, over 2 h for a
-        # 14,671-album journal replay (owner, 2026-12-01).
+        # 14,671-album journal replay (measured 2026-12-01).
         return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id

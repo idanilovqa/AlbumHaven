@@ -1,6 +1,6 @@
 """The relation reconciliation owner replays the journal on one connection, a batch at a time (BI-05, BI-07).
 
-Owner, 2026-12-01: a replay of a 14,671-album journal ran over 2 h as one transaction. The owner's pass now
+Measured 2026-12-01: a replay of a 14,671-album journal ran over 2 h as one transaction. The reconciliation owner's pass now
 publishes REPLAY_BATCH_ALBUMS journaled albums per transaction, all on the one connection it opens; a gallery
 read inside a batch uses that connection too. The contract journals every album of a library of two sizes and
 counts the connections the pass opens (pool_leases): one at either size, never one per batch or album.

@@ -597,16 +597,6 @@ def refresh_library_state(
             if progressive_publisher is not None:
                 progressive_publisher.close(cancel=True)
             raise
-        # A quick scan (the status button: cached entries, no Full Rescan) publishes only what changed (owner,
-        # 2026-12-01): its batches wrote each folder with a file whose stat changed or that the folder cover rule
-        # changed, and its end only marks the files it no longer found.
-        quick_publication = bool(
-            finish_quick_scan is not None and progressive_publisher is not None and existing_cache
-            and not ignore_existing_cache and requested_scan_mode != "manual_full_rescan"
-            and not relations_need_refresh
-            # Batches skipped for a queued root change published nothing: the queued scan publishes in full.
-            and not library_state.get(QUEUED_ROOT_CHANGE_KEY)
-        )
         if progressive_publisher is not None:
             progressive_publisher.close()
             # A failed batch is published again here, once. The final publication writes only what differs from
@@ -628,6 +618,16 @@ def refresh_library_state(
                 "first_published_at": progressive_publisher.first_published_at,
                 "max_batch_seconds": max((batch["seconds"] for batch in progressive_publisher.batches), default=0.0),
             }
+        # A quick scan (the status button: cached entries, no Full Rescan) publishes only what changed (owner,
+        # 2026-12-01): its batches wrote each folder with a file whose stat changed or that the folder cover rule
+        # changed, and its end only marks the files it no longer found.
+        quick_publication = bool(
+            finish_quick_scan is not None and progressive_publisher is not None and existing_cache
+            and not ignore_existing_cache and requested_scan_mode != "manual_full_rescan"
+            and not relations_need_refresh
+            # Batches skipped for a queued root change published nothing: the queued scan publishes in full.
+            and not library_state.get(QUEUED_ROOT_CHANGE_KEY)
+        )
         new_separate_release_keys = load_separate_release_keys(cfg)
         # The walk's last step built these albums from this cache with the scan's keys; a whole-library build is
         # about a minute at 160k files, so it runs again only when the separate releases changed meanwhile.

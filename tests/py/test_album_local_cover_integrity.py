@@ -53,7 +53,7 @@ def test_integrity_repair_never_selects_managed_preview(tmp_path):
 
 
 def test_the_inherited_cover_check_reads_rejected_files_by_key_never_the_whole_cache(tmp_path):
-    # Owner, 2026-12-02: walking the whole file cache for each album was albums x files, four minutes of every
+    # Measured 2026-12-02: walking the whole file cache for each album was albums x files, four minutes of every
     # 160k-file album build when covers sit outside their album folders.
     from music_app.services.album_local_cover_integrity import apply_scoped_local_cover
 

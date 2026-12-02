@@ -17,7 +17,7 @@ from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 
 @pytest.mark.parametrize("busy, expected", [(True, [0.001, 0.001]), (False, [0, 0])])
 def test_cooperative_scan_yield_releases_request_threads_at_bounded_intervals(monkeypatch, busy, expected):
-    # Owner, 2026-12-02: a timed sleep is about 1.5 ms on Windows; with nobody browsing it only switches threads.
+    # Measured 2026-12-02: a timed sleep is about 1.5 ms on Windows; with nobody browsing it only switches threads.
     sleeps: list[float] = []
     monkeypatch.setattr(library_indexing.time, "sleep", sleeps.append)
     monkeypatch.setattr(library_indexing.foreground_requests, "busy", lambda: busy)
@@ -1393,7 +1393,7 @@ def test_large_album_projection_has_exact_yield_cadence_without_changing_output_
     albums = library.build_albums_from_file_cache(file_cache)
 
     # Every 250 items of each whole-build pass, the grouping, bucket, classification and duplicate passes too
-    # (owner, 2026-12-02: a gallery read waited seconds behind an 11 s pass without a pause).
+    # (measured 2026-12-02: a gallery read waited seconds behind an 11 s pass without a pause).
     assert sleeps == [0] * 96
     assert len(albums) == 1000
     assert [album.name for album in albums[:3]] == ["Album 0000", "Album 0001", "Album 0002"]

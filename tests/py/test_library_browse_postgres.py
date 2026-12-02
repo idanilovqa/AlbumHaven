@@ -11730,7 +11730,7 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
     assert "matched_track_album_ids as materialized (" in sql
     assert "search_candidate_album_ids as materialized (" in sql
     assert "eligible_matched_track_album_ids as materialized (" in sql
-    # Each candidate album's tracks, then their files, by index (owner, 2026-12-01: never albums x files).
+    # Each candidate album's tracks, then their files, by index (2026-12-01: never albums x files).
     assert (
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
@@ -11829,7 +11829,7 @@ def test_related_artist_preview_scopes_album_eligibility_to_the_requested_family
     eligible_tracks_position = sql.index("eligible_album_tracks as materialized (")
 
     assert target_artists_position < candidate_albums_position < eligible_tracks_position
-    # Each candidate album's tracks, then their files, by index (owner, 2026-12-01: never albums x files).
+    # Each candidate album's tracks, then their files, by index (2026-12-01: never albums x files).
     assert (
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
@@ -11853,7 +11853,7 @@ def test_selected_artist_preview_scopes_album_eligibility_to_the_requested_artis
     eligible_tracks_position = sql.index("eligible_album_tracks as materialized (")
 
     assert target_artists_position < candidate_albums_position < eligible_tracks_position
-    # Each candidate album's tracks, then their files, by index (owner, 2026-12-01: never albums x files).
+    # Each candidate album's tracks, then their files, by index (2026-12-01: never albums x files).
     assert (
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "

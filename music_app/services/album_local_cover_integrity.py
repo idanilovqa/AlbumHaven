@@ -71,7 +71,7 @@ def clear_ambiguous_folder_covers(
     albums_by_folder: dict[str, set[str]] = {}
     folder_by_cache_path: dict[str, str] = {}
     roots_by_cover_path: dict[str, set[str]] = {}
-    # Over a whole walk's cache (cooperative): each loop steps aside for requests (owner, 2026-12-02: 7.7 s
+    # Over a whole walk's cache (cooperative): each loop steps aside for requests (measured 2026-12-02: 7.7 s
     # unpaused at 160k files).
     for count, (cache_path, entry) in enumerate(file_cache.items(), start=1):
         if cooperative:
@@ -139,7 +139,7 @@ def apply_scoped_local_cover(album, file_cache: Mapping[str, Mapping[str, object
     inherited = False
     if active and not any(active.is_relative_to(root) for root in roots):
         # Each rejected file by key: walking the whole cache per album was albums x files (four minutes of every
-        # 160k-file album build when covers sit outside their album folders; owner, 2026-12-02).
+        # 160k-file album build when covers sit outside their album folders; measured 2026-12-02).
         inherited = any(
             str((file_cache.get(path) or {}).get("cover_path") or "") == str(active)
             and active.is_relative_to(Path(physical_album_root(path)))

@@ -22,7 +22,7 @@ def test_scoped_missing_gallery_candidates_are_filtered_before_materialization()
     browse._search_preview_sql,
 ], ids=["membership", "page_rows", "exact_artist", "selected_artist_preview", "artist_preview", "search_preview"])
 def test_every_named_album_read_finds_eligible_tracks_by_key(build):
-    # Owner, 2026-12-01: joined, the planner paired each named album with a full read of the library's files
+    # Measured 2026-12-01: joined, the planner paired each named album with a full read of the library's files
     # (2.3 billion comparisons for 14,671 albums). Each album's tracks, then each track's files, by index.
     sql = " ".join(build().split())
     eligible = re.split(r"eligible_album_tracks as (?:not )?materialized \(", sql, maxsplit=1)[1].lstrip()

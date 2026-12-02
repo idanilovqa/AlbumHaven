@@ -31,7 +31,7 @@ def strict_multi_album_folders(entries: Iterable[Mapping[str, object]], *, coope
     """The physical folders (physical_album_folder keys) among the entries that hold several albums."""
     files_by_folder: dict[str, list[Mapping[str, object]]] = defaultdict(list)
     folders_by_album: dict[tuple[str, str], set[str]] = defaultdict(set)
-    # Over a whole walk's entries (cooperative): both loops step aside for requests (owner, 2026-12-02).
+    # Over a whole walk's entries (cooperative): both loops step aside for requests (2026-12-02).
     for count, entry in enumerate(entries, start=1):
         if cooperative:
             foreground_requests.pause_every(count)

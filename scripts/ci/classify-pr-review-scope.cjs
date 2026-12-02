@@ -74,6 +74,12 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'scripts/ci/android-real-server-e2e.sh',
   'scripts/ci/make-test-server-certificate.sh',
   'scripts/ci/check-release-network-security.sh',
+  // Server owners the phone's real-server cases drive (owner, 2026-11-30): playback claims,
+  // handover, the playback routes and the listen write.
+  'music_app/services/playback_claims_postgres.py',
+  'music_app/services/playback_handover.py',
+  'music_app/routes/playback_*.py',
+  'music_app/services/lastfm_sync_bridge.py',
 ]);
 // A release bump (scripts/prepare_release.py always writes version.py) names the version stable
 // promotion builds and the changelog it requires; promotion accepts only a head whose own run

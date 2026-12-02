@@ -47,7 +47,9 @@ import org.albumhaven.shell.playback.ControllerPlaybackPort
 import org.albumhaven.shell.playback.CurrentItemReason
 import org.albumhaven.shell.playback.FocusChange
 import org.albumhaven.shell.playback.FocusEffect
+import org.albumhaven.shell.playback.FileListenOutboxStorage
 import org.albumhaven.shell.playback.HttpListenEffectApi
+import org.albumhaven.shell.playback.ListenOutbox
 import org.albumhaven.shell.playback.HttpPlaybackClaimApi
 import org.albumhaven.shell.playback.HttpResumeApi
 import org.albumhaven.shell.playback.NativeMediaPlayer
@@ -131,7 +133,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var audioManager: AudioManager
     private lateinit var focusRequest: AudioFocusRequest
 
-    /** While play is wanted, a validated network retries a wait for the server at once. */
+    /** While play is wanted or kept listens wait, a validated network retries the server at once. */
     private lateinit var network: NetworkWatcher
     private var lastSavedMs = 0L
 
@@ -191,6 +193,13 @@ class PlaybackService : MediaLibraryService() {
         // start from this explicit registration rather than a controller's first bind.
         addSession(session)
     }
+
+    /**
+     * Listens heard but not yet accepted by the server, one file each in no-backup storage: they
+     * survive process death and reboots, and never leave the device in a backup. One outbox serves
+     * every controller, so a retiring one's last checkpoint is replayed by its successor.
+     */
+    private val listenOutbox by lazy { ListenOutbox(FileListenOutboxStorage(File(noBackupFilesDir, LISTEN_OUTBOX_DIR))) }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
 
@@ -345,17 +354,18 @@ class PlaybackService : MediaLibraryService() {
         val shellSession = session(target)
         val clientId = restoredClientId ?: UUID.randomUUID().toString()
         lateinit var created: NativePlaybackController
+        val listenApi = HttpListenEffectApi(client, shellSession)
         created = NativePlaybackController(
             transports = OkHttpPcmTransportFactory(client, shellSession, clientId),
             claimApi = HttpPlaybackClaimApi(client, shellSession),
-            listenApi = HttpListenEffectApi(client, shellSession),
+            listenApi = listenApi,
             sinks = ::AudioTrackPcmSink,
             io = playbackIo,
             listenIo = listenIo,
             clock = SystemClock::elapsedRealtime,
             events = { event -> main.post { if (!destroyed && controller === created) onControllerEvent(event) } },
             clientId = clientId,
-            warmer = OkHttpConnectionWarmer(client, shellSession, clientId),
+            warmer = OkHttpConnectionWarmer(client, shellSession, clientId) { owner -> created.listenOwnerSeen(owner) },
             deviceId = listenDeviceId(),
             startThread = { loop ->
                 Thread({
@@ -367,9 +377,15 @@ class PlaybackService : MediaLibraryService() {
             startGate = focusPolicy,
             // Path-free and once per start, so release builds log it too; off the playback thread.
             startTimings = { line -> main.post { Log.i(StartTiming.LOG_TAG, line) } },
+            // One line per stall of the heard output, path-free: the device log tells a link that delivered nothing from a phone that did not play.
+            stalls = { line -> main.post { Log.i(StartTiming.LOG_TAG, line) } },
             decoders = { post -> ThreadedEncodedDecoders(post) },
             codecs = { verifiedCodecs },
             cache = trackCache,
+            outbox = listenOutbox,
+            replayApi = listenApi,
+            listenOrigin = target,
+            listensWaiting = { waiting -> main.post { if (!destroyed && controller === created) network.followListens(waiting) } },
         )
         return created.also { it.start() }
     }
@@ -610,6 +626,7 @@ class PlaybackService : MediaLibraryService() {
         private const val RESTORE_PREFERENCES = "playback_restore"
         private const val KEY_QUEUE = "queue"
         private const val LISTEN_PREFERENCES = "listen"
+        private const val LISTEN_OUTBOX_DIR = "listen-outbox"
         private const val KEY_DEVICE_ID = "device_id"
         private const val SAVE_INTERVAL_MS = 10_000L
 

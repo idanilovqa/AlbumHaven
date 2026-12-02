@@ -745,6 +745,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_in_progress: true,
     scan_total: 57,
     scan_current_path: 'C:/Music/Stereolab/Track 01.flac',
+    scan_current_file: 'Track 01.flac',
     scan_phase: 'discovering',
   })));
   assert.deepEqual(lines, [
@@ -786,6 +787,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_processed: 4,
     scan_total: 12,
     scan_current_path: 'C:/Music/Stereolab/Track 01.flac',
+    scan_current_file: 'Track 01.flac',
     scan_elapsed_seconds: 16,
     scan_estimated_remaining_seconds: 32,
     scan_album_folders_processed: 2,
@@ -799,6 +801,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     covers_processed: 1,
     covers_total: 3,
     covers_current_folder: 'C:/Music/Stereolab/Dots and Loops',
+    covers_current_folder_name: 'Dots and Loops',
   })));
   assert.deepEqual(lines, [
     {
@@ -851,6 +854,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_in_progress: true,
     scan_total: 57,
     scan_current_path: 'C:/Music/Stereolab/Track 01.flac',
+    scan_current_file: 'Track 01.flac',
     scan_phase: 'discovering',
   })));
   assert.deepEqual(parts, [
@@ -898,6 +902,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_processed: 4,
     scan_total: 12,
     scan_current_path: 'C:/Music/Stereolab/Track 01.flac',
+    scan_current_file: 'Track 01.flac',
     scan_elapsed_seconds: 16,
     scan_estimated_remaining_seconds: 32,
     scan_album_folders_processed: 2,
@@ -912,6 +917,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     covers_total: 3,
     covers_downloaded: 1,
     covers_current_folder: 'C:/Music/Stereolab/Dots and Loops',
+    covers_current_folder_name: 'Dots and Loops',
     album_total: 42,
     last_scan_display: 'May 13, 2026',
   })));

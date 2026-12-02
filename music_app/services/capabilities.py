@@ -21,6 +21,7 @@ CAPABILITY_ACTIONS = MappingProxyType({
     "play": frozenset({
         "library.media.read", "integration.lastfm.now_playing",
         "integration.lastfm.scrobble", "integration.lastfm.complete",
+        "playback.session.complete.replay",
     }),
     "edit": frozenset({"library.files.edit_tags"}),
     "change_covers": frozenset({

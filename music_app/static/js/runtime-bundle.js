@@ -378,6 +378,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   scan_total: 0,
   scan_percent: 0,
   scan_current_path: '',
+  scan_current_file: '',
   scan_elapsed_seconds: 0,
   scan_estimated_remaining_seconds: 0,
   scan_files_per_second: 0,
@@ -399,6 +400,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   covers_downloaded: 0,
   covers_change_revision: null,
   covers_current_folder: '',
+  covers_current_folder_name: '',
   pending_cover_refresh_after_scan: false,
   last_scan_display: '',
   last_error: '',
@@ -851,18 +853,19 @@ function uniqueRuntimeStrings(values) {
     .filter((value) => value && !seen.has(value) && seen.add(value));
 }
 
-function compactRuntimeAlbumDirectoryPaths(album) {
+// The folders to open, as `open_directory_ref` values: the server's, else one track per folder.
+function compactRuntimeAlbumDirectoryRefs(album) {
+  const refs = uniqueRuntimeStrings(album?.open_directory_ref);
+  if (refs.length) return refs;
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  const directories = tracks
-    .map((track) => String(track?.path || '').trim())
-    .filter(Boolean)
-    .map((trackPath) => {
-      const normalized = trackPath.replaceAll('\\', '/');
-      const slashIndex = normalized.lastIndexOf('/');
-      if (slashIndex <= 0) return '';
-      return trackPath.slice(0, slashIndex);
-    });
-  return uniqueRuntimeStrings(directories);
+  const seenFolders = new Set();
+  return uniqueRuntimeStrings(tracks.map((track) => {
+    const trackRef = String(track?.path || '').trim();
+    const folder = String(track?.folder_id || trackRef);
+    if (!trackRef || seenFolders.has(folder)) return '';
+    seenFolders.add(folder);
+    return `${trackRef}::0`;
+  }));
 }
 
 function compactRuntimeMoveAvailability(availability) {
@@ -932,7 +935,7 @@ function compactRuntimeAlbumPayload(album) {
         album.track_count_preview,
         Array.isArray(album.tracks) ? album.tracks.length : 0,
       ),
-      open_directory_paths: uniqueRuntimeStrings(album.open_directory_paths),
+      open_directory_ref: uniqueRuntimeStrings(album.open_directory_ref),
     };
   }
   const tracks = Array.isArray(album.tracks) ? album.tracks : [];
@@ -945,7 +948,7 @@ function compactRuntimeAlbumPayload(album) {
     has_duplicate_files: normalizeRuntimeBoolean(album.has_duplicate_files, duplicateSources.length > 0),
     duplicate_sources: [],
     tracks: [],
-    open_directory_paths: compactRuntimeAlbumDirectoryPaths(album),
+    open_directory_ref: compactRuntimeAlbumDirectoryRefs(album),
     preview_only: true,
   };
 }
@@ -1490,6 +1493,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     scan_total: normalizeRuntimeNumber(source.scan_total, base.scan_total),
     scan_percent: normalizeRuntimeNumber(source.scan_percent, base.scan_percent),
     scan_current_path: normalizeRuntimeString(source.scan_current_path, base.scan_current_path),
+    scan_current_file: normalizeRuntimeString(source.scan_current_file, base.scan_current_file),
     scan_elapsed_seconds: normalizeRuntimeNumber(source.scan_elapsed_seconds, base.scan_elapsed_seconds),
     scan_estimated_remaining_seconds: normalizeRuntimeNumber(source.scan_estimated_remaining_seconds, base.scan_estimated_remaining_seconds),
     scan_files_per_second: normalizeRuntimeNumber(source.scan_files_per_second, base.scan_files_per_second),
@@ -1511,6 +1515,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     covers_downloaded: normalizeRuntimeNumber(source.covers_downloaded, base.covers_downloaded),
     covers_change_revision: normalizeRuntimeOptionalInt(source.covers_change_revision, base.covers_change_revision),
     covers_current_folder: normalizeRuntimeString(source.covers_current_folder, base.covers_current_folder),
+    covers_current_folder_name: normalizeRuntimeString(source.covers_current_folder_name, base.covers_current_folder_name),
     pending_cover_refresh_after_scan: normalizeRuntimeBoolean(source.pending_cover_refresh_after_scan, base.pending_cover_refresh_after_scan),
     last_scan_display: normalizeRuntimeString(source.last_scan_display, base.last_scan_display),
     last_error: normalizeRuntimeString(source.last_error, base.last_error),
@@ -3626,7 +3631,7 @@ function buildLoaderStatusLines(data, options = {}) {
   }
   if (data.scan_in_progress) {
     const scanPhase = String(data.scan_phase || '').trim().toLowerCase();
-    const currentFile = String(data.scan_current_path || '').split(/[\\/]/).pop();
+    const currentFile = String(data.scan_current_file || '');
     const estimateParts = buildScanEstimateParts(data);
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
@@ -3667,7 +3672,7 @@ function buildLoaderStatusLines(data, options = {}) {
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
-    const currentFolder = String(data.covers_current_folder || '').split(/[\\/]/).pop();
+    const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({
       title: data.covers_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
         : data.covers_outcome === 'failed' ? 'Cover search failed'
@@ -3746,14 +3751,14 @@ function buildStatusIndicatorTitleParts(data = {}) {
     const scanPhase = String(data.scan_phase || '').trim().toLowerCase();
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
-    const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path);
+    const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path || data.scan_current_file);
     const standaloneRelationRefresh = scanPhase === 'finalizing' && !data.relations_in_progress;
     if (standaloneRelationRefresh) parts.push('Refreshing artist relationships');
     if (scanPhase === 'discovering') {
       parts.push('Discovering music files');
       parts.push(`Found so far: ${scanTotal}`);
-      if (data.scan_current_path) {
-        parts.push(`Current file: ${data.scan_current_path}`);
+      if (data.scan_current_path || data.scan_current_file) {
+        parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
     } else if (hasScanProgress) {
       progressText.value = `${scanProcessed} / ${scanTotal}`;
@@ -3767,8 +3772,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
       if (Number(data.scan_album_folders_total || 0) > 0) {
         parts.push(`Album folders: ${Number(data.scan_album_folders_processed || 0)} / ${Number(data.scan_album_folders_total || 0)}`);
       }
-      if (data.scan_current_path) {
-        parts.push(`Current file: ${data.scan_current_path}`);
+      if (data.scan_current_path || data.scan_current_file) {
+        parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
     } else if (!standaloneRelationRefresh) {
       parts.push('Preparing library scan');
@@ -3790,8 +3795,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
     parts.push(`Updating cover art: ${Number(data.covers_completed ?? data.covers_processed ?? 0)} / ${Number(data.covers_total || 0)} cover searches completed`);
     if (data.covers_spotify_quota_exceeded) parts.push('Spotify quota reached — skipped for this run');
     parts.push(`Downloaded covers: ${Number(data.covers_downloaded || 0)}`);
-    if (data.covers_current_folder) {
-      parts.push(`Current album folder: ${data.covers_current_folder}`);
+    if (data.covers_current_folder || data.covers_current_folder_name) {
+      parts.push(`Current album folder: ${data.covers_current_folder || data.covers_current_folder_name}`);
     }
   }
   const watcherProblems = Array.isArray(data?.watcher_health?.problems)
@@ -13283,10 +13288,15 @@ function knownStreamingSampleRate(track) {
   return streamingEngineState().trackSampleRates?.get(String(track?.path || '')) || 0;
 }
 
+// A FLAC may be sent as 320 kbps MP3; the track says its format (its name is an opaque reference).
+function isFlacStreamingTrack(track) {
+  return String(track?.fileFormat || '').toLowerCase() === 'flac';
+}
+
 function chooseStreamingQuality(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  if (!path.toLowerCase().endsWith('.flac') || !engine.encodedCodecs?.includes('mp3')) {
+  if (!isFlacStreamingTrack(track) || !engine.encodedCodecs?.includes('mp3')) {
     return 'original';
   }
   if (engine.roles.current?.track?.path === track?.path) {
@@ -13311,7 +13321,7 @@ function chooseStreamingQuality(track) {
 function streamingQualityNeedsTrackSize(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  return path.toLowerCase().endsWith('.flac')
+  return isFlacStreamingTrack(track)
     && Boolean(engine.encodedCodecs?.includes('mp3'))
     && engine.qualityPreference !== 'original' && engine.qualityPreference !== '320'
     && Number(engine.transferMs) > 0 && Number(track.durationSeconds) > 0
@@ -16970,7 +16980,8 @@ function followAndroidNativeSystemState(payload) {
 function followAndroidNativeSystemStep(payload) {
   const native = androidNativePlayback;
   const incoming = native.items[payload.currentIndex];
-  if (!incoming || payload.currentIndex === native.index) return;
+  if (!incoming || (payload.currentIndex === native.index
+      && String(state.player.current?.path || '') === String(incoming.path || ''))) return;
   const previousPlaybackSnapshot = getAndroidNativePlaybackSnapshot();
   native.index = payload.currentIndex;
   native.streamId += 1;
@@ -17009,15 +17020,20 @@ function androidNativeReportedSeconds(payload) {
   return hold.seconds;
 }
 
-// Android moved to another item of the applied queue without the page hearing it (an advance
-// reported while the page could not read it): the page selects the item Android plays. A song the
-// page selected itself (pressed, or a queue Android has not applied yet) is left alone.
-function catchUpAndroidNativeItem(payload) {
+// The page shows another song than the item of the applied queue Android plays: an advance it
+// missed, or one it heard without moving its player to the song. Every event names that item, so
+// the page selects it. A song the page pressed itself and is still starting, or a queue Android has
+// not applied yet, is left alone. Logged to the WebView console, so the device log names the cause.
+function catchUpAndroidNativeItem(payload, cause) {
   const native = androidNativePlayback;
+  const playing = native.items[payload.currentIndex];
   const shown = String(state.player.current?.path || '');
-  if (!Number.isInteger(payload.currentIndex) || payload.currentIndex === native.index
-      || payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision
-      || !shown || shown !== String(native.items[native.index]?.path || '')) return false;
+  if (!playing || payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision
+      || !shown || shown === String(playing.path || '')
+      || (typeof isPlayerStartPending === 'function' && isPlayerStartPending(shown))) return false;
+  console.warn('[AlbumHaven][Android] The page follows the item Android plays.', {
+    cause, queueRevision: payload.queueRevision, pageIndex: native.index, androidIndex: payload.currentIndex,
+  });
   followAndroidNativeSystemStep(payload);
   return true;
 }
@@ -17025,7 +17041,7 @@ function catchUpAndroidNativeItem(payload) {
 function handleAndroidNativeState(payload) {
   const native = androidNativePlayback;
   const snapshot = native.snapshot;
-  catchUpAndroidNativeItem(payload);
+  catchUpAndroidNativeItem(payload, 'state');
   if (payload.initiator === 'system') followAndroidNativeSystemState(payload);
   const trackPath = String(native.items[native.index]?.path || '');
   const nativeState = payload.state;
@@ -17071,6 +17087,7 @@ function handleAndroidNativeState(payload) {
 
 function handleAndroidNativePosition(payload) {
   const native = androidNativePlayback;
+  catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
@@ -17093,7 +17110,7 @@ function handleAndroidNativeCurrentItem(payload) {
   // past the next item means the page missed one: it catches up to the item Android plays.
   if (payload.reason !== 'advance') return;
   if (payload.currentIndex !== native.index + 1) {
-    catchUpAndroidNativeItem(payload);
+    catchUpAndroidNativeItem(payload, 'advance-skipped');
     return;
   }
   const outgoing = native.items[native.index];
@@ -17127,6 +17144,9 @@ function handleAndroidNativeCurrentItem(payload) {
       continuityKind: 'queued-next',
     }), 'boundary-facade-error');
   }
+  // The boundary moves the player before its first wait; a player it left on the outgoing song
+  // would ignore every later event of the incoming one.
+  if (catchUpAndroidNativeItem(payload, 'advance-unshown')) return;
   notifyAndroidNativeWaveformReady();
 }
 
@@ -17200,7 +17220,15 @@ function registerAndroidNativePlaybackEvents() {
     androidBridge.events.set(name, (payload) => {
       // Events echo the applied revision so a replaced or stopped queue cannot overwrite newer state.
       const applied = androidNativePlayback.appliedRevision;
-      if (!applied || payload.queueRevision !== applied) return;
+      if (!applied || payload.queueRevision !== applied) {
+        // An item change the page cannot apply is what leaves its player behind Android's.
+        if (applied && name === 'playback.currentItem') {
+          console.warn('[AlbumHaven][Android] An item change of another queue revision was ignored.', {
+            reason: payload.reason, queueRevision: payload.queueRevision, appliedRevision: applied,
+          });
+        }
+        return;
+      }
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });
@@ -17504,7 +17532,10 @@ async function playbackOwnershipRequest(method, url, payload, timeoutMs = PLAYBA
       if (retryAfterSeconds > 0) error.retryAfterMs = retryAfterSeconds * 1000;
       throw error;
     }
-    return await response.json().catch(markUnanswered);
+    const data = await response.json().catch(markUnanswered);
+    // Every state answer names who this device's stored listens belong to.
+    if (method === 'GET' && typeof rememberListenOwner === 'function') rememberListenOwner(data?.listenOwner);
+    return data;
   } finally { clearTimeout(timeout); }
 }
 
@@ -18478,12 +18509,13 @@ async function takeOverAtConfirmedPlace() {
   return playTrackFromPayload(payload, { startSeconds, ownershipClaimed: true });
 }
 
-function takenOverTrack({ path, track_id: trackId = '', track, position }) {
+function takenOverTrack({ path, track_id: trackId = '', file_format: fileFormat = '', track, position }) {
   const song = normalizePlaybackOwnershipTrack(track);
   return {
     src: `/track?path=${encodeURIComponent(path)}`,
     path,
     trackId,
+    fileFormat,
     title: song.title || 'Track',
     artist: song.artist,
     albumArtist: '',
@@ -18557,6 +18589,7 @@ function initPlaybackOwnershipCoordinator() {
     ownership.channel.addEventListener('message', receivePlaybackOwnershipMessage);
   }
   startPlaybackOwnershipHeartbeat();
+  if (typeof initListenOutbox === 'function') initListenOutbox();
   // Back online, a claim kept through the outage renews at once instead of at its next retry.
   window.addEventListener?.('online', () => {
     if (ownership.activeClaim && isPlaybackClaimRenewable()) void refreshPlaybackOwnershipClaim();
@@ -19525,7 +19558,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     const problematicAlbum = problematicIndex.get(trackPath) || null;
     const displayPath = String(item.display_path || '').trim();
     const metadataTitle = String(item.title || '').trim();
-    const filename = String(item.filename || trackPath.split(/[\\/]/).pop() || '').trim();
+    const filename = String(item.filename || item.file_name || '').trim();
     const title = metadataTitle && metadataTitle.toLocaleLowerCase() !== 'unknown track'
       ? metadataTitle
       : filename || 'Unknown track';
@@ -19536,6 +19569,8 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     const yearLabel = String(item.year_label || '').trim();
     return {
       path: trackPath,
+      trackId: String(item.track_id || ''),
+      fileFormat: String(item.file_format || ''),
       // Loose Tracks rows lead with the title; artist and year share the quieter second line.
       title,
       playbackTitle: title,
@@ -19548,7 +19583,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       originalDuration: duration,
       trackNumber: rowIndex,
       secondaryArtist: [knownArtist, yearLabel && yearLabel !== 'Unknown' ? yearLabel : ''].filter(Boolean).join(' • '),
-      displayPath,
+      displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
       isProblematic: Boolean(problematicAlbum || item.is_problematic),
@@ -20902,6 +20937,7 @@ function setLightboxTransform(options = {}) {
     state.lightbox.zoomOriginX = 50;
     state.lightbox.zoomOriginY = 50;
   }
+  clampLightboxPan();
   els.image.style.transformOrigin = `${state.lightbox.zoomOriginX}% ${state.lightbox.zoomOriginY}%`;
   const targetTransform = `translate(${state.lightbox.panX}px, ${state.lightbox.panY}px) scale(${state.lightbox.zoom})`;
   els.image.style.transform = targetTransform;
@@ -20910,6 +20946,23 @@ function setLightboxTransform(options = {}) {
   els.image.dataset.lightboxTargetOrigin = els.image.style.transformOrigin;
   els.image.classList.toggle('is-zoomed', state.lightbox.zoom > 1);
   els.image.classList.toggle('is-dragging', Boolean(state.lightbox.dragging));
+}
+
+/**
+ * Keeps the zoomed picture covering the frame it fills at fit: no edge is ever pulled inside it.
+ * The allowed offset shrinks with the zoom, so zooming out (wheel, double tap or pinch) brings a
+ * far-panned picture back gradually and centres it at fit, never leaving an empty overlay.
+ */
+function clampLightboxPan() {
+  const basis = state.lightbox.zoomBasisRect;
+  if (!(basis?.width > 0) || !(basis?.height > 0)) return;
+  const zoom = Math.max(1, Number(state.lightbox.zoom) || 1);
+  const clampAxis = (pan, size, originPercent) => {
+    const origin = (size * Number(originPercent ?? 50)) / 100;
+    return Math.min(origin * (zoom - 1), Math.max(-(size - origin) * (zoom - 1), Number(pan) || 0));
+  };
+  state.lightbox.panX = clampAxis(state.lightbox.panX, basis.width, state.lightbox.zoomOriginX);
+  state.lightbox.panY = clampAxis(state.lightbox.panY, basis.height, state.lightbox.zoomOriginY);
 }
 
 function startLightboxDrag(event) {
@@ -22084,6 +22137,7 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
   return {
     ...album,
     tracks: Array.isArray(source?.tracks) ? source.tracks : [],
+    open_directory_ref: [],
     open_directory_paths: folderPath ? [folderPath] : [],
   };
 }
@@ -26890,15 +26944,13 @@ function buildDiscogsSearchUrl(album) {
   return `https://www.discogs.com/search/?${params.toString()}`;
 }
 
-function getFileTypeFromPath(path) {
-  const filename = String(path || '').split(/[\\/]/).pop() || '';
-  const dotIndex = filename.lastIndexOf('.');
-  if (dotIndex < 0 || dotIndex === filename.length - 1) return '';
-  return filename.slice(dotIndex + 1).trim().toUpperCase();
+// Tracks are named by opaque references: the server sends each file's name and format with it.
+function getTrackFileType(item) {
+  return String(item?.file_format || '').trim().toUpperCase();
 }
 
-function getFilenameFromPath(path) {
-  return String(path || '').split(/[\\/]/).pop() || '';
+function getTrackFileName(item) {
+  return String(item?.file_name || item?.filename || '');
 }
 
 function getProblematicAlbumFileTypes(album) {
@@ -26906,12 +26958,12 @@ function getProblematicAlbumFileTypes(album) {
     return album.file_types.map((value) => String(value || '')).filter(Boolean);
   }
   return Array.from(new Set((Array.isArray(album?.tracks) ? album.tracks : [])
-    .map((track) => getFileTypeFromPath(track.path))
+    .map((track) => getTrackFileType(track))
     .filter(Boolean))).sort((a, b) => a.localeCompare(b));
 }
 
 function getRepairRowFileType(row) {
-  return getFileTypeFromPath(row?.path);
+  return getTrackFileType(row);
 }
 
 // END js/runtime/problematic-album-helpers.js
@@ -27786,6 +27838,7 @@ function syncAlbumTrackCreditMotion(root) {
 function buildAlbumTrackPlayButtonHtml(track = {}) {
   const trackPath = String(track.path || '');
   const trackId = String(track.trackId || '');
+  const fileFormat = String(track.fileFormat || track.file_format || '');
   const title = String(track.playbackTitle || track.title || 'Track');
   const artist = String(track.artist || '');
   const albumArtist = String(track.albumArtist || track.album_artist || '');
@@ -27797,7 +27850,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   const icon = ButtonComponent.renderIconSvg(iconName, {
     className: `album-track-table__play-icon ui-icon--${iconName}`,
   });
-  return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-id="${escapeHtml(trackId)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
+  return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
 function buildAlbumTrackCreditHtml(credit) {
@@ -27851,7 +27904,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     // A track whose problem is a copy outside the album folder leads to that copy's entry (owner, 2026-11-24).
     ? `<button class="track-problem-link" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(String(track.problemTrackPath || '').trim() || trackPath)}" title="${escapeHtml(problemTitle)}" aria-label="Open this track in Problematic Files">!</button>`
     : '';
-  const displayPath = String(track.displayPath || track.display_path || trackPath).trim();
+  const displayPath = String(track.displayPath || track.display_path || track.file_name || '').trim();
   // A track without a number shows _, never its row position (owner, 2026-11-24).
   const taggedNumber = 'trackNumber' in track ? track.trackNumber
     : ('track_number' in track ? track.track_number : index + 1);
@@ -28386,21 +28439,23 @@ function buildUtilityIntegrationDetail(item) {
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
   const enabled = item.api_configured && !item.connected;
-  const statistics = item.playback_statistics;
-  const plays = statistics && Number.isFinite(Number(statistics.local_playcount)) ? String(statistics.local_playcount) : 'Unavailable';
+  const scrobbleState = state.utility.lastfmScrobbles || {};
+  const summary = scrobbleState.summary;
+  const statistics = summary?.playback_statistics ?? item.playback_statistics;
+  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
   const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
   const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
   const duration = Number.isFinite(seconds) && seconds >= 0
     ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable';
-  const scrobbleState = state.utility.lastfmScrobbles || {};
-  const summary = scrobbleState.summary;
   const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
   const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  const tooOld = Number(summary?.too_old) || 0;
   const lastfmTotal = formatLastfmTotal(scrobbleState);
   const scrobbleStatus = item.connected ? `<div class="lastfm-scrobble-status" aria-label="Last.fm scrobble status">
       <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
       <p data-lastfm-pending>Pending: ${escapeHtml(String(pending))}</p>
+      ${tooOld ? `<p data-lastfm-too-old>Too old for Last.fm: ${escapeHtml(String(tooOld))}. Listened more than 14 days ago; Last.fm no longer accepts it</p>` : ''}
     </div>` : '';
   const submitScrobbles = item.connected ? `<div class="settings-lastfm-submit-action">${button({
     label: scrobbleState.submitting ? 'Submitting...' : 'Submit',
@@ -28418,7 +28473,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Local playcount</dt><dd>${escapeHtml(plays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -28651,7 +28706,7 @@ function buildDetectedProblemsHtml(album) {
   const rows = (Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : []).map(row => ({ ...row }));
   const proposals = getVisibleProblemSuggestions(album);
   proposals.forEach(proposal => {
-    if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getFilenameFromPath(proposal.path), reasons: [], ignorable_reasons: [] });
+    if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getTrackFileName(proposal), reasons: [], ignorable_reasons: [] });
   });
   // A mixed folder lists its other albums' tracks after this entry's, each with its own problems and values.
   (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
@@ -28942,7 +28997,7 @@ function formatProblematicTrackLabel(track = {}, row = {}) {
   const title = String(track.title || '').trim();
   const number = Number.parseInt(track.track_number ?? row.track_number, 10);
   if (title && Number.isInteger(number) && number > 0) return `${String(number).padStart(2, '0')}. ${title}`;
-  return String(row.filename || getFilenameFromPath(row.path) || title || 'Unknown file');
+  return String(getTrackFileName(row) || title || 'Unknown file');
 }
 
 function highlightProblematicTrackLabel(label, query) {
@@ -33038,8 +33093,8 @@ function buildProblemExclusionItemFromAlbum(album, rowKey) {
       row_key: key,
       scope: 'file',
       path: String(row.path || ''),
-      filename: String(row.filename || (typeof getFilenameFromPath === 'function'
-        ? getFilenameFromPath(row.path)
+      filename: String(row.filename || (typeof getTrackFileName === 'function'
+        ? getTrackFileName(row)
         : '')),
       artist: String(album?.album_artist || album?.raw_album_artist || ''),
       album: String(album?.name || album?.raw_name || ''),
@@ -38366,6 +38421,12 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
       pending,
       nonnegativeInteger(fallback.pending, nonnegativeInteger(fallback.pending_scrobble_count)),
     ),
+    // Listens Last.fm can no longer take; a submission pass leaves the count as it was.
+    too_old: nonnegativeInteger(payload?.too_old, nonnegativeInteger(fallback.too_old)),
+    // Full plays, Partial plays and Total listening time, refreshed with the counts they sit beside.
+    playback_statistics: Object.prototype.hasOwnProperty.call(payload || {}, 'playback_statistics')
+      ? payload.playback_statistics
+      : fallback.playback_statistics,
     can_submit: typeof payload?.can_submit === 'boolean'
       ? payload.can_submit
       : fallback.can_submit === true,
@@ -39230,7 +39291,7 @@ function openRepairConfirmModal() {
     if (els.title) { els.title.hidden = false; els.title.textContent = 'Apply suggested edits?'; }
     if (els.text) els.text.textContent = pending.proposals.map(proposal => {
       const track = (getSelectedProblematicAlbum()?.tracks || []).find(item => item.path === proposal.path);
-      return `${track?.title || getFilenameFromPath(proposal.path)} — ${formatProblemSuggestionLabel(proposal)}`;
+      return `${track?.title || getTrackFileName(proposal)} — ${formatProblemSuggestionLabel(proposal)}`;
     }).join('\n');
     if (els.cancel) { els.cancel.textContent = 'Cancel'; els.cancel.disabled = false; }
     if (els.accept) { els.accept.textContent = 'Apply'; els.accept.disabled = false; }
@@ -39296,7 +39357,7 @@ function openRepairConfirmModal() {
       const selected = new Set(ignoredRows);
       const targets = [];
       (album?.album_problem_rows || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${album.name || 'Album'} — ${item.display_reason || item.reason}`));
-      (album?.track_problem_rows || []).forEach(row => (row.ignorable_reasons || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${row.filename || getFilenameFromPath(row.path)} — ${item.reason}`)));
+      (album?.track_problem_rows || []).forEach(row => (row.ignorable_reasons || []).filter(item => selected.has(item.row_key)).forEach(item => targets.push(`${getTrackFileName(row)} — ${item.reason}`)));
       els.text.textContent = `Create an exclusion rule for ${targets.join('; ')}? These problems will be hidden. You can revert this rule in Rules.`;
       if (els.accept) els.accept.textContent = 'Create Exception';
     } else {
@@ -39477,7 +39538,7 @@ function applyTagEditsToNonAlbumView(album, updates) {
         ? String(edits.custom_collection_name || '').trim()
         : String(track?.custom_collection_name || '').trim(),
       reason_label: exceptionType,
-      display_path: String(track?.display_path || normalizedPath),
+      display_path: String(track?.display_path || track?.file_name || ''),
     });
   });
   view.non_album_tracks = Array.from(nextByPath.values());
@@ -39819,22 +39880,15 @@ function parseOptionalInteger(value) {
 function inferOptimisticBlankAlbumMembership(target, tracks) {
   if (String(target?.album || '').trim()) return '';
   const targetNumber = parseOptionalInteger(String(target?.track_number ?? '').split('/', 1)[0]);
-  const containerParts = (track) => {
-    const parts = String(track?.path || '').replaceAll('\\', '/').split('/').filter(Boolean);
-    parts.pop();
-    if (/(?:^|[^a-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?:$|[^a-z0-9])/i.test(parts.at(-1) || '')) {
-      parts.pop();
-    }
-    return parts.map((part) => part.toLocaleLowerCase());
-  };
-  const targetContainer = containerParts(target);
-  if (targetNumber == null || targetNumber <= 0 || !targetContainer.length) return '';
-  const targetPath = String(target?.path || '').replaceAll('/', '\\').toLocaleLowerCase();
+  // Same album folder (disc folders count as their parent): the server names it opaquely.
+  const targetFolder = String(target?.folder_id || '');
+  if (targetNumber == null || targetNumber <= 0 || !targetFolder) return '';
+  const targetPath = String(target?.path || '');
   const siblings = tracks.flatMap((candidate) => {
-    const candidatePath = String(candidate?.path || '').replaceAll('/', '\\').toLocaleLowerCase();
+    const candidatePath = String(candidate?.path || '');
     const candidateAlbum = String(candidate?.album || '').trim();
     const candidateNumber = parseOptionalInteger(String(candidate?.track_number ?? '').split('/', 1)[0]);
-    const sameContainer = JSON.stringify(containerParts(candidate)) === JSON.stringify(targetContainer);
+    const sameContainer = String(candidate?.folder_id || '') === targetFolder;
     const meaningfulAlbum = candidateAlbum
       && !['unknown', 'unknown artist', 'unknown album', 'none', 'null'].includes(candidateAlbum.toLocaleLowerCase())
       && !/^[!\-\s[(]*non[\s_-]*album(?:\b.*)?$/i.test(candidateAlbum);
@@ -39846,12 +39900,7 @@ function inferOptimisticBlankAlbumMembership(target, tracks) {
   const albumNames = new Map(siblings.map(([name]) => [name.toLocaleLowerCase(), name]));
   if (siblings.length < 2 || albumNames.size !== 1) return '';
   if (!siblings.some(([, number]) => Math.abs(number - targetNumber) === 1)) return '';
-  const inferredAlbum = albumNames.values().next().value;
-  const folderKey = (value) => String(value || '').toLocaleLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '');
-  const albumKey = folderKey(inferredAlbum);
-  return albumKey && targetContainer.some((part) => folderKey(part).includes(albumKey))
-    ? inferredAlbum
-    : '';
+  return albumNames.values().next().value;
 }
 
 // Tracks moved into an album that already exists join it, so the optimistic
@@ -40238,9 +40287,11 @@ function renderTagEditorArtwork(selectedPaths) {
     : (selectedPaths[0] || '');
   const track = (state.tagEditor.tracks || []).find((item) => String(item.path || '') === focusedPath);
   const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
-  const label = getFilenameFromPath(focusedPath) || track?.title || 'selected track';
-  const separatorIndex = Math.max(focusedPath.lastIndexOf('/'), focusedPath.lastIndexOf('\\'));
-  const folderPath = separatorIndex > 0 ? focusedPath.slice(0, separatorIndex) : '';
+  const label = getTrackFileName(track) || track?.title || 'selected track';
+  // Only an actor who may read paths gets a track's real location (`display_path`).
+  const displayPath = String(track?.display_path || '');
+  const separatorIndex = Math.max(displayPath.lastIndexOf('/'), displayPath.lastIndexOf('\\'));
+  const folderPath = separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
   const artwork = coverRef
     ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
@@ -40471,13 +40522,13 @@ function renderTagEditor(options = {}) {
     const showFolderNames = new Set(tracks.map((track) => getTagEditorTrackFolderName(track.path))).size > 1;
     const rows = tracks.map((track) => {
       const path = String(track.path || '');
-      const fileType = getFileTypeFromPath(path);
-      const filename = getFilenameFromPath(path) || track.title || path;
+      const fileType = getTrackFileType(track);
+      const filename = getTrackFileName(track) || track.title || '';
       // Multi-disc albums print the disc under the file name ("CD 2"); other multi-folder sets print the folder.
       const discNumber = showFolderNames ? getAlbumTrackDiscNumber(track) : null;
       const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getTagEditorTrackFolderName(path)) : '';
       return `
-        <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(path)}">
+        <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(track.display_path || filename)}">
           <span class="tag-editor-track-accent" aria-hidden="true"></span>
           <button class="tag-editor-reorder-grip" type="button" draggable="true" data-tag-editor-reorder-grip="${escapeHtml(path)}" aria-label="Reorder ${escapeHtml(filename)}; use Arrow Up or Arrow Down"><span aria-hidden="true">⋮⋮</span></button>
           <button class="tag-editor-track-select" type="button" aria-pressed="${selectedPathSet.has(path) ? 'true' : 'false'}">
@@ -47630,8 +47681,8 @@ function compareAlbumTrackExactText(left, right) {
   return leftText < rightText ? -1 : 1;
 }
 function getAlbumTrackFilename(track) {
-  const path = String(track?.path || '');
-  return path.split(/[\\/]/).pop() || String(track?.title || track?.key || '');
+  // A track is named by an opaque reference; the server sends its file name alongside.
+  return String(track?.file_name || track?.title || '');
 }
 
 function getAlbumTrackDisplayNumber(track, index) {
@@ -50306,6 +50357,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       return {
         path: trackPath,
         trackId: String(track.track_id || ''),
+        fileFormat: String(track.file_format || ''),
         src,
         title: displayTitle,
         playbackTitle: String(track.title || '').trim(),
@@ -50343,7 +50395,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   });
   if (typeof buildAlbumTrackTableHtml !== 'function') {
     return componentGroups.flatMap((group) => group.tracks).map((track) => (
-      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
+      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-format="${escapeHtml(track.fileFormat)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
     )).join('');
   }
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
@@ -50374,6 +50426,7 @@ function buildPlayerTrackPayload(track, album = null) {
     src: `/track?path=${encodeURIComponent(track.path)}`,
     path: String(track.path || ''),
     ...(track.track_id ? { trackId: String(track.track_id) } : {}),
+    ...(track.file_format ? { fileFormat: String(track.file_format) } : {}),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',
@@ -50736,7 +50789,8 @@ async function playerTracksFromDevice(saved) {
     if (typeof path !== 'string' || !path) return null;
     rememberPlaybackResumeToken(path, track.resumeToken);
     const { resumeToken: _token, ...shown } = track;
-    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}) };
+    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}),
+      ...(answer.file_format ? { fileFormat: String(answer.file_format) } : {}) };
   });
 }
 
@@ -50876,6 +50930,7 @@ function restorePersistedPlaybackQueue(parsedState, currentTrackPath) {
           src: String(track.src || ''),
           path: String(track.path || ''),
           ...(track.trackId ? { trackId: String(track.trackId) } : {}),
+          ...(track.fileFormat ? { fileFormat: String(track.fileFormat) } : {}),
           title: String(track.title || ''),
           artist: String(track.artist || ''),
           ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
@@ -51235,6 +51290,359 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
 
 // END js/runtime/player-state-persistence-helpers.js
 
+// BEGIN js/runtime/player-listen-outbox.js
+
+// The device's listen outbox: no heard listen is lost to an outage, a closed tab or a lapsed claim.
+// Every listen completion is stored here before it is sent and removed only once the server stored
+// it; whatever stays is replayed, claim-free, by this account's next session on this device. The
+// server records a listen once per identity, so a replay of a listen the live write already stored
+// is the same listen, never a second one.
+const LISTEN_OUTBOX_DATABASE = 'album-haven-listen-outbox';
+const LISTEN_OUTBOX_STORE = 'records';
+// Where the records live when IndexedDB cannot open, as in some private windows.
+const LISTEN_OUTBOX_FALLBACK_KEY = 'album-haven-listen-outbox';
+// Who this device's next stored listens belong to, as the server last named it.
+const LISTEN_OWNER_KEY = 'album-haven-listen-owner';
+// While records wait, replay is tried this often even without another trigger.
+const LISTEN_OUTBOX_TICK_MS = 30000;
+const LISTEN_OUTBOX_REQUEST_TIMEOUT_MS = 10000;
+const LISTEN_OWNER_MISMATCH_ERROR = 'listen_owner_mismatch';
+// Claim credentials are only good for the live write; a replay sends none.
+const LISTEN_CLAIM_FIELDS = ['clientId', 'claimToken'];
+
+const listenOutbox = {
+  store: null,
+  owner: '',
+  replaying: null,
+  retry: { attempts: 0, at: 0 },
+  timer: 0,
+  // Records this page's account was refused for: kept for their own account, not asked about again.
+  foreign: new Set(),
+  // Records this page stored before it knew its owner; only this page's account can have heard them.
+  unowned: new Set(),
+  // Live writes this page has on their way, by record: replay leaves those records to them.
+  live: new Map(),
+  started: false,
+};
+
+function listenOutboxKey(payload) {
+  return `${payload.device_id}:${payload.session_id}`;
+}
+
+function listenOutboxRecord(payload) {
+  const stored = { ...payload };
+  LISTEN_CLAIM_FIELDS.forEach((field) => { delete stored[field]; });
+  return {
+    key: listenOutboxKey(payload),
+    owner: currentListenOwner(),
+    startedAtUnix: Number(payload.started_at_unix) || 0,
+    sequence: Number(payload.sequence) || 0,
+    failed: false,
+    payload: stored,
+  };
+}
+
+/** A record's ordering: oldest listen first, ties by identity so the order is stable. */
+function compareListenOutboxRecords(left, right) {
+  return left.startedAtUnix - right.startedAtUnix || (left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+}
+
+// ---- Storage: IndexedDB, else one localStorage entry, else this page's memory ----
+
+function openIndexedDbListenOutbox() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(LISTEN_OUTBOX_DATABASE, 1);
+    request.onupgradeneeded = () => {
+      const records = request.result.createObjectStore(LISTEN_OUTBOX_STORE, { keyPath: 'key' });
+      records.createIndex('startedAtUnix', 'startedAtUnix');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('The listen outbox is open in an older page.'));
+  });
+}
+
+function idbRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function indexedDbListenOutbox(database) {
+  const records = (mode) => database.transaction(LISTEN_OUTBOX_STORE, mode).objectStore(LISTEN_OUTBOX_STORE);
+  return {
+    get: (key) => idbRequest(records('readonly').get(key)),
+    put: (record) => idbRequest(records('readwrite').put(record)),
+    delete: (key) => idbRequest(records('readwrite').delete(key)),
+    /** The oldest record [eligible] accepts, walking the start-time index only as far as it. */
+    next: (eligible) => new Promise((resolve, reject) => {
+      const request = records('readonly').index('startedAtUnix').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(null);
+        if (eligible(cursor.value)) return resolve(cursor.value);
+        cursor.continue();
+      };
+    }),
+  };
+}
+
+function mapListenOutbox(read, write) {
+  return {
+    get: async (key) => read().get(key) || null,
+    put: async (record) => { const records = read(); records.set(record.key, record); write(records); },
+    delete: async (key) => { const records = read(); records.delete(key); write(records); },
+    next: async (eligible) => [...read().values()].filter(eligible).sort(compareListenOutboxRecords)[0] || null,
+  };
+}
+
+function localStorageListenOutbox() {
+  const read = () => {
+    try {
+      return new Map(Object.entries(JSON.parse(localStorage.getItem(LISTEN_OUTBOX_FALLBACK_KEY) || '{}')));
+    } catch (_error) {
+      return new Map();
+    }
+  };
+  const write = (records) => localStorage.setItem(LISTEN_OUTBOX_FALLBACK_KEY, JSON.stringify(Object.fromEntries(records)));
+  write(read());
+  return mapListenOutbox(read, write);
+}
+
+function memoryListenOutbox() {
+  const records = new Map();
+  return mapListenOutbox(() => records, () => {});
+}
+
+function listenOutboxStore() {
+  listenOutbox.store ||= (async () => {
+    try {
+      if (typeof indexedDB !== 'undefined' && indexedDB) return indexedDbListenOutbox(await openIndexedDbListenOutbox());
+    } catch (error) {
+      console.warn('[AlbumHaven][ListenOutbox] IndexedDB is unavailable; listens wait in local storage.', error);
+    }
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorageListenOutbox();
+    } catch (error) {
+      console.warn('[AlbumHaven][ListenOutbox] Local storage is unavailable; listens wait only while this page lives.', error);
+    }
+    return memoryListenOutbox();
+  })();
+  return listenOutbox.store;
+}
+
+// ---- Owner ----
+
+function currentListenOwner() {
+  if (!listenOutbox.owner && typeof getLocalStorageItem === 'function') {
+    listenOutbox.owner = String(getLocalStorageItem(LISTEN_OWNER_KEY) || '');
+  }
+  return listenOutbox.owner;
+}
+
+/** The server named who this page's account is: its listens are stamped and replayed as that owner. */
+function rememberListenOwner(owner) {
+  if (typeof owner !== 'string' || !owner || owner === currentListenOwner()) return;
+  listenOutbox.owner = owner;
+  listenOutbox.foreign.clear();
+  if (typeof setLocalStorageItem === 'function') setLocalStorageItem(LISTEN_OWNER_KEY, owner);
+  void adoptUnownedListens(owner).then(replayListenOutbox);
+}
+
+/** Stamps the listens this page stored before it knew its owner with the owner it now knows. */
+async function adoptUnownedListens(owner) {
+  const keys = [...listenOutbox.unowned];
+  listenOutbox.unowned.clear();
+  try {
+    const store = await listenOutboxStore();
+    for (const key of keys) {
+      const record = await store.get(key);
+      if (record && !record.owner) await store.put({ ...record, owner });
+    }
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] Stored listens could not be given their owner.', error);
+  }
+}
+
+// ---- Writes ----
+
+/**
+ * Keeps a listen completion on the device before it is sent. A newer checkpoint of the same listen
+ * replaces an older one; an older one never replaces a newer one.
+ */
+async function storeListenCompletion(payload) {
+  if (!payload?.device_id || !payload?.session_id) return;
+  try {
+    const store = await listenOutboxStore();
+    const record = listenOutboxRecord(payload);
+    const existing = await store.get(record.key);
+    if (existing && existing.sequence > record.sequence) return;
+    // An existing record keeps the owner it was heard under.
+    const kept = existing?.owner ? { ...record, owner: existing.owner } : record;
+    await store.put(kept);
+    if (!kept.owner) listenOutbox.unowned.add(kept.key);
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] A listen could not be kept on this device.', error);
+  }
+}
+
+/** The server stored [payload]'s listen: its record goes, unless a newer checkpoint replaced it meanwhile. */
+async function forgetListenCompletion(payload) {
+  try {
+    const store = await listenOutboxStore();
+    const key = listenOutboxKey(payload);
+    const existing = await store.get(key);
+    if (existing && existing.sequence <= (Number(payload.sequence) || 0)) await store.delete(key);
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] A stored listen could not be removed.', error);
+  }
+}
+
+/**
+ * A live write of [payload]'s listen is on its way: replay leaves its record to that write, which
+ * removes it once stored, until the returned release runs.
+ */
+function holdListenForLiveWrite(payload) {
+  const key = listenOutboxKey(payload);
+  listenOutbox.live.set(key, (listenOutbox.live.get(key) || 0) + 1);
+  return () => {
+    const left = (listenOutbox.live.get(key) || 1) - 1;
+    if (left > 0) listenOutbox.live.set(key, left);
+    else listenOutbox.live.delete(key);
+  };
+}
+
+/** The live listen writes were answered: the server is reachable, so anything waiting goes now. */
+function noteListenWriteAnswered() {
+  listenOutbox.retry.at = 0;
+  void replayListenOutbox();
+}
+
+// ---- Replay ----
+
+function isListenOutboxRecordDue(record) {
+  return !record.failed && record.owner === currentListenOwner() && !listenOutbox.foreign.has(record.key)
+    && !listenOutbox.live.has(record.key);
+}
+
+async function sendListenReplay(record) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), LISTEN_OUTBOX_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch('/playback/session/complete', {
+      method: 'POST',
+      signal: controller.signal,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...record.payload, replay: true, listenOwner: record.owner }),
+    });
+    const data = await response.json().catch(() => ({}));
+    return { status: Number(response.status) || 0, data, retryAfterMs: parseRetryAfterMs(response.headers?.get?.('Retry-After')) };
+  } catch (_error) {
+    return { status: 0, data: {}, retryAfterMs: null };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function backOffListenReplay(retryAfterMs) {
+  const retry = listenOutbox.retry;
+  retry.attempts += 1;
+  const backoff = LISTEN_WRITE_RETRY_BASE_MS * 2 ** Math.min(retry.attempts - 1, 16);
+  const jittered = Math.min(LISTEN_WRITE_RETRY_MAX_MS, Math.round(backoff * (0.8 + 0.4 * listenWriteRetryJitter())));
+  retry.at = listenWriteClockMs() + (Number.isFinite(retryAfterMs) ? retryAfterMs : jittered);
+}
+
+/** One replay: the oldest due record, one request; true when the next one may follow at once. */
+async function replayNextListen() {
+  const store = await listenOutboxStore();
+  const record = await store.next(isListenOutboxRecordDue);
+  if (!record) return false;
+  const { status, data, retryAfterMs } = await sendListenReplay(record);
+  if (status >= 200 && status < 300 && data?.ok) {
+    listenOutbox.retry.attempts = 0;
+    await forgetListenCompletion(record.payload);
+    return true;
+  }
+  if (status === 403 && data?.error === LISTEN_OWNER_MISMATCH_ERROR) {
+    listenOutbox.foreign.add(record.key);
+    return true;
+  }
+  if (!status || status === 429 || status >= 500) {
+    backOffListenReplay(retryAfterMs);
+    return false;
+  }
+  // A permanent refusal keeps the listen on the device, marked, and says so once.
+  await store.put({ ...record, failed: true });
+  console.warn('[AlbumHaven][ListenOutbox] The server refused a stored listen.', status, data?.error);
+  if (typeof showRepairAlert === 'function') {
+    showRepairAlert('A listen heard on this device could not be saved to your listening history.', 'error', null);
+  }
+  return true;
+}
+
+/**
+ * Sends the oldest waiting listen, one request at a time. A listen answered or skipped schedules the
+ * next one at once; otherwise, while any wait, a timer tries again. Every trigger shares the step in
+ * progress, so each sends at most one request however many listens wait.
+ */
+function replayListenOutbox() {
+  if (listenOutbox.replaying) return listenOutbox.replaying;
+  if (!currentListenOwner() || listenWriteClockMs() < listenOutbox.retry.at) {
+    return armListenOutboxTimer(LISTEN_OUTBOX_TICK_MS);
+  }
+  listenOutbox.replaying = (async () => {
+    let movedOn = false;
+    try {
+      movedOn = await replayNextListen();
+    } catch (error) {
+      console.warn('[AlbumHaven][ListenOutbox] Replay stopped.', error);
+    } finally {
+      listenOutbox.replaying = null;
+    }
+    await armListenOutboxTimer(movedOn ? 0 : LISTEN_OUTBOX_TICK_MS);
+  })();
+  return listenOutbox.replaying;
+}
+
+/**
+ * Runs the next replay step after [delay] while a listen this page could send waits, and no timer
+ * when none does. A step due at once replaces a slower one already waiting.
+ */
+async function armListenOutboxTimer(delay) {
+  let waiting = false;
+  try {
+    waiting = Boolean(await (await listenOutboxStore()).next(isListenOutboxRecordDue));
+  } catch (_error) {
+    waiting = false;
+  }
+  if (listenOutbox.timer && (!waiting || delay === 0)) {
+    clearTimeout(listenOutbox.timer);
+    listenOutbox.timer = 0;
+  }
+  if (waiting && !listenOutbox.timer) {
+    listenOutbox.timer = setTimeout(() => {
+      listenOutbox.timer = 0;
+      void replayListenOutbox();
+    }, delay);
+  }
+}
+
+/** Starts replay for this page: now, and whenever the device reports the network back. */
+function initListenOutbox() {
+  if (listenOutbox.started) return;
+  listenOutbox.started = true;
+  window.addEventListener?.('online', () => {
+    listenOutbox.retry.at = 0;
+    void replayListenOutbox();
+  });
+  void replayListenOutbox();
+}
+
+// END js/runtime/player-listen-outbox.js
+
 // BEGIN js/runtime/player-listen-session-helpers.js
 
 const MIN_RECORDED_LISTEN_SECONDS = 10;
@@ -51323,14 +51731,30 @@ function getListenScrobbleThreshold(durationSeconds) {
   return Math.min(duration * 0.5, MAX_SCROBBLE_THRESHOLD_SECONDS);
 }
 
+/**
+ * The stretches a report names: the closed ones and the open one up to its last known position,
+ * which stays open, so the next report extends it.
+ */
+function reportedListenSegments(session) {
+  const segments = (Array.isArray(session?.segments) ? session.segments : []).map(segment => ({
+    start_seconds: Number(segment.start_seconds || 0), end_seconds: Number(segment.end_seconds || 0),
+  }));
+  const start = Number(session?.activeSegmentStartSeconds) || 0;
+  const end = Number(session?.positionSeconds) || 0;
+  if (session?.segmentActive && end > start) {
+    segments.push({ start_seconds: Math.round(start * 1000) / 1000, end_seconds: Math.round(end * 1000) / 1000 });
+  }
+  return segments;
+}
+
 function totalListenedSeconds(session) {
-  return (Array.isArray(session?.segments) ? session.segments : []).reduce((sum, segment) => (
+  return reportedListenSegments(session).reduce((sum, segment) => (
     sum + Math.max(0, Number(segment?.end_seconds || 0) - Number(segment?.start_seconds || 0))
   ), 0);
 }
 
 function longestListenedSegmentSeconds(session) {
-  return (Array.isArray(session?.segments) ? session.segments : []).reduce((maxValue, segment) => {
+  return reportedListenSegments(session).reduce((maxValue, segment) => {
     const span = Math.max(0, Number(segment?.end_seconds || 0) - Number(segment?.start_seconds || 0));
     return Math.max(maxValue, span);
   }, 0);
@@ -51474,20 +51898,35 @@ function retryListenWritesNow(session) {
   Object.values(session?.writeRetries || {}).forEach((retry) => { retry.at = 0; });
 }
 
+/** Keeps a listen completion in the device's outbox, where one exists, until the server stores it. */
+function keepListenCompletion(payload) {
+  return typeof storeListenCompletion === 'function' ? storeListenCompletion(payload) : Promise.resolve();
+}
+
 async function postPlaybackSession(url, payload) {
   const claim = typeof getPlaybackClaimContext === 'function' ? getPlaybackClaimContext() : {};
+  const completion = url === '/playback/session/complete';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PLAYBACK_SESSION_REQUEST_TIMEOUT_MS);
+  // Replay leaves the kept completion to this write until it is answered.
+  const releaseLiveWrite = completion && typeof holdListenForLiveWrite === 'function' ? holdListenForLiveWrite(payload) : null;
   const promise = (async () => {
-    const response = await fetch(url, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, ...claim }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
-    return data;
+    try {
+      if (completion) await keepListenCompletion(payload);
+      const response = await fetch(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, ...claim }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
+      if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+      if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
+      return data;
+    } finally {
+      releaseLiveWrite?.();
+    }
   })();
   const pending = { claimToken: claim.claimToken, promise };
   pendingPlaybackSessionRequests.add(pending);
@@ -51529,6 +51968,13 @@ function beginListenSegment(currentTime = null) {
   const startSeconds = Math.max(0, Number(currentTime == null ? getPlayerPlaybackSnapshot().currentTime : currentTime) || 0);
   session.segmentActive = true;
   session.activeSegmentStartSeconds = startSeconds;
+  session.positionSeconds = startSeconds;
+}
+
+/** The open stretch has played up to [currentTime]. */
+function noteListenPosition(session, currentTime) {
+  if (!session?.segmentActive) return;
+  session.positionSeconds = Math.max(Number(session.activeSegmentStartSeconds) || 0, Number(currentTime) || 0);
 }
 
 function closeListenSegment(currentTime = null, session = state.player.listenSession) {
@@ -51589,6 +52035,7 @@ async function maybeScrobbleListenSession(session) {
     ...buildMeasuredCompletionFields(session, { advance: true }),
     total_listened_seconds: Math.round(totalListenedSeconds(session) * 1000) / 1000,
     max_contiguous_seconds: Math.round(longestListenedSegmentSeconds(session) * 1000) / 1000,
+    segments: reportedListenSegments(session),
   };
   const scrobblePromise = postPlaybackSession(
     '/playback/session/scrobble',
@@ -51633,6 +52080,8 @@ function createListenSession(track) {
     segments: [],
     segmentActive: false,
     activeSegmentStartSeconds: 0,
+    // The last known position of the open stretch.
+    positionSeconds: 0,
     paused_at: '',
     paused_at_unix_ms: 0,
     pause_offset_seconds: 0,
@@ -51669,14 +52118,8 @@ async function finalizeListenSession(reason, options = {}) {
     }
     return;
   }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    if (state.player.listenSession === session) {
-      state.player.listenSession = null;
-    }
-    return;
-  }
+  // Without the claim nothing is sent now, but the heard listen is kept for a replay.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
   const scrobbleEligible = canScrobbleListenSession(session);
   if (scrobbleEligible && !session.scrobbled) {
     // The listen's end is its last chance: a backed-off scrobble is sent once more without waiting.
@@ -51695,12 +52138,15 @@ async function finalizeListenSession(reason, options = {}) {
     completion_reason: String(reason || ''),
     scrobble_eligible: scrobbleEligible,
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map((segment) => ({
-      start_seconds: Number(segment.start_seconds || 0),
-      end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   };
   session.completionPayload = payload;
+  if (!canEmit) {
+    await keepListenCompletion(payload);
+    session.completionState = 'done';
+    clearListenPauseMarker(session);
+    return;
+  }
   try {
     await postPlaybackSession('/playback/session/complete', payload);
     session.completionState = 'done';
@@ -51724,8 +52170,7 @@ async function persistPausedListenSession(session = state.player.listenSession) 
   await Promise.all([session.nowPlayingPromise, session.scrobblePromise]);
   if (session !== state.player.listenSession
       || (typeof getPlaybackClaimContext === 'function' && claimToken !== getPlaybackClaimContext().claimToken)
-      || !shouldPersistListenSession(session)
-      || (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects())) return false;
+      || !shouldPersistListenSession(session)) return false;
   session.scrobblePayload = null;
   const payload = {
     ...buildNowPlayingPayload(session.track, session),
@@ -51738,10 +52183,13 @@ async function persistPausedListenSession(session = state.player.listenSession) 
     completion_reason: 'paused',
     scrobble_eligible: canScrobbleListenSession(session),
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map(segment => ({
-      start_seconds: Number(segment.start_seconds || 0), end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   };
+  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
+    // Without the claim nothing is sent now, but the heard checkpoint is kept for a replay.
+    await keepListenCompletion(payload);
+    return false;
+  }
   await postPlaybackSession('/playback/session/complete', payload);
   return true;
 }
@@ -51753,20 +52201,6 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
   if (!session || session.completionState === 'pending' || session.completionState === 'done') {
     return typeof stagePlaybackOwnershipHandoff === 'function'
       ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    // A lapsed lease saves no listen, but the claim still holds until this page says it is leaving.
-    return typeof stagePlaybackOwnershipHandoff === 'function'
-      ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof stagePlaybackOwnershipHandoff !== 'function') {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    return false;
   }
   closeListenSegment(snapshot.currentTime);
   session.duration_seconds = Math.round((Number(snapshot.duration) || Number(session.duration_seconds) || 0) * 1000) / 1000;
@@ -51784,15 +52218,16 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
     completion_reason: String(reason || 'unload'),
     scrobble_eligible: canScrobbleListenSession(session),
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map((segment) => ({
-      start_seconds: Number(segment.start_seconds || 0),
-      end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   } : null;
-  const accepted = stagePlaybackOwnershipHandoff(
-    completion?.measurement_version ? completion : null,
+  // The leaving page's last checkpoint is kept on the device whether or not its handoff lands.
+  if (completion?.measurement_version) void keepListenCompletion(completion);
+  // Without the claim the page sends no listen, but its claim still holds until it says it is leaving.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
+  const accepted = typeof stagePlaybackOwnershipHandoff === 'function' ? stagePlaybackOwnershipHandoff(
+    canEmit && completion?.measurement_version ? completion : null,
     snapshot,
-  );
+  ) : false;
   session.completionState = 'done';
   clearListenPauseMarker(session);
   state.player.listenSession = null;
@@ -56845,9 +57280,14 @@ function setCurrentPlayerTrack(track, options = {}) {
   const previousSession = state.player.listenSession;
   const previousPlaybackSnapshot = options.previousPlaybackSnapshot || null;
   if (previousTrack && previousTrackId && previousTrackId !== nextTrackId && previousSession) {
+    // The engine may already name the incoming track, so the open stretch ends no earlier than the
+    // outgoing track's last known position; zero is a real position.
+    closeListenSegment(Math.max(
+      Number(previousPlaybackSnapshot?.currentTime) || 0, Number(previousSession.positionSeconds) || 0,
+    ), previousSession);
     void finalizeListenSession('track-change', {
       session: previousSession,
-      currentTime: Number(previousPlaybackSnapshot?.currentTime) || undefined,
+      skipCloseSegment: true,
       duration: Number(previousPlaybackSnapshot?.duration) || undefined,
     });
   }
@@ -57230,6 +57670,9 @@ async function handleStreamingPlaybackPosition(event = {}) {
   if (!trackPath || String(event.trackPath || '') !== trackPath) return;
   const playback = getPlayerPlaybackSnapshot();
   if (state.player.listenSession) {
+    if (typeof noteListenPosition === 'function') {
+      noteListenPosition(state.player.listenSession, event.currentTime ?? playback.currentTime);
+    }
     state.player.listenSession.duration_seconds = Math.round(
       (Number(playback.duration) || 0) * 1000,
     ) / 1000;
@@ -57949,6 +58392,7 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     src,
     path: trackPath,
     trackId: btn.getAttribute('data-track-id') || '',
+    fileFormat: btn.getAttribute('data-track-format') || '',
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',
@@ -61488,6 +61932,117 @@ function toggleLightboxPointZoom(lightboxImage, clientX, clientY) {
   return true;
 }
 
+// Two fingers on the open picture: their spread zooms it between fit and the wheel's 5x around
+// the point between them, and moving them together pans it. Letting go below fit snaps to fit.
+const LIGHTBOX_MAX_ZOOM = 5;
+const lightboxTouchPointers = new Map();
+let lightboxPinch = null;
+
+function lightboxPinchGeometry() {
+  const [first, second] = [...lightboxTouchPointers.values()];
+  return {
+    distance: Math.hypot(second.x - first.x, second.y - first.y),
+    x: (first.x + second.x) / 2,
+    y: (first.y + second.y) / 2,
+  };
+}
+
+/** The picture's untransformed rectangle, measured while it is at fit and kept while zoomed. */
+function lightboxBasisRect(lightboxImage) {
+  if (state.lightbox.zoom <= 1 || !(state.lightbox.zoomBasisRect?.width > 0)) {
+    const rect = lightboxImage.getBoundingClientRect();
+    state.lightbox.zoomBasisRect = {
+      left: Number(rect.left || 0), top: Number(rect.top || 0),
+      width: Number(rect.width || 0), height: Number(rect.height || 0),
+    };
+  }
+  return state.lightbox.zoomBasisRect;
+}
+
+/**
+ * A touch anywhere on the open picture view, since fingers spread around a small fitted picture;
+ * a second one starts a pinch, which ends any tap or one-finger drag.
+ */
+function beginLightboxPinchPointer(event) {
+  const overlay = document.getElementById('image-lightbox');
+  const lightboxImage = document.getElementById('image-lightbox-image');
+  if (String(event?.pointerType || '').toLowerCase() !== 'touch' || !lightboxImage || !overlay || overlay.hidden
+      || !event.target?.closest?.('#image-lightbox')) {
+    return false;
+  }
+  lightboxTouchPointers.set(event.pointerId, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
+  if (lightboxTouchPointers.size !== 2) return lightboxTouchPointers.size > 2;
+  activeLightboxTouchTap = null;
+  previousLightboxTouchTap = null;
+  stopLightboxDrag();
+  startLightboxPinch(lightboxImage);
+  return true;
+}
+
+/** Anchors a pinch on the two fingers down now, from the picture's current zoom and pan. */
+function startLightboxPinch(lightboxImage) {
+  const geometry = lightboxPinchGeometry();
+  const basis = lightboxBasisRect(lightboxImage);
+  // The screen point the transform's origin sits at, which no zoom or pan moves.
+  const originX = basis.left + (basis.width * Number(state.lightbox.zoomOriginX ?? 50)) / 100;
+  const originY = basis.top + (basis.height * Number(state.lightbox.zoomOriginY ?? 50)) / 100;
+  const zoom = Math.max(1, Number(state.lightbox.zoom || 1));
+  lightboxPinch = {
+    distance: Math.max(1, geometry.distance),
+    zoom,
+    originX,
+    originY,
+    // The picture point between the fingers, relative to the origin at zoom 1.
+    anchorX: (geometry.x - originX - Number(state.lightbox.panX || 0)) / zoom,
+    anchorY: (geometry.y - originY - Number(state.lightbox.panY || 0)) / zoom,
+  };
+  state.lightbox.dragging = true;
+}
+
+/** Keeps the picture point that began between the fingers under them, at their new spread. */
+function updateLightboxPinch(event) {
+  if (!lightboxTouchPointers.has(event?.pointerId)) return false;
+  lightboxTouchPointers.set(event.pointerId, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
+  if (!lightboxPinch) return false;
+  // A third finger neither pinches nor drags; the pinch resumes when it lifts.
+  if (lightboxTouchPointers.size !== 2) return true;
+  const geometry = lightboxPinchGeometry();
+  const zoom = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(1, lightboxPinch.zoom * (geometry.distance / lightboxPinch.distance)));
+  state.lightbox.zoom = Math.round(zoom * 1000) / 1000;
+  state.lightbox.panX = geometry.x - lightboxPinch.originX - state.lightbox.zoom * lightboxPinch.anchorX;
+  state.lightbox.panY = geometry.y - lightboxPinch.originY - state.lightbox.zoom * lightboxPinch.anchorY;
+  setLightboxTransform();
+  return true;
+}
+
+/** A finger lifts: the pinch ends at fit or where it zoomed, and a finger left on a zoomed picture drags it. */
+function finishLightboxPinchPointer(event) {
+  if (!lightboxTouchPointers.delete(event?.pointerId) || !lightboxPinch) return false;
+  if (lightboxTouchPointers.size >= 2) {
+    // A third finger lifted: the two still down go on pinching from here.
+    if (lightboxTouchPointers.size === 2) startLightboxPinch(document.getElementById('image-lightbox-image'));
+    return true;
+  }
+  lightboxPinch = null;
+  state.lightbox.dragging = false;
+  if (state.lightbox.zoom <= 1) {
+    setLightboxZoom(1);
+  } else {
+    setLightboxTransform();
+    const [remaining] = [...lightboxTouchPointers.values()];
+    if (remaining) startLightboxDrag({ clientX: remaining.x, clientY: remaining.y });
+  }
+  return true;
+}
+
+function cancelLightboxPinch() {
+  lightboxTouchPointers.clear();
+  if (!lightboxPinch) return;
+  lightboxPinch = null;
+  state.lightbox.dragging = false;
+  if (state.lightbox.zoom <= 1) setLightboxZoom(1); else setLightboxTransform();
+}
+
 function beginLightboxTouchTap(event, lightboxImage) {
   const overlay = document.getElementById('image-lightbox');
   if (
@@ -61729,6 +62284,10 @@ function handleGalleryBootstrapPointerDown(event) {
   beginArtistTreeLongPress(event);
   beginAlbumCardLongPress(event);
   const lightboxImage = event.target.closest('#image-lightbox-image');
+  if (beginLightboxPinchPointer(event)) {
+    event.preventDefault();
+    return true;
+  }
   beginLightboxTouchTap(event, lightboxImage);
   if (!lightboxImage || state.lightbox.zoom <= 1) return;
   event.preventDefault();
@@ -61740,7 +62299,7 @@ function handleGalleryBootstrapPointerMove(event) {
   updateArtistTreeLongPress(event);
   updateAlbumCardLongPress(event);
   updateLightboxTouchTap(event);
-  updateLightboxDrag(event);
+  if (!updateLightboxPinch(event)) updateLightboxDrag(event);
   if (String(event?.pointerType || '').toLowerCase() !== 'mouse') return;
   const albumCard = event.target?.closest?.('.album-card');
   if (!albumCard) return;
@@ -61756,6 +62315,7 @@ function handleGalleryBootstrapPointerMove(event) {
 function handleGalleryBootstrapPointerUp(event) {
   finishArtistTreeLongPress(event);
   finishAlbumCardLongPress(event);
+  if (finishLightboxPinchPointer(event)) return true;
   stopLightboxDrag();
   return finishLightboxTouchTap(event);
 }
@@ -61764,6 +62324,7 @@ function handleGalleryBootstrapPointerCancel() {
   clearArtistTreeLongPressGesture();
   clearAlbumCardLongPressGesture();
   activeLightboxTouchTap = null;
+  cancelLightboxPinch();
   stopLightboxDrag();
 }
 

@@ -1534,6 +1534,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
 
   const missingMetadata = context.buildNonAlbumTrackSectionsMarkup([{
     path: 'C:\\Music\\Unsorted\\Artist - Possible Song.flac',
+    file_name: 'Artist - Possible Song.flac',
     display_path: 'Unsorted\\Artist - Possible Song.flac',
     title: '',
     artist: '',

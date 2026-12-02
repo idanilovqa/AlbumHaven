@@ -15,6 +15,15 @@ from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
 from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
 from tests.py.asgi_testing import run_asgi_request_async as _run_asgi_request_async
 from tests.py.asgi_testing import runtime_app_from_asgi_app
+from tests.py.asgi_testing import InMemoryTrackReferences
+
+# Responses name each track file by its opaque reference (cover_reference_boundary).
+track_reference = InMemoryTrackReferences.reference
+
+
+def changed_files(payload):
+    """Each changed file by its reference and fields (a track also carries its file name and format)."""
+    return [{"path": item["path"], "fields": item["fields"]} for item in payload["changed_files"]]
 from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.test_settings_measured_listen_ledger import ledger
 
@@ -1866,7 +1875,7 @@ def test_asgi_utility_rules_legacy_get_returns_version_and_problem_ignore_payloa
     assert version_rule["albums"][0]["key"] == "album-1"
     assert problem_rule["key"] == "problem-ignores"
     assert problem_rule["count"] == 1
-    assert problem_rule["items"][0]["row_key"] == ignored_row_key
+    assert problem_rule["items"][0]["row_key"] == f"{track_reference(ignored_path)}::year"
     assert problem_rule["items"][0]["problem_reason"] == "Missing year"
 
 
@@ -3124,7 +3133,7 @@ def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragment
 
     payload = _decode_json(body)
     assert status == 200
-    assert payload["changed_files"] == [{"path": track_path, "fields": ["title"]}]
+    assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["title"]}]
     assert payload["updated_album"] is None
     assert payload["updated_albums"] == []
     assert payload["updated_problematic_album"] is None
@@ -3343,7 +3352,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
     payload = _decode_json(body)
     assert status == 200
     assert payload["ok"] is True
-    assert payload["changed_files"] == [{"path": track_path, "fields": ["exception_type"]}]
+    assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert payload["updated_album"] == {"key": "postgres-updated-album", "source": "postgres"}
     assert payload["updated_albums"] == [{"key": "postgres-updated-album", "source": "postgres"}]
     assert payload["requires_view_refresh"] is True
@@ -3457,7 +3466,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
     assert status == 200
     assert payload["ok"] is True
     assert payload["changed_count"] == 1
-    assert payload["changed_files"] == [{"path": track_path, "fields": ["exception_type"]}]
+    assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert payload["skipped_files"] == []
     assert payload["requires_view_refresh"] is True
     assert payload["save_task_id"] == "task-edit-tags"
@@ -4534,7 +4543,7 @@ def test_asgi_edit_tags_clears_persisted_override_when_runtime_cache_is_stale(
 
     payload = _decode_json(body)
     assert status == 200
-    assert payload["changed_files"] == [{"path": track_path, "fields": ["exception_type"]}]
+    assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert hydrated_paths and all(paths == {track_path} for paths in hydrated_paths)
     assert saved_overrides == [{track_path: ""}]
 
@@ -5417,7 +5426,7 @@ def test_asgi_edit_tags_returns_error_payload_on_write_failure(app, asgi_app, mo
     assert payload["error"] == expected_error
     assert payload["log_entry"]["action"] == "Tag edit failed"
     assert payload["log_entry"]["file_count"] == 1
-    assert payload["log_entry"]["files"] == [track_path]
+    assert payload["log_entry"]["files"] == [track_reference(track_path)]
     assert payload["log_entry"]["error"] == expected_error
 
 

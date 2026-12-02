@@ -1,4 +1,6 @@
+import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
+import { trackFileNames } from '../helpers/trackReferences.js';
 import { UtilityMainBody } from './utilityMainBody.js';
 import { UtilitySearchSection } from './utilitySearchSection.js';
 import { UtilitySidebarSection } from './utilitySidebarSection.js';
@@ -412,16 +414,15 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   async readDetectedTrackRows() {
     // parity-check: allow-read-only-measurement-evaluate -- read one atomic snapshot of rendered track identities and reasons
-    return this.detailTrackRows.evaluateAll(rows => rows.map(row => {
-      const path = String(row.getAttribute('data-problematic-track-path') || '');
-      return {
-        filename: path.split(/[\\/]/).pop(),
-        path,
-        reasons: Array.from(row.querySelectorAll(
-          '[role="cell"][data-cdt-column="reason"] [data-problem-exclusion-scope="file"]',
-        )).map(reason => String(reason.textContent || '').trim()).filter(Boolean),
-      };
-    }));
+    const rows = await this.detailTrackRows.evaluateAll(rendered => rendered.map(row => ({
+      path: String(row.getAttribute('data-problematic-track-path') || ''),
+      reasons: Array.from(row.querySelectorAll(
+        '[role="cell"][data-cdt-column="reason"] [data-problem-exclusion-scope="file"]',
+      )).map(reason => String(reason.textContent || '').trim()).filter(Boolean),
+    })));
+    // A row names its file by reference; its file name is that of the fixture file it names.
+    const names = await trackFileNames(rows.map(row => row.path));
+    return rows.map(row => ({ filename: names.get(row.path) || '', ...row }));
   }
 
   reasonsForTrackRow(row) {
@@ -496,8 +497,14 @@ export class UtilityProblematicFilesTab extends BasePage {
     return canonicalReason.or(visibleReason).first();
   }
 
-  fileProblemPill(filename, reason) {
-    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path$="${cssAttributeValue(filename)}"]`)
+  // A row names its file by reference: find the rendered row whose reference names [filename].
+  async fileProblemPill(filename, reason, { timeout = 60000 } = {}) {
+    let reference = '';
+    await expect.poll(async () => {
+      reference = (await this.readDetectedTrackRows()).find(row => row.filename === filename)?.path || '';
+      return reference;
+    }, { timeout, intervals: [100, 250, 500] }).not.toBe('');
+    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path="${cssAttributeValue(reference)}"]`)
       .locator('[data-problem-exclusion-scope="file"]')
       .filter({ hasText: exactNormalizedText(reason) })
       .first();

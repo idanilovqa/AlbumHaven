@@ -84,14 +84,30 @@ function getListenScrobbleThreshold(durationSeconds) {
   return Math.min(duration * 0.5, MAX_SCROBBLE_THRESHOLD_SECONDS);
 }
 
+/**
+ * The stretches a report names: the closed ones and the open one up to its last known position,
+ * which stays open, so the next report extends it.
+ */
+function reportedListenSegments(session) {
+  const segments = (Array.isArray(session?.segments) ? session.segments : []).map(segment => ({
+    start_seconds: Number(segment.start_seconds || 0), end_seconds: Number(segment.end_seconds || 0),
+  }));
+  const start = Number(session?.activeSegmentStartSeconds) || 0;
+  const end = Number(session?.positionSeconds) || 0;
+  if (session?.segmentActive && end > start) {
+    segments.push({ start_seconds: Math.round(start * 1000) / 1000, end_seconds: Math.round(end * 1000) / 1000 });
+  }
+  return segments;
+}
+
 function totalListenedSeconds(session) {
-  return (Array.isArray(session?.segments) ? session.segments : []).reduce((sum, segment) => (
+  return reportedListenSegments(session).reduce((sum, segment) => (
     sum + Math.max(0, Number(segment?.end_seconds || 0) - Number(segment?.start_seconds || 0))
   ), 0);
 }
 
 function longestListenedSegmentSeconds(session) {
-  return (Array.isArray(session?.segments) ? session.segments : []).reduce((maxValue, segment) => {
+  return reportedListenSegments(session).reduce((maxValue, segment) => {
     const span = Math.max(0, Number(segment?.end_seconds || 0) - Number(segment?.start_seconds || 0));
     return Math.max(maxValue, span);
   }, 0);
@@ -235,20 +251,35 @@ function retryListenWritesNow(session) {
   Object.values(session?.writeRetries || {}).forEach((retry) => { retry.at = 0; });
 }
 
+/** Keeps a listen completion in the device's outbox, where one exists, until the server stores it. */
+function keepListenCompletion(payload) {
+  return typeof storeListenCompletion === 'function' ? storeListenCompletion(payload) : Promise.resolve();
+}
+
 async function postPlaybackSession(url, payload) {
   const claim = typeof getPlaybackClaimContext === 'function' ? getPlaybackClaimContext() : {};
+  const completion = url === '/playback/session/complete';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PLAYBACK_SESSION_REQUEST_TIMEOUT_MS);
+  // Replay leaves the kept completion to this write until it is answered.
+  const releaseLiveWrite = completion && typeof holdListenForLiveWrite === 'function' ? holdListenForLiveWrite(payload) : null;
   const promise = (async () => {
-    const response = await fetch(url, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, ...claim }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
-    return data;
+    try {
+      if (completion) await keepListenCompletion(payload);
+      const response = await fetch(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, ...claim }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
+      if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+      if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
+      return data;
+    } finally {
+      releaseLiveWrite?.();
+    }
   })();
   const pending = { claimToken: claim.claimToken, promise };
   pendingPlaybackSessionRequests.add(pending);
@@ -290,6 +321,13 @@ function beginListenSegment(currentTime = null) {
   const startSeconds = Math.max(0, Number(currentTime == null ? getPlayerPlaybackSnapshot().currentTime : currentTime) || 0);
   session.segmentActive = true;
   session.activeSegmentStartSeconds = startSeconds;
+  session.positionSeconds = startSeconds;
+}
+
+/** The open stretch has played up to [currentTime]. */
+function noteListenPosition(session, currentTime) {
+  if (!session?.segmentActive) return;
+  session.positionSeconds = Math.max(Number(session.activeSegmentStartSeconds) || 0, Number(currentTime) || 0);
 }
 
 function closeListenSegment(currentTime = null, session = state.player.listenSession) {
@@ -350,6 +388,7 @@ async function maybeScrobbleListenSession(session) {
     ...buildMeasuredCompletionFields(session, { advance: true }),
     total_listened_seconds: Math.round(totalListenedSeconds(session) * 1000) / 1000,
     max_contiguous_seconds: Math.round(longestListenedSegmentSeconds(session) * 1000) / 1000,
+    segments: reportedListenSegments(session),
   };
   const scrobblePromise = postPlaybackSession(
     '/playback/session/scrobble',
@@ -394,6 +433,8 @@ function createListenSession(track) {
     segments: [],
     segmentActive: false,
     activeSegmentStartSeconds: 0,
+    // The last known position of the open stretch.
+    positionSeconds: 0,
     paused_at: '',
     paused_at_unix_ms: 0,
     pause_offset_seconds: 0,
@@ -430,14 +471,8 @@ async function finalizeListenSession(reason, options = {}) {
     }
     return;
   }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    if (state.player.listenSession === session) {
-      state.player.listenSession = null;
-    }
-    return;
-  }
+  // Without the claim nothing is sent now, but the heard listen is kept for a replay.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
   const scrobbleEligible = canScrobbleListenSession(session);
   if (scrobbleEligible && !session.scrobbled) {
     // The listen's end is its last chance: a backed-off scrobble is sent once more without waiting.
@@ -456,12 +491,15 @@ async function finalizeListenSession(reason, options = {}) {
     completion_reason: String(reason || ''),
     scrobble_eligible: scrobbleEligible,
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map((segment) => ({
-      start_seconds: Number(segment.start_seconds || 0),
-      end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   };
   session.completionPayload = payload;
+  if (!canEmit) {
+    await keepListenCompletion(payload);
+    session.completionState = 'done';
+    clearListenPauseMarker(session);
+    return;
+  }
   try {
     await postPlaybackSession('/playback/session/complete', payload);
     session.completionState = 'done';
@@ -485,8 +523,7 @@ async function persistPausedListenSession(session = state.player.listenSession) 
   await Promise.all([session.nowPlayingPromise, session.scrobblePromise]);
   if (session !== state.player.listenSession
       || (typeof getPlaybackClaimContext === 'function' && claimToken !== getPlaybackClaimContext().claimToken)
-      || !shouldPersistListenSession(session)
-      || (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects())) return false;
+      || !shouldPersistListenSession(session)) return false;
   session.scrobblePayload = null;
   const payload = {
     ...buildNowPlayingPayload(session.track, session),
@@ -499,10 +536,13 @@ async function persistPausedListenSession(session = state.player.listenSession) 
     completion_reason: 'paused',
     scrobble_eligible: canScrobbleListenSession(session),
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map(segment => ({
-      start_seconds: Number(segment.start_seconds || 0), end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   };
+  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
+    // Without the claim nothing is sent now, but the heard checkpoint is kept for a replay.
+    await keepListenCompletion(payload);
+    return false;
+  }
   await postPlaybackSession('/playback/session/complete', payload);
   return true;
 }
@@ -514,20 +554,6 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
   if (!session || session.completionState === 'pending' || session.completionState === 'done') {
     return typeof stagePlaybackOwnershipHandoff === 'function'
       ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    // A lapsed lease saves no listen, but the claim still holds until this page says it is leaving.
-    return typeof stagePlaybackOwnershipHandoff === 'function'
-      ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof stagePlaybackOwnershipHandoff !== 'function') {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    return false;
   }
   closeListenSegment(snapshot.currentTime);
   session.duration_seconds = Math.round((Number(snapshot.duration) || Number(session.duration_seconds) || 0) * 1000) / 1000;
@@ -545,15 +571,16 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
     completion_reason: String(reason || 'unload'),
     scrobble_eligible: canScrobbleListenSession(session),
     scrobbled: Boolean(session.scrobbled),
-    segments: session.segments.map((segment) => ({
-      start_seconds: Number(segment.start_seconds || 0),
-      end_seconds: Number(segment.end_seconds || 0),
-    })),
+    segments: reportedListenSegments(session),
   } : null;
-  const accepted = stagePlaybackOwnershipHandoff(
-    completion?.measurement_version ? completion : null,
+  // The leaving page's last checkpoint is kept on the device whether or not its handoff lands.
+  if (completion?.measurement_version) void keepListenCompletion(completion);
+  // Without the claim the page sends no listen, but its claim still holds until it says it is leaving.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
+  const accepted = typeof stagePlaybackOwnershipHandoff === 'function' ? stagePlaybackOwnershipHandoff(
+    canEmit && completion?.measurement_version ? completion : null,
     snapshot,
-  );
+  ) : false;
   session.completionState = 'done';
   clearListenPauseMarker(session);
   state.player.listenSession = null;

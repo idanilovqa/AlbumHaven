@@ -1080,6 +1080,7 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
   return {
     ...album,
     tracks: Array.isArray(source?.tracks) ? source.tracks : [],
+    open_directory_ref: [],
     open_directory_paths: folderPath ? [folderPath] : [],
   };
 }

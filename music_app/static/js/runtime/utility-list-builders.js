@@ -206,21 +206,23 @@ function buildUtilityIntegrationDetail(item) {
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
   const enabled = item.api_configured && !item.connected;
-  const statistics = item.playback_statistics;
-  const plays = statistics && Number.isFinite(Number(statistics.local_playcount)) ? String(statistics.local_playcount) : 'Unavailable';
+  const scrobbleState = state.utility.lastfmScrobbles || {};
+  const summary = scrobbleState.summary;
+  const statistics = summary?.playback_statistics ?? item.playback_statistics;
+  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
   const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
   const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
   const duration = Number.isFinite(seconds) && seconds >= 0
     ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable';
-  const scrobbleState = state.utility.lastfmScrobbles || {};
-  const summary = scrobbleState.summary;
   const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
   const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  const tooOld = Number(summary?.too_old) || 0;
   const lastfmTotal = formatLastfmTotal(scrobbleState);
   const scrobbleStatus = item.connected ? `<div class="lastfm-scrobble-status" aria-label="Last.fm scrobble status">
       <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
       <p data-lastfm-pending>Pending: ${escapeHtml(String(pending))}</p>
+      ${tooOld ? `<p data-lastfm-too-old>Too old for Last.fm: ${escapeHtml(String(tooOld))}. Listened more than 14 days ago; Last.fm no longer accepts it</p>` : ''}
     </div>` : '';
   const submitScrobbles = item.connected ? `<div class="settings-lastfm-submit-action">${button({
     label: scrobbleState.submitting ? 'Submitting...' : 'Submit',
@@ -238,7 +240,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Local playcount</dt><dd>${escapeHtml(plays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -471,7 +473,7 @@ function buildDetectedProblemsHtml(album) {
   const rows = (Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : []).map(row => ({ ...row }));
   const proposals = getVisibleProblemSuggestions(album);
   proposals.forEach(proposal => {
-    if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getFilenameFromPath(proposal.path), reasons: [], ignorable_reasons: [] });
+    if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getTrackFileName(proposal), reasons: [], ignorable_reasons: [] });
   });
   // A mixed folder lists its other albums' tracks after this entry's, each with its own problems and values.
   (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
@@ -762,7 +764,7 @@ function formatProblematicTrackLabel(track = {}, row = {}) {
   const title = String(track.title || '').trim();
   const number = Number.parseInt(track.track_number ?? row.track_number, 10);
   if (title && Number.isInteger(number) && number > 0) return `${String(number).padStart(2, '0')}. ${title}`;
-  return String(row.filename || getFilenameFromPath(row.path) || title || 'Unknown file');
+  return String(getTrackFileName(row) || title || 'Unknown file');
 }
 
 function highlightProblematicTrackLabel(label, query) {

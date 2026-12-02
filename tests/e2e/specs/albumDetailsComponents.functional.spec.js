@@ -15,6 +15,48 @@ const PLAYBACK_TRACK = 'Clean Signal';
 const PROBLEMATIC_ALBUM = 'Neal Morse Plays Pink Floyd';
 const PROBLEMATIC_TRACK = 'Comfortably Numb';
 
+/** Album Details for one album found by search, with its full cover open. */
+async function openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch }) {
+  await galleryActions.goto('/?surface=albums');
+  await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+  await galleryActions.waitForGalleryReady();
+  if (touch) await new MobileLayoutPage(page).search(MULTI_DISC_ALBUM);
+  else await searchToolbarActions.search(MULTI_DISC_ALBUM);
+  await searchToolbarActions.waitForQuery(MULTI_DISC_ALBUM);
+  await galleryActions.waitForAlbumVisible(MULTI_DISC_ALBUM);
+  await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
+  await trackModalActions.waitForReady();
+  await trackModalActions.openCoverLightbox({ touch });
+  return trackModalActions.readCoverLightboxSettledBox();
+}
+
+/** The shown cover's scale against its fitted width, once it has settled there. */
+async function expectShownScale(trackModalActions, fit, scale, message) {
+  await expect.poll(async () => (await trackModalActions.readCoverLightboxSettledBox()).width / fit.width, { message })
+    .toBeCloseTo(scale, 1);
+}
+
+/**
+ * A pinch the shown cover follows at every move: its scale becomes the one it started at times how far
+ * the fingers have spread, between fit and 5x, with no jump, reset or stall; it keeps `endScale` once they lift.
+ */
+async function expectFollowedPinch(trackModalActions, fit, { from, to, endScale }) {
+  const start = (await trackModalActions.readCoverLightboxShownBox()).width / fit.width;
+  await trackModalActions.pinchCoverLightbox({
+    from,
+    to,
+    afterMove: async (spread) => {
+      // A touch move reaches the page with the next frame, so the cover catches up within a moment.
+      const fingers = Math.min(5, Math.max(1, (start * spread) / from));
+      await expect.poll(async () => (await trackModalActions.readCoverLightboxShownBox()).width / fit.width, {
+        message: `at ${spread.toFixed(0)} px apart the cover shows the ${fingers.toFixed(3)}x the fingers ask`,
+        timeout: 2000,
+      }).toBeCloseTo(fingers, 1);
+    },
+  });
+  await expectShownScale(trackModalActions, fit, endScale, `the pinch ends at ${endScale}x`);
+}
+
 test.describe('touch artwork actions', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
@@ -64,7 +106,7 @@ test.describe('touch artwork actions', () => {
       await expect.poll(() => trackModalActions.readCoverLightboxZoomState()).toMatchObject({
         originX: 50,
         originY: 50,
-        touchAction: 'manipulation',
+        touchAction: 'none',
         transform: 'translate(0px, 0px) scale(1)',
         zoom: 1,
       });
@@ -88,6 +130,101 @@ test.describe('touch artwork actions', () => {
     expect(afterBack.nonZeroSamples).toBeGreaterThan(0);
     expect(afterBack.renderedFrameDelta).toBeGreaterThan(0);
   });
+
+  test('FTC-ALBUM-DETAILS-030 two fingers pinch the full cover in and out, and below fit it rests at fit', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await expectFollowedPinch(trackModalActions, fit, { from: 80, to: 200, endScale: 2.5 });
+    await expectFollowedPinch(trackModalActions, fit, { from: 200, to: 80, endScale: 1 });
+    await expectFollowedPinch(trackModalActions, fit, { from: 120, to: 60, endScale: 1 });
+    const rested = await trackModalActions.readCoverLightboxSettledBox();
+    expect(rested.x).toBeCloseTo(fit.x, 0);
+    expect(rested.y).toBeCloseTo(fit.y, 0);
+    expect(await trackModalActions.readCoverLightboxZoomState()).toMatchObject({ touchAction: 'none', zoom: 1 });
+  });
+
+  test('FTC-ALBUM-DETAILS-031 a pinch goes on from a double tap zoom, out and in', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 2, 'a double tap zooms to 2x');
+    await expectFollowedPinch(trackModalActions, fit, { from: 80, to: 160, endScale: 4 });
+    await expectFollowedPinch(trackModalActions, fit, { from: 160, to: 100, endScale: 2.5 });
+  });
+
+  test('FTC-ALBUM-DETAILS-032 a double tap still zooms out and in after a pinch', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await expectFollowedPinch(trackModalActions, fit, { from: 80, to: 160, endScale: 2 });
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 1, 'a double tap after a pinch returns to fit');
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 2, 'the next double tap zooms in again');
+  });
+
+  test('FTC-ALBUM-DETAILS-033 one finger drags the zoomed cover, which stays zoomed where it is left', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+    const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: true });
+    await trackModalActions.doubleTapCoverLightboxAt();
+    await expectShownScale(trackModalActions, fit, 2, 'a double tap zooms to 2x');
+    const before = await trackModalActions.readCoverLightboxSettledBox();
+    await trackModalActions.dragCoverLightboxByTouch({ dx: -60, dy: -40 });
+    const after = await trackModalActions.readCoverLightboxSettledBox();
+    expect(after.x - before.x, 'the cover follows the finger across').toBeCloseTo(-60, 0);
+    expect(after.y - before.y, 'and down the screen').toBeCloseTo(-40, 0);
+    expect(after.width).toBeCloseTo(before.width, 0);
+    expect(await trackModalActions.readCoverLightboxZoomState()).toMatchObject({ zoom: 2 });
+  });
+
+  test('FTC-ALBUM-DETAILS-034 a swipe at fit moves to the next and the previous gallery cover', { tag: '@area:album-details' }, async ({
+    galleryActions,
+    navigationPanelActions,
+    trackModalActions,
+  }) => {
+    await galleryActions.goto('/?surface=albums');
+    await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+    await galleryActions.waitForGalleryReady({ minimumCards: 2 });
+    await galleryActions.clickFirstAlbumDetails();
+    await trackModalActions.waitForReady();
+    await trackModalActions.openCoverLightbox({ touch: true });
+    const first = await trackModalActions.trackModal.lightboxImage.getAttribute('src');
+    await trackModalActions.dragCoverLightboxByTouch({ dx: -160, dy: 0, steps: 6 });
+    await expect(trackModalActions.trackModal.lightboxImage, 'a swipe left shows the next cover').not.toHaveAttribute('src', first);
+    await expect(trackModalActions.trackModal.lightboxImage).toBeVisible();
+    expect(await trackModalActions.readCoverLightboxZoomState()).toMatchObject({ zoom: 1 });
+    await trackModalActions.dragCoverLightboxByTouch({ dx: 160, dy: 0, steps: 6 });
+    await expect(trackModalActions.trackModal.lightboxImage, 'a swipe right goes back').toHaveAttribute('src', first);
+  });
+});
+
+test('FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit', { tag: '@area:album-details' }, async ({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }) => {
+  const fit = await openFullCover({ galleryActions, navigationPanelActions, page, searchToolbarActions, trackModalActions }, { touch: false });
+  const coversFit = (box, when) => {
+    expect(box.x, `${when}: the left edge stays outside the fitted frame`).toBeLessThanOrEqual(fit.x + 0.5);
+    expect(box.y, `${when}: the top edge stays outside the fitted frame`).toBeLessThanOrEqual(fit.y + 0.5);
+    expect(box.x + box.width, `${when}: the right edge stays outside it`).toBeGreaterThanOrEqual(fit.x + fit.width - 0.5);
+    expect(box.y + box.height, `${when}: the bottom edge stays outside it`).toBeGreaterThanOrEqual(fit.y + fit.height - 0.5);
+  };
+  const corner = { x: fit.x + fit.width * 0.85, y: fit.y + fit.height * 0.85 };
+  await page.mouse.move(corner.x, corner.y);
+  for (let step = 0; step < 10; step += 1) await page.mouse.wheel(0, -120);
+  await expect.poll(async () => (await trackModalActions.readCoverLightboxSettledBox()).width / fit.width).toBeGreaterThan(3);
+
+  await page.mouse.down();
+  await page.mouse.move(corner.x - 2000, corner.y - 2000, { steps: 10 });
+  await page.mouse.up();
+  let box = await trackModalActions.readCoverLightboxSettledBox();
+  coversFit(box, 'after the drag');
+  const centreOffset = shown => Math.hypot(shown.x + shown.width / 2 - (fit.x + fit.width / 2), shown.y + shown.height / 2 - (fit.y + fit.height / 2));
+  let offset = centreOffset(box);
+  const middle = { x: fit.x + fit.width / 2, y: fit.y + fit.height / 2 };
+  for (let step = 0; step < 20 && box.width > fit.width + 0.5; step += 1) {
+    await page.mouse.move(middle.x, middle.y);
+    await page.mouse.wheel(0, 120);
+    box = await trackModalActions.readCoverLightboxSettledBox();
+    coversFit(box, `zoomed out to ${(box.width / fit.width).toFixed(2)}x`);
+    expect(centreOffset(box), 'the cover drifts back as it zooms out').toBeLessThanOrEqual(offset + 0.5);
+    offset = centreOffset(box);
+  }
+  expect(box.width).toBeCloseTo(fit.width, 0);
+  expect(box.x, 'at fit the cover is centred where it opened').toBeCloseTo(fit.x, 0);
+  expect(box.y).toBeCloseTo(fit.y, 0);
 });
 
 async function openAppearanceAlbumPage({

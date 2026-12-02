@@ -4,6 +4,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   scan_total: 0,
   scan_percent: 0,
   scan_current_path: '',
+  scan_current_file: '',
   scan_elapsed_seconds: 0,
   scan_estimated_remaining_seconds: 0,
   scan_files_per_second: 0,
@@ -25,6 +26,7 @@ const DEFAULT_STATUS_STATE = Object.freeze({
   covers_downloaded: 0,
   covers_change_revision: null,
   covers_current_folder: '',
+  covers_current_folder_name: '',
   pending_cover_refresh_after_scan: false,
   last_scan_display: '',
   last_error: '',
@@ -477,18 +479,19 @@ function uniqueRuntimeStrings(values) {
     .filter((value) => value && !seen.has(value) && seen.add(value));
 }
 
-function compactRuntimeAlbumDirectoryPaths(album) {
+// The folders to open, as `open_directory_ref` values: the server's, else one track per folder.
+function compactRuntimeAlbumDirectoryRefs(album) {
+  const refs = uniqueRuntimeStrings(album?.open_directory_ref);
+  if (refs.length) return refs;
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  const directories = tracks
-    .map((track) => String(track?.path || '').trim())
-    .filter(Boolean)
-    .map((trackPath) => {
-      const normalized = trackPath.replaceAll('\\', '/');
-      const slashIndex = normalized.lastIndexOf('/');
-      if (slashIndex <= 0) return '';
-      return trackPath.slice(0, slashIndex);
-    });
-  return uniqueRuntimeStrings(directories);
+  const seenFolders = new Set();
+  return uniqueRuntimeStrings(tracks.map((track) => {
+    const trackRef = String(track?.path || '').trim();
+    const folder = String(track?.folder_id || trackRef);
+    if (!trackRef || seenFolders.has(folder)) return '';
+    seenFolders.add(folder);
+    return `${trackRef}::0`;
+  }));
 }
 
 function compactRuntimeMoveAvailability(availability) {
@@ -558,7 +561,7 @@ function compactRuntimeAlbumPayload(album) {
         album.track_count_preview,
         Array.isArray(album.tracks) ? album.tracks.length : 0,
       ),
-      open_directory_paths: uniqueRuntimeStrings(album.open_directory_paths),
+      open_directory_ref: uniqueRuntimeStrings(album.open_directory_ref),
     };
   }
   const tracks = Array.isArray(album.tracks) ? album.tracks : [];
@@ -571,7 +574,7 @@ function compactRuntimeAlbumPayload(album) {
     has_duplicate_files: normalizeRuntimeBoolean(album.has_duplicate_files, duplicateSources.length > 0),
     duplicate_sources: [],
     tracks: [],
-    open_directory_paths: compactRuntimeAlbumDirectoryPaths(album),
+    open_directory_ref: compactRuntimeAlbumDirectoryRefs(album),
     preview_only: true,
   };
 }
@@ -1116,6 +1119,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     scan_total: normalizeRuntimeNumber(source.scan_total, base.scan_total),
     scan_percent: normalizeRuntimeNumber(source.scan_percent, base.scan_percent),
     scan_current_path: normalizeRuntimeString(source.scan_current_path, base.scan_current_path),
+    scan_current_file: normalizeRuntimeString(source.scan_current_file, base.scan_current_file),
     scan_elapsed_seconds: normalizeRuntimeNumber(source.scan_elapsed_seconds, base.scan_elapsed_seconds),
     scan_estimated_remaining_seconds: normalizeRuntimeNumber(source.scan_estimated_remaining_seconds, base.scan_estimated_remaining_seconds),
     scan_files_per_second: normalizeRuntimeNumber(source.scan_files_per_second, base.scan_files_per_second),
@@ -1137,6 +1141,7 @@ function normalizeStatusPayload(payload, fallbackStatus = null) {
     covers_downloaded: normalizeRuntimeNumber(source.covers_downloaded, base.covers_downloaded),
     covers_change_revision: normalizeRuntimeOptionalInt(source.covers_change_revision, base.covers_change_revision),
     covers_current_folder: normalizeRuntimeString(source.covers_current_folder, base.covers_current_folder),
+    covers_current_folder_name: normalizeRuntimeString(source.covers_current_folder_name, base.covers_current_folder_name),
     pending_cover_refresh_after_scan: normalizeRuntimeBoolean(source.pending_cover_refresh_after_scan, base.pending_cover_refresh_after_scan),
     last_scan_display: normalizeRuntimeString(source.last_scan_display, base.last_scan_display),
     last_error: normalizeRuntimeString(source.last_error, base.last_error),

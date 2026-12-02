@@ -52,6 +52,7 @@ APP_COPY_REDACTED_KEYS = (
     "source_path",
     "file_private_path",
     "scan_current_path",
+    "display_path",
 )
 APP_COPY_CACHE_CONTROL = "private, no-store"
 MAX_COPY_AGE = timedelta(days=7)

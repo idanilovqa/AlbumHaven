@@ -3835,7 +3835,11 @@ def test_cover_runner_supplies_live_write_guard_to_every_worker(
     if workers > 1:
         jobs.append(dict(case.job))
 
+    # Every album is in flight before any of them makes the run stale.
+    started = threading.Barrier(len(jobs), timeout=10)
+
     def execute_cover_job(**kwargs):
+        started.wait()
         case.state["scan_generation"] = 99
         observed.append((
             kwargs["automatic_write_is_current"](),
@@ -4315,19 +4319,19 @@ def test_planned_cover_folder_checks_identity_before_provider_search(
         cover_cache=SimpleNamespace(save=lambda: None), job_workers=workers,
     )
 
-    # Each album in the folder keeps its own search (eea310882); only its automatic write is refused.
-    album_searches = 2 if album_ids == (12, 13) else 1
-    expected_searches = [tmp_path / "Album"] * album_searches + [tmp_path / "Following"]
-    assert sorted(searches) == sorted(expected_searches)
+    expected_searches = {tmp_path / "Following"}
+    if album_ids == (12, 12):
+        expected_searches.add(tmp_path / "Album")
+    assert set(searches) == expected_searches
+    assert len(searches) == len(expected_searches)
     assert writes == []
     assert entries == baseline
-    assert result["processed"] == len(expected_searches), "ambiguous selected jobs need an explicit terminal outcome"
+    # A folder holding several albums is left out at planning, so it is neither
+    # searched nor counted; the other folder is still searched.
+    assert len(jobs) == len(expected_searches)
+    assert result["processed"] == len(expected_searches)
     assert result["downloaded"] == 0
-    if album_ids == (12, 13):
-        assert sum(item["reason"] == "mixed_album_folder" for item in result["job_results"]) == 2
-        assert result["skipped"] == 2, "a refusal is skipped, not failed"
-    else:
-        assert all(item["reason"] == "remote_search_returned_no_candidate" for item in result["job_results"])
+    assert all(item["reason"] == "remote_search_returned_no_candidate" for item in result["job_results"])
 
 
 @pytest.mark.parametrize("album_ids", [(12, 13), (12, 12), (None, None)], ids=["mixed", "same", "missing"])
@@ -4351,10 +4355,16 @@ def test_recovered_cover_planned_folder_recovers_only_outside_a_folder_of_severa
     case.entries[next_track] = {
         **baseline[case.tracks[0]], "path": next_track, "album": "Following", "album_id": 25, "selected_cover_path": None,
     }
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: False)
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 10_000)
     jobs = cover_refresh_planning.build_cover_refresh_jobs(case.entries)
-    folder_jobs = [[path] for path in case.tracks] if mixed else [case.tracks]
-    assert [job["track_paths"] for job in jobs] == [*folder_jobs, [next_track]]
+    # A folder holding several albums is left out at planning, never searched or counted.
+    assert len(jobs) == (1 if mixed else 2)
+    if not mixed:
+        (recovered_job,) = [job for job in jobs if job["folder"] == case.cover.parent]
+        assert recovered_job["track_paths"] == case.tracks
+        assert recovered_job["selected_cover_path"] == (
+            str(case.cover.parent / "old-cover.jpg") if album_ids == (12, 12) else None
+        )
     case.kwargs["jobs"] = jobs
     monkeypatch.setattr(
         cover_refresh_execution, "AlbumCoverCandidatePublisher",
@@ -4376,18 +4386,30 @@ def test_recovered_cover_planned_folder_recovers_only_outside_a_folder_of_severa
     monkeypatch.setattr(cover_refresh_execution, "log_job_event", lambda _config, _logger, action, **fields: events.append((action, fields)))
     result = cover_refresh_execution.run_cover_jobs(**case.kwargs)
 
-    assert processed == [case.cover.parent] * len(folder_jobs) + [next_folder], "every album keeps its own search"
-    assert result["processed"] == len(folder_jobs) + 1
-    assert persisted == ([] if mixed else [(set(case.tracks), case.cover)]) + [({next_track}, next_cover)]
+    # Queue order (worst cover first) is covered by the planning tests; here each folder runs once.
+    assert sorted(processed) == sorted([next_folder] if mixed else [case.cover.parent, next_folder])
+    assert result["processed"] == (1 if mixed else 2)
+    assert result["downloaded"] == 0
+    assert case.state["covers_downloaded"] == 0
+    assert sorted(persisted, key=lambda item: str(item[1])) == sorted(
+        ([] if mixed else [(set(case.tracks), case.cover)]) + [({next_track}, next_cover)],
+        key=lambda item: str(item[1]),
+    )
     assert case.entries[next_track]["cover_path"] == str(next_cover)
     assert case.cover.read_bytes() == b"recovered-cover-bytes"
     outcomes = [fields for action, fields in events if action == "Cover fetch outcome"]
+    assert len(outcomes) == (1 if mixed else 2)
+    assert all(outcome["downloaded"] is False for outcome in outcomes)
     if mixed:
-        assert {path: case.entries[path] for path in case.tracks} == {path: baseline[path] for path in case.tracks}
-        assert [item["reason"] for item in result["job_results"][:2]] == ["mixed_album_folder"] * 2
-        assert [item["terminal_category"] for item in outcomes[:2]] == ["skipped"] * 2
+        assert {path: case.entries[path] for path in case.tracks} == baseline
+        assert {path: case.state["file_cache"][path] for path in case.tracks} == baseline
+        assert all(outcome["folder"] == str(next_folder) for outcome in outcomes)
     else:
+        (recovered,) = [outcome for outcome in outcomes if outcome["folder"] == str(case.cover.parent)]
+        assert recovered["terminal_category"] == "skipped"
+        assert not any(item.get("recovery_conflict", False) for item in result["job_results"])
         assert all(case.entries[path]["cover_path"] == str(case.cover) for path in case.tracks)
+        assert recovered["reason"] == "satisfactory_local_cover_present"
 
 
 def test_mixed_cover_folder_does_not_suppress_independent_missing_cover_report(recovered_cover_case, monkeypatch):
@@ -4403,8 +4425,11 @@ def test_mixed_cover_folder_does_not_suppress_independent_missing_cover_report(r
         "album_id": 25, "album": "Independent", "cover_path": "missing-cover.jpg",
     }
     worker_entries = {path: dict(entry) for path, entry in case.entries.items()}
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: True)
-    case.kwargs.update(file_cache=worker_entries, jobs=cover_refresh_planning.build_cover_refresh_jobs(worker_entries))
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 100)
+    case.kwargs.update(
+        file_cache=worker_entries,
+        jobs=cover_refresh_planning.build_cover_refresh_jobs(worker_entries),
+    )
     monkeypatch.setattr(
         cover_refresh_execution, "execute_cover_job",
         lambda **_kwargs: (None, False, {"reason": "remote_search_returned_no_candidate"}),
@@ -4413,59 +4438,13 @@ def test_mixed_cover_folder_does_not_suppress_independent_missing_cover_report(r
 
     result = cover_refresh_execution.run_cover_jobs(**case.kwargs)
 
-    # Each album of the folder is searched on its own; a search that finds nothing keeps every saved cover,
-    # and the unrelated album still reports its missing file.
-    assert [item["reason"] for item in result["job_results"]] == ["selected_cover_file_missing"] * 3
+    assert [item["reason"] for item in result["job_results"]] == [
+        "selected_cover_file_missing",
+    ], "the unrelated album still reports its missing file; the mixed folder is not queued"
     assert case.entries[independent_path]["cover_path"] == "missing-cover.jpg"
     assert {path: case.entries[path] for path in case.tracks} == {path: mixed_baseline[path] for path in case.tracks}
     assert case.cover.read_bytes() == b"recovered-cover-bytes"
-    assert result["processed"] == 3
-
-
-def test_a_real_multi_album_folder_recovers_the_folder_image_per_album(recovered_cover_case, monkeypatch):
-    """Owner (11-22; strict rule 11-24): two complete albums alone in one folder each show the folder's one
-    image. Recovery re-applies it per album; each album still keeps its own search."""
-    from music_app.services import cover_refresh_planning
-
-    case = recovered_cover_case
-    folder = case.cover.parent
-    template = dict(case.entries[case.tracks[0]])
-    entries = {}
-    for album_id, album in ((12, "First"), (13, "Second")):
-        for number in (1, 2):
-            path = str(folder / f"{album}-{number:02d}.mp3")
-            entries[path] = {**template, "path": path, "album": album, "album_id": album_id,
-                             "track_number": number, "disc_number": 1, "cover_path": None}
-    case.entries.clear()
-    case.entries.update(entries)
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: False)
-    case.kwargs["jobs"] = cover_refresh_planning.build_cover_refresh_jobs(case.entries)
-    monkeypatch.setattr(
-        cover_refresh_execution, "AlbumCoverCandidatePublisher",
-        lambda *_args, **_kwargs: SimpleNamespace(begin_candidate_generation=lambda: None),
-    )
-    searched, persisted = [], []
-
-    def execute(**kwargs):
-        searched.append(kwargs["job"]["album"])
-        return case.cover, False, {"reason": "satisfactory_local_cover_present"}
-
-    def persist(_config, paths, selected, **options):
-        persisted.append((set(paths), selected))
-        options["commit_guard"](lambda: None)
-        return {"album_rows_updated": 1, "track_file_rows_updated": len(paths)}
-
-    monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", execute)
-    monkeypatch.setattr(cover_refresh_execution, "persist_cover_selection_in_shared_transaction", persist)
-
-    cover_refresh_execution.run_cover_jobs(**case.kwargs)
-
-    assert sorted(searched) == ["First", "Second"]
-    assert sorted(persisted, key=lambda item: sorted(item[0])) == [
-        ({path for path in entries if "First" in path}, case.cover),
-        ({path for path in entries if "Second" in path}, case.cover),
-    ]
-    assert {entry["cover_path"] for entry in case.entries.values()} == {str(case.cover)}
+    assert result["processed"] == 1
 
 
 def test_recovered_cover_direct_guard_rejects_mixed_album_ids(recovered_cover_case, monkeypatch):
@@ -4755,17 +4734,12 @@ def test_recovered_cover_pre_result_progress_preserves_newer_request(recovered_c
     monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", lambda **kw: (None, False, {"reason": "no_match"}))
     if parallel:
         case.kwargs.update(job_workers=2, jobs=[case.job, dict(case.job)])
-        def completed_after_new_request(futures):
+    original_verbose = case.kwargs["logger"].verbose
+    def verbose(message, *args, **kwargs):
+        original_verbose(message, *args, **kwargs)
+        if message.startswith("Cover fetch queue item"):
             case.state.update(newer)
-            yield from futures
-        monkeypatch.setattr(cover_refresh_execution, "as_completed", completed_after_new_request)
-    else:
-        original_verbose = case.kwargs["logger"].verbose
-        def verbose(message, *args, **kwargs):
-            original_verbose(message, *args, **kwargs)
-            if message.startswith("Cover fetch queue item"):
-                case.state.update(newer)
-        monkeypatch.setattr(case.kwargs["logger"], "verbose", verbose)
+    monkeypatch.setattr(case.kwargs["logger"], "verbose", verbose)
     cover_refresh_execution.run_cover_jobs(**case.kwargs)
     assert {key: case.state[key] for key in newer} == newer
 
@@ -5064,7 +5038,8 @@ def test_run_cover_jobs_stops_authority_writes_when_progress_is_superseded(
 
 
 def test_run_cover_jobs_ends_the_generation_of_a_job_that_raised(config, logger, library_state, monkeypatch):
-    """A job whose search raised (serial pass) still ends the snapshot generation it published into."""
+    """A job whose search raised still ends the snapshot generation it published into; the pass records the
+    failure as that album's outcome and goes on (main's cover lookup, 0.11.64)."""
     track_path = (config["MUSIC_DIR"] / "Artist" / "Raised" / "song.mp3").resolve()
     track_path.parent.mkdir(parents=True, exist_ok=True)
     track_path.write_bytes(b"track")
@@ -5106,27 +5081,28 @@ def test_run_cover_jobs_ends_the_generation_of_a_job_that_raised(config, logger,
     monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", execute)
     monkeypatch.setattr(cover_refresh_execution, "log_job_event", lambda *_args, **_kwargs: None)
 
-    with pytest.raises(RuntimeError, match="provider blew up"):
-        cover_refresh_execution.run_cover_jobs(
-            get_state=lambda: library_state,
-            config={**config, "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://covers"},
-            logger=logger,
-            cache_lock=threading.Lock(),
-            jobs=[{
-                "album_id": 102, "album_key": "artist::raised", "folder": track_path.parent, "artist": "Artist",
-                "album": "Raised", "track_paths": [str(track_path)], "cover_selection_origin": None,
-            }],
-            file_cache=file_cache,
-            separate_release_keys=set(),
-            image_extensions={".jpg"},
-            user_agent="Album Haven Test",
-            cover_cache=SimpleNamespace(save=lambda: None),
-            scan_generation=4,
-            cover_generation=3,
-            job_workers=1,
-        )
+    result = cover_refresh_execution.run_cover_jobs(
+        get_state=lambda: library_state,
+        config={**config, "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://covers"},
+        logger=logger,
+        cache_lock=threading.Lock(),
+        jobs=[{
+            "album_id": 102, "album_key": "artist::raised", "folder": track_path.parent, "artist": "Artist",
+            "album": "Raised", "track_paths": [str(track_path)], "cover_selection_origin": None,
+        }],
+        file_cache=file_cache,
+        separate_release_keys=set(),
+        image_extensions={".jpg"},
+        user_agent="Album Haven Test",
+        cover_cache=SimpleNamespace(save=lambda: None),
+        scan_generation=4,
+        cover_generation=3,
+        job_workers=1,
+    )
 
-    assert writes == [("publish", 102), ("fail", 102)]
+    assert [item["reason"] for item in result["job_results"]] == ["exception"]
+    # The recorded outcome settles the generation once, as every finished album does.
+    assert writes == [("publish", 102), ("complete", 102)]
 
 
 @pytest.mark.parametrize(
@@ -6411,3 +6387,47 @@ def test_rescan_cover_pass_reports_itself_as_the_cover_phase_and_stops_when_canc
     submissions[0]()
     assert [entry[:2] for entry in seen] == [(True, True)] * 3
     assert build_cover_progress_status(library_state)["covers_in_progress"] is False
+
+
+def test_cover_lookup_keeps_going_while_a_scan_runs_and_stops_for_a_newer_scan(recovered_cover_case, monkeypatch):
+    case = recovered_cover_case
+    searched = []
+
+    def execute_cover_job(**kwargs):
+        searched.append(kwargs["job"]["folder"])
+        if len(searched) == 2:
+            case.state["scan_generation"] = 5  # A newer scan starts.
+        return None, False, {"reason": "no_match"}
+
+    monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", execute_cover_job)
+    case.state.update(scan_generation=4, scan_in_progress=True, cover_generation=2)
+    case.kwargs.update(
+        jobs=[case.job, dict(case.job), dict(case.job)], job_workers=1,
+        scan_generation=4, cover_generation=2,
+    )
+
+    result = cover_refresh_execution.run_cover_jobs(**case.kwargs)
+
+    assert len(searched) == 2, "the running scan did not stop it; the newer scan did, before the third album"
+    assert result["changed"] is False
+
+
+@pytest.mark.parametrize(
+    ("covers_run_mode", "lookup_cancelled"),
+    [("background", True), ("manual", False)],
+)
+def test_cancelling_a_scan_stops_only_the_automatic_lookup(covers_run_mode, lookup_cancelled):
+    library_state = {
+        "scan_in_progress": True,
+        "scan_generation": 4,
+        "covers_in_progress": True,
+        "covers_run_mode": covers_run_mode,
+        "cover_generation": 7,
+    }
+
+    assert state_module.cancel_background_refresh_for_state(library_state)
+
+    assert library_state["scan_in_progress"] is False
+    # The app reads as idle at once, so Full Rescan is offered right after a cancel.
+    assert library_state["covers_in_progress"] is (not lookup_cancelled)
+    assert library_state["cover_generation"] == (8 if lookup_cancelled else 7)

@@ -7,31 +7,33 @@ Every JSON request body passes through `resolve_cover_references`, the reverse m
 client can only name a cover the server named for it. A path the server cannot name for the
 actor's library leaves as null (or an unavailable URL), never as itself.
 
-Each track `path` that names a track file of the actor's library also leaves with its `track_id`
-(`publish_track_references`), which the routes that play or open a track accept instead of the path.
-
-Anyone who may not read library paths receives none (COL-07): every JSON string that is a library path
-leaves as its track's member reference, or as "" when it names no track file of the actor's library
-(`withhold_library_paths`). Member references in a query string or JSON body reach the routes as the
-paths they name (`resolve_member_track_references`); the playback socket resolves its own controls.
+Track files get the same treatment without a field list: every track path in a response, under
+any field, leaves as its opaque reference (`publish_track_references`), and every reference of the
+actor's library in a request body or query string arrives at the route as its path again
+(`resolve_track_references`, `resolve_track_query`). Fields that show real locations, or name the
+folders to open, reach only actors with the capability `GATED_FIELDS` names for them.
 """
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable, Mapping
+import hashlib
+import hmac
 from html import escape, unescape
 import json
 import logging
 import re
-from pathlib import Path
+import secrets
 from urllib.parse import parse_qsl, unquote, urlencode
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
+from music_app.services.album_local_membership import DISC_FOLDER as _DISC_FOLDER
 from music_app.services.cover_references import CANDIDATE, COVER, REFERENCE_PATTERN, cover_library_id
 from music_app.services.current_actor_asgi import current_actor_from_request
-from music_app.services.track_references import MEMBER_TRACK_PREFIX, member_track_reference, member_track_value
+from music_app.services.policy_asgi import allowed_actions_for_request
 
 # Server field -> (client field, reference kind). Lookup candidates are the only `candidate`s.
 OUTBOUND_FIELDS: Mapping[str, tuple[str, str]] = {
@@ -43,16 +45,11 @@ OUTBOUND_FIELDS: Mapping[str, tuple[str, str]] = {
     "coverPath": ("coverRef", COVER),
     "candidate_cover_path": ("candidate_cover_ref", CANDIDATE),
     "selected_source_cover_path": ("selected_source_cover_ref", CANDIDATE),
-    # Cover Look Up's pending-save prediction: the album folder's cover.jpg and the backup a save makes of it.
-    "cover_jpg_cover_path": ("cover_jpg_ref", CANDIDATE),
-    "cover_backup_cover_path": ("cover_backup_ref", CANDIDATE),
 }
 # Client field -> server field. `source_cover_ref` is the image a cover lookup action names.
 INBOUND_FIELDS: Mapping[str, str] = {
     **{client: server for server, (client, _kind) in OUTBOUND_FIELDS.items()},
     "source_cover_ref": "source_path",
-    # The card a lookup selects after deleting the selected one.
-    "next_cover_ref": "next_cover_path",
 }
 UNAVAILABLE_COVER_URL = "/cover/unavailable"
 _LOGGER = logging.getLogger(__name__)
@@ -66,8 +63,48 @@ _LEGACY_URL = re.compile(r'/cover\?path=([^"\'\s<>&\\]*)(&amp;|&|\\u0026)?')
 _MARKERS = tuple(f'"{field}"' for field in OUTBOUND_FIELDS) + ("data-cover-path=", "/cover?path=")
 _INBOUND_MARKERS = tuple(f'"{field}"' for field in INBOUND_FIELDS)
 
-_TRACK_PATH_JSON = re.compile(r'"path"(\s*:\s*)("(?:[^"\\]|\\.)*")')
-_TRACK_MARKER = '"path"'
+# Track files are named by their extension (config `SUPPORTED_EXTENSIONS`).
+_TRACK_EXTENSIONS = (".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav")
+_EXTENSION_PATTERN = "|".join(extension[1:] for extension in _TRACK_EXTENSIONS)
+# A track extension that ends a JSON string or comes before its `::` suffix.
+_TRACK_END = re.compile(r'\.(?:%s)(?="|::)' % _EXTENSION_PATTERN, re.I)
+_HTML_TRACK_ATTRIBUTE = re.compile(r'(\s[\w:.-]+=")([^"<>]*?\.(?:%s)(?:::[^"<>]*)?)"' % _EXTENSION_PATTERN, re.I)
+_HTML_SCRIPT = re.compile(r"<script\b[^>]*>(.*?)</script>", re.I | re.S)
+_ABSOLUTE_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
+_WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
+# A track path as the last parameter of a URL (`/track?path=`, `/album-details?track_path=`).
+_PATH_PARAMETER = re.compile(r"([?&](?:track_)?path=)([^&#]*)$")
+PATHS_READ = "library.paths.read"
+# Field -> the capability an actor needs to receive it; anyone else gets null. The display fields
+# hold real locations (owner surfaces); `open_directory_ref` names the folders to open.
+GATED_FIELDS: Mapping[str, str] = {
+    "display_path": PATHS_READ,
+    "scan_current_path": PATHS_READ,
+    "covers_current_folder": PATHS_READ,
+    "open_directory_ref": "library.files.open_location",
+}
+_DISPLAY_FIELDS = sorted(field for field, action in GATED_FIELDS.items() if action == PATHS_READ)
+_GATED_JSON = re.compile(
+    r'"(%s)"(\s*:\s*)("(?:[^"\\]|\\.)*"|\[\s*(?:"(?:[^"\\]|\\.)*"\s*,?\s*)*\]|null)' % "|".join(GATED_FIELDS)
+)
+_KEY_LOOKBEHIND = 64
+_KEY_AFTER = re.compile(r"\s*:")
+_INBOUND_TRACK = re.compile(r'"([A-Za-z0-9_-]{22})((?:::(?:[^"\\]|\\.)*)?)"')
+_INBOUND_QUERY_VALUE = re.compile(rb"=[A-Za-z0-9_-]{22}(?:&|$)")
+# Owner surfaces whose payloads name tracks by `path` members (Problematic Files, moves, folder
+# files): an actor who may read paths also gets each such track's location. The other owner
+# surfaces (open location, log history, library roots) show folders, which no track rule touches.
+# The album payloads Edit Tags opens from (the gallery's first page, its views, album details): an
+# owner who may read paths keeps the editor's folder label and row tooltips (owner, 2026-12-01).
+ALBUM_TRACK_ROUTES = frozenset({"/", "/bootstrap-data", "/view-data", "/album-details"})
+OWNER_SURFACE_ROUTES = (
+    "/utilities/problematic-files",
+    "/utilities/move-album",
+    "/utilities/rules/problem-ignores",
+    "/utilities/tag-editor/folder-files",
+)
+# Folder names are keyed per server run; they never leave as anything a path can be recovered from.
+_FOLDER_KEY = secrets.token_bytes(32)
 
 # `(library_id, {path: kind}) -> {path: reference}`; `(library_id, references) -> {reference: path}`.
 NameCovers = Callable[[int, Mapping[str, str]], Mapping[str, str]]
@@ -76,12 +113,6 @@ ResolveCovers = Callable[[int, set[str]], Mapping[str, str]]
 NameTracks = Callable[[int, set[str]], Mapping[str, str]]
 # `(library_id, references) -> {reference: path}` for those of the library.
 ResolveTracks = Callable[[int, set[str]], Mapping[str, str]]
-
-_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
-_WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/]|\\\\")
-# A Windows drive or UNC path as JSON spells it (backslashes escaped).
-_WINDOWS_PATH_MARKER = re.compile(r'[A-Za-z]:(?:\\\\|/)|\\\\\\\\')
-_PATH_VALUE_BEFORE = re.compile(r'"path"\s*:\s*$')
 
 
 def carries_cover_paths(text: str) -> bool:
@@ -135,126 +166,230 @@ def publish_cover_references(text: str, library_id: int | None, name_covers: Nam
 
 
 def carries_track_paths(text: str) -> bool:
-    return _TRACK_MARKER in text
+    return _TRACK_END.search(text) is not None
 
 
-def publish_track_references(text: str, library_id: int | None, name_tracks: NameTracks) -> str:
-    """`text` with a `track_id` after every `path` that names a track file (one naming call per text).
+def carries_gated_fields(text: str) -> bool:
+    return any(f'"{field}"' in text for field in GATED_FIELDS)
 
-    Track references are additive while paths still leave too: a store that cannot answer leaves
-    the text as it was rather than failing a response the route already built.
-    """
-    if library_id is None:
-        return text
+
+def withhold_gated_fields(text: str, allowed: Callable[[str], bool]) -> str:
+    """`text` with each field of `GATED_FIELDS` the actor may not see set to null."""
+    def field(match: re.Match) -> str:
+        if allowed(GATED_FIELDS[match.group(1)]) or match.group(3) == "null":
+            return match.group(0)
+        return f'"{match.group(1)}"{match.group(2)}null'
+
+    return _GATED_JSON.sub(field, text)
+
+
+def _escaped(text: str, index: int) -> bool:
+    backslashes = 0
+    while index - backslashes - 1 >= 0 and text[index - backslashes - 1] == "\\":
+        backslashes += 1
+    return backslashes % 2 == 1
+
+
+def _quote_after(text: str, position: int, end: int) -> int:
+    index = text.find('"', position, end)
+    while index >= 0 and _escaped(text, index):
+        index = text.find('"', index + 1, end)
+    return index
+
+
+def _quote_before(text: str, begin: int, position: int) -> int:
+    index = text.rfind('"', begin, position)
+    while index >= 0 and _escaped(text, index):
+        index = text.rfind('"', begin, index)
+    return index
+
+
+def _track_strings(text: str, begin: int, end: int):
+    """`(start, end)` of each JSON string (quotes included) in `text[begin:end]` with a track
+    extension at its end or before a `::`. Found from the extensions, so a payload of names and
+    numbers costs one scan in C, not a step per string."""
+    covered = begin
+    for match in _TRACK_END.finditer(text, begin, end):
+        if match.start() < covered:
+            continue
+        close = _quote_after(text, match.end(), end)
+        opening = _quote_before(text, covered, match.start())
+        if close < 0 or opening < 0:
+            continue
+        covered = close + 1
+        yield opening, covered
+
+
+def _member_key(text: str, begin: int, start: int) -> str | None:
+    """The key of the JSON member whose value starts at `start`, if it is one."""
+    index = start - 1
+    while index >= begin and text[index] in " \t\r\n":
+        index -= 1
+    if index < begin or text[index] != ":":
+        return None
+    index -= 1
+    while index >= begin and text[index] in " \t\r\n":
+        index -= 1
+    if index < begin or text[index] != '"':
+        return None
+    opening = _quote_before(text, max(begin, index - _KEY_LOOKBEHIND), index)
+    return text[opening + 1:index] if opening >= 0 else None
+
+
+def _decoded_json_string(raw: str) -> str | None:
+    if "\\" not in raw:
+        return raw
     try:
-        # HTML can hold "path": "..." strings that are not JSON; any such failure skips the naming.
-        matches = [(match, _json_string(match.group(2))) for match in _TRACK_PATH_JSON.finditer(text)]
-        paths = {path for _match, path in matches if path}
-        references = dict(name_tracks(library_id, paths)) if paths else {}
-    except Exception as error:
-        _LOGGER.warning("track references: naming failed (%s); the response leaves without them", type(error).__name__)
+        value = json.loads(f'"{raw}"')
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _track_path_in(value: str) -> tuple[str, str, str] | None:
+    """`(prefix, path, suffix)` when `value` names a track by its absolute path: the whole value,
+    the path with a `::...` suffix (row keys, `open_directory_ref`), or a URL whose last
+    `path`/`track_path` parameter is the path (prefix: the URL up to it). Else None."""
+    head, separator, tail = value.partition("::")
+    url = _PATH_PARAMETER.search(head)
+    prefix, path = (head[:url.start(2)], unquote(url.group(2))) if url else ("", head)
+    if not _ABSOLUTE_PATH.match(path) or not path.lower().endswith(_TRACK_EXTENSIONS):
+        return None
+    return prefix, path, separator + tail
+
+
+def _split_folder(path: str) -> tuple[str, str]:
+    windows = "\\" in path or bool(_WINDOWS_DRIVE.match(path))
+    index = max(path.rfind("\\"), path.rfind("/")) if windows else path.rfind("/")
+    return (path[:index], path[index + 1:]) if index >= 0 else ("", path)
+
+
+def album_folder(path: str) -> str:
+    """The album folder holding a track file: its folder, or that folder's parent for a disc
+    folder (`physical_album_root`, without pathlib: it runs once per track of a response)."""
+    folder, _name = _split_folder(path)
+    parent, folder_name = _split_folder(folder)
+    if parent and _DISC_FOLDER.search(folder_name):
+        folder = parent
+    return folder.casefold() if "\\" in path or _WINDOWS_DRIVE.match(path) else folder
+
+
+def folder_id(library_id: int, path: str) -> str:
+    """An opaque name for the album folder holding `path` (disc folders count as their parent).
+    Keyed per server run: compare it only between tracks of payloads from the same run."""
+    message = f"{library_id}\0{album_folder(path)}".encode("utf-8")
+    return base64.urlsafe_b64encode(hmac.new(_FOLDER_KEY, message, hashlib.sha256).digest()[:18]).decode("ascii")
+
+
+def _track_fields(library_id: int, path: str, reference: str, display: bool, folders: dict[str, str]) -> str:
+    folder, name = _split_folder(path)
+    if folder not in folders:
+        folders[folder] = folder_id(library_id, path)
+    extension = name.rpartition(".")[2].lower()
+    # References, folder ids and track extensions are plain ASCII; only names need escaping.
+    fields = (
+        f', "track_id": "{reference}", "file_name": {json.dumps(name)}, "file_format": "{extension}"'
+        f', "folder_id": "{folders[folder]}"'
+    )
+    return fields + (f', "display_path": {json.dumps(path)}' if display else "")
+
+
+def publish_track_references(
+    text: str, library_id: int | None, name_tracks: NameTracks, *, html: bool = False, display_paths: bool = False
+) -> str:
+    """`text` with every track file path replaced by its reference (one naming call per text).
+
+    A track path is an absolute path with a track extension, as a whole string or followed by a
+    `::` suffix, or as the last parameter of a URL. In JSON it is a string anywhere, a value or a
+    key; in HTML an attribute value or a string inside a script. A `"path"` member that names a
+    track is followed by the track's `track_id`, `file_name`, `file_format` and `folder_id`, and by
+    its `display_path` when `display_paths` (owner surfaces, for actors who may read paths). A path
+    the store cannot name (another library's, a file not in the inventory, no actor library)
+    leaves as null (`""` as a key or an attribute), never as itself. `GATED_FIELDS` are left as
+    they are (`withhold_gated_fields` decides those). A store that cannot answer raises; the
+    boundary then refuses the response rather than let a path leave.
+    """
+    if not carries_track_paths(text):
         return text
-    if not references:
-        return text
-    pieces, start = [], 0
-    for match, path in matches:
-        reference = references.get(path)
-        if reference:
-            pieces += [text[start:match.end()], f', "track_id"{match.group(1)}{json.dumps(reference)}']
-            start = match.end()
-    return "".join(pieces) + text[start:]
-
-
-def _is_library_path(value: str, posix_roots: tuple[str, ...]) -> bool:
-    if len(value) < 4:
-        return False
-    if _WINDOWS_PATH.match(value):
-        return True
-    return value.startswith("/") and any(
-        value == root or value.startswith(root.rstrip("/") + "/") for root in posix_roots)
-
-
-def withhold_library_paths(text: str, library_id: int | None, name_tracks: NameTracks, posix_roots: tuple[str, ...]) -> str:
-    """For an actor who may not read paths: `text` with every JSON string that is a library path (a Windows
-    drive or UNC path, or one under a POSIX library root) replaced by its track's member reference, or by ""
-    when it names no track file of the actor's library, and each such `path` followed by its `track_id`.
-    One naming call per text; a store that cannot answer withholds every path."""
-    if _WINDOWS_PATH_MARKER.search(text) is None and not any(f'"{root}' in text for root in posix_roots):
-        return text
-    found = []
-    for match in _JSON_STRING.finditer(text):
-        literal = match.group(0)
-        if "/" not in literal and "\\" not in literal:
-            continue
-        try:
-            value = json.loads(literal)
-        except ValueError:
-            continue
-        if isinstance(value, str) and _is_library_path(value, posix_roots):
-            found.append((match, value))
+    regions = [(match.start(1), match.end(1)) for match in _HTML_SCRIPT.finditer(text)] if html else [(0, len(text))]
+    found: list[tuple[int, int, str, str, str, str]] = []  # (start, end, path, context, prefix, suffix)
+    parsed: dict[str, tuple[str, str, str] | None] = {}  # A track's path and key are the same string.
+    for begin, end in regions:
+        for start, stop in _track_strings(text, begin, end):
+            raw = text[start + 1:stop - 1]
+            if raw not in parsed:
+                value = _decoded_json_string(raw)
+                parsed[raw] = _track_path_in(value) if value is not None else None
+            named = parsed[raw]
+            if named is None:
+                continue
+            key = _member_key(text, begin, start)
+            if key in _DISPLAY_FIELDS:
+                continue
+            if _KEY_AFTER.match(text, stop):
+                context = "key"
+            elif key == "path" and not named[0] and not named[2]:
+                context = "path"
+            else:
+                context = "value"
+            found.append((start, stop, named[1], context, named[0], named[2]))
+    if html:
+        for match in _HTML_TRACK_ATTRIBUTE.finditer(text):
+            if any(begin <= match.start() < end for begin, end in regions):
+                continue
+            named = _track_path_in(unescape(match.group(2)))
+            if named is not None:
+                found.append((match.start(2), match.end(2), named[1], "attribute", named[0], named[2]))
     if not found:
         return text
-    references: Mapping[str, str] = {}
-    if library_id is not None:
-        try:
-            references = name_tracks(library_id, {value for _match, value in found})
-        except Exception as error:
-            _LOGGER.warning("track references: naming failed (%s); every path is withheld", type(error).__name__)
-    pieces, start = [], 0
-    for match, path in found:
+    references = dict(name_tracks(library_id, {item[2] for item in found})) if library_id is not None else {}
+    pieces, position, folders = [], 0, {}
+    for start, end, path, context, prefix, suffix in sorted(found):
         reference = references.get(path)
-        pieces += [text[start:match.start()], json.dumps(member_track_value(reference, path) if reference else "")]
-        if reference and _PATH_VALUE_BEFORE.search(text[max(0, match.start() - 16):match.start()]):
-            pieces.append(f', "track_id": {json.dumps(reference)}')
-        start = match.end()
-    return "".join(pieces) + text[start:]
+        named = prefix + reference + suffix if reference else None
+        if context == "attribute":
+            replacement = escape(named or "")
+        elif context == "key":
+            replacement = json.dumps(named or "")
+        else:
+            replacement = json.dumps(named)
+            if named and context == "path":
+                replacement += _track_fields(library_id, path, reference, display_paths, folders)
+        pieces += [text[position:start], replacement]
+        position = end
+    return "".join(pieces) + text[position:]
 
 
-def resolve_member_track_references(text: str, library_id: int | None, resolve_tracks: ResolveTracks) -> str:
-    """A JSON text with every member track reference replaced by the path it names in the actor's library;
-    an unknown or foreign one stays as it was, so the route answers not found."""
-    if MEMBER_TRACK_PREFIX not in text or library_id is None:
+def resolve_track_references(text: str, library_id: int | None, resolve_tracks: ResolveTracks) -> str:
+    """A JSON request body with every string that is a track reference of the actor's library
+    (whole, or before a `::` suffix) replaced by its path, as a value or a key. Anything else, an
+    unknown or another library's reference included, is left as it was: the route then finds no
+    such track."""
+    matches = list(_INBOUND_TRACK.finditer(text))
+    if not matches or library_id is None:
         return text
-    found = []
-    for match in _JSON_STRING.finditer(text):
-        if MEMBER_TRACK_PREFIX not in match.group(0):
-            continue
-        try:
-            reference = member_track_reference(json.loads(match.group(0)))
-        except ValueError:
-            continue
-        if reference:
-            found.append((match, reference))
-    paths = _resolved_tracks(library_id, {reference for _match, reference in found}, resolve_tracks)
+    paths = dict(resolve_tracks(library_id, {match.group(1) for match in matches}))
     if not paths:
         return text
-    pieces, start = [], 0
-    for match, reference in found:
-        if reference in paths:
-            pieces += [text[start:match.start()], json.dumps(paths[reference])]
-            start = match.end()
-    return "".join(pieces) + text[start:]
+
+    def path(match: re.Match) -> str:
+        found = paths.get(match.group(1))
+        return json.dumps(found)[:-1] + match.group(2) + '"' if found else match.group(0)
+
+    return _INBOUND_TRACK.sub(path, text)
 
 
-def resolve_member_track_query(query: bytes, library_id: int | None, resolve_tracks: ResolveTracks) -> bytes:
-    """A query string with every member track reference replaced by the path it names, as above."""
-    if MEMBER_TRACK_PREFIX.encode() not in query or library_id is None:
-        return query
-    pairs = parse_qsl(query.decode("latin-1"), keep_blank_values=True)
-    paths = _resolved_tracks(library_id, {ref for _key, value in pairs if (ref := member_track_reference(value))}, resolve_tracks)
+def resolve_track_query(query_string: bytes, library_id: int | None, resolve_tracks: ResolveTracks) -> bytes:
+    """A query string with each parameter value that is a track reference of the actor's library
+    replaced by its path. `track` is left as it is: the routes that take it resolve it themselves."""
+    pairs = parse_qsl(query_string.decode("latin-1"), keep_blank_values=True)
+    wanted = {value for key, value in pairs if key != "track" and REFERENCE_PATTERN.fullmatch(value)}
+    if not wanted or library_id is None:
+        return query_string
+    paths = dict(resolve_tracks(library_id, wanted))
     if not paths:
-        return query
-    return urlencode([(key, paths.get(member_track_reference(value) or "", value)) for key, value in pairs]).encode("latin-1")
-
-
-def _resolved_tracks(library_id: int, references: set[str], resolve_tracks: ResolveTracks) -> Mapping[str, str]:
-    if not references:
-        return {}
-    try:
-        return resolve_tracks(library_id, references)
-    except Exception as error:
-        _LOGGER.warning("track references: lookup failed (%s); answered not found", type(error).__name__)
-        return {}
+        return query_string
+    return urlencode([(key, value if key == "track" else paths.get(value, value)) for key, value in pairs]).encode("ascii")
 
 
 def resolve_cover_references(text: str, library_id: int | None, resolve_covers: ResolveCovers) -> str:
@@ -274,15 +409,28 @@ def resolve_cover_references(text: str, library_id: int | None, resolve_covers: 
 
 
 def _with_references(
-    text: str, library_id: int | None, name_covers: NameCovers, name_tracks: NameTracks,
-    withheld_under: tuple[str, ...] | None,
+    text: str,
+    library_id: int | None,
+    name_covers: NameCovers,
+    name_tracks: NameTracks,
+    allowed: Callable[[str], bool],
+    *,
+    html: bool,
+    owner_surface: bool,
 ) -> str:
-    """Covers named, then tracks: beside their paths for a path reader, else in their place
-    (`withheld_under` holds the POSIX library roots of an actor who may not read paths)."""
+    if carries_gated_fields(text):
+        text = withhold_gated_fields(text, allowed)
     text = publish_cover_references(text, library_id, name_covers)
-    if withheld_under is None:
-        return publish_track_references(text, library_id, name_tracks)
-    return withhold_library_paths(text, library_id, name_tracks, withheld_under)
+    if not carries_track_paths(text):
+        return text
+    display_paths = owner_surface and allowed(PATHS_READ)
+    return publish_track_references(text, library_id, name_tracks, html=html, display_paths=display_paths)
+
+
+def _with_paths(text: str, library_id: int | None, resolve_covers: ResolveCovers, resolve_tracks: ResolveTracks) -> str:
+    if carries_cover_references(text):
+        text = resolve_cover_references(text, library_id, resolve_covers)
+    return resolve_track_references(text, library_id, resolve_tracks)
 
 
 _REWRITTEN_CONTENT_TYPES = ("application/json", "text/html")
@@ -299,31 +447,6 @@ def _with_length(headers: list[tuple[bytes, bytes]], length: int) -> list[tuple[
     ]
 
 
-def _may_carry_library_paths(text: str) -> bool:
-    return '"/' in text or _WINDOWS_PATH_MARKER.search(text) is not None
-
-
-def _reads_paths(request: Request) -> bool:
-    """Whether the request's (resolved) actor may read library paths; any failure reads none."""
-    # Imported here: app_copy imports this module, and loading `config` early fixes MUSIC_DIR too soon.
-    from music_app.services.policy_asgi import allowed_actions_for_request
-
-    try:
-        return bool(allowed_actions_for_request(request, ("library.paths.read",)).as_payload().get("library.paths.read"))
-    except Exception:
-        return False
-
-
-def _posix_roots(config) -> tuple[str, ...]:
-    from music_app.services.library_roots import configured_library_root_paths_snapshot
-
-    try:
-        roots = configured_library_root_paths_snapshot(config)
-    except Exception:
-        return ()
-    return tuple(str(Path(root)).replace("\\", "/") for root in roots if str(root).startswith("/"))
-
-
 class CoverReferenceBoundary:
     """Pure ASGI middleware over every HTTP response; installed inside the private route boundary."""
 
@@ -338,23 +461,15 @@ class CoverReferenceBoundary:
         store = getattr(scope["app"].state, "cover_reference_store", None)
         track_store = getattr(scope["app"].state, "track_reference_store", None)
 
-        async def actor():
+        async def library_id() -> int | None:
             # The private boundary normally resolved the actor already; the lookup is cached.
-            if state.get("current_actor") is None:
+            actor = state.get("current_actor")
+            if actor is None:
                 try:
-                    await current_actor_from_request(Request(scope))
+                    actor = await current_actor_from_request(Request(scope))
                 except Exception:
                     return None
-            return state.get("current_actor")
-
-        async def library_id() -> int | None:
-            return cover_library_id(await actor())
-
-        async def withheld_under() -> tuple[str, ...] | None:
-            """None for a path reader; else the POSIX library roots its responses withhold paths under."""
-            if await actor() is not None and _reads_paths(Request(scope)):
-                return None
-            return _posix_roots(scope["app"].state.config)
+            return cover_library_id(actor)
 
         def name_covers(library, wanted):
             return store.references_for(library, wanted) if store is not None else {}
@@ -368,10 +483,25 @@ class CoverReferenceBoundary:
         def resolve_tracks(library, references):
             return track_store.paths_for(library, references) if track_store is not None else {}
 
-        query = scope.get("query_string") or b""
-        if MEMBER_TRACK_PREFIX.encode() in query:
-            resolved_query = await run_in_threadpool(resolve_member_track_query, query, await library_id(), resolve_tracks)
-            scope = {**scope, "query_string": resolved_query}
+        decisions: dict[str, bool] = {}
+
+        def allowed(action: str) -> bool:
+            # The same evaluator as route authority; no actor (or no answer) allows nothing.
+            if action not in decisions:
+                try:
+                    payload = allowed_actions_for_request(Request(scope), (action,)).as_payload()
+                    decisions[action] = payload.get(action) is True
+                except Exception:
+                    decisions[action] = False
+            return decisions[action]
+
+        query_string = scope.get("query_string") or b""
+        if _INBOUND_QUERY_VALUE.search(query_string):
+            # Only a parameter that is a reference of the actor's library is replaced by its path.
+            resolved_query = await run_in_threadpool(resolve_track_query, query_string, await library_id(), resolve_tracks)
+            if resolved_query != query_string:
+                scope = {**scope, "query_string": resolved_query}
+
         headers = list(scope.get("headers") or [])
         if scope["method"] in _BODY_METHODS and "application/json" in _header(headers, b"content-type").lower():
             request_chunks = []
@@ -384,12 +514,10 @@ class CoverReferenceBoundary:
                     break
             body = b"".join(request_chunks)
             text = body.decode("utf-8", errors="surrogateescape")
-            rewritten = text
-            if carries_cover_references(text):
-                rewritten = await run_in_threadpool(resolve_cover_references, text, await library_id(), resolve_covers)
-            if MEMBER_TRACK_PREFIX in rewritten:
-                rewritten = await run_in_threadpool(
-                    resolve_member_track_references, rewritten, await library_id(), resolve_tracks)
+            if carries_cover_references(text) or _INBOUND_TRACK.search(text):
+                rewritten = await run_in_threadpool(_with_paths, text, await library_id(), resolve_covers, resolve_tracks)
+            else:
+                rewritten = text
             if rewritten is not text:
                 body = rewritten.encode("utf-8", errors="surrogateescape")
                 scope = {**scope, "headers": _with_length(headers, len(body))}
@@ -426,13 +554,25 @@ class CoverReferenceBoundary:
             body = b"".join(chunks)
             text = body.decode("utf-8", errors="surrogateescape")
             headers = list(start.get("headers") or [])
-            withheld = await withheld_under() if _may_carry_library_paths(text) else None
-            if withheld is not None or carries_cover_paths(text) or carries_track_paths(text):
-                published = await run_in_threadpool(
-                    _with_references, text, await library_id(), name_covers, name_tracks, withheld)
+            status = start.get("status", 200)
+            if carries_cover_paths(text) or carries_track_paths(text) or carries_gated_fields(text):
+                html = _header(headers, b"content-type").lower().startswith("text/html")
+                route = scope.get("path", "")
+                owner_surface = route.startswith(OWNER_SURFACE_ROUTES) or route in ALBUM_TRACK_ROUTES
+                try:
+                    published = await run_in_threadpool(
+                        _with_references, text, await library_id(), name_covers, name_tracks, allowed,
+                        html=html, owner_surface=owner_surface,
+                    )
+                except Exception as error:
+                    # A track path never leaves as itself: without its reference there is no response.
+                    _LOGGER.warning("track references: naming failed (%s); the response was refused", type(error).__name__)
+                    status, published = 503, json.dumps({"ok": False, "error": "The library is busy. Try again."})
+                    headers = [(key, value) for key, value in headers if key.lower() != b"content-type"]
+                    headers.append((b"content-type", b"application/json"))
                 body = published.encode("utf-8", errors="surrogateescape")
                 headers = _with_length(headers, len(body))
-            await send({**start, "headers": headers})
+            await send({**start, "status": status, "headers": headers})
             await send({"type": "http.response.body", "body": body, "more_body": False})
 
         await self.app(scope, receive, send_published)

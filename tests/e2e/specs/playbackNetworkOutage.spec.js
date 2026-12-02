@@ -1094,7 +1094,9 @@ test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500
   test.setTimeout(6 * 60 * 1000);
   const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
   const player = globalPlayerActions.globalPlayer;
-  const { localPlaycount } = utilityIntegrationsActions.utilityIntegrationsTab;
+  const { fullPlays, partialPlays } = utilityIntegrationsActions.utilityIntegrationsTab;
+  // A saved listen is a full or a partial play, by how much of the song was heard.
+  const shownPlays = async () => Number(await fullPlays.textContent()) + Number(await partialPlays.textContent());
   const historyAlert = player.listenHistoryAlert;
   const shownSeconds = async () => displayedSeconds(await player.time.textContent());
   let paths = {};
@@ -1116,7 +1118,7 @@ test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500
     await utilityTabBarActions.openTab('integrations');
     await utilityIntegrationsActions.waitForReady();
     await utilityIntegrationsActions.utilityIntegrationsTab.scrobbling.click();
-    await expect(localPlaycount).toBeVisible();
+    await expect(fullPlays).toBeVisible();
   };
 
   try {
@@ -1124,7 +1126,7 @@ test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500
       await page.goto(`${relay.origin}/?surface=albums`);
       await galleryActions.waitForGalleryReady();
       await openPlaybackStatistics();
-      playcountBefore = Number(await localPlaycount.textContent());
+      playcountBefore = await shownPlays();
       expect(Number.isInteger(playcountBefore)).toBe(true);
       await settingsModalAppBarActions.closeSettings();
       paths = await openPlaybackAlbum({ page, galleryActions, navigationPanelActions, trackModalActions }, relay.origin);
@@ -1172,7 +1174,7 @@ test("FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500
       await player.playButton.click();
       await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
       await openPlaybackStatistics();
-      await expect(localPlaycount).toHaveText(String(playcountBefore + 1), { timeout: 15_000 });
+      await expect.poll(shownPlays, { timeout: 15_000 }).toBe(playcountBefore + 1);
       await settingsModalAppBarActions.closeSettings();
       watchingAlerts = false;
       await alertWatch;

@@ -462,6 +462,13 @@ export class GalleryPage extends BasePage {
     }, { noticeSelector: '#app-copy-offline-notice', cardSelector: this.albumCard.cardSelector });
   }
 
+  // When the browser began receiving the page now on screen, in epoch ms: nothing that page shows,
+  // such as the kept-library line, can have been on screen before it.
+  async readDocumentReceivedAt() {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the navigation timing entry.
+    return this.page.evaluate(() => performance.timeOrigin + performance.getEntriesByType('navigation')[0].responseStart);
+  }
+
   headingByArtistName(artistName) {
     return this.artistHeadings.filter({ hasText: exactNormalizedText(artistName) }).first();
   }

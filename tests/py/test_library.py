@@ -1575,14 +1575,14 @@ def test_normalize_album_preview_payload_applies_shared_preview_defaults(monkeyp
             "total_duration_seconds": 180,
         },
         track_count=1,
-        open_directory_paths=["C:/Music/Artist One/Album One"],
+        open_directory_ref=["C:/Music/Artist One/Album One/01.flac::0"],
     )
 
     assert payload["album_ref"] == "album-1"
     assert payload["artists"] == []
     assert payload["is_compilation"] is False
     assert payload["track_count_preview"] == 1
-    assert payload["open_directory_paths"] == ["C:/Music/Artist One/Album One"]
+    assert payload["open_directory_ref"] == ["C:/Music/Artist One/Album One/01.flac::0"]
     assert payload["preview_only"] is True
     assert payload["has_duplicate_files"] is False
     assert payload["duplicate_sources"] == []
@@ -1612,7 +1612,7 @@ def test_normalize_album_preview_payload_deduplicates_card_artist_without_changi
             "year": 1937,
         },
         track_count=26,
-        open_directory_paths=[],
+        open_directory_ref=[],
     )
 
     assert payload["album_artist"] == "Frank Churchill / Leigh Harline / Larry Morey"

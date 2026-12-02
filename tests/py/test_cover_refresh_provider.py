@@ -341,12 +341,17 @@ def test_search_primary_remote_cover_publishes_each_candidate_before_acceptance(
             matched_album="Album",
         )
 
-    def fail_spotify(*_args, **_kwargs):
-        raise AssertionError("The first acceptable candidate must stop later providers")
+    def late_spotify(*_args, **_kwargs):
+        events.append(("searched", "spotify"))
+        return CoverCandidate(
+            source="spotify", url="https://images.example/spotify.jpg", width=3000, height=3000,
+            score=0.99, matched_artist="Artist", matched_album="Album",
+        )
 
     monkeypatch.setattr(cover_refresh_provider, "_search_apple", fake_apple)
     monkeypatch.setattr(cover_refresh_provider, "_search_deezer", fake_deezer)
-    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fail_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", late_spotify)
 
     selected, _trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -363,12 +368,13 @@ def test_search_primary_remote_cover_publishes_each_candidate_before_acceptance(
 
     assert selected is not None
     assert selected.source == "deezer"
-    assert events == [
-        ("searched", "apple"),
+    # Providers are asked at the same time, but answers are published and judged in
+    # provider order: the first acceptable one wins over a later, larger answer.
+    assert [event for event in events if event[0] == "published"] == [
         ("published", "apple"),
-        ("searched", "deezer"),
         ("published", "deezer"),
     ]
+    assert {source for kind, source in events if kind == "searched"} >= {"apple", "deezer"}
 
 
 def test_search_primary_remote_cover_logs_candidate_callback_failure_and_continues(

@@ -13,18 +13,39 @@ fun interface DefaultNetworkSource {
 
 /**
  * Tells playback the moment a validated network comes up, so a wait for the server retries at once
- * rather than at its next timer (owner answers, 2026-11-30). It listens only while play is wanted:
- * a paused, stopped, ended or failed player, or one that gave up waiting, hears nothing and keeps no
- * callback. Every call runs on one thread, the main one.
+ * rather than at its next timer (owner answers, 2026-11-30). It listens only while play is wanted
+ * or listens kept on the device wait to be sent: otherwise a paused, stopped, ended or failed player,
+ * or one that gave up waiting, hears nothing and keeps no callback. Every call runs on one thread,
+ * the main one.
  */
 class NetworkWatcher(private val source: DefaultNetworkSource, private val onUsable: () -> Unit) {
     private var registration: AutoCloseable? = null
     private var usable: Any? = null
+    private var playWanted = false
+    private var listensWaiting = false
 
-    /** Follows playback's state: registered while play is wanted, and let go otherwise. */
-    fun follow(state: NativePlaybackState) = if (state.wanted) start() else stop()
+    /** Follows playback's state: registered while play is wanted, or while kept listens wait. */
+    fun follow(state: NativePlaybackState) {
+        playWanted = state.wanted
+        update()
+    }
 
+    /** Kept listens start or stop waiting for the server, which the network's return sends at once. */
+    fun followListens(waiting: Boolean) {
+        listensWaiting = waiting
+        update()
+    }
+
+    /** Lets go, as for a player that neither plays nor keeps listens waiting. */
     fun stop() {
+        playWanted = false
+        listensWaiting = false
+        update()
+    }
+
+    private fun update() = if (playWanted || listensWaiting) start() else release()
+
+    private fun release() {
         registration?.close()
         registration = null
         usable = null

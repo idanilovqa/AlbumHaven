@@ -23,6 +23,7 @@ from music_app.services.cover_refresh_jobs import (
 from music_app.services.cover_refresh_runtime import (
     RESCAN_COVER_PASS_KEY,
     PreparedCoverRefresh,
+    cancel_cover_refresh,
     refresh_cover_artwork_for_track_paths_request,
     refresh_cover_artwork_request,
     refresh_unsuccessful_cover_artwork_request,
@@ -83,7 +84,8 @@ _MBID_ASSERTION_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_pre
 _RELATION_REBUILD_LOCK = threading.Lock()
 _RELATION_REBUILD_PENDING = False
 _RELATION_REBUILD_REQUEST_GENERATION = 0
-_BULK_COVER_JOB_WORKERS = 1
+# Albums searched at once; provider pacing (cover_provider_http) keeps the total within limits.
+_BULK_COVER_JOB_WORKERS = 3
 _WATCHER_COVER_REFRESH_MAX_ATTEMPTS = 3
 # Albums per indexed page read after a rescan; each album is then refreshed reading only its own rows.
 _POOR_ART_COVER_LOOKUP_BATCH_ALBUMS = 25
@@ -1738,8 +1740,9 @@ def refresh_library_for_state(
                 ),
                 force_search=force_search,
             ),
-            start_background_cover_refresh=lambda: start_background_cover_refresh_request(
+            start_background_cover_refresh=lambda scan_generation=None: start_background_cover_refresh_request(
                 get_state=lambda: library_state,
+                scan_generation=scan_generation,
                 cache_lock=_CACHE_LOCK,
                 submit_cover_job=_COVER_EXECUTOR.submit,
                 refresh_cover_artwork=lambda: refresh_cover_artwork_request(
@@ -1878,6 +1881,10 @@ def cancel_background_refresh_for_state(library_state: dict[str, object]) -> boo
         library_state["scan_files_per_second"] = 0.0
         library_state["scan_progress_samples"] = []
         library_state["scan_phase"] = "idle"
+        # The automatic lookup started with this scan stops with it; a cover pass
+        # the owner started keeps going.
+        if library_state.get("covers_run_mode") == "background":
+            cancel_cover_refresh(lambda: library_state)
         return True
 
 

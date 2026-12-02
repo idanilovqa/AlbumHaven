@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { trackReferenceForPath } from '../helpers/trackReferences.js';
 
 import {
   finishLooseTracksFrameRecording,
@@ -9,7 +10,10 @@ import {
 export class ArtistPageSettingsActions {
   async expectNonAlbumTrackPaths(paths) {
     for (const trackPath of paths) {
-      await expect(this.artistPageSettings.nonAlbumTrackRowByPath(trackPath)).toHaveCount(1);
+      // Rows name their file by the reference the server gave it.
+      const reference = await trackReferenceForPath(trackPath);
+      expect(reference, `no track file ${trackPath}`).toBeTruthy();
+      await expect(this.artistPageSettings.nonAlbumTrackRowByPath(reference)).toHaveCount(1);
     }
   }
   constructor(artistPageSettings) {

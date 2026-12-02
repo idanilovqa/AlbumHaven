@@ -199,7 +199,7 @@ def test_finalize_post_scan_actions_prefers_pending_manual_refresh(monkeypatch):
         logger=logger,
         previous_album_keys=set(),
         start_manual_cover_refresh=lambda *, force_search=False: manual_calls.append(force_search) or {"started": True},
-        start_background_cover_refresh=lambda: background_calls.append(True),
+        start_background_cover_refresh=lambda **_: background_calls.append(True),
     )
 
     assert manual_calls == [True]
@@ -235,7 +235,7 @@ def test_finalize_post_scan_actions_looks_up_covers_for_the_added_albums_only(mo
         logger=logger,
         previous_album_keys={"album-1"},
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: background_calls.append(True),
+        start_background_cover_refresh=lambda **_: background_calls.append(True),
         start_added_album_cover_lookup=lambda albums: looked_up.append(list(albums)),
     )
 
@@ -266,7 +266,7 @@ def test_finalize_post_scan_actions_does_not_crawl_existing_albums(monkeypatch):
         logger=logger,
         previous_album_keys={"album-1"},
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: background_calls.append(True),
+        start_background_cover_refresh=lambda **_: background_calls.append(True),
     )
 
     assert background_calls == []
@@ -282,7 +282,7 @@ def _finish_scan(library_state, previous_album_keys, monkeypatch):
         logger=SimpleNamespace(name="scan-logger"),
         previous_album_keys=previous_album_keys,
         start_manual_cover_refresh=lambda *, force_search=False: pytest.fail("no manual refresh"),
-        start_background_cover_refresh=lambda: pytest.fail("no library-wide cover crawl"),
+        start_background_cover_refresh=lambda **_: pytest.fail("no library-wide cover crawl"),
         start_added_album_cover_lookup=lambda albums: added.append([album.key for album in albums]),
         start_poor_art_cover_lookup=lambda skip_album_keys: poor_art.append(set(skip_album_keys)),
     )
@@ -369,11 +369,11 @@ def test_forced_scan_after_restart_does_not_treat_hydrated_albums_as_new(
         scan_music_incremental=lambda **_kwargs: (disk_file_cache, 2.0),
         refresh_relation_views=lambda **_kwargs: None,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: background_calls.append(True),
+        start_background_cover_refresh=lambda **_: background_calls.append(True),
     )
 
     assert library_state["albums"] == [album]
-    assert background_calls == []
+    assert background_calls == [True], "only the cover lookup that starts with the scan (owner, 2026-12-02)"
 
 
 def test_refresh_library_state_skips_scan_for_fresh_cache_and_repairs_relations(
@@ -406,7 +406,7 @@ def test_refresh_library_state_skips_scan_for_fresh_cache_and_repairs_relations(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or ({}, 0.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: relation_calls.append(True),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert scan_calls == []
@@ -447,7 +447,7 @@ def test_refresh_library_state_skip_path_uses_explicit_dependencies_without_flas
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or ({}, 0.0),
         refresh_relation_views=lambda *, final_scan_publication=False: None,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert scan_calls == []
@@ -537,7 +537,7 @@ def test_refresh_library_state_skips_scan_for_fresh_disk_cache_after_restart(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or ({}, 0.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: relation_calls.append(True),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
         queue_problematic_albums_prewarm=lambda: prewarm_calls.append(True),
     )
 
@@ -641,7 +641,7 @@ def test_refresh_library_state_reuses_persisted_relation_views_after_restart(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or ({}, 0.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: relation_calls.append(True),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert scan_calls == []
@@ -727,7 +727,7 @@ def test_refresh_library_state_skips_old_disk_cache_when_ttl_is_disabled(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or ({}, 0.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None: relation_calls.append(True),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert scan_calls == []
@@ -841,7 +841,7 @@ def test_refresh_library_state_rescans_old_disk_cache_when_ttl_is_positive(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or (new_file_cache, 55.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: relation_calls.append(True),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert len(scan_calls) == 1
@@ -936,7 +936,7 @@ def test_forced_scan_preview_uses_newer_hydrated_disk_snapshot_not_pre_hydration
         scan_music_incremental=scan_after_hydration,
         refresh_relation_views=lambda **_kwargs: None,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
         queue_mbid_assertion_follow_up=lambda _state, *, previous_albums: (
             follow_up_previous_albums.append(previous_albums)
         ),
@@ -991,7 +991,7 @@ def test_refresh_library_state_defers_atomic_save_to_relation_refresh(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or (new_file_cache, 55.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: relation_calls.append(True),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert len(scan_calls) == 1
@@ -1069,7 +1069,7 @@ def test_refresh_library_state_validates_scan_cache_adapter_before_in_memory_ski
             scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or ({}, 0.0),
             refresh_relation_views=lambda *, final_scan_publication=False: None,
             start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-            start_background_cover_refresh=lambda: None,
+            start_background_cover_refresh=lambda **_: None,
         )
     except ValueError as exc:
         message = str(exc)
@@ -1192,7 +1192,7 @@ def test_changing_library_data_corrections_keeps_reusing_unchanged_files(
         scan_music_incremental=scan_incrementally,
         refresh_relation_views=lambda **_kwargs: None,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert opened == []
@@ -1316,7 +1316,7 @@ def test_refresh_library_state_rescans_when_library_root_identity_changes(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or (new_file_cache, 55.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: relation_calls.append(True),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert len(scan_calls) == 1
@@ -1376,13 +1376,14 @@ def test_refresh_library_state_runs_mbid_follow_up_after_successful_publish(
         scan_music_incremental=lambda **kwargs: ({"new": {"album": "New"}}, 55.0),
         refresh_relation_views=refresh_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: order.append("library-wide cover crawl"),
+        start_background_cover_refresh=lambda **_: order.append("cover lookup with the scan"),
         start_added_album_cover_lookup=lambda albums: order.append("covers"),
         queue_mbid_assertion_follow_up=queue_mbid_follow_up,
     )
 
-    # The added album's cover lookup runs between the publish and the MBID follow-up.
-    assert order == ["relations", "covers", "mbid"]
+    # The cover lookup starts with the scan (owner, 2026-12-02: main's lookup during the scan); the added
+    # album's own lookup runs between the publish and the MBID follow-up.
+    assert order == ["cover lookup with the scan", "relations", "covers", "mbid"]
     assert len(hook_calls) == 1
     assert hook_calls[0]["previous"][0].key == "old-album"
     assert hook_calls[0]["current"] == rebuilt_albums
@@ -1414,7 +1415,7 @@ def test_refresh_library_state_does_not_run_mbid_follow_up_for_skip_failure_or_c
         scan_music_incremental=lambda **kwargs: ({}, 0.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: None,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
         queue_mbid_assertion_follow_up=lambda *args, **kwargs: hook_calls.append("skip"),
     )
 
@@ -1435,7 +1436,7 @@ def test_refresh_library_state_does_not_run_mbid_follow_up_for_skip_failure_or_c
             scan_music_incremental=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("scan failed")),
             refresh_relation_views=lambda *, final_scan_publication=False: None,
             start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-            start_background_cover_refresh=lambda: None,
+            start_background_cover_refresh=lambda **_: None,
             queue_mbid_assertion_follow_up=lambda *args, **kwargs: hook_calls.append("failure"),
         )
 
@@ -1455,7 +1456,7 @@ def test_refresh_library_state_does_not_run_mbid_follow_up_for_skip_failure_or_c
         scan_music_incremental=lambda **kwargs: (_ for _ in ()).throw(scan_state.ScanCancelled()),
         refresh_relation_views=lambda *, final_scan_publication=False: None,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
         queue_mbid_assertion_follow_up=lambda *args, **kwargs: hook_calls.append("cancel"),
     )
 
@@ -1492,7 +1493,7 @@ def test_refresh_library_state_mbid_follow_up_exception_does_not_block_scan_comp
         scan_music_incremental=lambda **kwargs: ({"new": {"album": "New"}}, 55.0),
         refresh_relation_views=lambda *, final_scan_publication=False, expected_scan_generation=None, publication_state=None: None,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
         queue_mbid_assertion_follow_up=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("hook failed")),
     )
 
@@ -1547,7 +1548,7 @@ def test_refresh_library_state_marks_indexing_finalizing_before_relation_publica
         ),
         refresh_relation_views=refresh_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert observed == [
@@ -1603,7 +1604,7 @@ def test_successful_current_generation_scan_is_published_with_rating_seed_intent
         ),
         refresh_relation_views=refresh_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert publication_intents == [(True, 41)]
@@ -1658,7 +1659,7 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
         scan_music_incremental=scan_music_incremental,
         refresh_relation_views=refresh_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert final_publications == [(
@@ -1701,7 +1702,7 @@ def test_a_failed_progressive_batch_is_published_again_and_a_second_failure_fail
             scan_music_incremental=scan_music_incremental,
             refresh_relation_views=lambda **kwargs: final_publications.append(kwargs.get("expected_inventory_mutation_revision")),
             start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-            start_background_cover_refresh=lambda: None,
+            start_background_cover_refresh=lambda **_: None,
         )
 
     if retry_fails:
@@ -1759,7 +1760,7 @@ def test_a_quick_scan_publishes_only_what_changed_and_a_full_rescan_publishes_ev
         refresh_relation_views=lambda **kwargs: full_publications.append(kwargs),
         finish_quick_scan=lambda **kwargs: quick_finishes.append(kwargs),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert library_state["scan_outcome"] == "completed"
@@ -1884,7 +1885,7 @@ def test_force_scan_repairs_legacy_rating_metadata_before_guarded_seed_publicati
         scan_music_incremental=scan_incrementally,
         refresh_relation_views=publish_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert metadata_calls == [track_path]
@@ -1984,7 +1985,7 @@ def test_current_scan_generation_registers_detached_preview_until_atomic_final_p
         scan_music_incremental=scan_and_publish_partial,
         refresh_relation_views=publish_final_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert "active_scan_preview_state" not in library_state
@@ -2055,7 +2056,7 @@ def test_active_scan_preview_resolver_never_observes_half_staged_publication(
                 scan_music_incremental=stage_with_deterministic_pause,
                 refresh_relation_views=lambda **_kwargs: None,
                 start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-                start_background_cover_refresh=lambda: None,
+                start_background_cover_refresh=lambda **_: None,
             )
         except Exception as exc:
             worker_errors.append(exc)
@@ -2128,7 +2129,7 @@ def test_cancelled_current_scan_rejects_and_clears_its_preview(
         scan_music_incremental=cancel_then_publish,
         refresh_relation_views=lambda **_kwargs: pytest.fail("cancelled scan published relations"),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert rejection_types == [scan_state.ScanCancelled]
@@ -2178,7 +2179,7 @@ def test_obsolete_scan_rejects_partial_publish_without_clearing_newer_generation
         scan_music_incremental=supersede_then_publish,
         refresh_relation_views=lambda **_kwargs: pytest.fail("obsolete scan published relations"),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert rejection_types == [scan_state.ScanCancelled]
@@ -2281,7 +2282,7 @@ def test_failed_relation_publication_keeps_prior_live_scan_state(
             scan_music_incremental=scan_with_partial_publication,
             refresh_relation_views=reject_publication,
             start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-            start_background_cover_refresh=lambda: None,
+            start_background_cover_refresh=lambda **_: None,
         )
 
     assert library_state["file_cache"] is old_file_cache
@@ -2366,7 +2367,7 @@ def test_post_commit_logging_rejects_cancellation_until_scan_finally_completes(
         ),
         refresh_relation_views=mark_publication_committed,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert cancellation_results == [False]
@@ -2411,7 +2412,7 @@ def test_obsolete_scan_exception_does_not_overwrite_newer_generation_error(
             scan_music_incremental=fail_after_new_generation_starts,
             refresh_relation_views=lambda **_kwargs: None,
             start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-            start_background_cover_refresh=lambda: None,
+            start_background_cover_refresh=lambda **_: None,
         )
 
     assert library_state["scan_generation"] == 2
@@ -2463,7 +2464,7 @@ def test_obsolete_scan_skips_disk_relation_repair_and_incremental_scan(
         scan_music_incremental=lambda **kwargs: scan_calls.append(kwargs) or ({}, 0.0),
         refresh_relation_views=lambda **kwargs: relation_calls.append(kwargs),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert library_state["scan_generation"] == 2
@@ -2510,7 +2511,7 @@ def test_unsuccessful_scan_never_publishes_rating_seed_intent(
                 publication_intents.append(final_scan_publication)
             ),
             start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-            start_background_cover_refresh=lambda: None,
+            start_background_cover_refresh=lambda **_: None,
         )
 
     assert publication_intents == []
@@ -2564,7 +2565,7 @@ def test_full_scan_carries_inventory_revision_captured_before_filesystem_scan(
         scan_music_incremental=scan,
         refresh_relation_views=refresh,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert observed["refresh_kwargs"]["expected_inventory_mutation_revision"] == 23
@@ -2635,7 +2636,7 @@ def test_superseded_full_scan_republishes_with_newer_published_files(
         scan_music_incremental=scan,
         refresh_relation_views=refresh,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert [revision for revision, _cache in attempts] == [23, 24]
@@ -2685,7 +2686,7 @@ def test_stale_scan_generation_does_not_publish_rating_seed_intent(
             publication_intents.append(final_scan_publication)
         ),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert publication_intents == []
@@ -2731,7 +2732,7 @@ def test_fresh_snapshot_hydration_rebuilds_relations_without_rating_seed_intent(
             publication_intents.append(final_scan_publication)
         ),
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert publication_intents == [False]
@@ -2780,14 +2781,15 @@ def test_scan_future_propagates_failure_without_overwriting_newer_state(
             cache_lock=scan_state.Lock(), scan_music_incremental=scan,
             refresh_relation_views=publish,
             start_manual_cover_refresh=lambda **_kwargs: followups.append("manual"),
-            start_background_cover_refresh=lambda: followups.append("background"),
+            start_background_cover_refresh=lambda **_: followups.append("background"),
             queue_mbid_assertion_follow_up=lambda *_args, **_kwargs: followups.append("mbid"),
         )
         with pytest.raises(RuntimeError, match="scan operation persistence failed") as caught:
             future.result(timeout=5)
     assert caught.value is failure
     assert future.exception() is failure
-    assert followups == []
+    # Only the cover lookup that starts with the scan; nothing after a failed save.
+    assert followups == ["background"]
     if superseded:
         assert library_state == newer_state
         assert library_state["active_scan_preview_state"] is newer_state["active_scan_preview_state"]
@@ -2823,12 +2825,13 @@ def test_scan_future_cancellation_remains_normal(
             cache_lock=scan_state.Lock(), scan_music_incremental=cancel,
             refresh_relation_views=lambda **_kwargs: followups.append("relations"),
             start_manual_cover_refresh=lambda **_kwargs: followups.append("manual"),
-            start_background_cover_refresh=lambda: followups.append("background"),
+            start_background_cover_refresh=lambda **_: followups.append("background"),
             queue_mbid_assertion_follow_up=lambda *_args, **_kwargs: followups.append("mbid"),
         )
         assert future.result(timeout=5) is None
     assert future.exception() is None
-    assert followups == []
+    # Only the cover lookup that starts with the scan; nothing after a failed save.
+    assert followups == ["background"]
     assert ("Library indexing cancelled", {"level": "info", "reason": cancellation.__name__, "detail": "cancelled"}) in events
     assert library_state["scan_outcome"] == "cancelled"
     assert library_state["scan_in_progress"] is False
@@ -2849,18 +2852,26 @@ def test_scan_watcher_health_failure_remains_best_effort(
         followups.append("health")
         raise RuntimeError("watcher health failed")
 
+    def start_background_cover_refresh(**_):
+        if not library_state.get("post_scan_cover_refresh_pending"):
+            followups.append("background-with-scan")
+            return
+        followups.append("background")
+        library_state["scan_generation"] += 1
+
     scan_state.refresh_library_state(
         library_state, config=runtime_config, logger=runtime_logger, force=True,
         cache_lock=scan_state.Lock(), scan_music_incremental=lambda **_kwargs: ({}, 55.0),
         refresh_relation_views=lambda **_kwargs: None,
         start_manual_cover_refresh=lambda **_kwargs: followups.append("manual"),
-        start_background_cover_refresh=lambda: followups.append("background"),
+        start_background_cover_refresh=start_background_cover_refresh,
         start_added_album_cover_lookup=lambda _albums: followups.append("added covers"),
         queue_mbid_assertion_follow_up=lambda *_args, **_kwargs: followups.append("mbid"),
         recover_library_watch_health=fail_health,
     )
-    # A scan that adds no album starts no cover work at all (owner, relayed 2026-11-22: never the whole library).
-    assert followups == ["health", "mbid"]
+    # The cover lookup starts with the scan (owner, 2026-12-02); a scan that adds no album starts no other cover
+    # work after its save.
+    assert followups == ["background-with-scan", "health", "mbid"]
     assert library_state["scan_outcome"] == "completed"
     assert library_state["scan_in_progress"] is False
     assert library_state["post_scan_cover_refresh_pending"] is False
@@ -2893,7 +2904,7 @@ def test_cache_fresh_scan_repairs_explicitly_stale_populated_projection(
         scan_music_incremental=lambda **_kwargs: pytest.fail("fresh cache must not rescan media"),
         refresh_relation_views=refresh,
         start_manual_cover_refresh=lambda **_kwargs: None,
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
     assert len(calls) == (0 if projection_ready else 1)
     assert state["relation_projection_ready"] is True
@@ -2929,7 +2940,7 @@ def test_cache_fresh_projection_repair_cannot_publish_after_new_scan(
         scan_music_incremental=lambda **_kwargs: pytest.fail("fresh cache must not rescan media"),
         refresh_relation_views=refresh,
         start_manual_cover_refresh=lambda **_kwargs: None,
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
         queue_problematic_albums_prewarm=lambda: pytest.fail("superseded repair must stop"),
         queue_utility_rules_prewarm=lambda: pytest.fail("superseded repair must stop"),
     )

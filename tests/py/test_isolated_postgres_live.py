@@ -9665,3 +9665,83 @@ def test_live_two_joint_credit_albums_in_one_folder_never_list_the_credit(watche
         trees[query] = [item["artist"] for item in
                         repository.build_search_payload(query_params={"q": query, "surface": "albums"})["artists_sidebar"]]
     assert {query: credit in tree for query, tree in trees.items()} == {query: False for query in trees}
+
+
+def test_live_scan_keeps_its_save_and_a_cover_saved_while_it_ran(monkeypatch, tmp_path):
+    """The cover lookup runs during scans: a cover saved meanwhile must not throw the scan away."""
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    cleanup_complete = False
+    music_dir = (tmp_path / "Music").resolve()
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "MUSIC_DIR": str(music_dir), "APP_NAME": "Album Haven"}
+    album_dir = music_dir / "Scan Artist" / "Covered Album"
+    old_cover = album_dir / "folder.jpg"
+    new_cover = album_dir / "cover.jpg"
+
+    def file_entry(path: Path, *, title: str, track_number: int) -> dict[str, object]:
+        return {
+            "path": str(path), "mtime": 1.0, "size": 100,
+            "album": "Covered Album", "album_artist": "Scan Artist", "artist": "Scan Artist",
+            "title": title, "track_number": track_number, "disc_number": 1, "duration_seconds": 60,
+            "cover_path": str(old_cover), "cover_revision": "old-cover-sha",
+            "local_cover_width": 200, "local_cover_height": 200,
+            "year": 2026, "edition": "", "album_rating": 0,
+            "library_root_id": "scan-root", "library_root_category": "main_library", "exception_type": None,
+        }
+
+    try:
+        _drop_application_schemas(setup_url)
+        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+
+        from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
+        from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+        PostgresLibraryRootSettingsStore(config).save_settings({
+            "main_library_roots": [{"id": "scan-root", "path": str(music_dir), "layout_mode": "artist"}],
+            "hoarding_library_roots": [], "new_arrivals_roots": [],
+        })
+        first, second = album_dir / "01 First.flac", album_dir / "02 Second.flac"
+        before = {
+            str(first): file_entry(first, title="First", track_number=1),
+            str(second): file_entry(second, title="Second", track_number=2),
+        }
+        adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
+        adapter.save_snapshot(before, "scan-root-identity", 1.0, observed_library_root_ids={"scan-root"})
+
+        # The scan starts: it records the revisions, then reads the library.
+        prepared_cover = adapter.load_cover_mutation_revision()
+        prepared_inventory = adapter.load_inventory_mutation_revision()
+        # Meanwhile the cover lookup saves a better cover for the album.
+        adapter.persist_cover_selection(
+            track_paths={str(first), str(second)}, selected_cover_path=new_cover,
+            cover_revision="new-cover-sha", cover_selection_origin="automatic",
+            local_cover_width=1500, local_cover_height=1500,
+        )
+        assert adapter.load_cover_mutation_revision() == prepared_cover + 1
+        # The scan read the old cover, and found a renamed track title.
+        scanned = {**before, str(second): {**before[str(second)], "title": "Second (Renamed)"}}
+
+        adapter.save_snapshot(
+            scanned, "scan-root-identity", 2.0,
+            expected_cover_mutation_revision=prepared_cover,
+            expected_inventory_mutation_revision=prepared_inventory,
+            observed_library_root_ids={"scan-root"},
+        )
+
+        saved = adapter.load_file_entries({str(first), str(second)})
+        assert {entry["cover_path"] for entry in saved.values()} == {str(new_cover)}
+        assert {entry["cover_revision"] for entry in saved.values()} == {"new-cover-sha"}
+        assert {entry["local_cover_width"] for entry in saved.values()} == {1500}
+        assert saved[str(second)]["title"] == "Second (Renamed)", "the scan's own change is saved"
+        with isolatedPostgres._connect(setup_url) as connection:
+            album = connection.execute(
+                "select cover_path, metadata from library.local_albums where title = 'Covered Album'"
+            ).fetchone()
+        assert album["cover_path"] == str(new_cover)
+        assert album["metadata"]["cover_revision"] == "new-cover-sha"
+        assert album["metadata"]["cover_selection_origin"] == "automatic"
+
+        isolatedPostgres.reset_application_tables(setup_url)
+        cleanup_complete = True
+    finally:
+        if not cleanup_complete:
+            isolatedPostgres.reset_application_tables(setup_url)

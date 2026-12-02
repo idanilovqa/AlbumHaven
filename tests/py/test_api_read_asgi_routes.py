@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from starlette.concurrency import run_in_threadpool
-from tests.py.asgi_testing import create_test_asgi_app, name_track_file
+from tests.py.asgi_testing import InMemoryTrackReferences, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import configure_test_bootstrap_actor
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
@@ -836,7 +836,9 @@ def test_asgi_loose_tracks_page_sends_readable_paths_only_to_path_readers(app, a
     assert status == 200
     track = _decode_json(body)["non_album_tracks"][0]
     assert ("display_path" in track) is can_read_paths
-    assert track["path"] == "D:/Music/A/one.flac" and track["title"] == "One"
+    # Main's track references (owner, 2026-12-02): the path leaves as its reference for every actor.
+    assert track["path"] == InMemoryTrackReferences.reference("D:/Music/A/one.flac") and track["title"] == "One"
+    assert "D:/Music" not in json.dumps(track)
 
 
 @pytest.mark.parametrize("can_read_paths", [False, True])
@@ -5651,7 +5653,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
 
     # Album Details opens a track's album without the full list.
     assert track_detail_status == 200
-    assert _decode_json(track_detail_body)["focused_path"] == "D:/Music/Art Zoyd/01.flac"
+    assert _decode_json(track_detail_body)["focused_path"] == InMemoryTrackReferences.reference("D:/Music/Art Zoyd/01.flac")
     assert missing_track_status == 404
     assert list_status == 200
     list_payload = _decode_json(list_body)

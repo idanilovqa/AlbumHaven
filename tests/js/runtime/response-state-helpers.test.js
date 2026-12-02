@@ -635,6 +635,7 @@ test('new cover run explicit zero discards previous completed count', () => {
     scan_total: 0,
     scan_percent: 0,
     scan_current_path: '',
+    scan_current_file: '',
     scan_elapsed_seconds: 18.5,
     scan_estimated_remaining_seconds: 42,
     scan_files_per_second: 0,
@@ -656,6 +657,7 @@ test('new cover run explicit zero discards previous completed count', () => {
     covers_downloaded: 0,
     covers_change_revision: null,
     covers_current_folder: '42',
+    covers_current_folder_name: '',
     pending_cover_refresh_after_scan: false,
     last_scan_display: '',
     last_error: '',
@@ -826,8 +828,9 @@ test('new cover run explicit zero discards previous completed count', () => {
 {
   const context = loadHelpers();
   const sourceTracks = [
-    { path: 'C:\\Music\\Artist\\Album\\Disc 1\\01 - Intro.flac', title: 'Intro' },
-    { path: 'C:\\Music\\Artist\\Album\\Disc 1\\02 - Song.flac', title: 'Song' },
+    // Tracks are named by opaque references; both sit in one album folder.
+    { path: 'TrackReference00000001', folder_id: 'FolderReference000000001', title: 'Intro' },
+    { path: 'TrackReference00000002', folder_id: 'FolderReference000000001', title: 'Song' },
   ];
   const nextView = context.applyViewPayload({
     selected_artist: '',
@@ -851,7 +854,7 @@ test('new cover run explicit zero discards previous completed count', () => {
   assert.equal(compactAlbum.track_count_preview, 2);
   assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.tracks)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.duplicate_sources)), []);
-  assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.open_directory_paths)), ['C:\\Music\\Artist\\Album\\Disc 1']);
+  assert.deepEqual(JSON.parse(JSON.stringify(compactAlbum.open_directory_ref)), ['TrackReference00000001::0']);
   assert.equal(compactAlbum.move_availability, undefined);
   assert.equal(sourceTracks.length, 2);
 }
@@ -1934,7 +1937,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -1946,7 +1949,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -1982,7 +1985,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -1996,15 +1999,15 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
     {
       artist: 'Tim Gane',
       albums: [
-        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
-        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
+        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
+        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
       ],
     },
   ]);
@@ -2083,7 +2086,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2100,7 +2103,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2116,7 +2119,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2128,7 +2131,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
       ],
@@ -2148,7 +2151,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2160,7 +2163,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2172,7 +2175,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2184,7 +2187,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
       ],
@@ -2204,7 +2207,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2220,7 +2223,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
         {
@@ -2232,7 +2235,7 @@ test('new cover run explicit zero discards previous completed count', () => {
           duplicate_sources: [],
           has_duplicate_files: false,
           track_count_preview: 0,
-          open_directory_paths: [],
+          open_directory_ref: [],
           preview_only: true,
         },
       ],
@@ -2322,7 +2325,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2337,7 +2340,7 @@ test('new cover run explicit zero discards previous completed count', () => {
         duplicate_sources: [],
         has_duplicate_files: false,
         track_count_preview: 0,
-        open_directory_paths: [],
+        open_directory_ref: [],
         preview_only: true,
       }],
     },
@@ -2422,36 +2425,36 @@ test('new cover run explicit zero discards previous completed count', () => {
   assert.deepEqual(nextView.primary_artist_groups, [
     {
       artist: 'Stereolab',
-      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
   ]);
   assert.deepEqual(nextView.family_artist_groups, [
     {
       artist: 'Laetitia Sadier',
-      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
     {
       artist: 'Tim Gane',
       albums: [
-        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
-        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
+        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
+        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
       ],
     },
   ]);
   assert.deepEqual(nextView.artist_groups, [
     {
       artist: 'Stereolab',
-      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'dots', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
     {
       artist: 'Laetitia Sadier',
-      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true }],
+      albums: [{ key: 'solo-1', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true }],
     },
     {
       artist: 'Tim Gane',
       albums: [
-        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
-        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_paths: [], preview_only: true },
+        { key: 'mc', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
+        { key: 'cm', tracks: [], duplicate_sources: [], has_duplicate_files: false, track_count_preview: 0, open_directory_ref: [], preview_only: true },
       ],
     },
   ]);
@@ -2531,7 +2534,7 @@ test('new cover run explicit zero discards previous completed count', () => {
             tag_album_rating: 9,
             tag_album_rating_source: 'file_tag',
             tracks: [],
-            open_directory_paths: [],
+            open_directory_ref: [],
           },
           {
             key: 'mono-2',
@@ -2547,7 +2550,7 @@ test('new cover run explicit zero discards previous completed count', () => {
               can_toggle_to_listen: false,
             },
             tracks: [],
-            open_directory_paths: [],
+            open_directory_ref: [],
           },
         ],
       },

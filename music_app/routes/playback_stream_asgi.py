@@ -46,7 +46,7 @@ from music_app.services.playback_pcm import (
 )
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 from music_app.services.cover_references import REFERENCE_PATTERN, cover_library_id
-from music_app.services.track_references import member_track_reference, track_path_for_actor
+from music_app.services.track_references import track_path_for_actor
 from music_app.services.waveform_peaks import (
     WAVEFORM_ANALYZER_VERSION,
     WaveformPeaksBusyError,
@@ -818,6 +818,10 @@ class _PlaybackPcmConnection:
         self._registry.handover.spoke(self.send_event)
         command_type = control.get("type")
         if command_type in ("probe", "open"):
+            raw_path = control.get("path")
+            if "track" not in control and isinstance(raw_path, str) and REFERENCE_PATTERN.fullmatch(raw_path):
+                # Pages name every track by its reference; one sent as `path` is read as `track`.
+                control = {key: value for key, value in control.items() if key != "path"} | {"track": raw_path}
             if len(self._pending_controls) >= MAX_PENDING_CONTROLS_PER_CONNECTION:
                 await asyncio.wait(self._pending_controls, return_when=asyncio.FIRST_COMPLETED)
             task = (
@@ -1119,22 +1123,19 @@ class _PlaybackPcmConnection:
                 await self._send_answer_unlocked(event, waiting_since)
 
     def _control_media_path(self, control: dict[str, Any]) -> Callable[[], str | None] | None:
-        """How to find the library path a control names, by `path` or by opaque `track` reference
-        (a member's `path` is its track's member reference); None for a malformed one. The returned
-        call may read the database: run it off the loop."""
+        """How to find the library path a control names, by `path` or by opaque `track` reference;
+        None for a malformed one. The returned call may read the database: run it off the loop."""
         reference = control.get("track")
         if "track" in control:
             if "path" in control or not isinstance(reference, str) or not REFERENCE_PATTERN.fullmatch(reference):
                 return None
-        else:
-            reference = control.get("path")
-            if not isinstance(reference, str) or len(reference) > MAX_TRACK_PATH_CHARACTERS:
-                return None
-            if not member_track_reference(reference):
-                return lambda: reference
-        store = getattr(self._websocket.app.state, "track_reference_store", None)
-        actor = getattr(self._websocket.state, "current_actor", None)
-        return lambda: track_path_for_actor(store, actor, reference)
+            store = getattr(self._websocket.app.state, "track_reference_store", None)
+            actor = getattr(self._websocket.state, "current_actor", None)
+            return lambda: track_path_for_actor(store, actor, reference)
+        raw_path = control.get("path")
+        if not isinstance(raw_path, str) or len(raw_path) > MAX_TRACK_PATH_CHARACTERS:
+            return None
+        return lambda: raw_path
 
     def _resolve_while_authorizing(
         self, control: dict[str, Any]
@@ -1237,8 +1238,7 @@ class _PlaybackPcmConnection:
             if resolution is None:
                 return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
             resolved_path = await resolution
-            names_reference = "track" in control or member_track_reference(raw_path) is not None
-            if names_reference and cover_library_id(self._websocket.state.current_actor) != resolved_for:
+            if "track" in control and cover_library_id(self._websocket.state.current_actor) != resolved_for:
                 return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)
         if resolved_path is None:
             return await self._reject_open(ticket, CLOSE_MEDIA_NOT_FOUND)

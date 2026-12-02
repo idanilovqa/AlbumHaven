@@ -3,6 +3,7 @@ import {
   expectPostgresBrowse,
   expectStartupProjectionRebuilt,
 } from '../helpers/artistAliasParityHelpers.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 const COMPILATION_LEAD = 'Compilation Signal Lead';
 const COMPILATION_GUEST = 'Compilation Signal Guest';
@@ -40,7 +41,8 @@ test('FTC-TAGS-027 opens an indexed two-disc album with both discs loaded and no
   await stepLogger.step('Resolve the album root and retain files from both discs', async () => {
     // Every file of both discs is already in the editor, so the folder action stays hidden (INT-011).
     await tagEditorActions.expectFolderFullyLoaded();
-    const paths = await tagEditorActions.readTrackPaths();
+    // Rows name their files by reference; each is compared as the fixture file it names.
+    const paths = await withTrackPaths(await tagEditorActions.readTrackPaths());
     expect(paths.some((path) => /[\\/]Disc 1[\\/]/u.test(path))).toBe(true);
     const secondDiscPath = paths.find((path) => /[\\/]Disc 2[\\/]/u.test(path));
     expect(secondDiscPath).toBeTruthy();

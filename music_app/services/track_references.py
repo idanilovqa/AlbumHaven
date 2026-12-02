@@ -5,10 +5,6 @@ first time the server names that file, only for a file in the library's inventor
 same while the file keeps its path, across restarts, rescans, tag edits and database copies. A
 moved or renamed file is a new file with a new reference. Resolving a reference never grants
 anything by itself: each route still checks the actor's own permission for what it does.
-
-Anyone who may not read library paths (COL-07) receives a track's reference in place of its path, in
-the member form `ahtrack.<reference>[.<extension>]`, which every request may send back where it sent
-the path (`member_track_value`, `member_track_reference`).
 """
 
 from __future__ import annotations
@@ -16,8 +12,6 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable
 import logging
-from pathlib import PureWindowsPath
-import re
 import threading
 import time
 
@@ -34,50 +28,6 @@ _CACHE_SIZE = 100_000
 _MISS_SECONDS = 60.0
 # A page waits this long at most for a lease; past it the page leaves without track references.
 _CHECKOUT_TIMEOUT_SECONDS = 2.0
-MEMBER_TRACK_PREFIX = "ahtrack."
-_MEMBER_TRACK = re.compile(r"ahtrack\.([A-Za-z0-9_-]{22})(?:\.[A-Za-z0-9]{1,8})?")
-_EXTENSION = re.compile(r"\.([A-Za-z0-9]{1,8})$")
-
-
-def member_track_value(reference: str, path: str) -> str:
-    """What a member receives in place of a track's path: its reference, keeping only the file's
-    extension (the player's format checks read it)."""
-    extension = _EXTENSION.search(PureWindowsPath(path).name)
-    return MEMBER_TRACK_PREFIX + reference + (f".{extension.group(1).lower()}" if extension else "")
-
-
-def member_track_reference(value: object) -> str | None:
-    """The reference inside a member track value, or None for anything else."""
-    match = _MEMBER_TRACK.fullmatch(value) if isinstance(value, str) else None
-    return match.group(1) if match else None
-
-
-_READ_SQL = """select private_path, reference from library.track_references
-               where library_id = %(library_id)s and private_path = any(%(paths)s::text[])"""
-# One statement: each inventory track file among the paths with its reference, stored before or minted now (a row
-# it mints is not in its own snapshot, so it comes back through RETURNING), plus stored references of the other
-# paths. An inventory file that comes back with no reference was minted meanwhile by another request, after this
-# statement's snapshot: the caller reads those few again. A browse-only instance never writes: _READ_SQL.
-_MINT_AND_READ_SQL = """with eligible as (
-                          select t.library_id, f.private_path
-                          from library.local_track_files f
-                          join library.local_tracks t on t.id = f.track_id
-                          where t.library_id = %(library_id)s and f.private_path = any(%(paths)s::text[])),
-                        minted as (
-                          insert into library.track_references (library_id, private_path)
-                          select library_id, private_path from eligible
-                          on conflict (library_id, private_path) do nothing
-                          returning private_path, reference)
-                        select distinct on (eligible.private_path) eligible.private_path,
-                          coalesce(minted.reference, stored.reference) as reference
-                        from eligible
-                        left join minted on minted.private_path = eligible.private_path
-                        left join library.track_references stored
-                          on stored.library_id = %(library_id)s and stored.private_path = eligible.private_path
-                        union all
-                        select stored.private_path, stored.reference from library.track_references stored
-                        where stored.library_id = %(library_id)s and stored.private_path = any(%(paths)s::text[])
-                          and stored.private_path not in (select private_path from eligible)"""
 
 
 class TrackReferenceStore:
@@ -92,6 +42,8 @@ class TrackReferenceStore:
         self._by_path: OrderedDict[tuple[int, str], str] = OrderedDict()
         self._by_reference: OrderedDict[str, tuple[int, str]] = OrderedDict()
         self._misses: OrderedDict[tuple[int, str], float] = OrderedDict()
+        # References no row holds (a cover's, a typed value): request bodies carry them often.
+        self._reference_misses: OrderedDict[str, float] = OrderedDict()
         self._lock = threading.Lock()
 
     def _lease(self):
@@ -115,14 +67,21 @@ class TrackReferenceStore:
         if not missing:
             return found
         with self._lease() as connection:
+            if self._writable:
+                connection.execute(
+                    """insert into library.track_references (library_id, private_path)
+                       select t.library_id, f.private_path
+                       from library.local_track_files f
+                       join library.local_tracks t on t.id = f.track_id
+                       where t.library_id = %s and f.private_path = any(%s::text[])
+                       on conflict (library_id, private_path) do nothing""",
+                    (library_id, missing),
+                )
             rows = connection.execute(
-                _MINT_AND_READ_SQL if self._writable else _READ_SQL,
-                {"library_id": library_id, "paths": missing},
+                """select private_path, reference from library.track_references
+                   where library_id = %s and private_path = any(%s::text[])""",
+                (library_id, missing),
             ).fetchall()
-            raced = sorted(row["private_path"] for row in rows if row["reference"] is None)
-            if raced:
-                rows = [row for row in rows if row["reference"] is not None] + connection.execute(
-                    _READ_SQL, {"library_id": library_id, "paths": raced}).fetchall()
         for row in rows:
             self._remember(library_id, row["private_path"], row["reference"])
             found[row["private_path"]] = row["reference"]
@@ -138,13 +97,15 @@ class TrackReferenceStore:
         """`{reference: path}` for those of this library; unknown, foreign or malformed ones are left out."""
         resolved: dict[str, str] = {}
         missing: list[str] = []
+        now = self._clock()
         with self._lock:
             for reference in set(references):
                 if not isinstance(reference, str) or not REFERENCE_PATTERN.fullmatch(reference):
                     continue
                 hit = self._by_reference.get(reference)
                 if hit is None:
-                    missing.append(reference)
+                    if self._reference_misses.get(reference, 0.0) <= now:
+                        missing.append(reference)
                     continue
                 self._by_reference.move_to_end(reference)
                 if hit[0] == library_id:
@@ -160,7 +121,31 @@ class TrackReferenceStore:
                 self._remember(int(row["library_id"]), row["private_path"], row["reference"])
                 if int(row["library_id"]) == library_id:
                     resolved[row["reference"]] = row["private_path"]
+            with self._lock:
+                for reference in set(missing) - {row["reference"] for row in rows}:
+                    self._reference_misses[reference] = now + _MISS_SECONDS
+                    self._reference_misses.move_to_end(reference)
+                while len(self._reference_misses) > _CACHE_SIZE:
+                    self._reference_misses.popitem(last=False)
         return resolved
+
+    def name_found_files(self, library_id: int, paths: Iterable[str]) -> None:
+        """Mint references for track files found on disk inside the library that are not (yet) in
+        its inventory, such as the tag editor's folder files, so a response can name them. The
+        caller has checked that the actor may read paths and that each file is under a root."""
+        wanted = sorted({path for path in paths if path})
+        if not wanted or not self._writable:
+            return
+        with self._lease() as connection:
+            connection.execute(
+                """insert into library.track_references (library_id, private_path)
+                   select %s, unnest(%s::text[])
+                   on conflict (library_id, private_path) do nothing""",
+                (library_id, wanted),
+            )
+        with self._lock:
+            for path in wanted:
+                self._misses.pop((library_id, path), None)
 
     def is_track_file(self, library_id: int, path: str) -> bool:
         """Whether `path` is a track file of this library's inventory (legacy `/track?path=`).
@@ -183,6 +168,7 @@ class TrackReferenceStore:
     def _remember(self, library_id: int, path: str, reference: str) -> None:
         with self._lock:
             self._misses.pop((library_id, path), None)
+            self._reference_misses.pop(reference, None)
             self._by_path[(library_id, path)] = reference
             self._by_path.move_to_end((library_id, path))
             self._by_reference[reference] = (library_id, path)
@@ -193,10 +179,8 @@ class TrackReferenceStore:
 
 
 def track_path_for_actor(store: TrackReferenceStore | None, actor, reference: str) -> str | None:
-    """The path of a track reference (bare or in its member form) of the actor's current library
-    (while a member), or None, also when the database cannot answer: every caller then refuses the
-    track as not found."""
-    reference = member_track_reference(reference) or reference
+    """The path of a track reference of the actor's current library (while a member), or None,
+    also when the database cannot answer: every caller then refuses the track as not found."""
     library_id = cover_library_id(actor)
     if store is None or library_id is None:
         return None

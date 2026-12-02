@@ -271,8 +271,6 @@ function detailContext() {
   context.buildAlbumDisplayCoverUrl = () => '';
   context.buildAlbumLightboxCoverUrl = () => '';
   context.getAvailableAlbumMoveActions = () => [];
-  context.getFilenameFromPath = value => value.split('/').pop();
-  context.getFileTypeFromPath = () => 'FLAC';
   for (const helper of ['album-artbox', 'problematic-album-helpers', 'compact-data-table', 'alert-components']) {
     vm.runInContext(readRuntime(helper), context);
   }

@@ -757,6 +757,9 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
     await stepLogger.step('During a switch: Play here in the first, pressed just after the second presses another song, continues what the second was sounding', async () => {
       await second.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
       await second.trackModalActions.waitForInteractiveSummary();
+      // Room to play on: opening the album took 55 s under load and the 60 s song had ended (hosted run 46817742360).
+      await second.globalPlayerActions.seekToSeconds(10);
+      await second.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 10 });
       const handover = await handOver({
         holder: second,
         taker: first,

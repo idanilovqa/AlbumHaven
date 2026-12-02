@@ -262,11 +262,104 @@ test('a page that missed an advance shows the item Android plays', async () => {
   assert.deepEqual(player.tracks.map(([trackPath]) => trackPath).slice(-1), [tracks[1].path], 'a state naming another item moves the page too');
   assert.equal(api.snapshot().currentTime, 5);
 
-  // A song the page selected itself, before Android plays it, stays shown.
+  // A song the page selected itself, still starting before Android plays it, stays shown.
   const shown = player.tracks.length;
   context.state.player.current = tracks[0];
+  context.isPlayerStartPending = trackPath => trackPath === tracks[0].path;
   bridge.event('playback.state', state(1, 'playing', 6000, 2));
   assert.equal(player.tracks.length, shown);
+});
+
+/**
+ * The album's track rows and the mini player as the page renders them (refreshTrackModalPlaybackState,
+ * renderPlayerTimelinePosition), with the harness's engine callbacks and player kept.
+ */
+function withRenderedPlayer(context) {
+  const kept = Object.fromEntries(['handleStreamingPlaybackFirstFrame', 'handleStreamingPlaybackPosition',
+    'handleStreamingPlaybackBoundary', 'handleStreamingPlaybackEnded', 'setCurrentPlayerTrack', 'updatePlayerUi']
+    .map(name => [name, context[name]]));
+  const rows = tracks.map((track) => {
+    const time = { dataset: { originalDuration: '3:00' }, innerHTML: '' };
+    const classes = new Set();
+    return {
+      path: track.path,
+      time,
+      classes,
+      dataset: {},
+      classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
+      getAttribute: name => (name === 'data-track-row-path' ? track.path : null),
+      querySelector: selector => (selector === '[data-track-duration-path]' ? time : null),
+    };
+  });
+  context.document = {
+    getElementById: id => (id === 'track-modal' ? { hidden: false } : null),
+    querySelectorAll: selector => (selector === '#track-modal [data-track-row-path]' ? rows : []),
+    documentElement: { getAttribute: () => null },
+  };
+  context.escapeHtml = value => String(value);
+  for (const file of ['player-and-waveform.js', 'player-loop-playback.js', 'tag-editor-and-optimistic-updates.js']) {
+    vm.runInContext(fs.readFileSync(path.join(runtimeDir, file), 'utf8'), context, { filename: file });
+  }
+  Object.assign(context, kept, { loadPlayingWaveformPeaks: async () => null });
+  context.state.player.waveform = { renderToken: 0 };
+  return () => {
+    context.refreshTrackModalPlaybackState();
+    const playback = context.getPlayerPlaybackSnapshot();
+    const mini = { time: { textContent: '' } };
+    const status = context.resolvePlayerUiStatus(playback);
+    context.renderPlayerTimelinePosition(mini, playback, status);
+    const row = rows.find(candidate => candidate.classes.has('is-current'));
+    return { row: row?.path, rowTime: row?.time.innerHTML, mini: status.displayTrack?.path, miniTime: mini.time.textContent };
+  };
+}
+
+// Owner report, 2026-12-01 (stable 12): when the next song started, the track row and the mini player
+// stayed on the first song at 0:00 and never moved, while the phone played the second. Android's
+// advance moved the page's queue, but its player stayed on the outgoing song, and every later
+// position named the second song and was dropped. The page follows the song Android plays.
+test('an advance the player did not move to still shows the next song, and its time moves', async () => {
+  const { api, bridge, context } = createHarness();
+  const { player } = withPlayer(context);
+  const rendered = withRenderedPlayer(context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 179000));
+  assert.equal(rendered().row, tracks[0].path);
+
+  // The boundary leaves the player on the first song, as the report shows.
+  context.handleStreamingPlaybackBoundary = async () => {};
+  bridge.event('playback.currentItem', { ...state(1, 'playing', 0, 1), reason: 'advance' });
+  bridge.event('playback.position', state(1, 'playing', 1000, 1));
+  const first = rendered();
+  bridge.event('playback.position', state(1, 'playing', 6000, 1));
+  const later = rendered();
+
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath).slice(-1), [tracks[1].path]);
+  assert.deepEqual([first.row, first.mini], [tracks[1].path, tracks[1].path]);
+  assert.deepEqual([first.rowTime, first.miniTime], ['0:01 / 3:00', '0:01 / 3:00']);
+  assert.deepEqual([later.row, later.mini], [tracks[1].path, tracks[1].path]);
+  assert.deepEqual([later.rowTime, later.miniTime], ['0:06 / 3:00', '0:06 / 3:00']);
+});
+
+// An advance the page never heard, with no state change after it: the next position follows it.
+test('a missed advance is followed from the next position, not only from a state change', async () => {
+  const { api, bridge, context } = createHarness();
+  const { player } = withPlayer(context);
+  const rendered = withRenderedPlayer(context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 179000));
+
+  bridge.event('playback.position', state(1, 'playing', 2000, 1));
+  bridge.event('playback.position', state(1, 'playing', 3000, 1));
+
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath), [tracks[1].path]);
+  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '0:03 / 3:00', mini: tracks[1].path, miniTime: '0:03 / 3:00' });
+  // A pressed song still starting stays shown: the page selected it itself.
+  context.state.player.current = tracks[0];
+  context.isPlayerStartPending = trackPath => trackPath === tracks[0].path;
+  bridge.event('playback.position', state(1, 'playing', 4000, 1));
+  assert.equal(player.tracks.length, 1);
 });
 
 test('transport commands name the applied revision and continuity reuses the native queue', async () => {

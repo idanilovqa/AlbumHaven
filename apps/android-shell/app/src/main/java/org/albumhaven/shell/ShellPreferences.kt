@@ -2,7 +2,6 @@ package org.albumhaven.shell
 
 import android.content.Context
 import androidx.core.content.edit
-import org.albumhaven.shell.updates.UpdateWatch
 
 /** Non-secret shell selection; survives app updates and process death. */
 class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPromptStore {
@@ -36,33 +35,6 @@ class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPr
         val url = preferences.getString(KEY_UPDATE_PAGE, null) ?: return null
         preferences.edit { remove(KEY_UPDATE_PAGE) }
         return url
-    }
-
-    /** The committed install the follow-up job watches; null when none. */
-    var updateWatch: UpdateWatch?
-        get() {
-            val from = preferences.getLong(KEY_WATCH_FROM, 0L).takeIf { it > 0 } ?: return null
-            return UpdateWatch(from, preferences.getInt(KEY_WATCH_SESSION, -1), preferences.getLong(KEY_WATCH_STARTED, 0L))
-        }
-        set(value) = preferences.edit(commit = true) {
-            if (value == null) {
-                remove(KEY_WATCH_FROM).remove(KEY_WATCH_SESSION).remove(KEY_WATCH_STARTED)
-            } else {
-                putLong(KEY_WATCH_FROM, value.fromVersionCode).putInt(KEY_WATCH_SESSION, value.sessionId).putLong(KEY_WATCH_STARTED, value.startedAtMs)
-            }
-        }
-
-    /** A new install to watch, whose update has not been followed up yet. */
-    fun startUpdateWatch(watch: UpdateWatch) {
-        preferences.edit(commit = true) { remove(KEY_UPDATE_FOLLOWED_UP) }
-        updateWatch = watch
-    }
-
-    /** True once per watched install: the first of the replacement broadcast and the job follows up. */
-    fun takeUpdateFollowUp(): Boolean {
-        if (preferences.getBoolean(KEY_UPDATE_FOLLOWED_UP, false)) return false
-        preferences.edit(commit = true) { putBoolean(KEY_UPDATE_FOLLOWED_UP, true) }
-        return true
     }
 
     /**
@@ -113,10 +85,6 @@ class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPr
         const val ASK_OVERLAY = "asked_overlay"
         const val ASK_NOTIFICATIONS = "asked_notifications"
         private const val KEY_UPDATE_PAGE = "update_page"
-        private const val KEY_UPDATE_FOLLOWED_UP = "update_followed_up"
-        private const val KEY_WATCH_FROM = "update_watch_from_version_code"
-        private const val KEY_WATCH_SESSION = "update_watch_session"
-        private const val KEY_WATCH_STARTED = "update_watch_started_at"
         private const val KEY_SLOT = "selected_sandbox_slot"
         private const val KEY_CONNECTED = "connected_sandbox_slot"
         private const val KEY_COPY_SAVED_AT = "app_copy_saved_at:"

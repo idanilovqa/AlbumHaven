@@ -6,8 +6,8 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import androidx.core.content.edit
 import org.albumhaven.shell.BuildConfig
-import org.albumhaven.shell.ShellPreferences
 
 /**
  * The follow-up's second path. Android can lose its replacement broadcast: when the app's screen
@@ -17,8 +17,7 @@ import org.albumhaven.shell.ShellPreferences
  */
 class UpdateFollowUpJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
-        val preferences = ShellPreferences(this)
-        val watch = preferences.updateWatch ?: return false
+        val watch = FollowUpStore(this).watch ?: return false
         when (val next = watch.next(BuildConfig.VERSION_CODE.toLong(), System.currentTimeMillis())) {
             UpdateWatch.Next.FollowUp -> UpdatedFollowUp.run(this)
             UpdateWatch.Next.GiveUp -> stopWatching(this)
@@ -34,16 +33,16 @@ class UpdateFollowUpJob : JobService() {
 
         /** Called as the old version commits [sessionId]. */
         fun watch(context: Context, sessionId: Int) {
-            ShellPreferences(context).startUpdateWatch(UpdateWatch(BuildConfig.VERSION_CODE.toLong(), sessionId, System.currentTimeMillis()))
+            FollowUpStore(context).start(UpdateWatch(BuildConfig.VERSION_CODE.toLong(), sessionId, System.currentTimeMillis()))
             schedule(context, UpdateWatch.FAST_CHECK_MS)
         }
 
         /** Ends the watch: the follow-up ran, or [sessionId], when given and still watched, will not install. */
         fun stopWatching(context: Context, sessionId: Int? = null) {
-            val preferences = ShellPreferences(context)
-            val watch = preferences.updateWatch ?: return
+            val store = FollowUpStore(context)
+            val watch = store.watch ?: return
             if (sessionId != null && watch.sessionId != sessionId) return
-            preferences.updateWatch = null
+            store.endWatch()
             context.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
         }
 
@@ -83,5 +82,38 @@ data class UpdateWatch(val fromVersionCode: Long, val sessionId: Int, val starte
         const val SLOW_CHECK_MS = 30_000L
         const val FAST_WINDOW_MS = 2L * 60 * 1000
         const val WATCH_MS = 30L * 60 * 1000
+    }
+}
+
+/** The watched install and whether its update was followed up; survives the replacement. */
+internal class FollowUpStore(context: Context) {
+    private val preferences = context.getSharedPreferences("update_follow_up", Context.MODE_PRIVATE)
+
+    val watch: UpdateWatch?
+        get() {
+            val from = preferences.getLong(KEY_FROM, 0L).takeIf { it > 0 } ?: return null
+            return UpdateWatch(from, preferences.getInt(KEY_SESSION, -1), preferences.getLong(KEY_STARTED, 0L))
+        }
+
+    /** A new install to watch, whose update has not been followed up yet. */
+    fun start(watch: UpdateWatch) = preferences.edit(commit = true) {
+        putLong(KEY_FROM, watch.fromVersionCode).putInt(KEY_SESSION, watch.sessionId).putLong(KEY_STARTED, watch.startedAtMs)
+        remove(KEY_FOLLOWED_UP)
+    }
+
+    fun endWatch() = preferences.edit(commit = true) { remove(KEY_FROM).remove(KEY_SESSION).remove(KEY_STARTED) }
+
+    /** True once per watched install: the first of the replacement broadcast and the job follows up. */
+    fun takeFollowUp(): Boolean {
+        if (preferences.getBoolean(KEY_FOLLOWED_UP, false)) return false
+        preferences.edit(commit = true) { putBoolean(KEY_FOLLOWED_UP, true) }
+        return true
+    }
+
+    private companion object {
+        const val KEY_FROM = "from_version_code"
+        const val KEY_SESSION = "session_id"
+        const val KEY_STARTED = "started_at_ms"
+        const val KEY_FOLLOWED_UP = "followed_up"
     }
 }

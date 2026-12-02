@@ -784,7 +784,11 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
       const player = first.globalPlayerActions.globalPlayer;
       // Room to play on after the hand-over: a slow switch step left the 60 s song at 0:57, and it ended
       // under the checks that follow (hosted run 46812405314).
-      await first.globalPlayerActions.seekToSeconds(10);
+      // A plain press, as the seek helper's 1 s check of the place missed it under the load (hosted run 46831506167).
+      const timeline = player.timeline;
+      const songSeconds = (await player.readPlaybackTiming()).duration;
+      const bounds = await timeline.boundingBox();
+      await timeline.click({ position: { x: bounds.width * (10 / songSeconds), y: bounds.height / 2 } });
       await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 10 });
       await afterOwnershipRead(second);
       const handover = await handOver({

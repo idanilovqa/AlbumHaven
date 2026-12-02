@@ -692,7 +692,7 @@ test('stale boundary promotion does not retry or abort the active generation con
   assert.equal((await activeGenerationLoad).left[0], 0.5);
 });
 
-test('pressing Play asks for the waveform at once and the playing generation takes over that request', async () => {
+test('pressing Play asks for nothing until the playing generation takes its request over', async () => {
   const requests = [];
   const context = loadPeaksRuntime(async (url, options) => {
     requests.push({ url: String(url), options });
@@ -701,18 +701,19 @@ test('pressing Play asks for the waveform at once and the playing generation tak
   const track = 'C:/Music/Album/first-after-sign-in.flac';
 
   context.startSelectedTrackWaveformPeaks(track);
-  assert.equal(requests.length, 1, 'the request leaves when Play is pressed, before the stream opens');
-  assert.match(requests[0].url, /priority=current/);
-  assert.match(requests[0].url, /progressive=1/);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 0, 'the song is still starting: the server answers its open first');
 
   context.state.player.streaming.generation = 8;
   const peaks = await context.loadWaveformPeaks(track, 720, 8, { current: true });
 
-  assert.equal(requests.length, 1, 'the playing generation never asks for the same song again');
+  assert.equal(requests.length, 1, 'the playing generation asks once, for the pressed request');
+  assert.match(requests[0].url, /priority=current/);
+  assert.match(requests[0].url, /progressive=1/);
   assert.equal(peaks.left[0], 0.5);
 });
 
-test('pressing Play on another song stops the previous Play request', async () => {
+test('pressing Play on another song drops the previous Play request before it is asked', async () => {
   const requests = [];
   const context = loadPeaksRuntime((url, options) => {
     requests.push({ url: String(url), options });
@@ -721,10 +722,10 @@ test('pressing Play on another song stops the previous Play request', async () =
 
   context.startSelectedTrackWaveformPeaks('C:/Music/Album/01.flac');
   context.startSelectedTrackWaveformPeaks('C:/Music/Album/01.flac');
-  assert.equal(requests.length, 1, 'a second press of the same song keeps its request');
   context.startSelectedTrackWaveformPeaks('C:/Music/Album/02.flac');
+  void context.loadWaveformPeaks('C:/Music/Album/02.flac', 720, 0, { current: true });
+  await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0].options.signal.aborted, true);
-  assert.equal(requests[1].options.signal.aborted, false);
+  assert.deepEqual(requests.map(({ url }) => new URL(url, 'http://test').searchParams.get('path')), ['C:/Music/Album/02.flac']);
+  assert.equal(requests[0].options.signal.aborted, false);
 });

@@ -3,6 +3,7 @@
 ## 0.11.65 - 2026-12-02
 
 - The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.
+- A song's waveform now starts building once the server has answered the song's request to play, instead of at the moment you press Play. Built from the press, it competed with the song's own start for the server's CPU; it still appears with playback.
 
 ## 0.11.64 - 2026-12-02
 

@@ -10385,6 +10385,10 @@ function handleStreamingControl(message) {
       return;
     }
     roleState.metadataAccepted = true;
+    if (roleState.waveformOnOpen) {
+      roleState.waveformOnOpen = false;
+      loadStreamingTrackWaveform(roleState.track);
+    }
     // A kept track's metadata is the page's own and says nothing for the server.
     if (!roleState.local) {
       engine.timingRequested = message.timing === true;
@@ -12424,7 +12428,13 @@ function openLocalStreamingSeekRole(current, startFrame, continuityOptions) {
   return roleState;
 }
 
-// The waveform is part of starting a song, so it is asked for when its stream opens.
+// A song's waveform is asked for once the server has answered its open: built at the press, it
+// held the server's CPU while the song was still starting.
+function loadStreamingWaveformOnceOpened(roleState) {
+  if (roleState.metadataAccepted) loadStreamingTrackWaveform(roleState.track);
+  else roleState.waveformOnOpen = true;
+}
+
 function loadStreamingTrackWaveform(track) {
   if (typeof loadPlayingWaveformPeaks !== 'function') return;
   try {
@@ -12596,7 +12606,7 @@ async function openBrowserStreamingTrack(track, {
       kind: 'seek', startSeconds: Math.max(0, startSeconds), endSeconds: Math.max(0, startSeconds),
     });
     if (!replacement) return null;
-    loadStreamingTrackWaveform(track);
+    loadStreamingWaveformOnceOpened(replacement);
     if (!prepared) {
       replacement.targetBufferFrames = Math.min(
         streamingRoleCapacityFrames(replacement),
@@ -12721,7 +12731,7 @@ async function openBrowserStreamingTrack(track, {
   current.autoplay = autoplay;
   if (engine.pendingStart === pending) engine.pendingStart = null;
   if (guessedSampleRate) current.guessedStart = { startSeconds: Math.max(0, startSeconds), autoplay };
-  loadStreamingTrackWaveform(track);
+  loadStreamingWaveformOnceOpened(current);
   engine.node.port.postMessage({
     type: 'configure',
     generation: engine.generation,
@@ -19972,7 +19982,7 @@ let playerWaveformPeakGeneration = null;
 let playerWaveformPeakController = null;
 let playerWaveformPeakCurrentIdentity = null;
 let playerWaveformForegroundSuspensionDepth = 0;
-// The waveform request sent when Play was pressed, until the playing generation takes it.
+// The waveform request of the song Play was pressed on, until the playing generation takes it.
 let playerWaveformStartRequest = null;
 // The track the page opened with, until another song sounds. Like a playing song's, its
 // waveform is never low priority; its one request outlives its stream opening,
@@ -20242,8 +20252,9 @@ function loadRestingTrackWaveform(resting) {
   return resting.promise;
 }
 
-// Play was pressed: the song's waveform starts building while its stream opens, and the
-// playing generation takes over this request instead of asking again.
+// Play was pressed: the restored track's build stops so the pressed song's builds alone, but that
+// is asked for only when the playing generation takes this request over, once the server has
+// answered the song's open. Built from the press, it held the server's CPU while the song started.
 function startSelectedTrackWaveformPeaks(path) {
   const rawPath = String(path || '');
   if (playerWaveformStartRequest?.path === rawPath) return;
@@ -20260,13 +20271,16 @@ function startSelectedTrackWaveformPeaks(path) {
   }
   stopRestingTrackWaveformRequest();
   const controller = new AbortController();
-  const promise = fetchWaveformPeaks(rawPath, PLAYER_WAVEFORM_DETAIL_PEAK_COUNT, {
-    current: true,
-    signal: controller.signal,
-    onPartial: (partial) => showPartialWaveformPeaks(rawPath, playerWaveformGeneration(), partial),
-    stillWanted: () => true,
-  }).catch(() => null);
-  playerWaveformStartRequest = { path: rawPath, controller, promise };
+  let open = null;
+  const promise = new Promise((resolve) => { open = resolve; })
+    .then(() => (controller.signal.aborted ? null : fetchWaveformPeaks(rawPath, PLAYER_WAVEFORM_DETAIL_PEAK_COUNT, {
+      current: true,
+      signal: controller.signal,
+      onPartial: (partial) => showPartialWaveformPeaks(rawPath, playerWaveformGeneration(), partial),
+      stillWanted: () => true,
+    })))
+    .catch(() => null);
+  playerWaveformStartRequest = { path: rawPath, controller, promise, open };
   if (!resting) return;
   resting.waitingFor = promise;
   void promise.then((peaks) => {
@@ -20309,7 +20323,10 @@ async function loadWaveformPeaks(
       && playerWaveformStartRequest?.path === rawPath
     ? playerWaveformStartRequest
     : null;
-  if (started) playerWaveformStartRequest = null;
+  if (started) {
+    playerWaveformStartRequest = null;
+    started.open();
+  }
   const generationSignal = playerWaveformPeakController.signal;
   const controller = started?.controller || new AbortController();
   const abortWithGeneration = () => controller.abort();

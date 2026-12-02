@@ -23,13 +23,17 @@ from typing import Any
 # Tables whose foreign key to library.local_albums holds rows that live and
 # die with the album row: scan-derived rows, and Cover Look Up's pasted images
 # (owner, 2026-11-29: an empty album's retirement deletes them, as 0309's
-# cascade does). Deleting the album cascades them.
+# cascade does), and the order of the album's cover saves (0322): it only ranks
+# saves of this row's cover, and the choice itself is the cover_selection guard
+# below, so a row that holds a user's cover is never retired. Deleting the album
+# cascades them.
 ALBUM_OWNED_CHILD_TABLES = frozenset(
     {
         "library.local_tracks",
         "library.local_album_featured_artists",
         "library.local_album_cover_candidate_snapshots",
         "library.cover_lookup_pasted_images",
+        "library.album_cover_save_orders",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;

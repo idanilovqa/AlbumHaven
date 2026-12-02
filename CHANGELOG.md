@@ -1,5 +1,6 @@
 # Changelog
 
+- New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
 ## 0.11.62 - 2026-12-01
 
 - The app no longer sends song file paths to anyone who may not read them. Every answer names a song by its opaque ID, together with its file name, format and an opaque folder ID, and the web player, the waveform, album details, Edit Tags, Problematic Files, moving albums and "Open folder" all ask for songs by that ID; the server turns it back into the file. A path the app cannot name is left out rather than sent, and an answer it cannot name at all is refused instead of sent with paths.

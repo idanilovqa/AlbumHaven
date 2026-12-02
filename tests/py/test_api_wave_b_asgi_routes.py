@@ -2437,9 +2437,11 @@ def test_lastfm_submission_progress_reports_what_the_optimistic_page_confirms_or
 
     submissions = {}
     monkeypatch.setattr(lastfm_retry, "_SUBMISSIONS", submissions)
-    saved = {"listen_history_count": 17, "pending_scrobble_count": 120}
+    saved = {"listen_history_count": 17, "pending_scrobble_count": 120, "too_old_scrobble_count": 0}
     monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: dict(saved))
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *_args, **_kwargs: pytest.fail("progress reads never ask Last.fm"))
+    # Main's summary carries playback statistics; this route test has no database for them.
+    monkeypatch.setattr(routes, "_playback_statistics", lambda config, *, account_id, library_id: None)
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
@@ -2453,7 +2455,8 @@ def test_lastfm_submission_progress_reports_what_the_optimistic_page_confirms_or
         return _decode_json(body)
 
     submissions[1] = {"state": "running", "error": ""}
-    assert progress() == {"ok": True, "scrobbled": 17, "pending": 120, "can_submit": True,
+    assert progress() == {"ok": True, "scrobbled": 17, "pending": 120, "too_old": 0, "playback_statistics": None,
+                          "can_submit": True,
                           "submission": {"state": "running", "error": ""}}
 
     # Confirmed: the run ended and the counts are what the worker saved.

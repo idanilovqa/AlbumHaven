@@ -395,7 +395,7 @@ class PostgresPlaybackClaims:
         with self._connect(self._database_url) as connection:
             account_id, library_id = require_playback_membership(connection, actor)
             now = self._clock()
-            row = connection.execute(f"""select client_id, token_digest, expires_at,
+            row = connection.execute(f"""select client_id, token_digest, expires_at, track,
                     coalesce({_silent()}, false) as silent
                 from app.playback_claims where account_id = %s and library_id = %s""",
                 (*_silent_bounds(now), account_id, library_id)).fetchone()
@@ -404,6 +404,8 @@ class PostgresPlaybackClaims:
         return {"account_id": account_id, "library_id": library_id,
                 "client_id": str(row["client_id"]) if row else None,
                 "digest": bytes(row["token_digest"]) if row else None,
+                # What it held when asked: a song it claims while asked is not what it sounded.
+                "track": row["track"] if row else None,
                 "silent": bool(row["silent"]) if row else record is not None,
                 "fresh": _fresh(row, now) if row else False}
 
@@ -417,9 +419,10 @@ class PostgresPlaybackClaims:
         """Replaces the holder's claim with the taker's, on proof that it is silent or gone: its [answer], at
         the place that names or else its saved one, or, with no answer, its page having left, its promised
         time to fall silent having passed, or it being [gone] (no socket, no word at all). It is one
-        statement, only over the token that was observed, so no later save of the holder lands after it,
-        a holder that sounds again (always as a new claim) or came back keeps playback, and so does a
-        third client that claimed meanwhile.
+        statement over the observed holder's claim, so no later save of the holder lands after it. The press
+        always wins (owner decision 2026-12-02): a song the holder claims while asked is replaced too, and
+        its newer token renews nothing. A third client that claimed meanwhile keeps playback, and so does a
+        leaving page that came back before it was asked.
         """
         validate_taker(client_id, client_surface)
         client_id = _client(client_id)
@@ -442,9 +445,12 @@ class PostgresPlaybackClaims:
             with self._connect(self._database_url) as connection:
                 account_id, library_id = require_playback_membership(connection, actor)
                 if observed["digest"] is not None:
+                    # Its newest save; a holder that claimed a song since hands on what it held when asked.
                     row = connection.execute("""select track from app.playback_claims
                         where account_id = %s and library_id = %s and token_digest = %s""",
                         (account_id, library_id, observed["digest"])).fetchone()
+                    if row is None and observed.get("track") is not None:
+                        row = {"track": observed["track"]}
                 else:
                     row = connection.execute("""select track, position_ms, duration_ms from app.playback_last_played
                         where account_id = %s and library_id = %s""", (account_id, library_id)).fetchone()
@@ -479,11 +485,13 @@ class PostgresPlaybackClaims:
                   track = excluded.track, pending_handoff_id = null,
                   pending_handoff_digest = null, pending_completion_digest = null,
                   pending_handoff_expires_at = null
-                where app.playback_claims.token_digest = %s
+                where (app.playback_claims.token_digest = %s
+                    or (%s and app.playback_claims.client_id = %s))
                   and (%s or {_silent("app.playback_claims.")})
                 returning client_id""",
                 (account_id, library_id, client_id, client_surface, issued.digest, expires,
-                 json.dumps(stored), observed["digest"], answered, *_silent_bounds(now))).fetchone()
+                 json.dumps(stored), observed["digest"], answered, observed["client_id"], answered,
+                 *_silent_bounds(now))).fetchone()
             if row is None:
                 raise PlaybackContractError(409)
             _forget_last_played(connection, account_id, library_id)

@@ -15838,6 +15838,10 @@ const PLAYBACK_SOUND_WITHOUT_SERVER_MS = 24 * 60 * 60 * 1000;
 const PLAYBACK_OWNERSHIP_RETRY_MS = 2000;
 // A burst of seeks (a held arrow key) tells the claim its first place at once and its last when it settles.
 const PLAYBACK_POSITION_PUBLISH_MS = 200;
+// Play here waits this long for its answer. The server carries a press out once it has it: it asks the playing
+// client, which stops, and moves the claim here, which took 15 s on a starved host (hosted
+// FTC-PLAYBACK-TAKEOVER-006). A press that gave up sooner left both devices silent.
+const PLAYBACK_TAKEOVER_ANSWER_MS = 30000;
 const PLAYBACK_HANDOFF_STORAGE_KEY = 'albumhaven.playbackHandoff.v1';
 const PLAYBACK_HANDOFF_WINDOW_MS = 15000;
 const PLAYBACK_HANDOFF_RETRY_MS = 100;
@@ -16839,11 +16843,14 @@ async function fallSilentAndAnswer(requestId) {
   }
   const wasPlaying = ownership.handedOver?.wasPlaying || Boolean(starting.track) || isPlaybackClaimRenewable();
   if (typeof cancelPendingPlayerSelection === 'function') cancelPendingPlayerSelection();
+  const beforeSilence = playbackToHandOver(starting);
   const drained = typeof silenceStreamingPlaybackForHandover === 'function'
     ? await silenceStreamingPlaybackForHandover()
     : async () => true;
-  // Read only now: what was rendered until the silence is what was heard.
-  const sounding = playbackToHandOver(starting);
+  // Read only now: what was rendered until the silence is what was heard. A switch the audio thread cut over
+  // to meanwhile was not: at most its first frames faded out (hosted FTC-PLAYBACK-TAKEOVER-006).
+  const silenced = playbackToHandOver(starting);
+  const sounding = silenced.track?.path === beforeSilence.track?.path ? silenced : beforeSilence;
   const { track } = sounding;
   const known = [claim, ownership.previousClaim].find((held) => held?.path === track.path) || null;
   // As a claim taken over: no save and no release follows it with the token it hands on.
@@ -16874,8 +16881,9 @@ async function fallSilentAndAnswer(requestId) {
 }
 
 /**
- * The press that asked this tab is over: it shows who plays now and, if nobody took over, plays on. It
- * plays on as a new claim, which voids the answer it gave: a taker still on its way is refused, not doubled.
+ * The press that asked this tab is over: it shows who plays now and, if nobody took over, plays on as a new
+ * claim. The server says so only once that press is decided, and the press always wins: a song this tab
+ * claimed while asked was taken over with it.
  */
 async function settlePlaybackHandover() {
   const ownership = getPlaybackOwnershipState();
@@ -16885,6 +16893,8 @@ async function settlePlaybackHandover() {
   // No answer says nothing: the heartbeat asks again.
   if (!handedOver || !snapshot) return;
   ownership.handedOver = null;
+  // Taken over here since: playback is that claim's, and nothing of the earlier hand-over plays again.
+  if (ownership.activeClaim && ownership.activeClaim !== handedOver.claim) return;
   if (!snapshot.is_playing_here) return;
   if (isPlaybackClaimRenewable()) return;
   // The server still holds it for this tab: given back, unless the new claim replaces it.
@@ -16932,7 +16942,7 @@ async function takeOverAtConfirmedPlace() {
   let result;
   try {
     result = await requestPlaybackClaim({ protocol: 1, state: 'playing', clientId: getPlaybackOwnershipTabId(),
-      clientSurface: native ? 'mobile' : 'private_web', takeover: true, confirm: true });
+      clientSurface: native ? 'mobile' : 'private_web', takeover: true, confirm: true }, PLAYBACK_TAKEOVER_ANSWER_MS);
   } catch (error) {
     if (version === ownership.requestVersion) {
       // Without the server nothing moves here, and the other tab plays on: the network is what failed.

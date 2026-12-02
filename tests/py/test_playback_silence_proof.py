@@ -357,12 +357,39 @@ def test_a_holder_that_says_it_is_silent_gives_way_at_its_saved_place(handing):
     assert (taken["confirmed"], taken["position"]["ms"]) == (False, 5_000)
 
 
-def test_a_holder_that_sounds_again_voids_the_answer_it_gave(handing):
+# Owner decision 2026-12-02, "press always wins": a holder that claims a song while Play here asks it, as a
+# song pressed there at the same moment, is taken over all the same (hosted FTC-PLAYBACK-TAKEOVER-006 run
+# 46819341280 refused the press). Its newer claim no longer renews.
+def test_play_here_takes_over_a_holder_that_claimed_a_song_meanwhile(handing):
     holder, taker = str(uuid4()), str(uuid4())
     handing.start(holder)
     observed = handing.service.holder(None)
 
-    handing.start(holder)  # it resumes as a new claim before it sounds
+    newer = handing.start(holder)["claimToken"]  # a song pressed there as Play here asks it
+
+    taken = handing.hand_over(taker, observed, ANSWER)
+    assert (taken["confirmed"], taken["position"]) == (True, ANSWER["position"])
+    assert refused(lambda: handing.start(holder, claim_token=newer)) == 409
+
+
+def test_play_here_takes_over_a_silent_holder_that_claimed_a_song_meanwhile_at_its_saved_place(handing):
+    holder, taker = str(uuid4()), str(uuid4())
+    handing.start(holder, position={"ms": 5_000, "durationMs": 195_000})
+    observed = handing.service.holder(None)
+
+    handing.start(holder)
+
+    taken = handing.service.hand_over(None, client_id=taker, client_surface="private_web",
+                                      observed=observed, answer=None, gone=True)
+    assert (taken["confirmed"], taken["position"]["ms"]) == (False, 5_000)
+
+
+def test_play_here_never_replaces_a_third_client_that_took_over_meanwhile(handing):
+    holder, taker, third = str(uuid4()), str(uuid4()), str(uuid4())
+    handing.start(holder)
+    observed = handing.service.holder(None)
+
+    handing.hand_over(third, observed, ANSWER)
 
     assert refused(lambda: handing.hand_over(taker, observed, ANSWER)) == 409
 

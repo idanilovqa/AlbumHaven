@@ -45,6 +45,8 @@ jobs:
         working-directory: apps/android-shell
         run: |
           mkdir -p "$RUNNER_TEMP/update-e2e"
+          # The first build creates the debug keystore; only a build configured after it trusts the debug key for updates.
+          ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/installed.apk"
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=2 -PalbumHavenVersionName=0.10.1

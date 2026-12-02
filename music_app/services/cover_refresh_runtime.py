@@ -773,6 +773,9 @@ def refresh_cover_artwork_request(
     job_workers: int,
 ) -> dict[str, object]:
     context = build_cover_refresh_context(get_state=get_state, config=config)
+    # This pass has read the library, so a request made before this point is
+    # already served; only a later one needs another pass.
+    context.library_state["background_cover_refresh_requested"] = False
     jobs = select_background_cover_refresh_jobs(
         file_cache=context.file_cache,
         user_owned_track_paths=_user_owned_track_paths(

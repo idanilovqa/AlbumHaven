@@ -1923,7 +1923,7 @@ class PostgresScanCacheAdapter:
                     newer_cover_selections = {
                         path: {
                             field: merged_file_cache[path].get(field)
-                            for field in (*_SCAN_ENTRY_COVER_SELECTION_FIELDS, "local_cover_width", "local_cover_height")
+                            for field in (*_SCAN_ENTRY_COVER_SELECTION_FIELDS, *_SCAN_ENTRY_COVER_SIZE_FIELDS)
                         }
                         for path in newer_cover_entries
                         if path in merged_file_cache
@@ -3986,6 +3986,7 @@ _SCAN_ENTRY_COVER_SELECTION_FIELDS = (
     "remote_cover_url", "remote_cover_thumbnail_url", "remote_cover_source",
     "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
 )
+_SCAN_ENTRY_COVER_SIZE_FIELDS = ("local_cover_width", "local_cover_height")
 
 
 def _with_newer_cover_selections(
@@ -4003,7 +4004,7 @@ def _with_newer_cover_selections(
     merged = dict(file_cache)
     for path, newer in changed.items():
         entry = {**file_cache[path], **{field: newer.get(field) for field in _SCAN_ENTRY_COVER_SELECTION_FIELDS}}
-        for field in ("local_cover_width", "local_cover_height"):
+        for field in _SCAN_ENTRY_COVER_SIZE_FIELDS:
             if field in newer:
                 entry[field] = newer[field]
             else:

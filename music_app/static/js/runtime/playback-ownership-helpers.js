@@ -1070,6 +1070,8 @@ async function settlePlaybackHandover() {
   // No answer says nothing: the heartbeat asks again.
   if (!handedOver || !snapshot) return;
   ownership.handedOver = null;
+  // Taken over here since: playback is that claim's, and nothing of the earlier hand-over plays again.
+  if (ownership.activeClaim && ownership.activeClaim !== handedOver.claim) return;
   if (!snapshot.is_playing_here) return;
   if (isPlaybackClaimRenewable()) return;
   // The server still holds it for this tab: given back, unless the new claim replaces it.

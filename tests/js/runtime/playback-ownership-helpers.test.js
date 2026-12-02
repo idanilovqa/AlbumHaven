@@ -1972,6 +1972,27 @@ for (const [name, here, paused, playsOn] of [
   });
 }
 
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 46857320909, 2026-12-02): asked during a switch, the tab handed on and
+// later took playback back with Play here; the word on the first press came only then, and it played the song
+// pressed for that switch from its start instead of what it had just taken over.
+test('a press settled after this tab took playback over since replays nothing of the earlier hand-over', async () => {
+  const { context, state } = handoverHolder();
+  const replayed = [];
+  state.player.selectedTrack = { ...localTrack, title: 'Pressed For The Switch' };
+  await context.answerPlaybackHandover('request-13');
+  state.player.ownership.activeClaim = { claimToken: 'taken-over-since', leaseDeadline: Infinity,
+    path: 'C:/Music/theirs.flac', referenceExpiresAt: '2099-01-01T00:00:00Z', track: { playbackRef: 'theirs' } };
+  context.getPlayerPlaybackSnapshot = () => ({ paused: true, ended: false, currentTime: 0, duration: 300 });
+  context.playTrackFromPayload = async (track) => { replayed.push(track.title); return true; };
+  context.togglePlayerPlayback = () => { replayed.push('resumed'); };
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: true, is_playing_elsewhere: false });
+
+  await context.settlePlaybackHandover();
+
+  assert.deepEqual(replayed, []);
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'taken-over-since');
+});
+
 test('told the press is over while still falling silent, the asked tab still plays on', async () => {
   const { context } = handoverHolder();
   const drained = deferred();

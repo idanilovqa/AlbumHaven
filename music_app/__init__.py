@@ -274,6 +274,7 @@ def _create_asgi_runtime_state():
 
 def _configure_asgi_app(app, runtime) -> None:
     from fastapi.templating import Jinja2Templates
+    from jinja2 import ChoiceLoader, FileSystemLoader, PrefixLoader
 
     from music_app.routes.api_read_asgi_routes import router as api_read_asgi_router
     from music_app.routes.auth_asgi import router as auth_asgi_router
@@ -350,6 +351,11 @@ def _configure_asgi_app(app, runtime) -> None:
         else None
     )
     app.state.templates = Jinja2Templates(directory=str(template_dir))
+    # Scripts a page carries inline, so they run without a download (`inline-js/<name>.js`).
+    app.state.templates.env.loader = ChoiceLoader([
+        app.state.templates.env.loader,
+        PrefixLoader({"inline-js": FileSystemLoader(str(static_dir / "js" / "inline"))}),
+    ])
     app.state.runtime_asset_version = _runtime_asset_version()
     app.state.auth_service_lock = threading.Lock()
     app.state.database_identity_status = None

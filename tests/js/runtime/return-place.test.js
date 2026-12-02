@@ -176,7 +176,9 @@ for (const [name, bad] of [
     place.save('entry-1', { top: 10, offset: 4, artist: bad, album: { id: 7, key: bad }, open: { key: bad }, extra: bad });
 
     assert.deepEqual(place.placeFor('entry-1'), { top: 10, offset: 4, album: { id: 7 } });
-    assert.doesNotMatch(storage.getItem(STORAGE_KEY), /Made Up|made-up-server|srv|offline:/);
+    // The kept places, not the store's random epoch, which may spell anything.
+    const kept = JSON.stringify(JSON.parse(storage.getItem(STORAGE_KEY)).entries);
+    assert.doesNotMatch(kept, /Made Up|made-up-server|srv|offline:/);
   });
 }
 

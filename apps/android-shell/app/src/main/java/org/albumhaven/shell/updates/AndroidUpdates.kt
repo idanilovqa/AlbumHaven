@@ -395,11 +395,14 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
             Intent(context, UpdateInstallReceiver::class.java).setPackage(context.packageName),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
         )
+        UpdateFollowUpJob.watch(context, sessionId)
         installer.openSession(sessionId).use { it.commit(status.intentSender) }
         true
     } catch (_: IOException) {
+        UpdateFollowUpJob.stopWatching(context, sessionId)
         false
     } catch (_: SecurityException) {
+        UpdateFollowUpJob.stopWatching(context, sessionId)
         false
     }
 
@@ -424,9 +427,14 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
 /** `PackageInstaller` reports the committed session here. */
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val updater = Updates.current() ?: return
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
-        val status = when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+        val result = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        // This install will not replace the app, so nothing follows it up.
+        if (result != PackageInstaller.STATUS_PENDING_USER_ACTION && result != PackageInstaller.STATUS_SUCCESS) {
+            UpdateFollowUpJob.stopWatching(context, sessionId)
+        }
+        val updater = Updates.current() ?: return
+        val status = when (result) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
                     ?: return updater.onInstallStatus(sessionId, InstallStatus.Failed)

@@ -93,6 +93,13 @@ def remaining_automatic_cover_seconds(default: float) -> float:
     return min(default, remaining)
 
 
+def extend_automatic_cover_deadline(seconds: float) -> None:
+    """Give the current automatic lookup back time it spent waiting, not searching."""
+    deadline = _AUTOMATIC_COVER_DEADLINE.get()
+    if deadline is not None and seconds > 0:
+        _AUTOMATIC_COVER_DEADLINE.set(deadline + seconds)
+
+
 def automatic_cover_budget_expired() -> bool:
     deadline = _AUTOMATIC_COVER_DEADLINE.get()
     return deadline is not None and time.perf_counter() >= deadline

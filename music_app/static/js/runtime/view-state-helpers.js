@@ -144,8 +144,16 @@ function buildUrl(view) {
 
 function buildApiUrl(view, options = {}) {
   const resolvedSurface = resolveViewSurface(view);
+  const requestedSources = typeof resolveRequestedGallerySources === 'function'
+    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   if (resolvedSurface === 'home') {
-    return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    // Home carries a source scope only when it leaves a source out, as /view-data does.
+    const homeSources = requestedSources || view.visible_library_categories || [];
+    if (homeSources.length === 3 || (!requestedSources && !homeSources.length)) return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    const homeParams = new URLSearchParams(options.omitSidebar ? { omit_sidebar: '1' } : {});
+    homeParams.set('gallery_scope', 'all');
+    homeSources.forEach(category => homeParams.append('category', category));
+    return `/home-data?${homeParams}`;
   }
   const params = new URLSearchParams();
   params.set('surface', resolvedSurface);
@@ -153,7 +161,8 @@ function buildApiUrl(view, options = {}) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
-  if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
+  const galleryScope = requestedSources ? 'all' : view.gallery_scope;
+  if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
   const selectedArtistFamilyDisplayMode = resolveSelectedArtistFamilyDisplayMode(view);
@@ -162,7 +171,7 @@ function buildApiUrl(view, options = {}) {
   }
   const galleryScalePercent = normalizeGalleryScalePercent(view.gallery_scale_percent);
   if (galleryScalePercent !== 100) params.set('gallery_scale_percent', String(galleryScalePercent));
-  (view.visible_library_categories || []).forEach((category) => {
+  (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
   (view.related_filter_artists || []).forEach((artist) => {

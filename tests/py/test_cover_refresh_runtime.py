@@ -286,7 +286,6 @@ def test_start_manual_cover_refresh_request_builds_jobs_from_snapshot(runtime_co
         "get_file_cache_snapshot": built[0]["get_file_cache_snapshot"],
         "logger": built[0]["logger"],
         "require_missing_cover": True,
-        "cover_cache": built[0]["cover_cache"],
     }]
     assert built[0]["logger"] is logger
     assert callable(built[0]["get_file_cache_snapshot"])
@@ -332,8 +331,6 @@ def test_start_manual_cover_refresh_request_queues_with_explicit_dependencies_ou
     assert callable(submitted[0][0])
     assert submitted[0][1] is True
     assert built[0]["logger"] is logger
-    # The manual batch shares this process's cache, so a provider miss spares the next batch a search.
-    assert built[0]["cover_cache"] is cover_provider_cache.cover_search_cache_for(runtime_config)
     assert library_state["cover_generation"] == 1
     assert library_state["covers_in_progress"] is True
 
@@ -404,6 +401,64 @@ def test_cancel_cover_refresh_status_returns_service_snapshot():
         "covers_in_progress": False,
     }
     assert library_state["covers_current_folder"] == ""
+
+
+@pytest.mark.parametrize(
+    ("scan_state", "starts"),
+    [
+        ({"scan_generation": 5, "scan_in_progress": True}, True),
+        # Cancelled (generation moved on) before the scan reached its lookup start.
+        ({"scan_generation": 6, "scan_in_progress": False}, False),
+    ],
+)
+def test_a_scan_starts_its_lookup_only_while_it_still_runs(scan_state, starts):
+    library_state = dict(scan_state)
+    submitted = []
+
+    cover_refresh_runtime.start_background_cover_refresh(
+        get_state=lambda: library_state,
+        submit_cover_job=submitted.append,
+        refresh_cover_artwork_worker=lambda: None,
+        cache_lock=threading.Lock(),
+        scan_generation=5,
+    )
+
+    assert bool(submitted) is starts
+    assert bool(library_state.get("covers_in_progress")) is starts
+
+
+def test_a_lookup_cancelled_after_its_start_but_before_its_worker_runs_never_runs():
+    # Cancel Scan right after a scan claimed its lookup (FTC-OPS-003E): the worker was still
+    # queued, then ran a whole pass the status menu showed, hiding Full Rescan.
+    library_state = {"scan_generation": 5, "scan_in_progress": True}
+    lock = threading.Lock()
+    queued = []
+    passes = []
+
+    cover_refresh_runtime.start_background_cover_refresh_request(
+        get_state=lambda: library_state,
+        submit_cover_job=queued.append,
+        refresh_cover_artwork=lambda: passes.append(dict(library_state)),
+        cache_lock=lock,
+        scan_generation=5,
+    )
+    assert library_state["covers_in_progress"] is True
+    cover_refresh_runtime.cancel_cover_refresh(lambda: library_state, cache_lock=lock)
+
+    queued.pop()()
+
+    assert passes == []
+    assert library_state["covers_in_progress"] is False
+    assert library_state["covers_outcome"] == "cancelled"
+
+
+def test_cancelled_cover_refresh_does_not_come_back_as_the_follow_up_pass():
+    library_state = {"covers_in_progress": True, "background_cover_refresh_requested": True}
+
+    assert cover_refresh_runtime.cancel_cover_refresh(lambda: library_state)
+
+    assert library_state["covers_in_progress"] is False
+    assert library_state["background_cover_refresh_requested"] is False
 
 
 def test_run_background_cover_refresh_worker_runs_supplied_callback():
@@ -579,7 +634,9 @@ def test_background_worker_lock_covers_capture_and_failure_not_callback(entrypoi
         with pytest.raises(RuntimeError, match="guarded background failure") as caught:
             executor.submit(runner).result(timeout=5)
     assert caught.value is failure
-    assert reads == [True, True, True, True], "capture and ownership recheck must hold cache_lock"
+    # A queued request first checks, under the lock, that its claim was not cancelled.
+    expected_reads = 5 if entrypoint == "request" else 4
+    assert reads == [True] * expected_reads, "claim check, capture and ownership recheck must hold cache_lock"
     assert writes and all(writes), "failure status updates must share the ownership-check lock"
     assert not cache_lock.locked()
 
@@ -808,6 +865,34 @@ def test_empty_prepared_manual_refresh_finishes_without_provider_execution(runti
     assert logged[0]["jobs"] == []
 
 
+# The pass reads its context before or after the cancel; it starts once its albums are chosen.
+@pytest.mark.parametrize("context_read", ["before the cancel", "after the cancel"])
+def test_a_background_pass_cancelled_while_it_prepares_leaves_covers_idle(runtime_config, logger, context_read):
+    # Cancel Scan landed while the scan's lookup was choosing its albums (FTC-OPS-003E): the pass
+    # then marked covers busy again, and its finish skipped the cancelled generation, so covers
+    # stayed "in progress" with nothing running and the status menu never offered Full Rescan.
+    # Claimed under generation 3, as start_background_cover_refresh leaves it.
+    state = {"cover_generation": 3, "covers_claimed_generation": 3, "scan_generation": 4, "covers_in_progress": True}
+    lock = threading.Lock()
+    build = lambda: cover_refresh_runtime.build_cover_refresh_context(get_state=lambda: state, config=runtime_config)
+    context = build() if context_read == "before the cancel" else None
+    cover_refresh_runtime.cancel_cover_refresh(lambda: state, cache_lock=lock)
+    context = context or build()
+
+    result = cover_refresh_runtime.execute_cover_refresh_request(
+        context=context, cache_lock=lock, jobs=[{"folder": "Artist/Album"}],
+        run_cover_jobs=lambda **kw: pytest.fail("a cancelled pass must not search providers"),
+        log_cover_refresh_completion=lambda **kw: None,
+        config=runtime_config, logger=logger, log_app_event=lambda *args, **kw: None,
+        mode="background", allow_apple_web_fallback=True,
+        allow_apple_web_fallback_when_has_cover=False,
+    )
+
+    assert result["processed"] == 0
+    assert state["covers_in_progress"] is False
+    assert state["covers_outcome"] == "cancelled"
+
+
 def test_manual_preparation_reservation_rechecks_competing_start(runtime_config, logger):
 
     submitted, results, errors = [], [], []
@@ -903,7 +988,7 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
     jobs = [{"folder": "Artist/Album", "track_paths": ["track"], "cover_selection_origin": "user"}]
     planned, submitted, executed, snapshots = [], [], [], []
     def plan_snapshot(**kwargs):
-        planned.append(kwargs["cover_cache"])
+        planned.append(kwargs)
         assert kwargs["get_file_cache_snapshot"]() == snapshot
         return jobs
     monkeypatch.setattr(cover_refresh_runtime, "build_cover_jobs_for_snapshot", plan_snapshot)
@@ -914,7 +999,7 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
         return cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
             get_state=lambda: state, cache_lock=threading.Lock(), config=runtime_config, logger=logger,
             log_app_event=lambda *args, **kw: None,
-            select_manual_bulk_cover_refresh_jobs=lambda **kw: planned.append(kw["cover_cache"]) or jobs,
+            select_manual_bulk_cover_refresh_jobs=lambda **kw: planned.append(kw) or jobs,
             build_cover_jobs=lambda *args, **kw: jobs, run_cover_jobs=execute,
             log_cover_refresh_completion=lambda **kw: None,
             bulk_negative_cache_ttl_seconds=321, job_workers=2, **kwargs,
@@ -954,6 +1039,30 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
         assert len(executed) == 1
         assert executed[0]["jobs"] is jobs
         assert executed[0]["file_cache"] == snapshot
-        assert executed[0]["cover_cache"] is planned[0]
+        # The manual batch shares this process's cache, so a provider miss spares the next batch a search.
+        assert executed[0]["cover_cache"] is cover_provider_cache.cover_search_cache_for(runtime_config)
         assert executed[0]["force_search"] is True
         assert executed[0]["job_workers"] == 2
+
+
+def test_background_pass_asked_for_while_one_runs_runs_once_more_afterwards():
+    state = {"covers_in_progress": False}
+    passes = []
+
+    def start():
+        cover_refresh_runtime.start_background_cover_refresh_request(
+            get_state=lambda: state, submit_cover_job=lambda job: job(),
+            refresh_cover_artwork=refresh, cache_lock=threading.Lock(),
+        )
+
+    def refresh():
+        passes.append(state["background_cover_refresh_requested"])
+        if len(passes) == 1:
+            start()  # A scan saves while the first pass runs.
+            start()  # Asked twice: still one more pass.
+        state["covers_in_progress"] = False
+
+    start()
+
+    assert passes == [False, False], "one rerun, after the pass that was running"
+    assert state["background_cover_refresh_requested"] is False

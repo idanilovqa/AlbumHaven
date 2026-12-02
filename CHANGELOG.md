@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.65 - 2026-12-02
+
+- The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.
+- A song's waveform now starts building once the server has answered the song's request to play, instead of at the moment you press Play. Built from the press, it competed with the song's own start for the server's CPU; it still appears with playback.
+- On Android, after an app update the app reopens on the page you had open, instead of sometimes landing on Home, and when it may not open on top it shows the "Album Haven updated" notification. This now also works when Android briefly relaunches the old version during the install.
+- "Play here" takes over reliably: a press waits up to 30 seconds for a busy server instead of giving up after 10 (when it used to give up, playback stopped everywhere), continues the song actually being heard even during the other device's song switch, and an explicit press always wins over the other device claiming a song at the same moment.
+- A page shown from the device copy while the server gives no answer arrives with its "Offline" line already shown, so it no longer depends on a script loading; the line goes away within a few seconds of the server answering again. A script missing from the copy now gives up after 10 seconds instead of waiting forever.
+- On Android, the media notification card keeps showing the song's cover: a cover that failed to load once no longer leaves the card black for the rest of the song. The app keeps the playing song's cover itself, retries a failed load, and no longer lets a system browse request push the playing cover out.
+- The gallery's Sources filter shows a blue dot on its button while any source is off (only once its menu is closed). Artists with no albums in the selected sources disappear from the artist list at once; the page you are on stays on its artist with "No albums in the selected sources" and a Show all sources button, and turning the source back on brings the artist back, selected.
+- Cancelling a scan right after it starts now leaves the library idle with Full Rescan offered. Before, a cover lookup the scan had just queued still ran after the cancel, so the status menu offered Go to Library Status Page instead.
+
+## 0.11.64 - 2026-12-02
+
+- The automatic cover lookup now runs during a library scan instead of waiting until the scan finishes, so covers start improving right away. A cover saved while the scan runs is kept: the scan takes in the newer cover when it saves, instead of throwing away everything it read. After the scan saves, the lookup runs once more for the albums the scan just found.
+- Cancelling a scan also stops the cover lookup that started with it, so the library is idle right away and Full Rescan is offered again. A cover lookup you started yourself keeps going, and a cancelled lookup no longer starts again by itself.
+- The automatic cover lookup after a scan works through albums much faster and starts with the worst covers: albums with no cover, then tiny covers, then covers under the goal size. It no longer opens every cover image to plan the queue (the sizes are already stored), skips albums whose recent search found nothing, asks Apple, Deezer, YouTube Music and Spotify at the same time, and searches three albums at once, with each provider's searches paced so none of them is overloaded.
+- An album waiting for its turn with Apple no longer runs out of lookup time while it waits, so a busy queue no longer makes every album time out without being searched. A lookup you start yourself never waits in that line.
+- When the local MusicBrainz copy is down, cover searches use the public MusicBrainz service instead of waiting for the local copy on every request. Before, the Bandcamp search timed out for every album, so a "not found" result was never remembered and every scan searched the same albums again.
+- Folders of loose tracks whose songs belong to several albums are no longer queued for a cover search and reported as failed. Each of those albums is still searched through its own album folder.
+
 ## 0.11.63 - 2026-12-01
 
 - On Android, the track list and the mini player now follow the song the phone plays. When the next song started, the page could stay on the first song at 0:00 while the phone played on; now every playback update from the phone moves the page to that song, unless a song you just pressed is still starting.

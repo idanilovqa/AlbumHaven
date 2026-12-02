@@ -1595,6 +1595,10 @@ function handleStreamingControl(message) {
       return;
     }
     roleState.metadataAccepted = true;
+    if (roleState.waveformOnOpen) {
+      roleState.waveformOnOpen = false;
+      loadStreamingTrackWaveform(roleState.track);
+    }
     // A kept track's metadata is the page's own and says nothing for the server.
     if (!roleState.local) {
       engine.timingRequested = message.timing === true;
@@ -3634,7 +3638,13 @@ function openLocalStreamingSeekRole(current, startFrame, continuityOptions) {
   return roleState;
 }
 
-// The waveform is part of starting a song, so it is asked for when its stream opens.
+// A song's waveform is asked for once the server has answered its open: built at the press, it
+// held the server's CPU while the song was still starting.
+function loadStreamingWaveformOnceOpened(roleState) {
+  if (roleState.metadataAccepted) loadStreamingTrackWaveform(roleState.track);
+  else roleState.waveformOnOpen = true;
+}
+
 function loadStreamingTrackWaveform(track) {
   if (typeof loadPlayingWaveformPeaks !== 'function') return;
   try {
@@ -3806,7 +3816,7 @@ async function openBrowserStreamingTrack(track, {
       kind: 'seek', startSeconds: Math.max(0, startSeconds), endSeconds: Math.max(0, startSeconds),
     });
     if (!replacement) return null;
-    loadStreamingTrackWaveform(track);
+    loadStreamingWaveformOnceOpened(replacement);
     if (!prepared) {
       replacement.targetBufferFrames = Math.min(
         streamingRoleCapacityFrames(replacement),
@@ -3931,7 +3941,7 @@ async function openBrowserStreamingTrack(track, {
   current.autoplay = autoplay;
   if (engine.pendingStart === pending) engine.pendingStart = null;
   if (guessedSampleRate) current.guessedStart = { startSeconds: Math.max(0, startSeconds), autoplay };
-  loadStreamingTrackWaveform(track);
+  loadStreamingWaveformOnceOpened(current);
   engine.node.port.postMessage({
     type: 'configure',
     generation: engine.generation,

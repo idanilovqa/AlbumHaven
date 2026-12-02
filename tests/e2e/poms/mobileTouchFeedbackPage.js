@@ -246,8 +246,8 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     await expect(this.searchInput).not.toBeVisible();
     await expect(this.searchInput).toHaveValue(query);
     await expect(this.searchButton).toHaveAttribute('aria-expanded', 'false');
-    await expect(this.searchButton).toHaveAttribute('data-has-query', String(Boolean(query.trim())));
     if (query.trim()) {
+      await expect(this.searchButton).toHaveAttribute('data-indicator', 'dot');
       await expect(this.searchButton).toHaveAttribute('aria-description', 'Search query present');
       // parity-check: allow-read-only-measurement-evaluate -- the query dot must actually be painted, not only marked in state.
       const dot = await this.searchButton.evaluate(node => {
@@ -257,7 +257,10 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       expect(dot.content).toBe('""');
       expect(dot.width).toBe('8px'); expect(dot.height).toBe('8px');
       expect(dot.background).not.toBe('rgba(0, 0, 0, 0)');
-    } else await expect(this.searchButton).not.toHaveAttribute('aria-description');
+    } else {
+      await expect(this.searchButton).not.toHaveAttribute('data-indicator');
+      await expect(this.searchButton).not.toHaveAttribute('aria-description');
+    }
   }
   async expectExpandedSearchLeavesSettings() {
     await expect(this.searchInput).toBeVisible();

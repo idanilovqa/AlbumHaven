@@ -14814,6 +14814,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "desktop artist line two has one fat dot before the genres and none between them",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-genres-without-dots-between-owner-2026-12-01"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "desktop genres that do not fit are dropped whole and keep one fat dot",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-genres-without-dots-between-owner-2026-12-01"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "a desktop artist line with no shown genre (oversized) has no stray dot or gap",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-genres-without-dots-between-owner-2026-12-01"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistHeaderTwoLines.spec.js",
+    "case": "a desktop artist line with no shown genre (none) has no stray dot or gap",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-genres-without-dots-between-owner-2026-12-01"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artistHeaderLabelsBeforeActions.spec.js",
     "case": "desktop 1440px: artist header long labels end before the buttons and are never cut",
     "profile": null,

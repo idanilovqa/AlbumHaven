@@ -314,7 +314,8 @@ def install_confirmed(device: Device, origin: Origin, button: str, new_version: 
 def lose_the_replace_broadcast(device: Device):
     """What Android does when it starts the app's screen from the removed package as it replaces it:
     that process fails, and the replacement broadcast with it."""
-    disabled = device.shell(f"pm disable {UPDATED_RECEIVER}")
+    # Only root may change another app's component state; the emulator image grants it to the shell.
+    disabled = device.shell(f"su 0 pm disable {UPDATED_RECEIVER}")
     expect("disabled" in disabled, f"the replacement broadcast's receiver was not disabled: {disabled!r}")
 
 

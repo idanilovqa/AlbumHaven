@@ -10,17 +10,28 @@ permissions:
 
 jobs:
   repeat:
-    name: Update E2E repeat ${{ matrix.slot }}
+    name: Update E2E repeat ${{ matrix.slot }} (${{ matrix.app }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         slot: [1, 2, 3, 4]
+        app: [fix]
+        include:
+          # Control: main's app, without the follow-up job; its lost-broadcast cases must fail.
+          - slot: 5
+            app: main
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+
+      - name: Use main's app for the control
+        if: ${{ matrix.app == 'main' }}
+        run: |
+          git fetch --depth=1 origin main
+          git checkout FETCH_HEAD -- apps/android-shell
 
       - uses: actions/setup-java@v4
         with:

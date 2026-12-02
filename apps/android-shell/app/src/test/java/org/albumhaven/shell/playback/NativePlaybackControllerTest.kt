@@ -136,6 +136,9 @@ class ControllerHarness(
     /** When each socket was asked for, on the controller's clock. */
     val connectTimes = mutableListOf<Long>()
 
+    /** Every stall line the controller logged, in order. */
+    val stalls = mutableListOf<String>()
+
     val controller = NativePlaybackController(
         transports = { socketListener ->
             connects += 1
@@ -182,6 +185,7 @@ class ControllerHarness(
         listenOrigin = "https://sandbox2.albumhaven.org",
         // The middle of the jitter range: every retry waits exactly its scheduled time.
         random = { 0.5 },
+        stalls = { stalls += it },
         listensWaiting = { listensWaiting += it },
     )
 
@@ -2142,5 +2146,43 @@ class EncodedNativePlaybackControllerTest {
         assertTrue("the reopen starts where playback stopped", startFrame > 0)
         assertEquals(listOf("mp3"), harness.opens().first().first)
         assertEquals(long.frames - 1, harness.sinks.flatMap { it.runs() }.maxOf { it.start + it.length - 1 })
+    }
+
+    // Owner report, 2026-12-01 (stable 12): over a mobile link the socket can stay open while nothing
+    // arrives for longer than the received audio lasts. That is a stall, never a wait for the server:
+    // playback stays wanted, plays both songs whole once the bytes come, the advance names the next
+    // song, and each stall is one log line saying how long it was and what the socket brought.
+    @Test
+    fun aLinkThatKeepsItsSocketButDeliversNothingStallsWithoutWaitingForTheServerAndAdvancesToTheNextSong() {
+        // Longer than the engine keeps ahead (16 MiB of the fake codec, about 44 s, plus its rings).
+        val long = SyntheticTrack(tag = 3, frames = 90L * RATE)
+        val next = SyntheticTrack(tag = 2, frames = 6L * RATE)
+        val harness = ControllerHarness(long, next, realTime = true, encoded = true)
+        harness.load(1, long, next)
+        val states = mutableSetOf<NativePlaybackState>()
+        var steps = 0
+        // From 5 s to 65 s the socket stays open and delivers nothing: longer than the engine keeps ahead.
+        while (harness.state() != NativePlaybackState.ENDED) {
+            check(++steps < 100_000) { "playback did not end; last ${harness.events.takeLast(3)}" }
+            harness.now += ControllerHarness.STEP_MS
+            if (harness.now < 5_000 || harness.now >= 65_000) harness.deliver()
+            harness.controller.runOnce()
+            while (harness.decoders.run()) Unit
+            states += harness.state()
+            assertNull("an open socket is never a wait for the server", harness.offline())
+        }
+
+        assertTrue(harness.events.none { it is NativePlaybackEvent.Error })
+        assertFalse(NativePlaybackState.PAUSED in states)
+        assertEquals(1, harness.connects)
+        assertEquals(listOf(CurrentItemReason.LOAD to 0, CurrentItemReason.ADVANCE to 1), harness.reasons())
+        val runs = harness.sinks.last().runs()
+        assertEquals(listOf(3, 2), runs.map { it.tag }.distinct())
+        assertEquals(long.frames + next.frames, runs.sumOf { it.length })
+        val stall = Regex("""stall item=0 positionMs=\d+ stalledMs=(\d+) receivedBytes=(\d+) socket=open""")
+        val stalls = harness.stalls.map { checkNotNull(stall.matchEntire(it)) { "unexpected stall line: $it" }.groupValues }
+        assertEquals(1, stalls.size)
+        assertTrue("the stall lasted until the bytes came: ${stalls.single()[1]} ms", stalls.single()[1].toLong() in 5_000L..20_000L)
+        assertTrue("the bytes that ended it are counted", stalls.single()[2].toLong() > 0)
     }
 }

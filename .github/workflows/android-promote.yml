@@ -1,9 +1,11 @@
 name: Android Promote
-run-name: Android ${{ inputs.channel }} promotion of ${{ inputs.commit }}${{ inputs.sandbox && format(' for sandbox{0}', inputs.sandbox) || '' }}
+run-name: Android ${{ inputs.channel }} promotion of ${{ inputs.commit }}${{ inputs.sandbox && format(' for sandbox{0}', inputs.sandbox) || '' }}${{ inputs.force_reason && ' (forced)' || '' }}
 
 # Promotes one exact commit to an Android channel: stable needs its complete PR Gates pipeline and
-# release, sandbox only a branch of this repository (test builds; see android-test-build.yml,
-# which dispatches this workflow for `test_build` pull requests). A sandbox promotion names the
+# release, or, when the owner forces it with a reason, a release commit on main whose Android unit
+# tests and release build pass in this run (for a release admin-merged past flaky gates); sandbox
+# needs only a branch of this repository (test builds; see android-test-build.yml, which
+# dispatches this workflow for `test_build` pull requests). A sandbox promotion names the
 # sandbox slot it is published to, the branch holding the commit and an optional label (the chat
 # title), recorded in promotion.json for the synchronizer and the in-app build picker; the run name
 # ends in `for sandbox<N>` so a sandbox can tell its own rebuild is already running. It builds the
@@ -36,6 +38,10 @@ on:
         type: string
       label:
         description: 'Sandbox only: a label for the app''s build picker, such as the chat title (at most 60 characters)'
+        required: false
+        type: string
+      force_reason:
+        description: 'Stable only, owner only: why to promote a release commit on main without its PR Gates pipeline (at most 200 characters)'
         required: false
         type: string
 
@@ -127,6 +133,8 @@ jobs:
           BRANCH: ${{ steps.branch.outputs.name }}
           LABEL: ${{ inputs.label }}
           BRANCH_INPUT: ${{ inputs.branch }}
+          FORCE_REASON: ${{ inputs.force_reason }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         with:
           script: |
             const path = require('node:path');
@@ -146,9 +154,10 @@ jobs:
             }
             const { owner, repo } = context.repo;
             const repository = `${owner}/${repo}`;
+            const forceReason = process.env.FORCE_REASON;
 
             await github.rest.repos.getCommit({ owner, repo, ref: commit });
-            const pipeline = promotion.CHANNELS[channel].ciGate === 'not-required' ? null : await promotion.findCompletePipelineRun({
+            const pipeline = forceReason || promotion.CHANNELS[channel].ciGate === 'not-required' ? null : await promotion.findCompletePipelineRun({
               repository,
               commit,
               listRuns: () => github.paginate(github.rest.actions.listWorkflowRuns, {
@@ -158,7 +167,16 @@ jobs:
                 owner, repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
               }),
             });
-            const gate = promotion.ciGateFor(channel, pipeline);
+            const gate = forceReason
+              ? promotion.forcedGateFor(channel, {
+                reason: forceReason,
+                mainStatus: (await github.rest.repos.compareCommitsWithBasehead({
+                  owner, repo, basehead: `${commit}...main`, per_page: 1,
+                })).data.status,
+                owner,
+                actor: context.actor, triggeringActor: process.env.TRIGGERING_ACTOR, runId: Number(process.env.GITHUB_RUN_ID),
+              })
+              : promotion.ciGateFor(channel, pipeline);
 
             const releaseVersion = promotion.readReleaseVersion(git('show', `${commit}:version.py`));
             const versionName = promotion.versionNameFor(channel, releaseVersion, commit);
@@ -217,7 +235,7 @@ jobs:
             await core.summary.addHeading(`Android ${channel} promotion plan`)
               .addList([
                 `Commit ${commit}`,
-                `CI gate ${gate.ciGate}${pipeline ? `, complete pipeline run ${pipeline.url}` : ''}`,
+                `CI gate ${gate.ciGate}${pipeline ? `, complete pipeline run ${pipeline.url}` : ''}${gate.forceReason ? `, forced by the owner: ${gate.forceReason}` : ''}`,
                 `Version code ${versionCode}, version name ${versionName}`,
                 ...(target ? [`For sandbox${target.sandbox}, branch ${target.branch}${target.label ? `, label ${target.label}` : ''}`] : []),
                 `Release notes ${releaseNotesUrl}`,
@@ -246,6 +264,18 @@ jobs:
           git -C source fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$COMMIT"
           git -C source -c advice.detachedHead=false checkout --quiet FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$COMMIT"
+
+      # A forced stable promotion has no pipeline behind it, so the Android unit tests the pipeline
+      # runs must pass here, in the same container, before the release build; a failure stops the
+      # job and nothing is signed. No emulator or browser suite runs.
+      - name: Run the Android unit tests in an isolated container
+        if: ${{ inputs.force_reason != '' }}
+        run: >-
+          docker run --rm --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges
+          --env HOME=/tmp --env GRADLE_USER_HOME=/tmp/gradle
+          --volume "$GITHUB_WORKSPACE/source:/source" --workdir /source/apps/android-shell
+          ghcr.io/cirruslabs/android-sdk@sha256:dea0b3ff418657460823682cdc0e1b8af63596645f13f816be2838f7ba41b3cd
+          ./gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest
 
       # ghcr.io/cirruslabs/android-sdk:36-ndk (Ubuntu 24.04, OpenJDK 21, platforms;android-36,
       # build-tools 36.0.0 and NDK 27.3.13750724 for the native audio decoders, built with the

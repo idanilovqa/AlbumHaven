@@ -7,6 +7,7 @@
 - On Android, after an app update the app reopens on the page you had open, instead of sometimes landing on Home, and when it may not open on top it shows the "Album Haven updated" notification. This now also works when Android briefly relaunches the old version during the install.
 - "Play here" takes over reliably: a press waits up to 30 seconds for a busy server instead of giving up after 10 (when it used to give up, playback stopped everywhere), continues the song actually being heard even during the other device's song switch, and an explicit press always wins over the other device claiming a song at the same moment.
 - A page shown from the device copy while the server gives no answer arrives with its "Offline" line already shown, so it no longer depends on a script loading; the line goes away within a few seconds of the server answering again. A script missing from the copy now gives up after 10 seconds instead of waiting forever.
+- On Android, the media notification card keeps showing the song's cover: a cover that failed to load once no longer leaves the card black for the rest of the song. The app keeps the playing song's cover itself, retries a failed load, and no longer lets a system browse request push the playing cover out.
 
 ## 0.11.64 - 2026-12-02
 

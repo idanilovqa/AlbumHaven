@@ -2997,10 +2997,15 @@ function knownStreamingSampleRate(track) {
   return streamingEngineState().trackSampleRates?.get(String(track?.path || '')) || 0;
 }
 
+// A FLAC may be sent as 320 kbps MP3; the track says its format (its name is an opaque reference).
+function isFlacStreamingTrack(track) {
+  return String(track?.fileFormat || '').toLowerCase() === 'flac';
+}
+
 function chooseStreamingQuality(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  if (!path.toLowerCase().endsWith('.flac') || !engine.encodedCodecs?.includes('mp3')) {
+  if (!isFlacStreamingTrack(track) || !engine.encodedCodecs?.includes('mp3')) {
     return 'original';
   }
   if (engine.roles.current?.track?.path === track?.path) {
@@ -3025,7 +3030,7 @@ function chooseStreamingQuality(track) {
 function streamingQualityNeedsTrackSize(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  return path.toLowerCase().endsWith('.flac')
+  return isFlacStreamingTrack(track)
     && Boolean(engine.encodedCodecs?.includes('mp3'))
     && engine.qualityPreference !== 'original' && engine.qualityPreference !== '320'
     && Number(engine.transferMs) > 0 && Number(track.durationSeconds) > 0

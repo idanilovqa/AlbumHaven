@@ -346,8 +346,8 @@ function buildProblemExclusionItemFromAlbum(album, rowKey) {
       row_key: key,
       scope: 'file',
       path: String(row.path || ''),
-      filename: String(row.filename || (typeof getFilenameFromPath === 'function'
-        ? getFilenameFromPath(row.path)
+      filename: String(row.filename || (typeof getTrackFileName === 'function'
+        ? getTrackFileName(row)
         : '')),
       artist: String(album?.album_artist || album?.raw_album_artist || ''),
       album: String(album?.name || album?.raw_name || ''),

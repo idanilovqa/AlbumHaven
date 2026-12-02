@@ -20,7 +20,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
-from music_app.routes.playback_control_asgi import require_playback_claim, resolve_listen_track
+from music_app.routes.playback_control_asgi import (
+    ListenOwnerMismatch,
+    require_listen_write_authority,
+    require_playback_claim,
+    resolve_listen_track,
+)
 from music_app.services.lastfm import get_saved_lastfm_session, get_lastfm_total_scrobbles
 
 from music_app.routes.api_loop_helpers import (
@@ -158,17 +163,20 @@ def _invalid_payload_response(error: str = "Invalid payload", status_code: int =
     return {"ok": False, "error": error}, status_code
 
 
+def _playback_statistics(config: dict[str, Any], *, account_id: int, library_id: int) -> JsonDict | None:
+    from music_app.services.listen_history import build_measured_playback_statistics
+    from psycopg.errors import UndefinedColumn
+    try:
+        return build_measured_playback_statistics(config, account_id=account_id, library_id=library_id)
+    except UndefinedColumn:
+        logging.getLogger(__name__).warning("Playback statistics unavailable: database migration required.")
+        return None
+
+
 def _enrich_lastfm_status(config: dict[str, Any], status: JsonDict, *, account_id=None, library_id=None) -> JsonDict:
     if account_id is not None:
-        from music_app.services.listen_history import build_measured_playback_statistics
-        from psycopg.errors import UndefinedColumn
-        try:
-            statistics = build_measured_playback_statistics(config, account_id=account_id, library_id=library_id)
-        except UndefinedColumn:
-            logging.getLogger(__name__).warning("Playback statistics unavailable: database migration required.")
-            statistics = None
         return {**status, **build_listen_history_status_counts(config, account_id=account_id, library_id=library_id),
-                "playback_statistics": statistics}
+                "playback_statistics": _playback_statistics(config, account_id=account_id, library_id=library_id)}
     return build_lastfm_integration_status(
         config,
         base_status=status,
@@ -261,7 +269,10 @@ def _lastfm_scrobble_summary(
     return {
         "scrobbled": int(counts["listen_history_count"]),
         "pending": int(counts["pending_scrobble_count"]),
+        "too_old": int(counts["too_old_scrobble_count"]),
         "lastfm_total": lastfm_total,
+        # Settings shows these beside Scrobbled, so each summary refresh brings them up to date too.
+        "playback_statistics": _playback_statistics(config, account_id=account_id, library_id=library_id),
     }
 
 
@@ -770,8 +781,12 @@ async def playback_session_complete(request: Request) -> JSONResponse:
     payload = await _json_payload(request)
     if payload is None:
         return _json_response(_invalid_payload_response())
-    await require_playback_claim(request, payload)
-    payload = await resolve_listen_track(request, payload)
+    replay = payload.get("replay") is True
+    try:
+        payload = await require_listen_write_authority(request, payload)
+    except ListenOwnerMismatch:
+        return JSONResponse({"ok": False, "error": "listen_owner_mismatch"}, status_code=403)
+    payload = await resolve_listen_track(request, payload, replay=replay)
     if payload.get("measurement_version") != "rendered-pcm-v1":
         return JSONResponse({"ok": False, "error": "unsupported_measurement"}, status_code=400)
     scope = {}

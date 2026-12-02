@@ -52,7 +52,7 @@ def test_all_stale_album_projects_as_non_playable_gallery_tombstone():
     assert album["track_count_preview"] == 0
     assert album["total_duration_seconds"] == 0
     assert album["tracks"] == []
-    assert album["open_directory_paths"] == []
+    assert album["open_directory_ref"] == []
     assert album["cover_path"] is None
     assert album["edition"] == "Archive Series"
     assert album["release_type"] == "ALBUM"
@@ -100,7 +100,7 @@ def test_problematic_detail_reaches_missing_projection_after_empty_active_album(
     assert detail["detail_loaded"] is True
     assert detail["problem_reasons"] == ["Album not found"]
     assert detail["tracks"] == []
-    assert not detail.get("open_directory_paths")
+    assert not detail.get("open_directory_ref")
 
 
 def test_missing_album_tombstone_replaces_same_key_active_gallery_payload():

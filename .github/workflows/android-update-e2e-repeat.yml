@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         slot: [1, 2, 3, 4]
-        animations: [on, off]
+        animations: ["on", "off"]
     steps:
       - uses: actions/checkout@v5
         with:

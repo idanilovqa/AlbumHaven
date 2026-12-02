@@ -1,11 +1,16 @@
 # Changelog
 
-## 0.11.63 - 2026-12-02
+## 0.11.64 - 2026-12-02
 
 - The automatic cover lookup after a scan works through albums much faster and starts with the worst covers: albums with no cover, then tiny covers, then covers under the goal size. It no longer opens every cover image to plan the queue (the sizes are already stored), skips albums whose recent search found nothing, asks Apple, Deezer, YouTube Music and Spotify at the same time, and searches three albums at once, with each provider's searches paced so none of them is overloaded.
 - An album waiting for its turn with Apple no longer runs out of lookup time while it waits, so a busy queue no longer makes every album time out without being searched. A lookup you start yourself never waits in that line.
 - When the local MusicBrainz copy is down, cover searches use the public MusicBrainz service instead of waiting for the local copy on every request. Before, the Bandcamp search timed out for every album, so a "not found" result was never remembered and every scan searched the same albums again.
 - Folders of loose tracks whose songs belong to several albums are no longer queued for a cover search and reported as failed. Each of those albums is still searched through its own album folder.
+
+## 0.11.63 - 2026-12-01
+
+- On Android, the track list and the mini player now follow the song the phone plays. When the next song started, the page could stay on the first song at 0:00 while the phone played on; now every playback update from the phone moves the page to that song, unless a song you just pressed is still starting.
+- On Android, each time playback stalls the app logs one line with how long it stalled and how much audio arrived meanwhile, so a link that delivered nothing can be told apart from a phone that did not play what it had.
 
 ## 0.11.62 - 2026-12-01
 

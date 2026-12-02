@@ -30406,6 +30406,9 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
         retainedContent.style.height = `${retainedContentHeight}px`;
       }
       list.scrollTop = priorScrollTop;
+      // The render above read the offset the shrunken list clamped to; mount the restored offset's rows
+      // before this frame paints (FTC-UTIL-PROBLEMS-017: never one frame of the wrong window).
+      if (typeof syncProblematicFilesVirtualWindow === 'function') syncProblematicFilesVirtualWindow();
     };
     restoreOwnedScroll();
     if (typeof scheduleBrowserAnimationFrame === 'function') {
@@ -34460,7 +34463,10 @@ function mountAlertsAppearanceEditor(detail) {
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
     global.addEventListener?.('resize', schedule, { passive: true });
-    return { render, reveal, dispose };
+    // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
+    const sync = () => renderNow();
+
+    return { render, reveal, sync, dispose };
   }
 
   global.ProblematicFilesVirtualList = { calculateRange, create, readAheadExtent };
@@ -34751,6 +34757,12 @@ let problematicFilesVirtualList = null;
 function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList?.dispose?.();
   problematicFilesVirtualList = null;
+}
+
+// Mounts the list's rows for its current scroll position in this task, so no painted frame shows the
+// window of an earlier position.
+function syncProblematicFilesVirtualWindow() {
+  problematicFilesVirtualList?.sync?.();
 }
 
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {

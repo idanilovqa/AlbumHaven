@@ -978,8 +978,10 @@ test('blanking Album retains a strongly inferred numbered track in its source al
     name: 'Numbered Album',
     album_artist: 'Artist',
     year: 2009,
+    // Opaque track references; the server names their shared album folder.
     tracks: [1, 2, 3].map((number) => ({
-      path: `C:\\Music\\Artist\\Numbered Album\\${String(number).padStart(2, '0')} Track.flac`,
+      path: `TrackReference0000000${number}`,
+      folder_id: 'FolderReference000000001',
       album: 'Numbered Album',
       album_artist: 'Artist',
       title: `Track ${number}`,
@@ -1001,6 +1003,33 @@ test('blanking Album retains a strongly inferred numbered track in its source al
       ['Track 2', ''],
       ['Track 3', 'Numbered Album'],
     ],
+  );
+});
+
+test('blanking Album infers nothing for tracks of other or unknown album folders', () => {
+  const context = loadHelpers();
+  const album = {
+    key: 'artist::numbered album::2009',
+    name: 'Numbered Album',
+    album_artist: 'Artist',
+    year: 2009,
+    tracks: [1, 2, 3].map((number) => ({
+      path: `TrackReference0000000${number}`,
+      folder_id: number === 2 ? '' : `FolderReference00000000${number}`,
+      album: 'Numbered Album',
+      album_artist: 'Artist',
+      title: `Track ${number}`,
+      track_number: number,
+    })),
+  };
+
+  const updatedAlbums = context.buildOptimisticUpdatedAlbumsFromEdits(album, {
+    [album.tracks[1].path]: { album: '' },
+  });
+
+  assert.deepEqual(
+    Array.from(updatedAlbums.flatMap((item) => item.tracks), (track) => [track.title, track.album]).sort(),
+    [['Track 1', 'Numbered Album'], ['Track 3', 'Numbered Album']],
   );
 });
 

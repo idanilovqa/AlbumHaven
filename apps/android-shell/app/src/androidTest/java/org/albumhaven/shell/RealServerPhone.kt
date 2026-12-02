@@ -1,18 +1,22 @@
 package org.albumhaven.shell
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.graphics.Rect
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.view.KeyEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebView
@@ -197,13 +201,49 @@ class RealServerPhone : AutoCloseable {
     }
 
     /** The title Android's media card and lock screen show, from the playback service's session. */
-    fun mediaCardTitle(): String? {
+    fun mediaCardTitle(): String? = mediaCard()?.title
+
+    /** Android's media card and lock screen controls: the playback service's notification and its session. */
+    fun mediaCard(): MediaCard? {
+        val session = mediaCardSession() ?: return null
+        return MediaCard(
+            title = session.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE),
+            state = session.playbackState?.state ?: PlaybackState.STATE_NONE,
+        )
+    }
+
+    /** The session behind the media card, as System UI and a paired Bluetooth device's AVRCP reach it. */
+    fun mediaCardSession(): MediaController? {
         val card = context.getSystemService(NotificationManager::class.java).activeNotifications
             .map { it.notification }
             .firstOrNull { it.extras.containsKey(Notification.EXTRA_MEDIA_SESSION) } ?: return null
         val token = card.extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION) ?: return null
-        return MediaController(context, token).metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        return MediaController(context, token)
     }
+
+    /**
+     * A media key pressed and released, which Android's media session service routes to the
+     * session playing (or, with none, to the last one's media button receiver), as it routes a
+     * wired headset's or a keyboard's media key.
+     */
+    fun mediaKey(keyCode: Int) {
+        val audio = context.getSystemService(AudioManager::class.java)
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    /** Lets the playback service go: nothing of the test keeps it bound, or creates it again, until [playback]. */
+    fun unbindPlayback() {
+        connection?.let(context::unbindService)
+        connection = null
+        bound = null
+    }
+
+    /** Whether the playback service runs, read without binding, which would create it. */
+    @Suppress("DEPRECATION") // Still lists the caller's own services, which is all this needs.
+    fun playbackServiceRunning(): Boolean =
+        context.getSystemService(ActivityManager::class.java).getRunningServices(Int.MAX_VALUE)
+            .any { it.service.className == PlaybackService::class.java.name && it.service.packageName == context.packageName }
 
     /** The server's own view of the claim, as [clientId] reads it with the app's session. */
     fun serverClaim(clientId: String): JSONObject {
@@ -313,6 +353,9 @@ class RealServerPhone : AutoCloseable {
     }
 
     private fun webView(activity: ShellActivity): WebView = activity.findViewById(R.id.shell_web_view)
+
+    /** What the media card shows: its title and its session's [PlaybackState] state. */
+    data class MediaCard(val title: String?, val state: Int)
 
     data class ShownPlayer(
         val title: String,

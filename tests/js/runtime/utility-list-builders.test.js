@@ -661,11 +661,11 @@ function loadProblematicTrackNavigationHelpers() {
     escapeHtml(value) {
       return String(value);
     },
-    getFileTypeFromPath(value) {
-      return String(value).split('.').pop() || '';
+    getTrackFileType(item) {
+      return String(item?.file_format || '');
     },
-    getFilenameFromPath(value) {
-      return String(value).split('\\').pop() || '';
+    getTrackFileName(item) {
+      return String(item?.file_name || item?.filename || '');
     },
   };
   vm.createContext(context);

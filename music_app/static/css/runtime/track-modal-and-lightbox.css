@@ -496,6 +496,9 @@
   justify-content: center;
   padding: 20px;
   background: rgba(2, 6, 23, 0.92);
+  /* Every touch on the open picture view is the page's: fingers spread around a small fitted
+     picture land on the view, and a browser pinch or pan there would cancel the picture's own. */
+  touch-action: none;
 }
 .image-lightbox[hidden] {
   display: none;
@@ -564,11 +567,9 @@
   will-change: transform;
   cursor: zoom-in;
   user-select: none;
-  touch-action: manipulation;
 }
 .image-lightbox-image.is-zoomed {
   cursor: grab;
-  touch-action: none;
 }
 .image-lightbox-image.is-dragging {
   cursor: grabbing;

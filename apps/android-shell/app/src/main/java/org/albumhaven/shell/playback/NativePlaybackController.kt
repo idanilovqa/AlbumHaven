@@ -52,7 +52,7 @@ data class QueueItem(
 
     fun claimTrack() = ClaimTrack(playbackRef, title, artist, album, artworkUrl)
 
-    fun listenTrack() = ListenTrack(listenKey, playbackRef, title, artist, album, trackNumber)
+    fun listenTrack() = ListenTrack(listenKey, playbackRef, title, artist, album, trackNumber, resumeToken)
 
     companion object {
         private const val MAX_TEXT_CHARS = 512
@@ -218,10 +218,21 @@ class NativePlaybackController(
     private val codecs: () -> Set<AudioCodec> = { emptySet() },
     /** Recently played tracks on the device; a cached track starts with no server round trip. */
     private val cache: TrackCache? = null,
+    /** Keeps every completion on the device until the server has it; null keeps none. */
+    private val outbox: ListenOutbox? = null,
+    /** Sends the kept listens again, without the claim. */
+    private val replayApi: ListenReplayApi = ListenReplayApi { ListenEffectResult.Unreachable },
+    /** The origin this controller plays for, whose last `listenOwner` stamps and selects kept listens. */
+    listenOrigin: String = "",
     /** Varies each retry's wait while the server cannot be reached (see [OfflineRetry]); a value in [0, 1). */
     private val random: () -> Double = Math::random,
     /** Hears one path-free line per stall of the heard output: how long it lasted and what the socket delivered meanwhile. */
     private val stalls: (String) -> Unit = {},
+    /**
+     * Hears, on the playback thread, when kept listens start (true) or stop (false) waiting for the
+     * server, so the network is watched for them even while nothing plays.
+     */
+    private val listensWaiting: (Boolean) -> Unit = {},
 ) {
     private val decoders: EncodedDecoders? = decoders?.invoke { task -> post(task) }
 
@@ -268,6 +279,8 @@ class NativePlaybackController(
     /** The loaded queue's Play replaces another client's claim: pressed while that client plays. */
     private var takeOverOnPlay = false
 
+    private val replay = outbox?.let { ListenReplay(it, listenOrigin, ::sendReplay, clock) }
+
     private val listens = ListenSessions(
         deviceId = deviceId,
         originId = clientId,
@@ -277,6 +290,8 @@ class NativePlaybackController(
         wallClockMs = wallClockMs,
         elapsedMs = clock,
         scrobblingUnavailable = { claims.scrobblingAvailable == false },
+        // A listen heard before any owner was seen is kept under none and never replayed automatically.
+        keeper = { body, resumeToken -> outbox?.keep(body, resumeToken, replay?.owner.orEmpty()) },
     )
 
     // Frames and underruns of the current item already handed to [listens].
@@ -430,10 +445,12 @@ class NativePlaybackController(
 
     /**
      * Android reports a usable network: playback that waits for the server, or plays on from received
-     * audio without it, connects now and starts its backoff over. A player that gave up stays paused.
+     * audio without it, connects now and starts its backoff over, and kept listens are replayed without
+     * waiting out theirs. A player that gave up stays paused.
      */
     fun networkAvailable() = post {
         if (wantPlay && (offline != null || engine?.takeIf { loaded }?.detached == true)) retryNow()
+        replaying()?.retryNow()
     }
 
     /**
@@ -465,9 +482,14 @@ class NativePlaybackController(
         warm()
     }
 
+    /** `GET /playback/state` named the account and library listens now belong to. */
+    fun listenOwnerSeen(owner: String) = post { replay?.ownerSeen(owner) }
+
     fun start() {
         if (running) return
         running = true
+        // Listens kept by an earlier run go out once this origin's owner is known.
+        post { replay?.start() }
         startThread(
             Runnable {
                 while (!retired) {
@@ -494,7 +516,8 @@ class NativePlaybackController(
         }
         if (shutdownDeadlineMs != null) return@Barrier
         measureListening()
-        if (wantPlay && claims.owned) {
+        // Kept even without the claim; the unload is sent live only while this client may emit.
+        if (wantPlay) {
             listens.unload(positionMs() / 1000.0, (queue.getOrNull(index)?.durationMs ?: 0) / 1000.0)
         }
         stopNow(keepPosition = true)
@@ -551,6 +574,8 @@ class NativePlaybackController(
             maybeEmitPosition()
             maybeRelease()
             maybeKeepWarm()
+            replaying()?.tick()
+            reportListensWaiting()
             maybeFinishShutdown()
         }
         return if (written > 0) 0 else waitMs()
@@ -570,6 +595,7 @@ class NativePlaybackController(
             waitUntilMs,
             shutdownDeadlineMs,
             warmUntilMs?.let { minOf(it, lastWarmMs + KEEP_WARM_MS) },
+            replaying()?.nextDeadlineMs(),
         ).minOrNull() ?: return Long.MAX_VALUE
         return (next - clock()).coerceAtLeast(1)
     }
@@ -1538,19 +1564,56 @@ class NativePlaybackController(
                     } catch (_: RuntimeException) {
                         ListenEffectResult.Unreachable
                     }
-                    post { finish(ListenWriteOutcome.of(result)) }
+                    post {
+                        val written = ListenWriteOutcome.of(result)
+                        if (written == ListenWriteOutcome.Accepted) listenWritten(effect, body)
+                        finish(written)
+                    }
                 }
             }
+        }
+    }
+
+    /**
+     * The server took a live listen write: a completion's kept record goes, unless a newer
+     * checkpoint was kept meanwhile, and the server being reachable sends the other kept listens.
+     */
+    private fun listenWritten(effect: ListenEffect, body: JSONObject) {
+        if (effect == ListenEffect.COMPLETE) outbox?.accepted(body)
+        replaying()?.retryNow()
+    }
+
+    private var keptListensWaiting = false
+
+    private fun reportListensWaiting() {
+        val waiting = replaying()?.hasWaiting == true
+        if (waiting == keptListensWaiting) return
+        keptListensWaiting = waiting
+        listensWaiting(waiting)
+    }
+
+    /** Kept listens replay only while the controller runs: a shutdown sends none it has not already started. */
+    private fun replaying() = replay?.takeIf { shutdownDeadlineMs == null }
+
+    /** One replay on the listen executor; [done] runs on the playback thread. */
+    private fun sendReplay(body: JSONObject, done: (ListenEffectResult) -> Unit) {
+        listenIo.execute {
+            val result = try {
+                replayApi.replay(body)
+            } catch (_: RuntimeException) {
+                ListenEffectResult.Unreachable
+            }
+            post { done(result) }
         }
     }
 
     /** The web's `setCurrentPlayerTrack`: another track ends the listen of the one left. */
     private fun changeListenTrack(outgoing: QueueItem?, outgoingPositionMs: Long) {
         val incoming = queue.getOrNull(index)
-        // An unknown position or duration falls back to the incoming item's, as the web's snapshot does.
-        val positionMs = outgoingPositionMs.takeIf { it > 0 } ?: heldPositionMs
+        // The outgoing position is the outgoing item's, also at zero; an unknown duration falls back to
+        // the incoming item's, as the web's snapshot does.
         val durationMs = outgoing?.durationMs?.takeIf { it > 0 } ?: incoming?.durationMs ?: 0
-        listens.select(incoming?.listenTrack(), positionMs / 1000.0, durationMs / 1000.0)
+        listens.select(incoming?.listenTrack(), outgoingPositionMs / 1000.0, durationMs / 1000.0)
     }
 
     /** The web's gapless boundary: the outgoing listen ends complete and the incoming one starts. */
@@ -1679,7 +1742,7 @@ class NativePlaybackController(
         if (now - lastPositionEventMs < POSITION_INTERVAL_MS) return
         lastPositionEventMs = now
         emit { NativePlaybackEvent.Position(it) }
-        listens.position()
+        listens.position(positionMs() / 1000.0)
     }
 
     private fun positionMs(): Long {

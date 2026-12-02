@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { trackFileNames } from '../helpers/trackReferences.js';
 
 export class UtilityProblematicFilesActions {
   constructor(utilityProblematicFilesTab) {
@@ -755,7 +756,7 @@ export class UtilityProblematicFilesActions {
   }
 
   async selectFileProblem(filename, reason) {
-    const pill = this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
+    const pill = await this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
     await pill.click();
     await pill.waitFor({ state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
@@ -764,7 +765,7 @@ export class UtilityProblematicFilesActions {
   }
 
   async unselectFileProblem(filename, reason) {
-    const pill = this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
+    const pill = await this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
     await pill.click();
     await pill.waitFor({ state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
@@ -821,10 +822,13 @@ export class UtilityProblematicFilesActions {
 
   async readSuggestedEditRows() {
     const fields = { Album: 'album', 'Album artist': 'album_artist', Artist: 'artist', Title: 'title', Year: 'year', Track: 'track_number', Disc: 'disc_number', 'Album / disc': 'album_disc_marker' };
-    return (await this.utilityProblematicFilesTab.readRenderedSuggestions()).map(row => {
+    const rendered = await this.utilityProblematicFilesTab.readRenderedSuggestions();
+    // A proposal names its file by reference; its file name is that of the fixture file it names.
+    const names = await trackFileNames(rendered.map(row => row.path));
+    return rendered.map(row => {
       const parts = /^(.*?): (.*?) → (.*)$/u.exec(row.label);
-      if (!row.rowKey || !row.path || !parts || !fields[parts[1]]) throw new Error('Expected an identified proposal with its real track path and visible before/after label.');
-      return { ...row, filename: row.path.split(/[\\/]/).pop(), field: fields[parts[1]], original: parts[2], repaired: parts[3] };
+      if (!row.rowKey || !row.path || !parts || !fields[parts[1]]) throw new Error('Expected an identified proposal with its track reference and visible before/after label.');
+      return { ...row, filename: names.get(row.path) || '', field: fields[parts[1]], original: parts[2], repaired: parts[3] };
     });
   }
 
@@ -862,7 +866,9 @@ export class UtilityProblematicFilesActions {
   }
 
   async dragFileProblemRange(filenames, reason) {
-    const pills = filenames.map((filename) => this.utilityProblematicFilesTab.fileProblemPill(filename, reason));
+    const pills = await Promise.all(
+      filenames.map((filename) => this.utilityProblematicFilesTab.fileProblemPill(filename, reason)),
+    );
     const boxes = [];
     for (const pill of pills) {
       boxes.push(await this.readStablePointerBox(
@@ -882,10 +888,10 @@ export class UtilityProblematicFilesActions {
   }
 
   async dragBetweenProblemPills(start, end) {
-    const pills = [
+    const pills = await Promise.all([
       this.utilityProblematicFilesTab.fileProblemPill(start.filename, start.reason),
       this.utilityProblematicFilesTab.fileProblemPill(end.filename, end.reason),
-    ];
+    ]);
     const boxes = [];
     for (const pill of pills) {
       boxes.push(await this.readStablePointerBox(

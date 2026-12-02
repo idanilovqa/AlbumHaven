@@ -1043,7 +1043,7 @@ def test_build_initial_view_preview_preserves_library_source_summary(category, p
     assert album.get("library_root_category") == category
     assert album["tracks"] == []
     assert album["track_count_preview"] == 1
-    assert "open_directory_paths" not in album
+    assert "open_directory_ref" not in album
 
 
 def test_build_initial_view_preview_preserves_compact_album_track_count():

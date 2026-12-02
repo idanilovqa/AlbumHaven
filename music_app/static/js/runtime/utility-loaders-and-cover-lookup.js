@@ -1086,6 +1086,7 @@ async function loadUtilityRules(force = false) {
     ? readProblemExclusionMutationRevision()
     : 0;
   state.utility.rulesLoading = true;
+  state.utility.rulesLoadFailed = false;
   renderUtilityModalContent();
   state.utility.rulesLoadPromise = (async () => {
     try {
@@ -1108,6 +1109,7 @@ async function loadUtilityRules(force = false) {
       state.utility.rulesLoaded = true;
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to load rules.', error);
+      state.utility.rulesLoadFailed = true;
       state.utility.rules = mergePendingProblemExclusionRules([]);
       showToast('Unable to load utility rules.', 'error', 3200);
     } finally {

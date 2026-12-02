@@ -209,6 +209,7 @@ const state = {
     rules: [],
     selectedRuleKey: 'version-exceptions',
     rulesLoaded: false,
+    rulesLoadFailed: false,
     rulesLoading: false,
     rulesLoadPromise: null,
       loops: [],

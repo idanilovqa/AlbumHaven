@@ -407,3 +407,21 @@ test('R6 current Library Save updates its owned cache and completion presentatio
   assert.equal(h.toasts.length, 1);
   assert.equal(h.polls.length, 1);
 });
+
+test('the Rules tab says it is loading until its rules are read, never a false "No rules found." (FTC-UTIL-RULES-002)', () => {
+  // The tab paints before its read starts; that frame showed "No rules found.", which the benchmark took as ready.
+  const els = { overlay: {}, list: { innerHTML: '' }, detail: { innerHTML: '' }, count: { textContent: '' } };
+  const c = vm.createContext({ console, state: { utility: { rules: [], rulesLoaded: false, rulesLoading: false } },
+    getUtilityModalElements: () => els, window: {} });
+  load(c, 'utility-renderers-and-actions');
+  const shown = (utility) => {
+    Object.assign(c.state.utility, utility);
+    c.renderUtilityRules();
+    return [els.list.innerHTML, els.detail.innerHTML].map((markup) => markup.replace(/<[^>]+>/g, ''));
+  };
+  assert.deepEqual(shown({}), ['Loading rules...', 'Loading rules...'], 'not read yet');
+  assert.deepEqual(shown({ rulesLoading: true }), ['Loading rules...', 'Loading rules...']);
+  assert.deepEqual(shown({ rulesLoading: false, rulesLoaded: true }), ['No rules found.', 'No rules found.'], 'read, and empty');
+  assert.deepEqual(shown({ rulesLoaded: false, rulesLoadFailed: true }), ['No rules found.', 'No rules found.'],
+    'a failed read does not stay "Loading"');
+});

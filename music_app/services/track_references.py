@@ -54,20 +54,30 @@ def member_track_reference(value: object) -> str | None:
 
 _READ_SQL = """select private_path, reference from library.track_references
                where library_id = %(library_id)s and private_path = any(%(paths)s::text[])"""
-# One statement: the references stored before it, and those it mints. A row it mints is not in the statement's
-# own snapshot, so it comes back through RETURNING. One a concurrent request mints first is missed until the miss
-# expires, which only leaves its track_id off (see _MISS_SECONDS). A browse-only instance never writes: _READ_SQL.
-_MINT_AND_READ_SQL = """with minted as (
-                          insert into library.track_references (library_id, private_path)
+# One statement: each inventory track file among the paths with its reference, stored before or minted now (a row
+# it mints is not in its own snapshot, so it comes back through RETURNING), plus stored references of the other
+# paths. An inventory file that comes back with no reference was minted meanwhile by another request, after this
+# statement's snapshot: the caller reads those few again. A browse-only instance never writes: _READ_SQL.
+_MINT_AND_READ_SQL = """with eligible as (
                           select t.library_id, f.private_path
                           from library.local_track_files f
                           join library.local_tracks t on t.id = f.track_id
-                          where t.library_id = %(library_id)s and f.private_path = any(%(paths)s::text[])
+                          where t.library_id = %(library_id)s and f.private_path = any(%(paths)s::text[])),
+                        minted as (
+                          insert into library.track_references (library_id, private_path)
+                          select library_id, private_path from eligible
                           on conflict (library_id, private_path) do nothing
                           returning private_path, reference)
-                        select private_path, reference from minted
+                        select distinct on (eligible.private_path) eligible.private_path,
+                          coalesce(minted.reference, stored.reference) as reference
+                        from eligible
+                        left join minted on minted.private_path = eligible.private_path
+                        left join library.track_references stored
+                          on stored.library_id = %(library_id)s and stored.private_path = eligible.private_path
                         union all
-                        """ + _READ_SQL
+                        select stored.private_path, stored.reference from library.track_references stored
+                        where stored.library_id = %(library_id)s and stored.private_path = any(%(paths)s::text[])
+                          and stored.private_path not in (select private_path from eligible)"""
 
 
 class TrackReferenceStore:
@@ -109,6 +119,10 @@ class TrackReferenceStore:
                 _MINT_AND_READ_SQL if self._writable else _READ_SQL,
                 {"library_id": library_id, "paths": missing},
             ).fetchall()
+            raced = sorted(row["private_path"] for row in rows if row["reference"] is None)
+            if raced:
+                rows = [row for row in rows if row["reference"] is not None] + connection.execute(
+                    _READ_SQL, {"library_id": library_id, "paths": raced}).fetchall()
         for row in rows:
             self._remember(library_id, row["private_path"], row["reference"])
             found[row["private_path"]] = row["reference"]

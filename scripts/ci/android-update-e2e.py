@@ -48,7 +48,10 @@ READY_SECONDS = 180
 
 PAGE = """<!doctype html><title>Update Target</title><body style="background:#2a6">Update Target
 <script>
+// The app opens on '/', which only moves on: were it to answer the bridge too, an Update it pressed
+// would start the download while leaving the page cut off its reports.
 if (location.pathname === '/') location.replace('UPDATE_PAGE');
+else {
 const report = (event, value) => fetch('/report?' + new URLSearchParams({ event, value }));
 const send = (name) => AlbumHavenBridge.postMessage(JSON.stringify({
   protocol: 1, id: crypto.randomUUID(), type: 'command', name, payload: name === 'bridge.handshake'
@@ -69,12 +72,13 @@ AlbumHavenBridge.onmessage = (event) => {
   const message = JSON.parse(event.data);
   if (message.name === 'bridge.handshake') {
     report('handshake', location.pathname + location.search);
-    if (message.payload.updates && location.pathname !== '/') follow(message.payload.updates);
+    if (message.payload.updates) follow(message.payload.updates);
   } else if (message.name === 'updates.state') {
     follow(message.payload);
   }
 };
 send('bridge.handshake');
+}
 </script>""".replace("UPDATE_PAGE", UPDATE_PAGE)
 
 
@@ -340,12 +344,21 @@ def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, ne
 def failure_details(device: Device) -> str:
     """What Android did with the app since the case began: the replace broadcast, its receiver and notifications."""
     log = device.run("logcat", "-d", "-v", "time", check=False).splitlines()
-    related = [line for line in log if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver", line, re.IGNORECASE)]
+    related = [
+        line for line in log
+        if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver", line, re.IGNORECASE) and "missing application info" not in line
+    ]
     notifications = [
         line.strip() for line in device.shell("dumpsys notification --noredact", check=False).splitlines() if PACKAGE in line
     ]
     appops = device.shell(f"appops get {PACKAGE}", check=False).strip()
     return "\n  ".join(["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}"])
+
+
+def process_events(device: Device) -> list[str]:
+    """How Android started, killed and lost the app's processes since the case began, and why."""
+    events = device.run("logcat", "-d", "-b", "events", "-v", "time", check=False).splitlines()
+    return [line for line in events if PACKAGE in line and re.search(r"am_(proc_start|proc_died|crash|kill|proc_bound)", line)]
 
 
 def signing_certificate(apk: Path) -> str:
@@ -386,7 +399,7 @@ def main():
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         try:
             device.recover()
-            device.run("logcat", "-c", check=False)
+            device.run("logcat", "-b", "all", "-c", check=False)
             device.reverse(DEV_PORT, origin.server_address[1])
             case(device, origin, args.old, args.new_version_code)
             print(f"PASS {name}", flush=True)
@@ -402,6 +415,10 @@ def main():
                 flush=True,
             )
         finally:
+            try:
+                print("  processes:\n    " + "\n    ".join(process_events(device)), flush=True)
+            except Exception as unavailable:
+                print(f"  processes unavailable: {unavailable}", flush=True)
             origin.shutdown()
             device.clean_up()
     sys.exit(1 if failures else 0)

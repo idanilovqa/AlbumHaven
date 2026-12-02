@@ -60,8 +60,11 @@ interface PlaybackServiceHandle {
     /** Signed out: playback stops and gives its claim back, and its queue goes with the saved copy of it. */
     fun signedOut()
 
-    /** Receives every controller event on the main thread; null stops them. */
-    fun setEventListener(listener: ((NativePlaybackEvent) -> Unit)?)
+    /** Receives every controller event on the main thread, while it is the newest attached listener. */
+    fun attachEventListener(listener: (NativePlaybackEvent) -> Unit)
+
+    /** Stops [listener] alone: a newer document's listener keeps hearing events. */
+    fun detachEventListener(listener: (NativePlaybackEvent) -> Unit)
 
     /** Stops, checkpoints and releases playback before Android replaces the package, then runs [done]. */
     fun prepareForPackageReplacement(done: () -> Unit)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.65 - 2026-12-02
+
+- The cover lookup no longer stops partway with "Targeted cover persistence did not update the complete selected album inventory." A folder of loose tracks that belong to no album (a personal mix folder, for example) cannot hold an album cover; that folder now fails on its own and the lookup goes on with the rest of the queue.
+- The cover lookup keeps using the local MusicBrainz copy when one of its answers is slow. Before, a single request that ran out of time made the app treat the local copy as down for five minutes and send every Bandcamp search to the public MusicBrainz service, where nearly all of them failed.
+
 ## 0.11.64 - 2026-12-02
 
 - The automatic cover lookup now runs during a library scan instead of waiting until the scan finishes, so covers start improving right away. A cover saved while the scan runs is kept: the scan takes in the newer cover when it saves, instead of throwing away everything it read. After the scan saves, the lookup runs once more for the albums the scan just found.

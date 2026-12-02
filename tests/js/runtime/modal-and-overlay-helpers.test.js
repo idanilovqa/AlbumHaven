@@ -2869,6 +2869,33 @@ test('gallery album menu offers Separate release for versions, not for unversion
   assert.doesNotMatch(menu.innerHTML, /Separate release/);
 });
 
+// A gallery album lists no credited artists (`artists: []`) when its album artist is its only artist: the
+// menu then matched no same-name album, and Mark as a version never showed (hosted Phase 7 FTC-CAP-AUDIT-016).
+test('gallery album menu offers Mark as a version beside a same-name album of the same album artist', () => {
+  const menu = { hidden: true, dataset: {}, style: {}, innerHTML: '' };
+  const album = (key, year, name = 'Boundary Arrival') => ({ key, name, year, album_artist: 'Fixture Artist', artists: [] });
+  const albums = [album('ba::2025', 2025), album('ba::2026', 2026), album('other', 2026, 'Other Album')];
+  const context = vm.createContext({
+    console,
+    state: { view: { manual_version_links: {}, artist_groups: [{ artist: 'Fixture Artist', albums }] } },
+    document: { getElementById: (id) => (id === 'album-card-context-menu' ? menu : null), createElement: () => menu, body: { appendChild() {} } },
+    escapeHtml: (value) => String(value ?? ''),
+    isMobileClient: () => false,
+    usesMobilePageLayout: () => false,
+    getAlbumIdentity: (item) => item.key,
+    getAvailableAlbumMoveActions: () => [],
+    getAlbumReleaseSet: (item) => ({ releases: [item] }),
+    compareAlbumVariants: (left, right) => left.year - right.year,
+  });
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  context.flattenVisibleAlbums = () => albums;
+
+  context.showAlbumCardContextMenu(10, 20, albums[1]);
+  assert.match(menu.innerHTML, /data-album-card-action="mark-version">Mark as a version</);
+  context.showAlbumCardContextMenu(10, 20, albums[2]);
+  assert.doesNotMatch(menu.innerHTML, /mark-version/);
+});
+
 function loadVersionPicker({ details, view = {}, visible = [], releaseSet }) {
   const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'modal-and-overlay-helpers.js'), 'utf8');
   const calls = [];

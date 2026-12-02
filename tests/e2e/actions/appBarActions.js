@@ -50,6 +50,14 @@ export class AppBarActions {
   }
 
   async triggerFullRescan() {
+    const pick = (status) => Object.fromEntries(['scan_in_progress', 'relations_in_progress', 'covers_in_progress', 'covers_outcome', 'covers_run_mode', 'covers_total', 'covers_processed', 'scan_outcome', 'cover_generation'].map((key) => [key, status?.[key]]));
+    // DIAG ONLY: what the page and the server say just before the Full Rescan click.
+    console.log('[003E-DIAG] before full rescan', JSON.stringify(await this.appBar.page.evaluate(async (keys) => {
+      const server = await fetch('/status', { cache: 'no-store' }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+      const pickIn = (status) => Object.fromEntries(keys.map((key) => [key, status?.[key]]));
+      return { page: pickIn(state.status), server: pickIn(server), at: Date.now() };
+    }, ['scan_in_progress', 'relations_in_progress', 'covers_in_progress', 'covers_outcome', 'covers_run_mode', 'covers_total', 'covers_processed', 'scan_outcome', 'cover_generation'])));
+    void pick;
     await this.openStatusMenu();
     await this.appBar.scanActionButton.click();
   }

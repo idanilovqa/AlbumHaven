@@ -228,7 +228,7 @@ def test_every_storable_policy_in_the_source_is_a_listed_decision():
         found |= {(source.name, policy) for policy in _storable_policies(source.read_text(encoding="utf-8-sig"))}
 
     assert found == {
-        ("__init__.py", "public, max-age=31536000, immutable"),  # versioned static assets
+        ("compressed_static_files.py", "public, max-age=31536000, immutable"),  # versioned static assets
         ("api_wave_b_asgi_routes.py", "public, max-age=300"),  # the app's own foobar help assets
         ("api_wave_d_asgi_routes.py", "private, max-age=3600"),  # a candidate image, named by its web URL
         ("playback_control_asgi.py", "private, max-age=3600"),  # notification artwork, named by a token

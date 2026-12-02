@@ -9,6 +9,7 @@ import wave
 
 import pytest
 
+from music_app.services import mp3_stream_map
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 from music_app.services.playback_pcm import (
     PcmDecoderProcess,
@@ -584,8 +585,6 @@ def test_native_sample_rate_is_read_from_the_file(tmp_path, sample_rate):
 def test_native_sample_rate_of_a_plain_mp3_comes_from_its_frames_without_starting_ffmpeg(
     tmp_path, monkeypatch, sample_rate
 ):
-    from music_app.services import mp3_stream_map
-
     executable = resolve_ffmpeg_executable()
     if not executable:
         pytest.skip("ffmpeg is required to make the fixture")

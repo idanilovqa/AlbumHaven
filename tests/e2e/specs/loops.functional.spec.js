@@ -1362,6 +1362,7 @@ test.describe('a browser that has just signed in', () => {
     const { firstFrameAtMs } = await globalPlayerActions.globalPlayer.readRenderedWaveformCheckpoint();
     const afterAudioMs = Math.max(0, waveform.renderedAtMs - firstFrameAtMs);
     testInfo.annotations.push({ type: 'waveform after first audio frame (ms)', description: String(Math.round(afterAudioMs)) });
+    console.log(`[P025] waveform after first audio frame ${Math.round(afterAudioMs)} ms (rendered ${Math.round(waveform.renderedAtMs)}, first frame ${Math.round(firstFrameAtMs)})`);
     expectTimingBudget(expect, afterAudioMs, FIRST_SONG_WAVEFORM_BUDGET, 'First song waveform after its first audio frame');
     await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 0.02 });
     await globalPlayerActions.pauseIfPlaying();

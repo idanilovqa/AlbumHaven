@@ -20,6 +20,7 @@ from music_app.services.cover_refresh_jobs import (
 )
 from music_app.services.cover_refresh_runtime import (
     PreparedCoverRefresh,
+    cancel_cover_refresh,
     refresh_cover_artwork_for_track_paths_request,
     refresh_cover_artwork_request,
     refresh_unsuccessful_cover_artwork_request,
@@ -1441,6 +1442,10 @@ def cancel_background_refresh_for_state(library_state: dict[str, object]) -> boo
         library_state["scan_files_per_second"] = 0.0
         library_state["scan_progress_samples"] = []
         library_state["scan_phase"] = "idle"
+        # The automatic lookup started with this scan stops with it; a cover pass
+        # the owner started keeps going.
+        if library_state.get("covers_run_mode") == "background":
+            cancel_cover_refresh(lambda: library_state)
         return True
 
 def _refresh_library_worker(

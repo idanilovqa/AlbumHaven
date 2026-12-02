@@ -738,6 +738,8 @@ def start_manual_cover_refresh_request(
 def cancel_cover_refresh(get_state: StateGetter, *, cache_lock=None) -> bool:
     with cache_lock if cache_lock is not None else nullcontext():
         library_state = get_state()
+        # A cancelled lookup does not come back as the follow-up pass.
+        library_state["background_cover_refresh_requested"] = False
         if not library_state.get("covers_in_progress"):
             return False
         library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1

@@ -5883,3 +5883,24 @@ def test_cover_lookup_keeps_going_while_a_scan_runs_and_stops_for_a_newer_scan(r
 
     assert len(searched) == 2, "the running scan did not stop it; the newer scan did, before the third album"
     assert result["changed"] is False
+
+
+@pytest.mark.parametrize(
+    ("covers_run_mode", "lookup_cancelled"),
+    [("background", True), ("manual", False)],
+)
+def test_cancelling_a_scan_stops_only_the_automatic_lookup(covers_run_mode, lookup_cancelled):
+    library_state = {
+        "scan_in_progress": True,
+        "scan_generation": 4,
+        "covers_in_progress": True,
+        "covers_run_mode": covers_run_mode,
+        "cover_generation": 7,
+    }
+
+    assert state_module.cancel_background_refresh_for_state(library_state)
+
+    assert library_state["scan_in_progress"] is False
+    # The app reads as idle at once, so Full Rescan is offered right after a cancel.
+    assert library_state["covers_in_progress"] is (not lookup_cancelled)
+    assert library_state["cover_generation"] == (8 if lookup_cancelled else 7)

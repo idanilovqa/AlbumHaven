@@ -403,6 +403,15 @@ def test_cancel_cover_refresh_status_returns_service_snapshot():
     assert library_state["covers_current_folder"] == ""
 
 
+def test_cancelled_cover_refresh_does_not_come_back_as_the_follow_up_pass():
+    library_state = {"covers_in_progress": True, "background_cover_refresh_requested": True}
+
+    assert cover_refresh_runtime.cancel_cover_refresh(lambda: library_state)
+
+    assert library_state["covers_in_progress"] is False
+    assert library_state["background_cover_refresh_requested"] is False
+
+
 def test_run_background_cover_refresh_worker_runs_supplied_callback():
     library_state = {"covers_in_progress": True}
     calls = []

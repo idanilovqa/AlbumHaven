@@ -76,3 +76,44 @@ def test_a_database_that_cannot_answer_makes_every_track_lookup_not_found():
 
     assert track_path_for_actor(store, actor, "TrackReference00000001") is None
     assert store.is_track_file(1, TRACK) is False
+
+
+class ReferenceRecorder(Recorder):
+    """Answers reference lookups: only TrackReference00000001 names a track (TRACK of library 1)."""
+
+    def execute(self, sql, params):
+        self.statements.append(" ".join(sql.split())[:40])
+        rows = []
+        if "where reference = any" in " ".join(sql.split()):
+            rows = [{"library_id": 1, "private_path": TRACK, "reference": "TrackReference00000001"}
+                    ] if "TrackReference00000001" in params[0] else []
+        return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: rows[0] if rows else None})()
+
+
+def test_a_reference_no_row_holds_is_asked_again_only_after_its_miss_expires():
+    now = [100.0]
+    recorder = ReferenceRecorder()
+    store = TrackReferenceStore({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, connect=recorder, clock=lambda: now[0])
+    unknown = "CoverReference00000001"
+
+    assert store.paths_for(1, ["TrackReference00000001", unknown]) == {"TrackReference00000001": TRACK}
+    asked = len(recorder.statements)
+    # A body naming a cover reference again costs no query while the miss holds.
+    assert store.paths_for(1, ["TrackReference00000001", unknown]) == {"TrackReference00000001": TRACK}
+    assert len(recorder.statements) == asked
+    now[0] += 61
+    assert store.paths_for(1, [unknown]) == {}
+    assert len(recorder.statements) == asked + 1
+
+
+def test_found_files_are_named_once_and_never_by_a_browse_only_instance():
+    recorder = ReferenceRecorder()
+    store = TrackReferenceStore({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, connect=recorder)
+
+    store.name_found_files(1, [TRACK, TRACK, ""])
+    assert recorder.statements == ["insert into library.track_references (li"]
+    browse_only = TrackReferenceStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x", "SHARED_LIBRARY_BROWSE_ONLY": True}, connect=recorder,
+    )
+    browse_only.name_found_files(1, [TRACK])
+    assert len(recorder.statements) == 1

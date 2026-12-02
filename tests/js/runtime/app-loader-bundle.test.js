@@ -108,6 +108,7 @@ const expectedRuntimeOrder = [
   'tag-editor-and-optimistic-updates.js',
   'player-saved-tokens.js',
   'player-state-persistence-helpers.js',
+  'player-listen-outbox.js',
   'player-listen-session-helpers.js',
   'gallery-cover-preview-cache.js',
   'gallery-cover-load-scheduler.js',

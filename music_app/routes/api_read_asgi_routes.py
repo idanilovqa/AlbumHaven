@@ -511,6 +511,10 @@ def _state_percent(library_state: dict[str, object], *, processed_key: str, tota
     return int((processed / total) * 100)
 
 
+def _last_path_part(path: object) -> str:
+    return str(path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
 def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[str, object]:
     from music_app.services.cover_refresh_runtime import build_cover_progress_status
 
@@ -526,7 +530,9 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             processed_key="scan_processed",
             total_key="scan_total",
         ),
+        # The whole path reaches only actors who may read paths (cover_reference_boundary.GATED_FIELDS).
         "scan_current_path": library_state.get("scan_current_path") or "",
+        "scan_current_file": _last_path_part(library_state.get("scan_current_path")),
         "scan_elapsed_seconds": float(library_state.get("scan_elapsed_seconds") or 0.0),
         "scan_stage_elapsed_seconds": resolve_scan_stage_elapsed_seconds(library_state),
         "scan_estimated_remaining_seconds": float(library_state.get("scan_estimated_remaining_seconds") or 0.0),

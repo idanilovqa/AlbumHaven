@@ -10,6 +10,7 @@ import {
   temporarilyRevokeRuntimeDeletePrivileges,
   temporarilyRevokeRuntimeInsertPrivileges,
 } from '../helpers/postgresPrivilegeHelpers.js';
+import { trackPathForReference } from '../helpers/trackReferences.js';
 
 const ALBUM_ARTIST = 'Neal Morse';
 const ALBUM = 'Neal Morse Plays Pink Floyd';
@@ -544,7 +545,9 @@ test('FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and re
       artist: SUGGESTED_EDIT_ARTIST,
       album: SUGGESTED_EDIT_ALBUM,
     });
-    const normalizedSelectedPath = selectedTitleRepair.path.toLowerCase();
+    // The proposal names its file by reference; the database row holds the file it names.
+    const normalizedSelectedPath = (await trackPathForReference(selectedTitleRepair.path)).toLowerCase();
+    expect(normalizedSelectedPath).not.toBe('');
     const withoutLibraryRoot = ({ library_root_id: _libraryRootId, ...row }) => row;
     expect(postgresAfterSuggestedRepair.map(withoutLibraryRoot)).toEqual(
       postgresBeforeSuggestedRepair.map((row) => withoutLibraryRoot(

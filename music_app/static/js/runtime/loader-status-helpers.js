@@ -52,7 +52,7 @@ function buildLoaderStatusLines(data, options = {}) {
   }
   if (data.scan_in_progress) {
     const scanPhase = String(data.scan_phase || '').trim().toLowerCase();
-    const currentFile = String(data.scan_current_path || '').split(/[\\/]/).pop();
+    const currentFile = String(data.scan_current_file || '');
     const estimateParts = buildScanEstimateParts(data);
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
@@ -91,7 +91,7 @@ function buildLoaderStatusLines(data, options = {}) {
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
-    const currentFolder = String(data.covers_current_folder || '').split(/[\\/]/).pop();
+    const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({
       title: data.covers_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
         : data.covers_outcome === 'failed' ? 'Cover search failed'

@@ -5,14 +5,14 @@ from collections import defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping, Iterable
 
-_DISC_FOLDER = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?![A-Za-z0-9])", re.I)
+DISC_FOLDER = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?![A-Za-z0-9])", re.I)
 
 
 def physical_album_root(path: object) -> str:
     text = str(path or "").strip()
     kind = PureWindowsPath if "\\" in text or re.match(r"^[A-Za-z]:", text) else PurePosixPath
     parent = kind(text).parent
-    if _DISC_FOLDER.search(parent.name):
+    if DISC_FOLDER.search(parent.name):
         parent = parent.parent
     return str(parent).casefold() if kind is PureWindowsPath else str(parent)
 

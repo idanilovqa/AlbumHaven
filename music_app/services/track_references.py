@@ -52,6 +52,24 @@ def member_track_reference(value: object) -> str | None:
     return match.group(1) if match else None
 
 
+_READ_SQL = """select private_path, reference from library.track_references
+               where library_id = %(library_id)s and private_path = any(%(paths)s::text[])"""
+# One statement: the references stored before it, and those it mints. A row it mints is not in the statement's
+# own snapshot, so it comes back through RETURNING. One a concurrent request mints first is missed until the miss
+# expires, which only leaves its track_id off (see _MISS_SECONDS). A browse-only instance never writes: _READ_SQL.
+_MINT_AND_READ_SQL = """with minted as (
+                          insert into library.track_references (library_id, private_path)
+                          select t.library_id, f.private_path
+                          from library.local_track_files f
+                          join library.local_tracks t on t.id = f.track_id
+                          where t.library_id = %(library_id)s and f.private_path = any(%(paths)s::text[])
+                          on conflict (library_id, private_path) do nothing
+                          returning private_path, reference)
+                        select private_path, reference from minted
+                        union all
+                        """ + _READ_SQL
+
+
 class TrackReferenceStore:
     """Path <-> reference for one deployment; Postgres is the authority, the maps are caches."""
 
@@ -87,20 +105,9 @@ class TrackReferenceStore:
         if not missing:
             return found
         with self._lease() as connection:
-            if self._writable:
-                connection.execute(
-                    """insert into library.track_references (library_id, private_path)
-                       select t.library_id, f.private_path
-                       from library.local_track_files f
-                       join library.local_tracks t on t.id = f.track_id
-                       where t.library_id = %s and f.private_path = any(%s::text[])
-                       on conflict (library_id, private_path) do nothing""",
-                    (library_id, missing),
-                )
             rows = connection.execute(
-                """select private_path, reference from library.track_references
-                   where library_id = %s and private_path = any(%s::text[])""",
-                (library_id, missing),
+                _MINT_AND_READ_SQL if self._writable else _READ_SQL,
+                {"library_id": library_id, "paths": missing},
             ).fetchall()
         for row in rows:
             self._remember(library_id, row["private_path"], row["reference"])

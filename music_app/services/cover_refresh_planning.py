@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from music_app.services.album_local_membership import rejected_local_album_paths
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
 from music_app.services.covers import image_dimensions
+from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
+from music_app.services.non_album_view_payloads import is_loose_track_album_value
 
 # Queue order: no cover, then tiny covers, then covers under the goal size.
 _TINY_COVER_EDGE = 500
@@ -19,6 +22,23 @@ def _local_cover_edge(cover_path: Path, entry: dict[str, object], entry_cover_pa
     if not cover_path.exists():
         return 0
     return min(image_dimensions(cover_path))
+
+
+# A folder whose songs carry this many different album names is a pile of songs,
+# not one album (two can still be one release with differently named discs).
+_NOT_AN_ALBUM_DISTINCT_ALBUM_NAMES = 3
+_DISC_MARKER = re.compile(r"[(\[]?\s*\b(?:cd|disc|disk)\s*\d+\b\s*[)\]]?", re.IGNORECASE)
+
+
+def _is_non_album_track(entry: dict[str, object]) -> bool:
+    return (
+        normalize_exception_value(entry.get("exception_type")) in NON_ALBUM_EXCEPTION_VALUES.values()
+        or is_loose_track_album_value(entry.get("album"))
+    )
+
+
+def _album_name_key(album: object) -> str:
+    return re.sub(r"[\W_]+", " ", _DISC_MARKER.sub(" ", str(album or ""))).strip().casefold()
 
 
 def _queue_priority(job: dict[str, object]) -> tuple[int, int]:
@@ -36,6 +56,8 @@ def build_cover_refresh_jobs(
 ) -> list[dict[str, object]]:
     jobs_by_folder: dict[str, dict[str, object]] = {}
     album_ids_by_folder: dict[str, set[int]] = {}
+    album_names_by_folder: dict[str, set[str]] = {}
+    non_album_tracks_by_folder: dict[str, int] = {}
     skipped_folders: list[dict[str, object]] = []
     cover_edges: dict[str, int] = {}
     rejected_paths = rejected_local_album_paths(
@@ -85,6 +107,10 @@ def build_cover_refresh_jobs(
             track_paths.append(raw_path)
         if entry_album_id is not None:
             album_ids_by_folder.setdefault(folder_key, set()).add(entry_album_id)
+        if _is_non_album_track(entry):
+            non_album_tracks_by_folder[folder_key] = non_album_tracks_by_folder.get(folder_key, 0) + 1
+        elif album_name := _album_name_key(entry.get("album")):
+            album_names_by_folder.setdefault(folder_key, set()).add(album_name)
         if not job.get("artist"):
             job["artist"] = str(entry.get("album_artist") or entry.get("artist") or "").strip()
         if not job.get("album"):
@@ -194,6 +220,12 @@ def build_cover_refresh_jobs(
                 }
             )
             continue
+        # Marked for the automatic lookup to pass over; a lookup the owner starts
+        # still covers the folder.
+        if non_album_tracks_by_folder.get(folder_key, 0) >= len(job.get("track_paths") or ()):
+            job["not_an_album"] = "non_album_tracks"
+        elif len(album_names_by_folder.get(folder_key, ())) >= _NOT_AN_ALBUM_DISTINCT_ALBUM_NAMES:
+            job["not_an_album"] = "many_album_names"
         if artist and album:
             selected_user_cover = (
                 job.get("cover_selection_origin") == "user"

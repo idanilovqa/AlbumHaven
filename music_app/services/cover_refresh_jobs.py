@@ -53,7 +53,13 @@ def select_background_cover_refresh_jobs(
     now = time.time()
     jobs: list[CoverJob] = []
     remembered_misses = 0
+    not_albums = 0
     for job in planned_jobs:
+        if job.get("not_an_album"):
+            # Loose tracks, a custom collection, or a folder of songs from many
+            # albums: there is no one album cover to look up.
+            not_albums += 1
+            continue
         belongs_to_user_owned_album = any(
             str(path) in owned_paths
             for path in (job.get("track_paths") or [])
@@ -65,9 +71,10 @@ def select_background_cover_refresh_jobs(
             continue
         jobs.append(job)
     logger.verbose(
-        "Cover refresh background job selection queued=%s remembered_misses=%s user_owned=%s scan_generation=%s file_cache_entries=%s",
+        "Cover refresh background job selection queued=%s remembered_misses=%s not_albums=%s user_owned=%s scan_generation=%s file_cache_entries=%s",
         len(jobs),
         remembered_misses,
+        not_albums,
         sum(
             1
             for job in jobs

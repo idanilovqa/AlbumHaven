@@ -11,6 +11,8 @@
 - New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
 - On the phone, pinch with two fingers to zoom the full-size cover in and out, before or after a double tap, and drag it while zoomed. On every screen, zooming out brings a far-panned picture back to the centre step by step instead of leaving an empty overlay.
 - Listening history keeps every part of a song that played, on the web and in the Android app: switching songs mid-play no longer drops the part that was playing, and a play cut off by closing the app keeps the part played so far. This is what a future "most-listened parts of a song" view will be built from.
+- A listen heard while offline is kept on the device (web and Android) and sent once when the network returns, with its original time, instead of being lost; signing in as another account never sends it.
+- Settings > Integrations > Playback statistics shows Full plays (plays that reached half the song or 4 minutes, the Last.fm rule) and Partial plays, and they refresh together with the Scrobbled count.
 
 ## 0.11.61 - 2026-12-01
 

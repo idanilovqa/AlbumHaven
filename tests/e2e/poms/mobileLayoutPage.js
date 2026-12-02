@@ -309,7 +309,7 @@ export class MobileLayoutPage {
     }
     await expect(this.sourcesButton).toHaveAttribute('data-indicator', 'dot');
     await expect(this.sourcesButton).toHaveAttribute('aria-description', 'Some sources hidden');
-    expect(await this.sourcesDot()).toEqual({
+    expect(await this.sourcesDot()).toMatchObject({
       content: '""', width: '8px', height: '8px', background: 'rgb(100, 168, 255)', boxShadow: 'none', borderWidth: '0px',
     });
   }
@@ -320,7 +320,7 @@ export class MobileLayoutPage {
       const css = getComputedStyle(node, '::before');
       return {
         content: css.content, width: css.width, height: css.height, background: css.backgroundColor,
-        boxShadow: css.boxShadow, borderWidth: css.borderTopWidth,
+        boxShadow: css.boxShadow, borderWidth: css.borderTopWidth, buttonInnerWidth: node.clientWidth,
       };
     });
   }
@@ -331,8 +331,10 @@ export class MobileLayoutPage {
     const source = this.page.locator('#gallery-sources-menu').getByRole('switch', { name: label, exact: true });
     if ((await source.getAttribute('aria-checked')) !== String(on)) await source.click();
     await expect(source).toHaveAttribute('aria-checked', String(on));
-    // No dot while the menu is open, even with a source off; it shows once the menu closes.
-    expect((await this.sourcesDot()).content).toBe('none');
+    // No dot while the menu is open, even with a source off; the open highlight keeps its full-width interior.
+    const open = await this.sourcesDot();
+    expect(parseFloat(open.width)).toBeCloseTo(open.buttonInnerWidth, 0);
+    expect(open.background).not.toBe('rgb(100, 168, 255)');
     await this.page.keyboard.press('Escape');
     await expect(this.page.locator('#gallery-sources-menu')).not.toBeVisible();
   }

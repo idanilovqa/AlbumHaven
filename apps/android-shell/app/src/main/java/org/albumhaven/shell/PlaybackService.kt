@@ -74,6 +74,7 @@ import org.albumhaven.shell.playback.StartCommand
 import org.albumhaven.shell.playback.StartKind
 import org.albumhaven.shell.playback.StartTiming
 import org.albumhaven.shell.playback.SystemRequest
+import org.albumhaven.shell.playback.keepsPausedCard
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -217,7 +218,17 @@ class PlaybackService : MediaLibraryService() {
     override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void> =
         super.onUpdateNotificationAsync(session, startInForegroundRequired || keepsPausedCard(session.player))
 
-    private fun keepsPausedCard(player: Player) = player.playbackState == Player.STATE_READY && !player.playWhenReady
+    /**
+     * The app swiped away from Recents: Media3 stops a service whose player is not playing with its
+     * task, and the paused card went with it (owner, build 14). A paused, loaded queue keeps its
+     * service and card, so its Play resumes without opening the app; anything else stops as before.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (keepsPausedCard(player)) return
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun keepsPausedCard(player: Player) = keepsPausedCard(player.playbackState, player.playWhenReady)
 
     /**
      * Android starts the service for a media key or Bluetooth play with `startForegroundService`.

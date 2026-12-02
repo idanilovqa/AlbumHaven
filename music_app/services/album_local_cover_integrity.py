@@ -128,10 +128,12 @@ def apply_scoped_local_cover(album, file_cache: Mapping[str, Mapping[str, object
     active = Path(album.cover_path) if album.cover_path else None
     inherited = False
     if active and not any(active.is_relative_to(root) for root in roots):
+        # Each rejected file by key: walking the whole cache per album was albums x files (four minutes of every
+        # 160k-file album build when covers sit outside their album folders; owner, 2026-12-02).
         inherited = any(
-            str(entry.get("cover_path") or "") == str(active)
+            str((file_cache.get(path) or {}).get("cover_path") or "") == str(active)
             and active.is_relative_to(Path(physical_album_root(path)))
-            for path, entry in file_cache.items() if path in rejected_paths
+            for path in rejected_paths if path in file_cache
         )
     # Inventory reconstruction repairs proven source contamination only.
     # Cover discovery and quality upgrades belong to the cover workflow.

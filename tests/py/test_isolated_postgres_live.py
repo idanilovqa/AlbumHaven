@@ -2278,6 +2278,206 @@ def test_live_published_file_counts_are_per_configured_root_and_skip_stale(watch
     assert fixture.adapter.count_published_files_by_root() == {"repair-main": 1, "repair-hoard": 1}
 
 
+def _row_versions(fixture, album_key):
+    """The xmin of an album's own row and of its tracks' and files' rows: unchanged unless a write touched them."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return sorted(tuple(row.values()) for row in connection.execute(
+            """select albums.xmin::text as album, tracks.xmin::text as track, files.xmin::text as file
+               from library.local_albums albums
+               join library.local_tracks tracks on tracks.album_id = albums.id
+               join library.local_track_files files on files.track_id = tracks.id
+               where albums.album_key = %s""", (album_key,)).fetchall())
+
+
+def _live_quick_scan(fixture, previous, scanned, changed):
+    """The status button's quick scan, driven through the real scan state machine and Postgres publication: the
+    walk reports `scanned` (each folder once, flagging `changed` as the scanner's stat check would)."""
+    from music_app.services import scan_state, state as state_service
+
+    config = {**fixture.config, "CACHE_MAX_AGE_SECONDS": 0}
+    library_state = {
+        "file_cache": dict(previous), "albums": [], "last_scan": 2.0, "scan_mode": "background",
+        "scan_in_progress": True,
+        "relation_views": fixture.adapter.load_snapshot_strict("watcher-repair")[2],
+    }
+    folders = {}
+    for path, entry in scanned.items():
+        folders.setdefault((entry["library_root_id"], str(Path(path).parent)), {})[path] = entry
+
+    def walk(*, publication_state, on_entries_ready, **_options):
+        publication_state["observed_library_root_ids"] = {root["id"] for root in fixture.roots}
+        for (root_id, folder), entries in folders.items():
+            on_entries_ready(root_id, {folder: entries}, False, frozenset(set(entries) & set(changed)))
+        return dict(scanned), 3.0
+
+    def no_full_publication(**_options):
+        raise AssertionError("a quick scan never runs the whole-library publication")
+
+    scan_state.refresh_library_state(
+        library_state, config=config, logger=logging.getLogger("quick-scan"), force=True, cache_lock=Lock(),
+        scan_music_incremental=walk, refresh_relation_views=no_full_publication,
+        finish_quick_scan=lambda **options: state_service.finish_quick_scan_for_state(library_state, config, **options),
+        start_manual_cover_refresh=lambda **_options: {}, start_background_cover_refresh=lambda: None,
+    )
+    assert library_state["scan_outcome"] == "completed", library_state.get("last_error")
+    _finish_live_reconciliation(config)
+    return library_state
+
+
+def test_live_quick_scan_publishes_only_the_albums_whose_files_changed(watcher_repair_inventory):
+    # Owner, 2026-12-01 ("Fix before release"): a quick scan of sandbox2's library spent 14 of its 23 minutes
+    # republishing every album, fingerprinting every relation and comparing every file with the walk.
+    from music_app.services.relation_projection_postgres import (
+        build_relation_views_from_postgres_rows,
+        load_relation_source_rows_sql,
+    )
+
+    fixture = watcher_repair_inventory
+    unchanged = [fixture.entry(f"Owner/Kept/{index:02d}.flac", album="Kept") for index in (1, 2)]
+    retitled = fixture.entry("Owner/Retitled/01.flac", album="Retitled")
+    removed = fixture.entry("Owner/Removed/01.flac", album="Removed")
+    hoarded = fixture.entry("Owner/Hoarded/01.flac", root=1, album="Hoarded")
+    previous = {entry["path"]: entry for entry in (*unchanged, retitled, removed, hoarded)}
+    fixture.seed(*previous.values())
+    _rate_live_album(fixture, "owner::removed")  # a rated album waits as Missing instead of being removed
+    kept_before, hoarded_before = _row_versions(fixture, "owner::kept"), _row_versions(fixture, "owner::hoarded")
+
+    Path(removed["path"]).unlink()
+    added = {**fixture.entry("Newcomer/Arrival/01.flac", artist="Newcomer", album="Arrival"),
+             "album_artist": "Newcomer"}
+    changed = {**retitled, "title": "Retitled Track", "mtime": retitled["mtime"] + 5}
+    scanned = {entry["path"]: entry for entry in (*unchanged, hoarded, changed, added)}
+    _live_quick_scan(fixture, previous, scanned, changed={changed["path"], added["path"]})
+
+    assert _row_versions(fixture, "owner::kept") == kept_before, "an unchanged album's rows are not rewritten"
+    assert _row_versions(fixture, "owner::hoarded") == hoarded_before
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        titles = {row["private_path"]: (row["title"], row["scan_cache_stale"]) for row in connection.execute(
+            """select files.private_path, tracks.title, files.scan_cache_stale from library.local_track_files files
+               join library.local_tracks tracks on tracks.id = files.track_id""").fetchall()}
+        source_rows = connection.execute(load_relation_source_rows_sql()).fetchall()
+        journaled = connection.execute("select count(*) as count from library.local_relation_dirty_albums").fetchone()
+    assert titles[changed["path"]] == ("Retitled Track", False), "the changed file's album is republished"
+    assert titles[added["path"]] == ("01", False), "the added album is published"
+    assert titles[removed["path"]][1] is True, "the file the walk no longer found is marked missing"
+    assert journaled["count"] == 0, "the keyed drain published every journaled album"
+    from music_app.services.library_roots import library_root_cache_identity
+
+    published = fixture.adapter.load_snapshot_strict(library_root_cache_identity(fixture.config))[2]
+    rebuilt = build_relation_views_from_postgres_rows(fixture.config, source_rows)
+    assert set(published["artists"]) == set(rebuilt["artists"]) >= {"Owner", "Newcomer"}
+    assert published == rebuilt, "the per-album relations equal a whole-library rebuild"
+
+
+def test_live_quick_scan_with_no_change_writes_no_album_and_marks_nothing(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    previous = {entry["path"]: entry for entry in (
+        fixture.entry("Owner/Kept/01.flac", album="Kept"), fixture.entry("Owner/Other/01.flac", album="Other"))}
+    fixture.seed(*previous.values())
+    before = {key: _row_versions(fixture, key) for key in ("owner::kept", "owner::other")}
+
+    _live_quick_scan(fixture, previous, previous, changed=set())
+
+    assert {key: _row_versions(fixture, key) for key in before} == before
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        stale = connection.execute("select count(*) as count from library.local_track_files where scan_cache_stale")
+        assert stale.fetchone()["count"] == 0
+        scan_cache = connection.execute(
+            "select metadata -> 'scan_cache' as scan_cache from library.libraries where library_kind = 'local'"
+        ).fetchone()["scan_cache"]
+    assert scan_cache["last_scan"] == 3.0, "the scan's time is recorded"
+    assert scan_cache.get("relation_projection"), "the stored relation metadata is kept"
+
+
+def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batches(watcher_repair_inventory):
+    # Owner, 2026-12-01: one replay of a 14,671-album journal ran over 2 h as a single transaction, holding the
+    # inventory lock every save waits for; its gallery membership read compared every candidate album with every
+    # eligible track. Each batch is now its own transaction of at most REPLAY_BATCH_ALBUMS albums by key.
+    import time
+
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services.relation_projection_postgres import (
+        build_relation_views_from_postgres_rows,
+        inventory_publication_advisory_lock_sql,
+        load_relation_source_rows_sql,
+    )
+
+    albums = 15_000
+    fixture = watcher_repair_inventory
+    fixture.seed(*(
+        {**fixture.entry(f"Artist {index % 1500:04d}/Album {index:05d}/01.flac", artist=f"Artist {index % 1500:04d}",
+                         album=f"Album {index:05d}"), "album_artist": f"Artist {index % 1500:04d}"}
+        for index in range(albums)
+    ))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # One statement over every file, as a migration or a large missing-file mark: every album is journaled.
+        connection.execute("update library.local_track_files set metadata = metadata || '{\"touched\": true}'::jsonb")
+        assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"] >= albums
+
+    batches, lock_waits, replaying = [], [], Event()
+    replaying.set()
+
+    def a_save_takes_the_inventory_lock():  # saves keep arriving while the replay runs
+        while replaying.is_set():
+            started = time.monotonic()
+            with isolatedPostgres._connect(fixture.setup_url) as connection:
+                connection.execute(inventory_publication_advisory_lock_sql())
+            lock_waits.append(time.monotonic() - started)
+            time.sleep(0.2)
+
+    saves = Thread(target=a_save_takes_the_inventory_lock, daemon=True)
+    saves.start()
+    started = time.monotonic()
+    try:
+        result = scoped.ensure_pending_relation_projection_ready(
+            fixture.config, keyed_only=True, progress=lambda update: batches.append((time.monotonic(), update)))
+    finally:
+        replaying.clear()
+        saves.join(30)
+    elapsed = time.monotonic() - started
+    # One update as each batch commits; the last batch's says the replay completed.
+    durations = [later - earlier for (earlier, _), (later, _) in zip([(started, None), *batches], batches)]
+
+    assert result["replayed"]["albums"] >= albums
+    assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
+    steps = [update["step"] for _, update in batches]
+    assert steps == sorted(steps) and batches[-1][1] == {
+        "state": "completed", "step": result["replayed"]["albums"], "steps": result["replayed"]["albums"]}
+    assert {update["state"] for _, update in batches[:-1]} == {"running"}
+    assert all(later - earlier <= scoped.REPLAY_BATCH_ALBUMS for earlier, later in zip([0, *steps], steps))
+    assert max(durations) < 15, f"the longest batch took {max(durations):.1f} s"
+    assert max(lock_waits) < max(durations) + 1, "a save waits at most one batch, never the whole replay"
+    assert elapsed < 600, f"the replay finished in {elapsed:.0f} s"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"] == 0
+        source_rows = connection.execute(load_relation_source_rows_sql()).fetchall()
+    published = fixture.adapter.load_snapshot_strict("watcher-repair")[2]
+    assert published == build_relation_views_from_postgres_rows(fixture.config, source_rows)
+
+    # The named-album gallery read over every album: index-driven, so it scales with the albums asked for. Joined,
+    # its plan paired each album with a full read of the files (2.3 billion comparisons at 14,671 albums).
+    from music_app.services import library_browse_postgres as browse
+
+    keyed_sql = browse._root_gallery_membership_sql(candidate_albums_only=True)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze")
+        album_ids = [row["id"] for row in connection.execute("select id from library.local_albums").fetchall()]
+        params = {**browse._root_sidebar_params({}), "gallery_album_ids": album_ids}
+        plan = connection.execute("explain (format json) " + keyed_sql, params).fetchone()["QUERY PLAN"][0]["Plan"]
+        started = time.monotonic()
+        keyed = connection.execute(keyed_sql, params).fetchall()
+        keyed_seconds = time.monotonic() - started
+        library_wide = connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params({})).fetchall()
+
+    def file_reads(node):
+        found = [node["Node Type"]] if node.get("Relation Name") == "local_track_files" else []
+        return found + [read for child in node.get("Plans", ()) for read in file_reads(child)]
+
+    assert set(file_reads(plan)) == {"Index Scan"}, "every file read goes through the track_id index"
+    assert keyed_seconds < 30, f"the named-album read of {len(album_ids)} albums took {keyed_seconds:.1f} s"
+    assert {row["album_id"] for row in keyed} == {row["album_id"] for row in library_wide} != set()
+
+
 def test_live_one_album_identity_collision_does_not_roll_back_its_root(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     retagged = {**fixture.entry("Owner/Untagged/01.flac", album="Demo Album"), "year": 2020}

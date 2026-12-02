@@ -1947,6 +1947,39 @@ def test_scan_rejects_shared_art_for_multiple_releases_in_one_folder(tmp_path: P
 
 
 
+def test_scan_reports_files_the_folder_cover_rule_changed_without_a_disk_change(tmp_path: Path):
+    # Owner, 2026-12-01: a quick scan publishes only what it reports changed. The shared-art rule runs after the
+    # walk, so files whose cover it cleared are reported then, though their stat matched the cache.
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+
+    folder = tmp_path / "Loose tracks"
+    folder.mkdir()
+    art = folder / "AlbumArt_{GUID}_Large.jpg"
+    Image.new("RGB", (200, 200), "blue").save(art)
+    previous = {}
+    for name in ("first", "second"):
+        path = folder / f"{name}.mp3"
+        path.write_bytes(name.encode())
+        previous[str(path)] = {
+            "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size,
+            "album": f"{name} album", "album_artist": f"{name} artist", "artist": f"{name} artist",
+            "title": name, "cover_path": str(art), "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+            "release_date": None, "compilation_tag": None,
+        }
+    reports = []
+
+    updated, _ = library_indexing.scan_library_file_cache(
+        {"file_cache": previous, "albums": [object()]}, roots=[folder], supported_extensions={".mp3"},
+        image_extensions={".jpg"}, exception_overrides={},
+        root_definitions=[{"id": "loose", "path": str(folder), "category": "hoard_roots"}],
+        on_entries_ready=lambda root_id, folders, complete, changed: reports.append((root_id, set(changed))),
+    )
+
+    assert all(entry["cover_path"] is None for entry in updated.values())
+    assert ("loose", set()) in reports, "the walk itself changed nothing"
+    assert ("loose", set(previous)) in reports, "the rule's files are reported changed once it ran"
+
+
 def test_interleave_by_disk_alternates_disks_and_keeps_each_disk_order(tmp_path: Path):
     stats = SimpleNamespace(st_mtime=1.0, st_size=1)
     d_files = [(tmp_path / "d" / f"{index}.mp3", stats) for index in range(3)]

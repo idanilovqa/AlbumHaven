@@ -10963,15 +10963,6 @@ def _eligible_album_tracks_cte_sql(
     aggregate_tracks: bool = True,
 ) -> str:
     materialization = "materialized" if materialized else "not materialized"
-    candidate_album_join = (
-        """
-          join search_candidate_album_ids
-            on search_candidate_album_ids.library_id = library.local_tracks.library_id
-           and search_candidate_album_ids.album_id = library.local_tracks.album_id
-        """.rstrip()
-        if candidate_albums_only
-        else ""
-    )
     track_override_defaults = (
         """
         track_override_defaults as materialized (
@@ -11000,20 +10991,14 @@ def _eligible_album_tracks_cte_sql(
             library.local_tracks.album_id,
             library.local_tracks.id
     """ if aggregate_tracks else ""
-    return f"""
+    sql = f"""
         {track_override_defaults}
         eligible_album_tracks as {materialization} (
           select
             library.local_tracks.library_id,
             library.local_tracks.album_id,
             library.local_tracks.id as track_id{duration_column}
-          from library.local_tracks
-          join bootstrap_context
-            on bootstrap_context.library_id = library.local_tracks.library_id
-{candidate_album_join}
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-           and library.local_track_files.scan_cache_stale is false
+{_LIBRARY_ELIGIBLE_TRACKS_FROM}
           left join lateral jsonb_to_record(
             case when library.local_track_files.scan_file_entry_is_object is true
               then library.local_track_files.metadata #> '{{scan_cache,file_entry}}'
@@ -11041,6 +11026,39 @@ def _eligible_album_tracks_cte_sql(
           {track_grouping}
         )
     """.strip()
+    if not candidate_albums_only:
+        return sql
+    # The named albums' tracks, then each track's files, each read through its index (offset 0 keeps every
+    # lookup keyed): cost follows the albums asked for. A join let the planner, misjudging the eligible rows,
+    # pair each candidate album with a full read of the library's files: 2.3 billion comparisons for 14,671
+    # albums (owner, 2026-12-01).
+    return sql.replace(_LIBRARY_ELIGIBLE_TRACKS_FROM, _CANDIDATE_ELIGIBLE_TRACKS_FROM, 1).replace(
+        "library.local_tracks.", "candidate_track.").replace("library.local_track_files.", "candidate_file.")
+
+
+_LIBRARY_ELIGIBLE_TRACKS_FROM = """
+          from library.local_tracks
+          join bootstrap_context
+            on bootstrap_context.library_id = library.local_tracks.library_id
+
+          join library.local_track_files
+            on library.local_track_files.track_id = library.local_tracks.id
+           and library.local_track_files.scan_cache_stale is false""".strip("\n")
+_CANDIDATE_ELIGIBLE_TRACKS_FROM = """
+          from search_candidate_album_ids
+          join bootstrap_context
+            on bootstrap_context.library_id = search_candidate_album_ids.library_id
+          cross join lateral (
+            select keyed.* from library.local_tracks keyed
+            where keyed.library_id = search_candidate_album_ids.library_id
+              and keyed.album_id = search_candidate_album_ids.album_id
+            offset 0
+          ) as candidate_track
+          cross join lateral (
+            select keyed.* from library.local_track_files keyed
+            where keyed.track_id = candidate_track.id and keyed.scan_cache_stale is false
+            offset 0
+          ) as candidate_file""".strip("\n")
 
 
 def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
@@ -11059,9 +11077,13 @@ def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
         ),
     """ if candidate_albums_only else ""
     if candidate_albums_only:
-        # A publication's affected albums: start from them and read each album, its featured artists and
-        # each artist by key in a lateral lookup (offset 0), so the read stays with those albums even on
-        # tables with no statistics yet (case 55's shape). Same rows as the library-wide form below.
+        # A publication's affected albums: start from those with an eligible track and read each album, its
+        # featured artists and each artist by key in a lateral lookup (offset 0), so the read stays with those
+        # albums even on tables with no statistics yet (case 55's shape). Same rows as the library-wide form
+        # below. The eligible tracks are already only the candidates' (their CTE joins them): driving from
+        # their distinct albums needs no semi-join, which the planner ran as a nested loop over the
+        # materialized tracks (estimated one row): 22 million comparisons for 2,000 albums, over 2 h for a
+        # 14,671-album journal replay (owner, 2026-12-01).
         return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -11074,7 +11096,7 @@ def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
           artist.sort_name as artist_sort_name, featured.featured_kind,
           album.id as album_id, album.album_key,
           album.title as album_title, album.release_year as album_release_year
-        from search_candidate_album_ids candidate
+        from (select distinct library_id, album_id from eligible_album_tracks) candidate
         join bootstrap_context on bootstrap_context.library_id = candidate.library_id
         join lateral (
           select keyed.* from library.local_albums keyed
@@ -11091,10 +11113,7 @@ def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
           where keyed.id = featured.artist_id and keyed.library_id = album.library_id
           offset 0
         ) artist on true
-        where ({_visible_album_clause("album")}) and exists (
-          select 1 from eligible_album_tracks eligible
-          where eligible.library_id = album.library_id and eligible.album_id = album.id
-        );
+        where ({_visible_album_clause("album")});
     """
     return f"""
         with bootstrap_context as (

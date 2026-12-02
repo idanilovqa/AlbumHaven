@@ -11730,9 +11730,13 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
     assert "matched_track_album_ids as materialized (" in sql
     assert "search_candidate_album_ids as materialized (" in sql
     assert "eligible_matched_track_album_ids as materialized (" in sql
+    # Each candidate album's tracks, then their files, by index (owner, 2026-12-01: never albums x files).
     assert (
-        "join search_candidate_album_ids "
-        "on search_candidate_album_ids.library_id = library.local_tracks.library_id"
+        "from search_candidate_album_ids join bootstrap_context "
+        "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
+        "select keyed.* from library.local_tracks keyed "
+        "where keyed.library_id = search_candidate_album_ids.library_id "
+        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert "join album_rows" not in sql
     assert sql.count("from matched_album_ids") == 1
@@ -11825,10 +11829,13 @@ def test_related_artist_preview_scopes_album_eligibility_to_the_requested_family
     eligible_tracks_position = sql.index("eligible_album_tracks as materialized (")
 
     assert target_artists_position < candidate_albums_position < eligible_tracks_position
+    # Each candidate album's tracks, then their files, by index (owner, 2026-12-01: never albums x files).
     assert (
-        "join search_candidate_album_ids "
-        "on search_candidate_album_ids.library_id = library.local_tracks.library_id "
-        "and search_candidate_album_ids.album_id = library.local_tracks.album_id"
+        "from search_candidate_album_ids join bootstrap_context "
+        "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
+        "select keyed.* from library.local_tracks keyed "
+        "where keyed.library_id = search_candidate_album_ids.library_id "
+        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -11846,10 +11853,13 @@ def test_selected_artist_preview_scopes_album_eligibility_to_the_requested_artis
     eligible_tracks_position = sql.index("eligible_album_tracks as materialized (")
 
     assert target_artists_position < candidate_albums_position < eligible_tracks_position
+    # Each candidate album's tracks, then their files, by index (owner, 2026-12-01: never albums x files).
     assert (
-        "join search_candidate_album_ids "
-        "on search_candidate_album_ids.library_id = library.local_tracks.library_id "
-        "and search_candidate_album_ids.album_id = library.local_tracks.album_id"
+        "from search_candidate_album_ids join bootstrap_context "
+        "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
+        "select keyed.* from library.local_tracks keyed "
+        "where keyed.library_id = search_candidate_album_ids.library_id "
+        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -18592,6 +18602,10 @@ def test_postgres_album_detail_batch_loads_private_rating_and_keeps_tag_rating(m
     assert _RecordingAlbumRatingsService.instances[0].disc_load_calls == [["numeric-album"]]
 
 
+KEYED_ELIGIBILITY_SURFACES = frozenset(
+    {"selected artist preview", "related artist preview", "exact artist match", "search"})
+
+
 def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_exceptions_before_rollups():
     from music_app.services.library_browse_postgres import (
         _root_album_browse_sql,
@@ -18617,7 +18631,9 @@ def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_excepti
         compact_sql = " ".join(sql.lower().split())
         assert "library.exception_overrides" in compact_sql, surface
         assert "not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')" in compact_sql, surface
-        assert "library.local_track_files.private_path" in compact_sql, surface
+        # Surfaces reading named albums find their files by key (candidate_file); the others join them.
+        files = "candidate_file" if surface in KEYED_ELIGIBILITY_SURFACES else "library.local_track_files"
+        assert f"{files}.private_path" in compact_sql, surface
 
 
 @pytest.fixture
@@ -19380,7 +19396,7 @@ def test_search_preview_sql_shares_candidates_for_active_and_missing_partitions(
     assert "missing_album_ids as materialized" in sql
     assert "from search_candidate_album_ids" in sql
     assert "library.local_track_files.scan_cache_stale is true" in sql
-    assert "library.local_track_files.scan_cache_stale is false" in sql
+    assert "keyed.track_id = candidate_track.id and keyed.scan_cache_stale is false offset 0" in sql
     assert "library.library_roots.root_kind" in sql
     assert "missing_album_featured_artists" in sql
     assert "file_private_path" in sql
@@ -20825,7 +20841,7 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
     assert digest(browse._root_gallery_membership_sql())[:12] == "003107c63d85"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "7eff8f7d213f"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "d170be9c8a84"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():

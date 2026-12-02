@@ -52,6 +52,34 @@ def test_integrity_repair_never_selects_managed_preview(tmp_path):
     assert track.cover_path is None
 
 
+def test_the_inherited_cover_check_reads_rejected_files_by_key_never_the_whole_cache(tmp_path):
+    # Owner, 2026-12-02: walking the whole file cache for each album was albums x files, four minutes of every
+    # 160k-file album build when covers sit outside their album folders.
+    from music_app.services.album_local_cover_integrity import apply_scoped_local_cover
+
+    class KeyedOnly(dict):
+        def __iter__(self):
+            raise AssertionError("walked the whole file cache")
+
+        items = keys = values = __iter__
+
+    shared = tmp_path / "covers" / "shared.png"
+    shared.parent.mkdir()
+    Image.new("RGB", (200, 200), "blue").save(shared)
+    track = SimpleNamespace(path=tmp_path / "Artist" / "Album" / "01.mp3", cover_path=shared,
+                            local_cover_width=200, local_cover_height=200)
+    track.path.parent.mkdir(parents=True)
+    album = SimpleNamespace(tracks=[track], cover_path=shared, local_cover_width=200, local_cover_height=200,
+                            cover_selection_origin="automatic", cover_selection_provenance=None,
+                            remote_cover_url=None, cover_revision="kept")
+    unrelated = str(tmp_path / "Other" / "02.mp3")
+    cache = KeyedOnly({str(track.path): {"cover_path": str(shared)}, unrelated: {"cover_path": str(shared)}})
+
+    apply_scoped_local_cover(album, cache, {unrelated, str(tmp_path / "gone.mp3")})
+
+    assert album.cover_path == shared and album.cover_revision == "kept", "not inherited: the cover stays"
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_contaminated_inherited_cover_is_repaired_but_explicit_user_choice_is_preserved(tmp_path, explicit):
     from music_app.services.album_local_cover_integrity import apply_scoped_local_cover

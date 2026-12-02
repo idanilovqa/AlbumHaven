@@ -1,4 +1,6 @@
 """Single-album edits preserve unrelated cached gallery membership."""
+import re
+
 import pytest
 from music_app.services import gallery_projection_postgres as gallery
 from music_app.services import library_browse_postgres as browse
@@ -9,6 +11,31 @@ def test_scoped_missing_gallery_candidates_are_filtered_before_materialization()
     candidate = sql.split("stale_album_candidates as materialized (", 1)[1].split("missing_albums as (", 1)[0]
     assert "scoped_album.album_key = any(%(album_keys)s::text[])" in candidate
     assert "__STALE_ALBUM_SCOPE__" not in browse._missing_albums_sql()
+
+
+@pytest.mark.parametrize("build", [
+    lambda: browse._root_gallery_membership_sql(candidate_albums_only=True),
+    browse._root_gallery_page_rows_sql,
+    browse._exact_artist_match_sql,
+    browse._selected_artist_preview_sql,
+    browse._artist_preview_rows_sql,
+    browse._search_preview_sql,
+], ids=["membership", "page_rows", "exact_artist", "selected_artist_preview", "artist_preview", "search_preview"])
+def test_every_named_album_read_finds_eligible_tracks_by_key(build):
+    # Owner, 2026-12-01: joined, the planner paired each named album with a full read of the library's files
+    # (2.3 billion comparisons for 14,671 albums). Each album's tracks, then each track's files, by index.
+    sql = " ".join(build().split())
+    eligible = re.split(r"eligible_album_tracks as (?:not )?materialized \(", sql, maxsplit=1)[1].lstrip()
+    assert eligible.startswith(
+        "select candidate_track.library_id, candidate_track.album_id, candidate_track.id as track_id")
+    assert "from search_candidate_album_ids join bootstrap_context" in eligible
+    assert ("select keyed.* from library.local_tracks keyed where keyed.library_id = "
+            "search_candidate_album_ids.library_id and keyed.album_id = search_candidate_album_ids.album_id "
+            "offset 0") in eligible
+    assert ("select keyed.* from library.local_track_files keyed where keyed.track_id = candidate_track.id "
+            "and keyed.scan_cache_stale is false offset 0") in eligible
+    body = eligible.split(") as candidate_file", 1)[1].split("eligible_album_tracks", 1)[0]
+    assert "library.local_tracks" not in body and "library.local_track_files" not in body
 
 
 def test_incremental_rows_preserve_root_oracle_sort_and_occurrence_identity():

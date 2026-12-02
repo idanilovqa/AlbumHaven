@@ -1352,6 +1352,31 @@ def refresh_relation_views_for_state(
         ensure_gallery_projection_ready(config)
 
 
+def finish_quick_scan_for_state(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    *,
+    expected_scan_generation: int,
+    publication_state: dict[str, object],
+    previous_file_cache: Mapping[str, object],
+) -> None:
+    """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01)."""
+    select_scan_cache_adapter(config).finish_quick_scan(
+        missing_paths=set(previous_file_cache) - set(publication_state.get("file_cache") or {}),
+        root_identity=publication_state.get("scan_root_identity") or library_root_cache_identity(config),
+        last_scan=float(publication_state.get("last_scan") or 0.0),
+        observed_library_root_ids={str(value) for value in publication_state.get("observed_library_root_ids") or ()},
+        unreachable_scope={
+            "root_ids": publication_state.get("unreachable_library_root_ids") or (),
+            "paths": publication_state.get("unreachable_library_paths") or (),
+        },
+        cover_inventory_checked_at=dict(publication_state.get("cover_inventory_checked_at") or {}),
+        publication_commit_guard=lambda commit_action: _run_scan_publication_commit_for_current_generation(
+            library_state, expected_scan_generation, commit_action,
+        ),
+    )
+
+
 def _run_snapshot_commit_for_current_generation(
     library_state: dict[str, object],
     expected_scan_generation: int,
@@ -1672,6 +1697,10 @@ def refresh_library_for_state(
                 **kwargs,
             ),
             refresh_relation_views=refresh_relation_views,
+            finish_quick_scan=(
+                (lambda **kwargs: finish_quick_scan_for_state(library_state, config, **kwargs))
+                if str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip() else None
+            ),
             start_manual_cover_refresh=lambda *, force_search=False: start_manual_cover_refresh_request(
                 cache_lock=_CACHE_LOCK,
                 config=config,

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.63 - 2026-12-01
+
+- On Android, the track list and the mini player now follow the song the phone plays. When the next song started, the page could stay on the first song at 0:00 while the phone played on; now every playback update from the phone moves the page to that song, unless a song you just pressed is still starting.
+- On Android, each time playback stalls the app logs one line with how long it stalled and how much audio arrived meanwhile, so a link that delivered nothing can be told apart from a phone that did not play what it had.
+
+## 0.11.62 - 2026-12-01
+
+- The app no longer sends song file paths to anyone who may not read them. Every answer names a song by its opaque ID, together with its file name, format and an opaque folder ID, and the web player, the waveform, album details, Edit Tags, Problematic Files, moving albums and "Open folder" all ask for songs by that ID; the server turns it back into the file. A path the app cannot name is left out rather than sent, and an answer it cannot name at all is refused instead of sent with paths.
+- Owners who may read library paths still see them where they need them: the full path in Problematic Files, Move Album, ignored problems, the Edit Tags folder files and the Edit Tags folder label and row tooltips, and the current scan file and cover folder in the status tooltip. Everyone else sees only the current file or folder name there.
+- Listeners see the file name in the Loose Tracks "File path" column instead of its folder path.
+- The device copy (Android app and browsers) never keeps those owner-only paths; it stores a placeholder in their place.
+- A queue saved by an earlier version keeps playing: the server still accepts the paths it holds, and the next album load names its songs by ID.
+- CI now also runs the Android device tests when a change touches the server code they test against, not only the Android app.
+- New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
+- On the phone, pinch with two fingers to zoom the full-size cover in and out, before or after a double tap, and drag it while zoomed. On every screen, zooming out brings a far-panned picture back to the centre step by step instead of leaving an empty overlay.
+- Listening history keeps every part of a song that played, on the web and in the Android app: switching songs mid-play no longer drops the part that was playing, and a play cut off by closing the app keeps the part played so far. This is what a future "most-listened parts of a song" view will be built from.
+- A listen heard while offline is kept on the device (web and Android) and sent once when the network returns, with its original time, instead of being lost; signing in as another account never sends it.
+- Settings > Integrations > Playback statistics shows Full plays (plays that reached half the song or 4 minutes, the Last.fm rule) and Partial plays, and they refresh together with the Scrobbled count.
+
 ## 0.11.61 - 2026-12-01
 
 - A library scan running while the watcher is on now finishes and saves. On Windows with file access times turned on, the scan reading each file made the watcher think the file had changed; the flood of changes started a catch-up of whole library folders, and the scan then threw away everything it had read and reported "cancelled". The watcher now ignores a file being read and still reacts to files being written, added, renamed or deleted.

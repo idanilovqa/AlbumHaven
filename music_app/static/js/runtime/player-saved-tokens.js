@@ -74,7 +74,8 @@ async function playerTracksFromDevice(saved) {
     if (typeof path !== 'string' || !path) return null;
     rememberPlaybackResumeToken(path, track.resumeToken);
     const { resumeToken: _token, ...shown } = track;
-    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}) };
+    return { ...shown, src: `/track?path=${encodeURIComponent(path)}`, path, ...(answer.track_id ? { trackId: String(answer.track_id) } : {}),
+      ...(answer.file_format ? { fileFormat: String(answer.file_format) } : {}) };
   });
 }
 

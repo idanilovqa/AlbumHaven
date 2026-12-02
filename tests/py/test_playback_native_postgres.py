@@ -1180,7 +1180,10 @@ def test_durable_pause_then_two_hour_resume_scrobbles_once_and_retains_statistic
         assert status == 200, decode_json(body)
     claims.release(fixture.actor, client_id=client_id, claim_token=claim["claimToken"])
     assert run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=payload)[0] == 403
-    assert statistics() == {"local_playcount": baseline["local_playcount"] + 1,
+    # The paused listen is a full play once it reaches half the two-minute track, as Last.fm counts one,
+    # and a partial play before.
+    assert statistics() == {"full_plays": baseline["full_plays"] + int(heard_before_pause >= 60),
+                            "partial_plays": baseline["partial_plays"] + int(heard_before_pause < 60),
                             "total_listening_seconds": baseline["total_listening_seconds"] + heard_before_pause}
     assert len(provider_calls) == int(heard_before_pause >= 60)
 
@@ -1203,7 +1206,7 @@ def test_durable_pause_then_two_hour_resume_scrobbles_once_and_retains_statistic
             assert run_asgi_request(playback_app, "POST", "/playback/session/scrobble",
                                    json_body={**resumed_payload, "sequence": 4, "finalized": malformed})[0] == 400
         assert len(provider_calls) == 1, "same-session pause/resume and retries must not duplicate provider submissions"
-        assert statistics() == {"local_playcount": baseline["local_playcount"] + 1,
+        assert statistics() == {"full_plays": baseline["full_plays"] + 1, "partial_plays": baseline["partial_plays"],
                                 "total_listening_seconds": baseline["total_listening_seconds"] + heard_before_pause + 40}
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             rows = connection.execute("select finalized, last_sequence from integration.listen_history "
@@ -1216,7 +1219,7 @@ def test_durable_pause_then_two_hour_resume_scrobbles_once_and_retains_statistic
 
 
 @pytest.mark.parametrize("duration", [8, 30])
-def test_short_track_heard_to_its_end_is_counted_and_never_scrobbled(
+def test_short_track_heard_to_its_end_adds_listening_time_but_is_neither_a_play_nor_scrobbled(
     playback_inventory, playback_app, monkeypatch, duration,
 ):
     from music_app.routes import api_wave_b_asgi_routes as routes
@@ -1257,7 +1260,8 @@ def test_short_track_heard_to_its_end_is_counted_and_never_scrobbled(
     assert completion["entry"]["scrobble_eligible"] is False
     assert completion["scrobbled"] is False
     assert provider_calls == []
-    assert statistics() == {"local_playcount": baseline["local_playcount"] + 1,
+    # Last.fm never counts a track of 30 s or less, so it is a partial play however much was heard.
+    assert statistics() == {"full_plays": baseline["full_plays"], "partial_plays": baseline["partial_plays"] + 1,
                             "total_listening_seconds": baseline["total_listening_seconds"] + duration}
 
 
@@ -1990,8 +1994,9 @@ def test_handoff_migration_preserves_rows_enforces_shape_and_retains_runtime_acc
     assert consumed["leaseMs"] == 30_000
 
 
-def measured_listen_body(client_id, claim_token, *, session_id, track, sequence=2):
-    started = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
+def measured_listen_body(client_id, claim_token, *, session_id, track, sequence=2, started=None):
+    # An hour ago: Last.fm refuses a listen that started more than 14 days ago.
+    started = started or datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
     return {
         "clientId": client_id, "claimToken": claim_token, **track,
         "title": "Track", "artist": "Owner", "album": "Album", "album_artist": "Owner",
@@ -2033,9 +2038,11 @@ def test_reference_listen_writes_store_the_same_history_as_path_writes(playback_
         "ref": {"playbackRef": reference},
     }
     sessions = {form: str(uuid4()) for form in forms}
+    # One start for both forms, so their stored times match even across a second boundary.
+    started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
     try:
         for form, track in forms.items():
-            body = measured_listen_body(client_id, token, session_id=sessions[form], track=track)
+            body = measured_listen_body(client_id, token, session_id=sessions[form], track=track, started=started)
             for effect, sequence in (("now-playing", 0), ("scrobble", 1), ("complete", 2)):
                 status, _, raw = run_asgi_request(playback_app, "POST", "/playback/session/" + effect,
                                                   json_body={**body, "sequence": sequence,
@@ -2572,3 +2579,194 @@ def test_a_provider_failure_after_the_handoff_commits_still_returns_the_staged_h
     assert result["staged"] is True
     assert "provider database" not in body.decode()
     assert _handoff_state(fixture, fixture.actor, request["completion"]["session_id"]) == (request["handoff"]["id"], 1)
+
+
+def _replay_listen(fixture, *, started, heard=70, sequence=1):
+    """A finalized measured listen as a device's outbox stores it: the live body without claim fields."""
+    return {
+        "path": fixture.paths[1], "title": "Track", "artist": "Owner", "album": "Album", "duration_seconds": 120,
+        "started_at": started.isoformat(), "started_at_unix": int(started.timestamp()),
+        "ended_at": (started + timedelta(seconds=heard)).isoformat(),
+        "measurement_version": "rendered-pcm-v1", "device_id": str(uuid4()), "session_id": str(uuid4()),
+        "sequence": sequence, "finalized": True, "measured_listened_seconds": heard,
+        "max_measured_contiguous_seconds": heard, "total_listened_seconds": heard,
+        "max_contiguous_seconds": heard, "completion_reason": "paused", "finished_fully": False,
+        "skipped": False, "scrobble_eligible": True, "segments": [{"start_seconds": 0, "end_seconds": heard}],
+    }
+
+
+def _listen_owner(app):
+    status, _, body = run_asgi_request(app, "GET", "/playback/state", query={"client_id": str(uuid4())})
+    assert status == 200, decode_json(body)
+    return decode_json(body)["listenOwner"]
+
+
+def _listen_rows(fixture, session_id):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute("select last_sequence from integration.listen_history where session_id=%s",
+                                  (session_id,)).fetchall()
+
+
+def _fake_lastfm(monkeypatch):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    provider_calls = []
+    monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *args, **kwargs: {"key": "test-session"})
+    monkeypatch.setattr(routes, "scrobble_track", lambda *args, **kwargs: provider_calls.append(args))
+    return provider_calls
+
+
+def test_outbox_replay_stores_a_listen_once_without_a_claim(playback_inventory, playback_app, monkeypatch):
+    fixture = playback_inventory
+    configure_native_app(playback_app, fixture)
+    provider_calls = _fake_lastfm(monkeypatch)
+    record = _replay_listen(fixture, started=datetime.now(timezone.utc) - timedelta(hours=3))
+    replay = {**record, "replay": True, "listenOwner": _listen_owner(playback_app)}
+
+    for _ in range(2):
+        status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=replay)
+        assert status == 200, decode_json(body)
+        assert decode_json(body)["ok"] is True
+    # An older snapshot of the same listen answers with the stored row.
+    status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete",
+                                       json_body={**replay, "sequence": 0, "finalized": False})
+    assert status == 200, decode_json(body)
+    rows = _listen_rows(fixture, record["session_id"])
+    assert len(rows) == 1 and rows[0]["last_sequence"] == 1
+    assert len(provider_calls) == 1, "a replayed listen scrobbles once"
+    # Without `replay: true` the same body is a live write and still needs the claim.
+    for body in (record, {**replay, "replay": "true"}, {**replay, "replay": 1}):
+        assert run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=body)[0] == 403
+
+
+def test_outbox_replay_after_the_live_write_is_the_same_listen(playback_inventory, playback_app, monkeypatch):
+    fixture = playback_inventory
+    configure_native_app(playback_app, fixture)
+    provider_calls = _fake_lastfm(monkeypatch)
+    clock = lambda: datetime.now(timezone.utc)
+    claims = claims_service(fixture, clock)
+    reference = issue(reference_service(fixture, clock), fixture)["tracks"][0]["playbackRef"]
+    client_id = str(uuid4())
+    claim = claims.acquire(fixture.actor, client_id=client_id, client_surface="private_web", track={
+        "playbackRef": reference, "title": "Track", "artist": "Owner", "album": "Album", "artworkUrl": None})
+    record = _replay_listen(fixture, started=datetime.now(timezone.utc) - timedelta(minutes=5))
+    try:
+        status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete",
+                                           json_body={**record, "clientId": client_id, "claimToken": claim["claimToken"]})
+        assert status == 200, decode_json(body)
+    finally:
+        claims.release(fixture.actor, client_id=client_id, claim_token=claim["claimToken"])
+    status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete",
+                                       json_body={**record, "replay": True, "listenOwner": _listen_owner(playback_app)})
+    assert status == 200, decode_json(body)
+    assert len(_listen_rows(fixture, record["session_id"])) == 1
+    assert len(provider_calls) == 1
+
+
+def test_outbox_replay_is_refused_for_another_account_or_library(playback_inventory, playback_app, monkeypatch):
+    from music_app.services.playback_references import PlaybackReferenceService
+
+    fixture = playback_inventory
+    configure_native_app(playback_app, fixture)
+    provider_calls = _fake_lastfm(monkeypatch)
+    owner = _listen_owner(playback_app)
+    library_id = fixture.actor.current_library_id
+    member = create_member(fixture)
+    member = replace(member, capability_grants=member.capability_grants + tuple(
+        CapabilityGrant(action, "library", library_id)
+        for action in ("integration.lastfm.complete", "playback.session.complete.replay")))
+    forged = owner[:-2] + ("AA" if not owner.endswith("AA") else "BB")
+    other_library = PlaybackReferenceService(fixture.config).listen_owner(fixture.actor.account_id, library_id + 1000)
+    record = _replay_listen(fixture, started=datetime.now(timezone.utc) - timedelta(hours=1))
+
+    configure_native_app(playback_app, fixture, actor=member)
+    for listen_owner in (owner, other_library, forged, "", None):
+        body = {**record, "replay": True}
+        if listen_owner is not None:
+            body["listenOwner"] = listen_owner
+        status, _, answer = run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=body)
+        assert status == 403, decode_json(answer)
+        assert decode_json(answer) == {"ok": False, "error": "listen_owner_mismatch"}
+    assert _listen_rows(fixture, record["session_id"]) == []
+    assert provider_calls == []
+    # The member's own token replays the member's listen.
+    status, _, answer = run_asgi_request(playback_app, "POST", "/playback/session/complete",
+                                         json_body={**record, "replay": True, "listenOwner": _listen_owner(playback_app)})
+    assert status == 200, decode_json(answer)
+
+
+def test_every_scrobble_summary_refresh_carries_full_and_partial_plays_by_the_scrobble_rule(
+    playback_inventory, playback_app, monkeypatch,
+):
+    """Settings refreshes Scrobbled from this summary; the plays and Total listening time come with it.
+    A full play is one Last.fm counts (half the track or four minutes), the other finished plays are
+    partial, and every measured second counts as listening time."""
+    fixture = playback_inventory
+    configure_native_app(playback_app, fixture)
+    _fake_lastfm(monkeypatch)
+    from music_app.routes import api_wave_b_asgi_routes as routes
+    monkeypatch.setattr(routes, "get_lastfm_total_scrobbles", lambda *args, **kwargs: 0)
+    owner = _listen_owner(playback_app)
+
+    def summary_statistics(progress):
+        status, _, body = run_asgi_request(playback_app, "GET", "/utilities/integrations/lastfm/scrobbles",
+                                           query={"progress": "1"} if progress else None)
+        assert status == 200, decode_json(body)
+        return decode_json(body)["playback_statistics"]
+
+    before = summary_statistics(progress=False)
+    started = datetime.now(timezone.utc) - timedelta(hours=1)
+    # 21 s of a two-minute track is a partial play; half of it is a full one.
+    for heard in (21, 60):
+        status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body={
+            **_replay_listen(fixture, started=started, heard=heard), "replay": True, "listenOwner": owner})
+        assert status == 200, decode_json(body)
+    for progress in (False, True):
+        after = summary_statistics(progress)
+        assert after["full_plays"] == before["full_plays"] + 1
+        assert after["partial_plays"] == before["partial_plays"] + 1
+        assert after["total_listening_seconds"] == pytest.approx(before["total_listening_seconds"] + 81)
+
+
+def test_listen_older_than_fourteen_days_is_counted_with_a_readable_too_old_scrobble(
+    playback_inventory, playback_app, monkeypatch,
+):
+    fixture = playback_inventory
+    configure_native_app(playback_app, fixture)
+    provider_calls = _fake_lastfm(monkeypatch)
+    record = _replay_listen(fixture, started=datetime.now(timezone.utc) - timedelta(days=15))
+    status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete",
+                                       json_body={**record, "replay": True, "listenOwner": _listen_owner(playback_app)})
+    assert status == 200, decode_json(body)
+    answer = decode_json(body)
+    assert answer["scrobbled"] is False and answer["scrobble_attempted"] is False
+    assert answer["entry"]["scrobble_submission_state"] == "too_old"
+    assert answer["entry"]["sync_problem"]["status"] == "too_old"
+    assert provider_calls == []
+    assert len(_listen_rows(fixture, record["session_id"])) == 1
+    status, _, body = run_asgi_request(playback_app, "GET", "/utilities/integrations/lastfm/scrobbles",
+                                       query={"progress": "1"})
+    assert status == 200, decode_json(body)
+    assert decode_json(body)["too_old"] >= 1
+
+
+def test_a_replayed_native_listen_names_its_track_by_resume_token(playback_inventory, playback_app, monkeypatch):
+    fixture = playback_inventory
+    configure_native_app(playback_app, fixture)
+    provider_calls = _fake_lastfm(monkeypatch)
+    clock = lambda: datetime.now(timezone.utc)
+    resume_token = issue(reference_service(fixture, clock), fixture)["tracks"][0]["resumeToken"]
+    record = _replay_listen(fixture, started=datetime.now(timezone.utc) - timedelta(days=2))
+    del record["path"]
+    native = {**record, "resumeToken": resume_token, "replay": True, "listenOwner": _listen_owner(playback_app)}
+
+    status, _, body = run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=native)
+    assert status == 200, decode_json(body)
+    assert len(_listen_rows(fixture, record["session_id"])) == 1
+    assert len(provider_calls) == 1
+    assert fixture.paths[1] not in body.decode()
+    # A live write never names its track by resume token, and a replay names it once.
+    live = {key: value for key, value in native.items() if key not in ("replay", "listenOwner")}
+    assert run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=live)[0] == 403
+    for doubled in ({**native, "path": fixture.paths[1]}, {**native, "playbackRef": "x"}):
+        assert run_asgi_request(playback_app, "POST", "/playback/session/complete", json_body=doubled)[0] == 400

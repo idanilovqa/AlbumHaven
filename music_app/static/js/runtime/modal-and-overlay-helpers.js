@@ -328,7 +328,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
     const problematicAlbum = getProblematicAlbumForTrackPath(trackPath);
     const displayPath = String(item.display_path || '').trim();
     const metadataTitle = String(item.title || '').trim();
-    const filename = String(item.filename || trackPath.split(/[\\/]/).pop() || '').trim();
+    const filename = String(item.filename || item.file_name || '').trim();
     const title = metadataTitle && metadataTitle.toLocaleLowerCase() !== 'unknown track'
       ? metadataTitle
       : filename || 'Unknown track';
@@ -338,6 +338,8 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       : '';
     return {
       path: trackPath,
+      trackId: String(item.track_id || ''),
+      fileFormat: String(item.file_format || ''),
       title,
       playbackTitle: title,
       artist: String(item.artist || ''),
@@ -349,7 +351,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       originalDuration: duration,
       trackNumber: rowIndex,
       secondaryArtist,
-      displayPath: displayPath || trackPath,
+      displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
       isProblematic: Boolean(problematicAlbum || item.is_problematic),
@@ -1468,6 +1470,7 @@ function setLightboxTransform(options = {}) {
     state.lightbox.zoomOriginX = 50;
     state.lightbox.zoomOriginY = 50;
   }
+  clampLightboxPan();
   els.image.style.transformOrigin = `${state.lightbox.zoomOriginX}% ${state.lightbox.zoomOriginY}%`;
   const targetTransform = `translate(${state.lightbox.panX}px, ${state.lightbox.panY}px) scale(${state.lightbox.zoom})`;
   els.image.style.transform = targetTransform;
@@ -1476,6 +1479,23 @@ function setLightboxTransform(options = {}) {
   els.image.dataset.lightboxTargetOrigin = els.image.style.transformOrigin;
   els.image.classList.toggle('is-zoomed', state.lightbox.zoom > 1);
   els.image.classList.toggle('is-dragging', Boolean(state.lightbox.dragging));
+}
+
+/**
+ * Keeps the zoomed picture covering the frame it fills at fit: no edge is ever pulled inside it.
+ * The allowed offset shrinks with the zoom, so zooming out (wheel, double tap or pinch) brings a
+ * far-panned picture back gradually and centres it at fit, never leaving an empty overlay.
+ */
+function clampLightboxPan() {
+  const basis = state.lightbox.zoomBasisRect;
+  if (!(basis?.width > 0) || !(basis?.height > 0)) return;
+  const zoom = Math.max(1, Number(state.lightbox.zoom) || 1);
+  const clampAxis = (pan, size, originPercent) => {
+    const origin = (size * Number(originPercent ?? 50)) / 100;
+    return Math.min(origin * (zoom - 1), Math.max(-(size - origin) * (zoom - 1), Number(pan) || 0));
+  };
+  state.lightbox.panX = clampAxis(state.lightbox.panX, basis.width, state.lightbox.zoomOriginX);
+  state.lightbox.panY = clampAxis(state.lightbox.panY, basis.height, state.lightbox.zoomOriginY);
 }
 
 function startLightboxDrag(event) {

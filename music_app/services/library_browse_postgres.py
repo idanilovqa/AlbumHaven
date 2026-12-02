@@ -54,6 +54,7 @@ from music_app.services.listen_through import (
 from music_app.services.library_roots import (
     build_root_provenance_payload,
     configured_library_root_paths_snapshot,
+    open_directory_ref,
     summarize_root_provenance_payloads,
 )
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
@@ -5537,7 +5538,7 @@ def _missing_album_projection_payloads(
                 "track_count_preview": 0,
                 "total_duration_seconds": 0,
                 "tracks": [],
-                "open_directory_paths": [],
+                "open_directory_ref": [],
                 "_file_entries": [],
             }
         )
@@ -5550,7 +5551,7 @@ def _missing_album_detail_payload(album: Mapping[str, object]) -> dict[str, obje
         {
             "inventory_status": "missing",
             "tracks": [],
-            "open_directory_paths": [],
+            "open_directory_ref": [],
             "playback_available": False,
             "file_actions_available": False,
             "warning": (
@@ -8017,7 +8018,7 @@ def _selected_artist_album_payloads(
                 "total_duration_seconds": 0,
                 "total_duration_display": format_duration(0),
                 "tracks": [],
-                "open_directory_paths": [],
+                "open_directory_ref": [],
                 "preview_only": False,
                 "artist_relationship": _album_artist_relationship([row_payload]),
             }
@@ -8085,7 +8086,9 @@ def _selected_artist_album_payloads(
         directory_path = _directory_path(row_payload.get("file_private_path"))
         if directory_path and directory_path not in seen_directory_paths_by_album[album_identity]:
             seen_directory_paths_by_album[album_identity].add(directory_path)
-            directory_paths_by_album[album_identity].append(directory_path)
+            directory_paths_by_album[album_identity].append(
+                open_directory_ref(row_payload.get("file_private_path"), directory_path)
+            )
     for album_identity, album in albums.items():
         artist_musicbrainz = _artist_musicbrainz_projection_from_rows(
             artist_musicbrainz_rows_by_album[album_identity]
@@ -8107,7 +8110,7 @@ def _selected_artist_album_payloads(
         if not track_ids_by_album[album_identity]:
             album["total_duration_seconds"] = stored_durations_by_album[album_identity]
         album["total_duration_display"] = format_duration(int(album["total_duration_seconds"]))
-        album["open_directory_paths"] = directory_paths_by_album[album_identity]
+        album["open_directory_ref"] = directory_paths_by_album[album_identity]
     return sorted(
         (
             album

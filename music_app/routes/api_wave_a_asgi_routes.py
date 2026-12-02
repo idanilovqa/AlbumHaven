@@ -60,6 +60,7 @@ from music_app.services.missing_album_removal_postgres import (
     MissingAlbumRootUnavailable,
     PostgresMissingAlbumRemovalService,
 )
+from music_app.services.cover_references import cover_library_id
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
 from music_app.services.library_roots import (
     library_root_cache_identity,
@@ -1797,6 +1798,13 @@ async def tag_editor_folder_files(request: Request) -> JSONResponse:
             source_path,
             indexed_paths=authoritative_track_paths,
         )
+        store = getattr(request.app.state, "track_reference_store", None)
+        library_id = cover_library_id(getattr(request.state, "current_actor", None))
+        if store is not None and library_id is not None:
+            # Files beside the source may not be scanned yet; the response names them all.
+            await run_in_threadpool(
+                store.name_found_files, library_id, [str(track.get("path") or "") for track in result["tracks"]]
+            )
     except (FileNotFoundError, OSError, ValueError):
         return JSONResponse({"ok": False, "error": "Unable to load source folder"}, status_code=400)
     return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})

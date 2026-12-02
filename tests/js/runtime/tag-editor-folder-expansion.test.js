@@ -30,7 +30,7 @@ function loadHelpers(overrides = {}) {
     document: { getElementById: () => null },
     getTagEditorElements: () => ({ overlay: { hidden: false } }),
     buildMissingAlbumMarkHtml: () => '<span class="missing-mark"></span>',
-    getFilenameFromPath: (value) => String(value).split(/[\\/]/).pop(),
+    getTrackFileName: (track) => String(track?.file_name || ''),
     showRepairAlert() {},
     ...overrides,
   };
@@ -55,27 +55,26 @@ test('tag editor shows folder path beside artwork and provides an icon-only fold
   assert.match(css, /\.tag-editor-artwork\s*\{[^}]*display:\s*flex/s);
   assert.match(css, /\.tag-editor-folder-path\s*\{/);
 
+  // Tracks are named by opaque references; only an actor who may read paths gets `display_path`.
+  const tracks = [
+    { path: 'TrackReference00000001', file_name: '01 - One.mp3', display_path: 'C:\\Music\\Album\\01 - One.mp3' },
+    { path: 'TrackReference00000002', file_name: '02 - Two.mp3', display_path: 'C:\\Music\\Album\\02 - Two.mp3' },
+  ];
   const artwork = { innerHTML: '' };
   const context = loadHelpers({
-    state: {
-      tagEditor: {
-        anchorPath: 'C:\\Music\\Album\\02 - Two.mp3',
-        album: {},
-        tracks: [
-          { path: 'C:\\Music\\Album\\01 - One.mp3' },
-          { path: 'C:\\Music\\Album\\02 - Two.mp3' },
-        ],
-      },
-    },
+    state: { tagEditor: { anchorPath: 'TrackReference00000002', album: {}, tracks } },
     getTagEditorElements: () => ({ artwork }),
   });
 
-  context.renderTagEditorArtwork([
-    'C:\\Music\\Album\\01 - One.mp3',
-    'C:\\Music\\Album\\02 - Two.mp3',
-  ]);
+  context.renderTagEditorArtwork(['TrackReference00000001', 'TrackReference00000002']);
   assert.match(artwork.innerHTML, /class="tag-editor-folder-path"/);
   assert.match(artwork.innerHTML, />C:\\Music\\Album<\/div>/);
+
+  // Without a real location the label stays empty: a reference never reads as a folder.
+  context.state.tagEditor.tracks = tracks.map(({ display_path: _location, ...track }) => track);
+  context.renderTagEditorArtwork(['TrackReference00000001', 'TrackReference00000002']);
+  assert.match(artwork.innerHTML, /class="tag-editor-folder-path" title=""><\/div>/);
+  assert.match(artwork.innerHTML, /alt="Artwork for 02 - Two\.mp3"|tag-editor-artwork-placeholder/);
 });
 
 test('loading folder files preserves selection and pending values while deduplicating paths', async () => {

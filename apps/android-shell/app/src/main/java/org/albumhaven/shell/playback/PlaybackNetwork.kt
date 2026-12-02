@@ -96,14 +96,19 @@ class HttpPlaybackClaimApi(private val client: OkHttpClient, private val session
 
 /**
  * Listen writes ([ListenSessions]) as the active native owner, which alone adds the claim
- * credentials, so the token never reaches the WebView.
+ * credentials, so the token never reaches the WebView; and replays of kept listens
+ * ([ListenReplay]), which carry their `listenOwner` instead of any claim.
  */
-class HttpListenEffectApi(client: OkHttpClient, private val session: ShellSession) : ListenEffectApi {
+class HttpListenEffectApi(client: OkHttpClient, private val session: ShellSession) : ListenEffectApi, ListenReplayApi {
     // The browser listen session aborts these writes after ten seconds.
     private val client = client.newBuilder().callTimeout(LISTEN_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
 
-    override fun post(effect: ListenEffect, clientId: String, claimToken: String, body: JSONObject): ListenEffectResult {
-        val payload = JSONObject(body.toString()).put("clientId", clientId).put("claimToken", claimToken)
+    override fun post(effect: ListenEffect, clientId: String, claimToken: String, body: JSONObject): ListenEffectResult =
+        send(effect, JSONObject(body.toString()).put("clientId", clientId).put("claimToken", claimToken))
+
+    override fun replay(body: JSONObject): ListenEffectResult = send(ListenEffect.COMPLETE, body)
+
+    private fun send(effect: ListenEffect, payload: JSONObject): ListenEffectResult {
         val request = session.authorize(Request.Builder(), withCsrf = true)
             .url("${session.origin()}/playback/session/${effect.wire}")
             .header("Cache-Control", "no-store")
@@ -147,6 +152,8 @@ class OkHttpConnectionWarmer(
     private val client: OkHttpClient,
     private val session: ShellSession,
     private val clientId: String,
+    /** Hears the answer's `listenOwner`, which stamps and selects the listens kept on the device. */
+    private val listenOwner: (String) -> Unit = {},
 ) : ConnectionWarmer {
     private val socketClient = client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
 
@@ -155,7 +162,7 @@ class OkHttpConnectionWarmer(
         if (socketConnection) get(socketClient)
     }
 
-    // The same ownership read the web polls, sent on OkHttp's own threads; its answer is not needed.
+    // The same ownership read the web polls, sent on OkHttp's own threads; only its listen owner is read.
     private fun get(target: OkHttpClient) {
         val request = session.authorize(Request.Builder(), withCsrf = false)
             .url("${session.origin()}/playback/state?client_id=$clientId")
@@ -164,13 +171,28 @@ class OkHttpConnectionWarmer(
         target.newCall(request).enqueue(object : Callback {
             override fun onResponse(call: Call, response: Response) {
                 // Reading the body to its end returns the connection to the pool.
-                response.use { it.body.bytes() }
+                val text = response.use { if (it.isSuccessful) it.body.string() else it.body.bytes().let { null } }
+                listenOwnerOf(text)?.let(listenOwner)
             }
 
             override fun onFailure(call: Call, e: IOException) {
                 // A cold connection is only slower.
             }
         })
+    }
+
+    companion object {
+        private val LISTEN_OWNER = Regex("^[A-Za-z0-9_.=-]{1,1024}$")
+
+        /** The opaque `listenOwner` of a `GET /playback/state` answer; null when absent or malformed. */
+        fun listenOwnerOf(answer: String?): String? {
+            if (answer == null) return null
+            return try {
+                (JSONObject(answer).opt("listenOwner") as? String)?.takeIf(LISTEN_OWNER::matches)
+            } catch (_: JSONException) {
+                null
+            }
+        }
     }
 }
 

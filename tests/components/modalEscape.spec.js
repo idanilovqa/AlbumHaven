@@ -33,8 +33,8 @@ test.beforeEach(async ({ page }) => {
     // Component dependencies unrelated to Escape or selection rendering.
     window.syncTagEditorPendingChanges = () => {};
     window.settleTagEditorSessionMutationClaim = () => {};
-    window.getFileTypeFromPath = () => 'MP3';
-    window.getFilenameFromPath = path => path;
+    window.getTrackFileType = () => 'MP3';
+    window.getTrackFileName = track => String(track?.path || '');
     document.getElementById('tag-editor-modal').hidden = false;
     renderTagEditor();
     attachModalEvents();

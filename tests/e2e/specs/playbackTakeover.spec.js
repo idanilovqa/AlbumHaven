@@ -771,6 +771,10 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
 
     await stepLogger.step('While paused: the first pauses; Play here in the second continues its song at the paused place', async () => {
       const player = first.globalPlayerActions.globalPlayer;
+      // Room to play on after the hand-over: a slow switch step left the 60 s song at 0:57, and it ended
+      // under the checks that follow (hosted run 46812405314).
+      await first.globalPlayerActions.seekToSeconds(10);
+      await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 10 });
       await afterOwnershipRead(second);
       const handover = await handOver({
         holder: first,

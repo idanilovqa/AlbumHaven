@@ -16812,11 +16812,14 @@ async function fallSilentAndAnswer(requestId) {
   }
   const wasPlaying = ownership.handedOver?.wasPlaying || Boolean(starting.track) || isPlaybackClaimRenewable();
   if (typeof cancelPendingPlayerSelection === 'function') cancelPendingPlayerSelection();
+  const beforeSilence = playbackToHandOver(starting);
   const drained = typeof silenceStreamingPlaybackForHandover === 'function'
     ? await silenceStreamingPlaybackForHandover()
     : async () => true;
-  // Read only now: what was rendered until the silence is what was heard.
-  const sounding = playbackToHandOver(starting);
+  // Read only now: what was rendered until the silence is what was heard. A switch the audio thread cut over
+  // to meanwhile was not: at most its first frames faded out (hosted FTC-PLAYBACK-TAKEOVER-006).
+  const silenced = playbackToHandOver(starting);
+  const sounding = silenced.track?.path === beforeSilence.track?.path ? silenced : beforeSilence;
   const { track } = sounding;
   const known = [claim, ownership.previousClaim].find((held) => held?.path === track.path) || null;
   // As a claim taken over: no save and no release follows it with the token it hands on.

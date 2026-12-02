@@ -1842,6 +1842,25 @@ test('during a switch it answers the song still sounding, not the one it claimed
   assert.equal(answers[0].position.ms, 88200);
 });
 
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 46812421634, 2026-12-02): the audio thread cut over to the pressed song
+// while it fell silent, so the answer named that song at 0:00 though the old one at 0:19 was the last heard.
+test('a switch that cuts over while it falls silent was never heard: it answers the song that sounded', async () => {
+  const old = { src: '/track?path=old.flac', path: 'C:/Music/old.flac', title: 'Still Sounding', artist: 'A', album: 'B' };
+  const pressed = { ...localTrack, title: 'Pressed' };
+  let silenced = false;
+  const { context, answers } = handoverHolder();
+  context.getSoundingStreamingPlayback = () => (silenced
+    ? { track: pressed, seconds: 0, durationSeconds: 195 }
+    : { track: old, seconds: 19.2, durationSeconds: 60 });
+  context.silenceStreamingPlaybackForHandover = async () => {
+    silenced = true;
+    return async () => true;
+  };
+  await context.answerPlaybackHandover('request-4');
+  assert.equal(answers[0].track.title, 'Still Sounding');
+  assert.equal(answers[0].position.ms, 19200);
+});
+
 test('a tab that just paused answers its paused place with the claim it gave back', async () => {
   const { context, state, answers, order } = handoverHolder({ paused: true, claim: null });
   state.player.ownership.releasedClaim = {

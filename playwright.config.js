@@ -40,6 +40,7 @@ const managedBrowserProjectUse = {
 };
 
 module.exports = defineConfig({
+  repeatEach: 6,
   metadata: {
     providerBaseURL,
   },

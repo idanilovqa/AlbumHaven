@@ -1351,6 +1351,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
   const managedEnv = buildAndAssertProviderWriteSafeEnv(buildIsolatedLibraryCleanupEnv({
     ...childEnv,
     [MANAGED_ISOLATED_APP_ENV]: '1',
+    ALBUM_HAVEN_PLAYBACK_TIMING: '1',
     PLAYWRIGHT_PORT: String(port),
     PLAYWRIGHT_PROVIDER_PORT: String(providerPort),
     ALBUM_HAVEN_FAKE_E2E_PROVIDER_BASE_URL: `http://127.0.0.1:${providerPort}`,

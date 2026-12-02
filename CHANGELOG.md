@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.65 - 2026-12-02
+
+- The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.
+
 ## 0.11.64 - 2026-12-02
 
 - The automatic cover lookup now runs during a library scan instead of waiting until the scan finishes, so covers start improving right away. A cover saved while the scan runs is kept: the scan takes in the newer cover when it saves, instead of throwing away everything it read. After the scan saves, the lookup runs once more for the albums the scan just found.

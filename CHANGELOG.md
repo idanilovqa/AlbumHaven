@@ -1,6 +1,5 @@
 # Changelog
 
-- New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
 ## 0.11.62 - 2026-12-01
 
 - The app no longer sends song file paths to anyone who may not read them. Every answer names a song by its opaque ID, together with its file name, format and an opaque folder ID, and the web player, the waveform, album details, Edit Tags, Problematic Files, moving albums and "Open folder" all ask for songs by that ID; the server turns it back into the file. A path the app cannot name is left out rather than sent, and an answer it cannot name at all is refused instead of sent with paths.
@@ -9,6 +8,9 @@
 - The device copy (Android app and browsers) never keeps those owner-only paths; it stores a placeholder in their place.
 - A queue saved by an earlier version keeps playing: the server still accepts the paths it holds, and the next album load names its songs by ID.
 - CI now also runs the Android device tests when a change touches the server code they test against, not only the Android app.
+- New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
+- On the phone, pinch with two fingers to zoom the full-size cover in and out, before or after a double tap, and drag it while zoomed. On every screen, zooming out brings a far-panned picture back to the centre step by step instead of leaving an empty overlay.
+- Listening history keeps every part of a song that played, on the web and in the Android app: switching songs mid-play no longer drops the part that was playing, and a play cut off by closing the app keeps the part played so far. This is what a future "most-listened parts of a song" view will be built from.
 
 ## 0.11.61 - 2026-12-01
 

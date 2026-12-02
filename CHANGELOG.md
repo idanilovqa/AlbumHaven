@@ -7,6 +7,7 @@
 - Listeners see the file name in the Loose Tracks "File path" column instead of its folder path.
 - The device copy (Android app and browsers) never keeps those owner-only paths; it stores a placeholder in their place.
 - A queue saved by an earlier version keeps playing: the server still accepts the paths it holds, and the next album load names its songs by ID.
+- CI now also runs the Android device tests when a change touches the server code they test against, not only the Android app.
 
 ## 0.11.61 - 2026-12-01
 

@@ -20,6 +20,7 @@ from music_app.services.cover_provider_deadline import (
     AutomaticCoverSearchFailed,
     classify_automatic_provider_failure,
     automatic_cover_budget_active,
+    extend_automatic_cover_deadline,
     remaining_automatic_cover_seconds,
 )
 
@@ -117,18 +118,25 @@ _PACED_REQUEST_CONTEXTS = ("search:", "artist-search:", "artist-id-search:", "ar
 
 
 def _wait_for_service_slot(service: str, context: str) -> None:
-    """Hold a search request until the provider's pace allows it (raises when the album's time is up)."""
+    """Hold an automatic search until the provider's pace allows it.
+
+    The wait is the album's turn in line, not the provider being slow, so it is
+    given back to the album's time limit; an album whose time is already up
+    raises before it takes a turn that would push every later album back.
+    A lookup the owner starts is not paced.
+    """
     interval = _SERVICE_REQUEST_INTERVAL_SECONDS.get(service)
-    if not interval or not context.startswith(_PACED_REQUEST_CONTEXTS):
+    if not interval or not context.startswith(_PACED_REQUEST_CONTEXTS) or not automatic_cover_budget_active():
         return
+    remaining_automatic_cover_seconds(float("inf"))
     with _SERVICE_PACE_LOCK:
         now = time.monotonic()
         slot = max(now, _SERVICE_NEXT_ALLOWED_AT.get(service, 0.0))
         _SERVICE_NEXT_ALLOWED_AT[service] = slot + interval
     delay = slot - now
     if delay > 0:
-        time.sleep(min(delay, remaining_automatic_cover_seconds(delay)))
-        remaining_automatic_cover_seconds(float("inf"))
+        time.sleep(delay)
+        extend_automatic_cover_deadline(delay)
 
 
 def _http_get_bytes(

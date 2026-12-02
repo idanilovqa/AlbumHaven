@@ -330,7 +330,7 @@ test('search uses one request and applies its complete payload', async () => {
   assert.equal(context.state.view.payload_tier, 'full');
 });
 
-test('source refresh falls back to All Artists when the selected artist leaves the authoritative tree', async () => {
+test('a source refresh keeps the selected artist when the scoped tree no longer lists it', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.state.view = {
     ...context.state.view,
@@ -339,35 +339,22 @@ test('source refresh falls back to All Artists when the selected artist leaves t
   };
 
   const refresh = context.fetchAndRender(
-    '/view-data?artist=Hoard%20only%20artist&category=new_arrivals',
+    '/view-data?artist=Hoard%20only%20artist&category=new_arrivals&root_sidebar=1',
     false,
-    { fallbackToAllArtistsWhenSelectionMissing: true },
+    { revealSidebarSelection: true },
   );
   pendingRequests[0].resolveWith({
     selected_artist: 'Hoard only artist',
-    album_count: 1,
-    artist_groups: [{ artist: 'Related artist', albums: [{ key: 'related::album' }] }],
-    artists_sidebar: [{ artist: 'New arrivals artist', count: 1 }],
-  });
-  await new Promise(resolve => setImmediate(resolve));
-
-  assert.equal(pendingRequests.length, 2);
-  const fallbackUrl = new URL(pendingRequests[1].url, 'http://localhost');
-  assert.equal(fallbackUrl.searchParams.get('artist'), null);
-  assert.equal(fallbackUrl.searchParams.get('category'), 'new_arrivals');
-  assert.equal(fallbackUrl.searchParams.get('all_artists'), '1');
-  pendingRequests[1].resolveWith({
-    selected_artist: '',
-    all_artists_active: true,
-    album_count: 1,
-    artist_groups: [{ artist: 'New arrivals artist', albums: [{ key: 'new::album' }] }],
+    album_count: 0,
+    artist_groups: [],
     artists_sidebar: [{ artist: 'New arrivals artist', count: 1 }],
   });
 
   assert.equal(await refresh, true);
+  assert.equal(pendingRequests.length, 1);
   assert.equal(calls.applyViewPayload.length, 1);
-  assert.equal(context.state.view.selected_artist, '');
-  assert.equal(context.state.view.all_artists_active, true);
+  assert.equal(context.state.view.selected_artist, 'Hoard only artist');
+  assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['New arrivals artist']);
 });
 
 test('superseding a search aborts its request', async () => {

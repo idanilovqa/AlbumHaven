@@ -427,6 +427,31 @@ def test_a_scan_starts_its_lookup_only_while_it_still_runs(scan_state, starts):
     assert bool(library_state.get("covers_in_progress")) is starts
 
 
+def test_a_lookup_cancelled_after_its_start_but_before_its_worker_runs_never_runs():
+    # Cancel Scan right after a scan claimed its lookup (FTC-OPS-003E): the worker was still
+    # queued, then ran a whole pass the status menu showed, hiding Full Rescan.
+    library_state = {"scan_generation": 5, "scan_in_progress": True}
+    lock = threading.Lock()
+    queued = []
+    passes = []
+
+    cover_refresh_runtime.start_background_cover_refresh_request(
+        get_state=lambda: library_state,
+        submit_cover_job=queued.append,
+        refresh_cover_artwork=lambda: passes.append(dict(library_state)),
+        cache_lock=lock,
+        scan_generation=5,
+    )
+    assert library_state["covers_in_progress"] is True
+    cover_refresh_runtime.cancel_cover_refresh(lambda: library_state, cache_lock=lock)
+
+    queued.pop()()
+
+    assert passes == []
+    assert library_state["covers_in_progress"] is False
+    assert library_state["covers_outcome"] == "cancelled"
+
+
 def test_cancelled_cover_refresh_does_not_come_back_as_the_follow_up_pass():
     library_state = {"covers_in_progress": True, "background_cover_refresh_requested": True}
 
@@ -609,7 +634,9 @@ def test_background_worker_lock_covers_capture_and_failure_not_callback(entrypoi
         with pytest.raises(RuntimeError, match="guarded background failure") as caught:
             executor.submit(runner).result(timeout=5)
     assert caught.value is failure
-    assert reads == [True, True, True, True], "capture and ownership recheck must hold cache_lock"
+    # A queued request first checks, under the lock, that its claim was not cancelled.
+    expected_reads = 5 if entrypoint == "request" else 4
+    assert reads == [True] * expected_reads, "claim check, capture and ownership recheck must hold cache_lock"
     assert writes and all(writes), "failure status updates must share the ownership-check lock"
     assert not cache_lock.locked()
 
@@ -836,6 +863,34 @@ def test_empty_prepared_manual_refresh_finishes_without_provider_execution(runti
     assert state["covers_in_progress"] is False
     assert len(logged) == 1
     assert logged[0]["jobs"] == []
+
+
+# The pass reads its context before or after the cancel; it starts once its albums are chosen.
+@pytest.mark.parametrize("context_read", ["before the cancel", "after the cancel"])
+def test_a_background_pass_cancelled_while_it_prepares_leaves_covers_idle(runtime_config, logger, context_read):
+    # Cancel Scan landed while the scan's lookup was choosing its albums (FTC-OPS-003E): the pass
+    # then marked covers busy again, and its finish skipped the cancelled generation, so covers
+    # stayed "in progress" with nothing running and the status menu never offered Full Rescan.
+    # Claimed under generation 3, as start_background_cover_refresh leaves it.
+    state = {"cover_generation": 3, "covers_claimed_generation": 3, "scan_generation": 4, "covers_in_progress": True}
+    lock = threading.Lock()
+    build = lambda: cover_refresh_runtime.build_cover_refresh_context(get_state=lambda: state, config=runtime_config)
+    context = build() if context_read == "before the cancel" else None
+    cover_refresh_runtime.cancel_cover_refresh(lambda: state, cache_lock=lock)
+    context = context or build()
+
+    result = cover_refresh_runtime.execute_cover_refresh_request(
+        context=context, cache_lock=lock, jobs=[{"folder": "Artist/Album"}],
+        run_cover_jobs=lambda **kw: pytest.fail("a cancelled pass must not search providers"),
+        log_cover_refresh_completion=lambda **kw: None,
+        config=runtime_config, logger=logger, log_app_event=lambda *args, **kw: None,
+        mode="background", allow_apple_web_fallback=True,
+        allow_apple_web_fallback_when_has_cover=False,
+    )
+
+    assert result["processed"] == 0
+    assert state["covers_in_progress"] is False
+    assert state["covers_outcome"] == "cancelled"
 
 
 def test_manual_preparation_reservation_rechecks_competing_start(runtime_config, logger):

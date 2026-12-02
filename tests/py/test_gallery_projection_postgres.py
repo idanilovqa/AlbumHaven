@@ -616,7 +616,7 @@ def test_gallery_preparation_cancellation_contract(monkeypatch, cancel_at):
         _load_missing_album_rows=lambda **kwargs: [],
     )
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", lambda *args, **kwargs: repository)
-    monkeypatch.setattr(projection, "gallery_projection_context", lambda connection: {"library_id": 1})
+    monkeypatch.setattr(projection, "gallery_projection_context", lambda connection: {"library_id": 1, "generation": 1})
     monkeypatch.setattr(projection, "_ready_header", lambda *args: None)
     published = Mock(return_value=True)
     monkeypatch.setattr(projection, "publish_gallery_projection", published)

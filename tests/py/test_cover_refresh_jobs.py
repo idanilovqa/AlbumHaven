@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from music_app.services import cover_refresh_jobs
 
 
@@ -221,18 +223,32 @@ def test_log_cover_refresh_completion_uses_background_defaults():
     ]
 
 
-def test_background_selection_passes_over_folders_that_are_not_albums():
-    album_job = {"folder": "Music/Artist/Album", "needs_cover_fetch": True, "artist": "Artist", "album": "Album"}
-    mix_job = {"folder": "Music/Женя музыка", "needs_cover_fetch": True, "artist": "Kansas",
-               "album": "Leftoverture", "not_an_album": "non_album_tracks"}
+@pytest.mark.parametrize(("tracks", "searched"), [
+    # A custom collection (or other non-album tracks): no album cover to look up.
+    ([("Leftoverture", "Custom Collection"), ("ZAZ", "Custom Collection")], False),
+    ([("Rarities", "Non-album rarity")], False),
+    # Songs from three or more albums in one folder: not one album.
+    ([("Leftoverture", None), ("ZAZ", None), ("Актриса Весна", None)], False),
+    # Discs named on their own still make one album.
+    ([("The Wall (CD 1)", None), ("The Wall [Disc 2]", None), ("The Wall CD3", None)], True),
+    # Two album names can be one release; a stray non-album track does not change an album.
+    ([("Album", None), ("Album Bonus", None), ("Mix", "Custom Collection")], True),
+])
+def test_background_selection_passes_over_folders_that_are_not_one_album(tracks, searched):
+    file_cache = {
+        f"Music/Folder/{index:02d}.mp3": {"album": album, "exception_type": exception}
+        for index, (album, exception) in enumerate(tracks, start=1)
+    }
+    job = {"folder": "Music/Folder", "needs_cover_fetch": True, "artist": "Artist",
+           "album": tracks[0][0], "track_paths": list(file_cache)}
 
     jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
-        file_cache={},
+        file_cache=file_cache,
         cover_cache=None,
-        build_cover_jobs=lambda _file_cache: [album_job, mix_job],
+        build_cover_jobs=lambda _file_cache: [job],
         logger=SimpleNamespace(verbose=lambda *_args: None),
         scan_generation=1,
     )
 
-    assert jobs == [album_job]
+    assert (jobs == [job]) is searched
 

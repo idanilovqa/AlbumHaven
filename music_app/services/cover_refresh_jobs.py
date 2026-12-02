@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 
 from music_app.services.cover_provider_cache import _NEGATIVE_CACHE_TTL_SECONDS, cover_query_key
 from music_app.services.cover_provider_matching import MIN_AUTHORITATIVE_COVER_EDGE
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
+from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
+from music_app.services.non_album_view_payloads import is_loose_track_album_value
 
 CoverJob = dict[str, object]
 BuildCoverJobs = Callable[..., list[CoverJob]]
@@ -35,6 +38,44 @@ def _recent_miss(entry: dict[str, object] | None, job: CoverJob, now: float) -> 
     ) == minimum_edge
 
 
+# A folder whose songs carry this many different album names is a pile of songs,
+# not one album (two can still be one release with differently named discs).
+_NOT_AN_ALBUM_DISTINCT_ALBUM_NAMES = 3
+_DISC_MARKER = re.compile(r"[(\[]?\s*\b(?:cd|disc|disk)\s*\d+\b\s*[)\]]?", re.IGNORECASE)
+
+
+def _is_non_album_track(entry: dict[str, object]) -> bool:
+    exception_type = entry.get("exception_type")
+    return bool(
+        exception_type and normalize_exception_value(exception_type) in NON_ALBUM_EXCEPTION_VALUES.values()
+    ) or is_loose_track_album_value(entry.get("album"))
+
+
+def _album_name_key(album: object) -> str:
+    return re.sub(r"[\W_]+", " ", _DISC_MARKER.sub(" ", str(album or ""))).strip().casefold()
+
+
+def _not_an_album(job: CoverJob, file_cache: dict[str, dict[str, object]]) -> bool:
+    """Loose tracks, a custom collection, or songs from many albums: no one album cover.
+
+    Checked only for albums queued for a search, so it never walks the whole library.
+    """
+    entries = [
+        entry for path in job.get("track_paths") or ()
+        if isinstance(entry := file_cache.get(str(path)), dict)
+    ]
+    if not entries:
+        return False
+    album_names: set[str] = set()
+    for entry in entries:
+        if not _is_non_album_track(entry):
+            if album_name := _album_name_key(entry.get("album")):
+                album_names.add(album_name)
+            if len(album_names) >= _NOT_AN_ALBUM_DISTINCT_ALBUM_NAMES:
+                return True
+    return not album_names and all(_is_non_album_track(entry) for entry in entries)
+
+
 def select_background_cover_refresh_jobs(
     *,
     file_cache: dict[str, dict[str, object]],
@@ -55,9 +96,7 @@ def select_background_cover_refresh_jobs(
     remembered_misses = 0
     not_albums = 0
     for job in planned_jobs:
-        if job.get("not_an_album"):
-            # Loose tracks, a custom collection, or a folder of songs from many
-            # albums: there is no one album cover to look up.
+        if _not_an_album(job, file_cache):
             not_albums += 1
             continue
         belongs_to_user_owned_album = any(

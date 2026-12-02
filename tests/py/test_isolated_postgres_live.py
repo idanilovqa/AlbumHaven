@@ -2324,9 +2324,10 @@ def _live_quick_scan(fixture, previous, scanned, changed):
     return library_state
 
 
-def test_live_quick_scan_publishes_only_the_albums_whose_files_changed(watcher_repair_inventory):
+def test_live_quick_scan_publishes_only_the_albums_whose_files_changed(watcher_repair_inventory, monkeypatch):
     # Owner, 2026-12-01 ("Fix before release"): a quick scan of sandbox2's library spent 14 of its 23 minutes
     # republishing every album, fingerprinting every relation and comparing every file with the walk.
+    from music_app.services import gallery_projection_postgres
     from music_app.services.relation_projection_postgres import (
         build_relation_views_from_postgres_rows,
         load_relation_source_rows_sql,
@@ -2347,6 +2348,9 @@ def test_live_quick_scan_publishes_only_the_albums_whose_files_changed(watcher_r
              "album_artist": "Newcomer"}
     changed = {**retitled, "title": "Retitled Track", "mtime": retitled["mtime"] + 5}
     scanned = {entry["path"]: entry for entry in (*unchanged, hoarded, changed, added)}
+    # The scan's own end publishes whatever its albums journaled, before it makes the gallery scopes current and
+    # reports done; no background drain does it for the scan.
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
     scan_state = _live_quick_scan(fixture, previous, scanned, changed={changed["path"], added["path"]})
 
     assert _row_versions(fixture, "owner::kept") == kept_before, "an unchanged album's rows are not rewritten"

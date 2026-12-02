@@ -2788,18 +2788,19 @@ class PostgresScanCacheAdapter:
         unreachable_scope: Mapping[str, Iterable[str]],
         publication_commit_guard: Callable[[Callable[[], object]], object],
         cover_inventory_checked_at: dict[str, float] | None = None,
+        progress: Callable[[dict[str, object]], None] | None = None,
     ) -> dict[str, int]:
         """A quick scan's end (owner, 2026-12-01): its batches already published each album whose files changed.
 
         Here only the published files the walk no longer found are marked missing, read by path, and the scan's
         time is recorded. No album is republished, no relation is rebuilt or fingerprinted and no gallery scope is
-        refreshed: the marks journal their albums and the keyed drain publishes them. More than a batch of marks
-        runs after the scan, as a Full Rescan's do. Files already missing keep their reason until a Full Rescan.
+        refreshed: the batches and the marks journal their albums, and the keyed drain publishes them before the
+        scan reports its end, so the gallery it then refreshes shows them. More than a batch of marks runs after
+        the scan, as a Full Rescan's do. Files already missing keep their reason until a Full Rescan.
         """
         unreachable_root_ids = sorted(str(value) for value in unreachable_scope.get("root_ids") or ())
         unreachable_paths = sorted(str(value) for value in unreachable_scope.get("paths") or ())
         deferred_missing_job = None
-        marked_in_publication = False
         with self._connect_to_database() as connection:
             connection.execute(_inventory_publication_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
@@ -2820,7 +2821,6 @@ class PostgresScanCacheAdapter:
                     unreachable_root_ids=unreachable_root_ids, unreachable_paths=unreachable_paths,
                 )
                 remove_untouched_deleted(connection, (int(_row_mapping(row)["id"]) for row in missing_candidates))
-                marked_in_publication = True
             scan_cache = {
                 "source": _SOURCE,
                 "library_root_identity": str(root_identity),
@@ -2836,23 +2836,20 @@ class PostgresScanCacheAdapter:
             connection.execute(_clear_pending_root_change_sql(), {"root_identity": str(root_identity)})
             # As every publication: a whole-library save prepared before this one rebases instead of overwriting it.
             connection.execute(_increment_inventory_mutation_revision_sql())
-            # The status's relations step reports the published artists, as a full publication's end does: one
-            # count over the projection's primary key, no rebuild.
-            artist_count = int(_first_row(connection.execute(_published_artist_count_sql()))["artists"])
             publication_commit_guard(connection.commit)
-        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+        from music_app.services.gallery_projection_postgres import drain_journaled_relations, queue_journaled_relation_drain
 
-        # The marks journal their albums; the drain publishes them by key.
-        def drain() -> object:
-            return queue_journaled_relation_drain(self._config, connect=self._connect)
-
+        # The scan's albums and these marks, by key, on the scan's thread.
+        drain_journaled_relations(self._config, connect=self._connect, progress=progress)
         if deferred_missing_job is not None:
             deferred_missing_marks.queue(
-                self._config, deferred_missing_job, connect=self._connect_to_database, after_batches=drain,
+                self._config, deferred_missing_job, connect=self._connect_to_database,
+                after_batches=lambda: queue_journaled_relation_drain(self._config, connect=self._connect),
             )
-        elif marked_in_publication:
-            drain()
-        return {"artist_count": artist_count}
+        with self._connect_to_database() as connection:
+            # The status's relations step reports the published artists, as a full publication's end does: one
+            # count over the projection's primary key, no rebuild.
+            return {"artist_count": int(_first_row(connection.execute(_published_artist_count_sql()))["artists"])}
 
     def _connect_to_database(self) -> Any:
         if not self._database_url:

@@ -1353,8 +1353,12 @@ def finish_quick_scan_for_state(
     publication_state: dict[str, object],
     previous_file_cache: Mapping[str, object],
 ) -> None:
-    """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). The
-    relations step then reports the published artists, as a full publication's end does."""
+    """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). Its
+    albums' relations are published first, with the relations step's progress, and the gallery scopes are made
+    current as a full publication's end makes them; the step then reports the published artists."""
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    from music_app.services.relation_reconciliation import relations_status_fields
+
     finished = select_scan_cache_adapter(config).finish_quick_scan(
         missing_paths=set(previous_file_cache) - set(publication_state.get("file_cache") or {}),
         root_identity=publication_state.get("scan_root_identity") or library_root_cache_identity(config),
@@ -1368,7 +1372,11 @@ def finish_quick_scan_for_state(
         publication_commit_guard=lambda commit_action: _run_scan_publication_commit_for_current_generation(
             library_state, expected_scan_generation, commit_action,
         ),
+        progress=lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"}),
     )
+    # A startup preparation still running read the library before this scan (FTC-OPS-016); joining it checks
+    # again by keyed header reads and builds only the scopes still behind.
+    ensure_gallery_projection_ready(config)
     publication_state.update(_relations_ready_fields(finished["artist_count"]))
 
 

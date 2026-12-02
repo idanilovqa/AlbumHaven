@@ -475,7 +475,11 @@ def start_background_cover_refresh(
 ) -> None:
     library_state = get_state()
     if library_state.get("covers_in_progress"):
+        # Asked again while a pass runs (a scan started or saved): run once more
+        # after it, so albums the scan just found are looked up too.
+        library_state["background_cover_refresh_requested"] = True
         return
+    library_state["background_cover_refresh_requested"] = False
     library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
     _reset_cover_refresh_progress(library_state, in_progress=True)
     library_state["covers_run_mode"] = "background"
@@ -494,14 +498,31 @@ def start_background_cover_refresh_request(
     app=None,
     cache_lock=None,
 ) -> None:
+    runner = build_background_cover_refresh_runner(
+        get_state=get_state,
+        refresh_cover_artwork=refresh_cover_artwork,
+        cache_lock=cache_lock,
+    )
+
+    def run_then_rerun_if_requested() -> None:
+        try:
+            runner()
+        finally:
+            with cache_lock if cache_lock is not None else nullcontext():
+                library_state = get_state()
+                rerun = bool(library_state.get("background_cover_refresh_requested")) and not library_state.get(
+                    "covers_in_progress"
+                )
+            if rerun:
+                start_background_cover_refresh_request(
+                    get_state=get_state, submit_cover_job=submit_cover_job,
+                    refresh_cover_artwork=refresh_cover_artwork, app=app, cache_lock=cache_lock,
+                )
+
     start_background_cover_refresh(
         get_state=get_state,
         submit_cover_job=submit_cover_job,
-        refresh_cover_artwork_worker=build_background_cover_refresh_runner(
-            get_state=get_state,
-            refresh_cover_artwork=refresh_cover_artwork,
-            cache_lock=cache_lock,
-        ),
+        refresh_cover_artwork_worker=run_then_rerun_if_requested,
         app=app,
     )
 

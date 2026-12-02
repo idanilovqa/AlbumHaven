@@ -5860,3 +5860,26 @@ def test_relation_projection_rebuild_scheduler_repeats_for_request_arriving_duri
 
     assert rebuilt == ["rebuild", "rebuild"]
     assert len(submitted) == 1
+
+
+def test_cover_lookup_keeps_going_while_a_scan_runs_and_stops_for_a_newer_scan(recovered_cover_case, monkeypatch):
+    case = recovered_cover_case
+    searched = []
+
+    def execute_cover_job(**kwargs):
+        searched.append(kwargs["job"]["folder"])
+        if len(searched) == 2:
+            case.state["scan_generation"] = 5  # A newer scan starts.
+        return None, False, {"reason": "no_match"}
+
+    monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", execute_cover_job)
+    case.state.update(scan_generation=4, scan_in_progress=True, cover_generation=2)
+    case.kwargs.update(
+        jobs=[case.job, dict(case.job), dict(case.job)], job_workers=1,
+        scan_generation=4, cover_generation=2,
+    )
+
+    result = cover_refresh_execution.run_cover_jobs(**case.kwargs)
+
+    assert len(searched) == 2, "the running scan did not stop it; the newer scan did, before the third album"
+    assert result["changed"] is False

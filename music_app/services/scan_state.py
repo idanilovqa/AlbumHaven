@@ -340,7 +340,6 @@ def refresh_library_state(
             relations_refreshed_from_disk = True
         existing_cache = file_cache
         last_scan = disk_last_scan
-
     if _can_skip_scan_with_cache(last_scan, existing_cache):
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:
@@ -368,6 +367,9 @@ def refresh_library_state(
             queue_utility_rules_prewarm()
         return
 
+    # The cover lookup runs alongside the scan from the library as saved; a cover
+    # it saves meanwhile is kept by this scan's save (save_snapshot).
+    start_background_cover_refresh()
     with cache_lock:
         if (
             int(library_state.get("scan_generation") or 0) != scan_generation

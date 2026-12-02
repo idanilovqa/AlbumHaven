@@ -1026,11 +1026,10 @@ def _run_cover_jobs(
             })
     not_searched = set(unreachable_roots)
     def stop_before(job) -> bool:
+        # A running scan does not stop the lookup (a scan keeps covers saved while it
+        # runs); a newer scan, which advances the generation, or a cancel does.
         current_state = get_state()
-        if scan_generation is not None and (
-            current_state.get("scan_in_progress")
-            or int(current_state.get("scan_generation") or 0) != scan_generation
-        ):
+        if scan_generation is not None and int(current_state.get("scan_generation") or 0) != scan_generation:
             logger.warning(
                 "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s scan_in_progress=%s current_generation=%s expected_generation=%s",
                 str(job.get("folder") or ""),

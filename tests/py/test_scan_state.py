@@ -1205,7 +1205,8 @@ def test_refresh_library_state_runs_mbid_follow_up_after_successful_publish(
         queue_mbid_assertion_follow_up=queue_mbid_follow_up,
     )
 
-    assert order == ["relations", "covers", "mbid"]
+    # The cover lookup starts with the scan and is asked again after its save.
+    assert order == ["covers", "relations", "covers", "mbid"]
     assert len(hook_calls) == 1
     assert hook_calls[0]["previous"][0].key == "old-album"
     assert hook_calls[0]["current"] == rebuilt_albums
@@ -2350,7 +2351,8 @@ def test_scan_future_propagates_failure_without_overwriting_newer_state(
             future.result(timeout=5)
     assert caught.value is failure
     assert future.exception() is failure
-    assert followups == []
+    # Only the cover lookup that starts with the scan; nothing after a failed save.
+    assert followups == ["background"]
     if superseded:
         assert library_state == newer_state
         assert library_state["active_scan_preview_state"] is newer_state["active_scan_preview_state"]
@@ -2390,7 +2392,8 @@ def test_scan_future_cancellation_remains_normal(
         )
         assert future.result(timeout=5) is None
     assert future.exception() is None
-    assert followups == []
+    # Only the cover lookup that starts with the scan; nothing after a failed save.
+    assert followups == ["background"]
     assert library_state["scan_outcome"] == "cancelled"
     assert library_state["scan_in_progress"] is False
     assert "active_scan_preview_state" not in library_state
@@ -2411,7 +2414,9 @@ def test_scan_watcher_health_failure_remains_best_effort(
         raise RuntimeError("watcher health failed")
 
     def start_background_cover_refresh():
-        assert library_state["post_scan_cover_refresh_pending"] is True
+        if not library_state.get("post_scan_cover_refresh_pending"):
+            followups.append("background-with-scan")
+            return
         followups.append("background")
         library_state["scan_generation"] += 1
 
@@ -2424,7 +2429,7 @@ def test_scan_watcher_health_failure_remains_best_effort(
         queue_mbid_assertion_follow_up=lambda *_args, **_kwargs: followups.append("mbid"),
         recover_library_watch_health=fail_health,
     )
-    assert followups == ["health", "background", "mbid"]
+    assert followups == ["background-with-scan", "health", "background", "mbid"]
     assert library_state["scan_outcome"] == "completed"
     assert library_state["scan_in_progress"] is False
     assert library_state["post_scan_cover_refresh_pending"] is False

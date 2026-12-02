@@ -955,3 +955,26 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
         assert executed[0]["cover_cache"] is cover_provider_cache.cover_search_cache_for(runtime_config)
         assert executed[0]["force_search"] is True
         assert executed[0]["job_workers"] == 2
+
+
+def test_background_pass_asked_for_while_one_runs_runs_once_more_afterwards():
+    state = {"covers_in_progress": False}
+    passes = []
+
+    def start():
+        cover_refresh_runtime.start_background_cover_refresh_request(
+            get_state=lambda: state, submit_cover_job=lambda job: job(),
+            refresh_cover_artwork=refresh, cache_lock=threading.Lock(),
+        )
+
+    def refresh():
+        passes.append(state["background_cover_refresh_requested"])
+        if len(passes) == 1:
+            start()  # A scan saves while the first pass runs.
+            start()  # Asked twice: still one more pass.
+        state["covers_in_progress"] = False
+
+    start()
+
+    assert passes == [False, False], "one rerun, after the pass that was running"
+    assert state["background_cover_refresh_requested"] is False

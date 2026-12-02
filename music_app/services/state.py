@@ -1428,6 +1428,8 @@ def take_cover_selection_interrupted_scan_mode_for_state(
 
 def cancel_background_refresh_for_state(library_state: dict[str, object]) -> bool:
     with _CACHE_LOCK:
+        from music_app.services.cover_refresh_runtime import _diag
+        _diag("cancel-scan", library_state, committed=library_state.get("scan_committed_generation"))
         if not library_state.get("scan_in_progress"):
             return False
         current_generation = int(library_state.get("scan_generation") or 0)

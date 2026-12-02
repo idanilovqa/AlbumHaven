@@ -116,6 +116,13 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
     }
 
 
+import logging as _diag_logging, traceback as _diag_tb
+def _diag(event, state, **extra):
+    stack = " < ".join(f"{f.name}:{f.lineno}" for f in _diag_tb.extract_stack()[-7:-1][::-1])
+    keys = ("scan_in_progress", "scan_generation", "covers_in_progress", "cover_generation", "covers_run_mode", "covers_outcome", "background_cover_refresh_requested")
+    _diag_logging.getLogger("music_app").warning("[003E-DIAG] %s %s %s | %s", event, {k: state.get(k) for k in keys}, extra, stack)
+
+
 def _reset_cover_refresh_progress(library_state: dict[str, object], *, in_progress: bool) -> None:
     if in_progress:
         library_state["covers_started_monotonic"] = time.monotonic()
@@ -287,6 +294,7 @@ def execute_cover_refresh_request(
             # since its finish leaves a generation moved on untouched.
             if int(context.library_state.get("cover_generation") or 0) != context.cover_generation:
                 return _empty_cover_refresh_result(include_job_results=include_job_results_when_empty)
+            _diag("execute-start", context.library_state, mode=mode, context_cover=context.cover_generation, jobs=len(jobs), same_state=context.library_state is (run_get_state() if run_get_state else context.library_state))
             _start_cover_refresh_progress(context.library_state, queued_count=len(jobs))
     with cache_lock:
         if int(context.library_state.get("cover_generation") or 0) == context.cover_generation:
@@ -498,6 +506,7 @@ def start_background_cover_refresh(
             library_state["background_cover_refresh_requested"] = True
             return
         library_state["background_cover_refresh_requested"] = False
+        _diag("claim", library_state, scan_generation_arg=scan_generation)
         claimed_generation = int(library_state.get("cover_generation") or 0) + 1
         library_state["cover_generation"] = claimed_generation
         _reset_cover_refresh_progress(library_state, in_progress=True)
@@ -507,6 +516,7 @@ def start_background_cover_refresh(
         # Cancelled while still queued (Cancel Scan right after the scan claimed it), the
         # lookup runs no pass: the library is idle and Full Rescan is offered.
         with cache_lock if cache_lock is not None else nullcontext():
+            _diag("worker-start", get_state(), claimed=claimed_generation)
             if int(get_state().get("cover_generation") or 0) != claimed_generation:
                 return
         refresh_cover_artwork_worker()
@@ -769,6 +779,7 @@ def start_manual_cover_refresh_request(
 def cancel_cover_refresh(get_state: StateGetter, *, cache_lock=None) -> bool:
     with cache_lock if cache_lock is not None else nullcontext():
         library_state = get_state()
+        _diag("cancel-cover", library_state)
         # A cancelled lookup does not come back as the follow-up pass.
         library_state["background_cover_refresh_requested"] = False
         if not library_state.get("covers_in_progress"):

@@ -1298,7 +1298,10 @@ def test_postgres_cover_selection_updates_only_targeted_inventory_rows_transacti
         "selected_cover_path": str(selected_cover_path),
         "cover_revision": "cover-revision-123",
         "local_cover_width": 2000, "local_cover_height": 2000,
+        # An unguarded write increments the revision first, so its rows carry the current one.
+        "cover_revision_after_write_offset": 0,
     }
+    assert "'cover_mutation_revision'" in normalized_sql[normalized_sql.index("updated_track_files as"):]
     assert connection.exit_exc_type is None
     assert all("insert into library." not in _normalized_sql(sql) for sql, _params in connection.executed)
 
@@ -2126,7 +2129,7 @@ def test_cover_selection_success_cannot_be_overwritten_by_an_already_started_sca
     )
 
 
-def test_scan_rows_built_before_cover_selection_are_rejected_after_selection_commits(
+def test_scan_rows_built_before_cover_selection_keep_the_selection_after_it_commits(
     monkeypatch,
 ):
     from music_app.services import scan_cache_persistence
@@ -2182,7 +2185,15 @@ def test_scan_rows_built_before_cover_selection_are_rejected_after_selection_com
                 advisory_lock.acquire()
                 self.held_advisory_locks.append(advisory_lock)
                 return FakeCursor([{"pg_advisory_xact_lock": None}])
-            if "cover_mutation_revision" in normalized_sql:
+            if isinstance(params, dict) and "cover_changed_after" in params:
+                # The scan reads back covers saved after it prepared.
+                with store_lock:
+                    saved_cover = store["track_file_cover_path"]
+                return FakeCursor([{
+                    "private_path": track_path, "album_id": 1, "cover_selection_origin": None,
+                    "file_entry": {"path": track_path, "cover_path": saved_cover, "cover_revision": "selected-cover-revision"},
+                }] if params["cover_changed_after"] < store["cover_mutation_revision"] else [])
+            if "cover_mutation_revision" in normalized_sql and "updated_albums" not in normalized_sql:
                 with store_lock:
                     revision = store["cover_mutation_revision"]
                 return FakeCursor([{"cover_mutation_revision": revision}])
@@ -2233,13 +2244,20 @@ def test_scan_rows_built_before_cover_selection_are_rejected_after_selection_com
         ],
     )
 
-    def build_stale_inventory_rows(_file_cache, _albums):
-        with store_lock:
-            assert store["cover_mutation_revision"] == 0
-        stale_rows_built.set()
-        if not allow_scan_transaction.wait(timeout=2):
-            raise RuntimeError("Timed out before stale scan publication was released.")
-        return stale_inventory_rows
+    def build_stale_inventory_rows(file_cache, _albums):
+        if not stale_rows_built.is_set():
+            with store_lock:
+                assert store["cover_mutation_revision"] == 0
+            stale_rows_built.set()
+            if not allow_scan_transaction.wait(timeout=2):
+                raise RuntimeError("Timed out before stale scan publication was released.")
+            return stale_inventory_rows
+        # Rebuilt from the scan's entries with the newer cover taken in.
+        cover_path = file_cache[track_path]["cover_path"]
+        return (
+            [], [{"cover_path": cover_path}], [], [],
+            [{"private_path": track_path, "metadata": {"scan_cache": {"file_entry": {"path": track_path, "cover_path": cover_path}}}}],
+        )
 
     monkeypatch.setattr(scan_cache_persistence, "Jsonb", None)
     monkeypatch.setattr(
@@ -2256,7 +2274,7 @@ def test_scan_rows_built_before_cover_selection_are_rejected_after_selection_com
     def publish_prebuilt_stale_scan():
         try:
             adapter.save_snapshot(
-                {},
+                {track_path: {"path": track_path, "cover_path": stale_cover_path}},
                 "generated-root",
                 11.0,
             )
@@ -2296,18 +2314,15 @@ def test_scan_rows_built_before_cover_selection_are_rejected_after_selection_com
         "scan_error_count": len(scan_errors),
         "store": store,
     } == {
-        "scan_rolled_back": True,
-        "scan_error_count": 1,
+        # The scan keeps its save and the cover saved while it ran.
+        "scan_rolled_back": False,
+        "scan_error_count": 0,
         "store": {
             "album_cover_path": str(selected_cover_path),
             "track_file_cover_path": str(selected_cover_path),
             "cover_mutation_revision": 1,
         },
     }
-    assert isinstance(
-        scan_errors[0],
-        scan_cache_persistence.ScanCachePublicationSuperseded,
-    )
 
 
 def test_set_based_track_sql_preserves_scoped_upsert_contract():
@@ -5056,3 +5071,17 @@ def test_targeted_reconciliation_does_not_reuse_invalid_relation_projection(monk
         connection, {}, reason='targeted_reconciliation')
     assert events == ['build', 'family', 'search']
     assert result['relations_last_built'] > 123.0
+
+
+@pytest.mark.parametrize("include_local_dimensions", [False, True])
+def test_cover_selection_drops_a_stale_track_cover_size_unless_it_writes_the_new_one(include_local_dimensions):
+    from music_app.services import scan_cache_persistence
+
+    sql = " ".join(scan_cache_persistence._persist_local_cover_selection_sql(
+        include_local_dimensions=include_local_dimensions,
+    ).split())
+    file_entry_update = sql[sql.index("updated_track_files as"):]
+    removed = file_entry_update[file_entry_update.index("- array["):file_entry_update.index("]::text[]")]
+    # The cover planner trusts a stored size only beside the cover it measured.
+    assert "'local_cover_width'" in removed and "'local_cover_height'" in removed
+    assert ("%(local_cover_width)s::integer" in file_entry_update) is include_local_dimensions

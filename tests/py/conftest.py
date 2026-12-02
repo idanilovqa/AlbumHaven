@@ -540,6 +540,15 @@ def _close_asgi_request_loop_after_each_test():
 
 
 @pytest.fixture(autouse=True)
+def _unpaced_cover_provider_requests(monkeypatch: pytest.MonkeyPatch):
+    """Fixture providers answer instantly; the pacing test switches pacing back on."""
+    from music_app.services import cover_provider_http
+
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_REQUEST_INTERVAL_SECONDS", {})
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_NEXT_ALLOWED_AT", {})
+
+
+@pytest.fixture(autouse=True)
 def _reset_transient_log_history_between_tests():
     from music_app.services import log_history
 

@@ -4,6 +4,9 @@
 
 - The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.
 - A song's waveform now starts building once the server has answered the song's request to play, instead of at the moment you press Play. Built from the press, it competed with the song's own start for the server's CPU; it still appears with playback.
+- On Android, after an app update the app reopens on the page you had open, instead of sometimes landing on Home, and when it may not open on top it shows the "Album Haven updated" notification. This now also works when Android briefly relaunches the old version during the install.
+- "Play here" takes over reliably: a press waits up to 30 seconds for a busy server instead of giving up after 10 (when it used to give up, playback stopped everywhere), continues the song actually being heard even during the other device's song switch, and an explicit press always wins over the other device claiming a song at the same moment.
+- A page shown from the device copy while the server gives no answer arrives with its "Offline" line already shown, so it no longer depends on a script loading; the line goes away within a few seconds of the server answering again. A script missing from the copy now gives up after 10 seconds instead of waiting forever.
 
 ## 0.11.64 - 2026-12-02
 

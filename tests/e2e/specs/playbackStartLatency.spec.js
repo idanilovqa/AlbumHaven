@@ -17,6 +17,10 @@ const CLICK_TO_SOUND_BUDGET = defineTimingBudget({
   graceMs: 300,
 });
 
+// A failure keeps its trace, but without DOM snapshots: at 4x CPU, the snapshots taken around the
+// Play click held the page's thread for about 0.4 s while the song started, time no listener spends.
+test.use({ trace: { mode: 'retain-on-failure', snapshots: false } });
+
 // The selected song is shown, plays on past its start, and keeps rendering real samples.
 // Where a start spent its time, for diagnosis: each control and the first audio bytes after the click.
 function startStages(playbackEvidence, eventMark, clickedAtEpochMs) {

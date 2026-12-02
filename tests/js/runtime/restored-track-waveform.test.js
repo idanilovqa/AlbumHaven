@@ -233,6 +233,11 @@ function openPage({ paused = true, android = false, adopted = '', streamFails = 
         },
       };
     },
+    // The server answered the pressed song's open: the engine asks for its waveform now.
+    async opened(track) {
+      void context.loadPlayingWaveformPeaks(track.path, streaming.generation);
+      await settle();
+    },
     async sounds(track, streamId = 2) {
       await context.handleStreamingPlaybackFirstFrame({
         generation: streaming.generation, streamId, trackPath: track.path,
@@ -499,6 +504,8 @@ test('the pressed song builds alone, then the restored waveform loads while the 
 
   // Two builds share the CPU and take both of the server's slots for playing songs.
   assert.equal(restored.signal.aborted, true, 'the pressed song never shares its build');
+  assert.equal(page.requestFor(OTHER).length, 0, 'nothing is built while the song is starting');
+  await page.opened(OTHER);
   assertPlayingPriority(page.requestFor(OTHER)[0]);
   await page.answer(page.requestFor(OTHER)[0]);
   assert.equal(page.requestFor(TRACK).length, 2, 'the old waveform loads again once the pressed one is built');
@@ -553,6 +560,7 @@ test('once the pressed song is the current one only its waveform builds, and the
   await page.open();
 
   const switched = await page.press(OTHER);
+  await page.opened(OTHER);
   await page.answer(page.requestFor(OTHER)[0]);
   await switched.starts();
   assert.equal(page.requestFor(TRACK).filter(({ signal }) => !signal.aborted).length, 0);
@@ -653,6 +661,7 @@ test('every playing-priority request names this page\'s playback client, and kee
   clientId = 'ffffffff-2b55-4e0e-9a43-3f0c6f1d2a10';
 
   await page.press(OTHER);
+  await page.opened(OTHER);
 
   assert.deepEqual(page.waveformRequests().map(({ url }) => url.searchParams.get('client_id')), [named, named]);
 });

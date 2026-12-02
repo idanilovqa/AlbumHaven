@@ -1021,7 +1021,7 @@ def scan_library_file_cache(
             if publish_partial_snapshot is not None:
                 publish_partial_snapshot()
 
-    ruled = clear_ambiguous_folder_covers(updated_file_cache)
+    ruled = clear_ambiguous_folder_covers(updated_file_cache, cooperative=True)
     if folder_completion is not None:
         # A file the folder cover rule changed publishes like a changed file: a quick scan writes only these.
         folder_completion.report_changed(ruled)

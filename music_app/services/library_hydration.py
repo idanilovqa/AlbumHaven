@@ -255,7 +255,7 @@ def sanitize_hydrated_file_cache(
         ):
             changed_entries[path_str] = dict(entry)
 
-    changed_entries.update(clear_ambiguous_folder_covers(sanitized_file_cache))
+    changed_entries.update(clear_ambiguous_folder_covers(sanitized_file_cache, cooperative=True))
     return sanitized_file_cache, changed_entries
 
 

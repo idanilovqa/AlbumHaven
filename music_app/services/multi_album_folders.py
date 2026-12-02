@@ -27,13 +27,14 @@ _DISC_MARKER = re.compile(
 )
 
 
-def strict_multi_album_folders(entries: Iterable[Mapping[str, object]]) -> set[str]:
+def strict_multi_album_folders(entries: Iterable[Mapping[str, object]], *, cooperative: bool = False) -> set[str]:
     """The physical folders (physical_album_folder keys) among the entries that hold several albums."""
     files_by_folder: dict[str, list[Mapping[str, object]]] = defaultdict(list)
     folders_by_album: dict[tuple[str, str], set[str]] = defaultdict(set)
-    # Over a whole walk's entries: both loops step aside for requests (owner, 2026-12-02).
+    # Over a whole walk's entries (cooperative): both loops step aside for requests (owner, 2026-12-02).
     for count, entry in enumerate(entries, start=1):
-        foreground_requests.pause_every(count)
+        if cooperative:
+            foreground_requests.pause_every(count)
         path = str(entry.get("path") or "").strip()
         if not path or entry.get("local_album_membership_problem") == _PROVEN_COPY:
             continue
@@ -45,7 +46,8 @@ def strict_multi_album_folders(entries: Iterable[Mapping[str, object]]) -> set[s
                 folders_by_album[identity].add("")  # files of this album lie outside the given entries
     strict: set[str] = set()
     for count, (folder, files) in enumerate(files_by_folder.items(), start=1):
-        foreground_requests.pause_every(count)
+        if cooperative:
+            foreground_requests.pause_every(count)
         albums: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
         for entry in files:
             identity = _album_identity(entry)

@@ -52,6 +52,8 @@ def _chosen_cover(entry: Mapping[str, object]) -> bool:
 
 def clear_ambiguous_folder_covers(
     file_cache: dict[str, dict[str, object]],
+    *,
+    cooperative: bool = False,
 ) -> dict[str, dict[str, object]]:
     """Drop inferred folder art when one physical folder contains multiple releases.
 
@@ -62,15 +64,18 @@ def clear_ambiguous_folder_covers(
 
     kept_split_covers = split_folder_covers(file_cache)
     strict_folders = strict_multi_album_folders(
-        {**entry, "path": str(entry.get("path") or cache_path)} for cache_path, entry in file_cache.items()
+        ({**entry, "path": str(entry.get("path") or cache_path)} for cache_path, entry in file_cache.items()),
+        cooperative=cooperative,
     )
     automatic_images_by_folder: dict[str, set[str]] = {}
     albums_by_folder: dict[str, set[str]] = {}
     folder_by_cache_path: dict[str, str] = {}
     roots_by_cover_path: dict[str, set[str]] = {}
-    # Over the whole walk's cache: each loop steps aside for requests (owner, 2026-12-02: 7.7 s unpaused at 160k).
+    # Over a whole walk's cache (cooperative): each loop steps aside for requests (owner, 2026-12-02: 7.7 s
+    # unpaused at 160k files).
     for count, (cache_path, entry) in enumerate(file_cache.items(), start=1):
-        foreground_requests.pause_every(count)
+        if cooperative:
+            foreground_requests.pause_every(count)
         path = str(entry.get("path") or cache_path).strip()
         if not path:
             continue
@@ -94,7 +99,8 @@ def clear_ambiguous_folder_covers(
     }
     changed: dict[str, dict[str, object]] = {}
     for count, (cache_path, entry) in enumerate(file_cache.items(), start=1):
-        foreground_requests.pause_every(count)
+        if cooperative:
+            foreground_requests.pause_every(count)
         path = str(entry.get("path") or cache_path).strip()
         cover_path = str(entry.get("cover_path") or "").strip()
         ambiguous_inferred_cover = (

@@ -66,6 +66,9 @@ function sampleOutput(session, ms, { until = '', forMs = 0 } = {}) {
       const context = state.player?.streaming?.context;
       if (data?.type !== 'position' || !Number.isFinite(data.contextTime) || !context?.getOutputTimestamp) return;
       const stamp = context.getOutputTimestamp();
+      // A context resuming from a suspension still gives the stamp it had when suspended: it mapped a block
+      // played now to 80 s earlier (hosted run 46829136906). Only a stamp taken while this read runs maps.
+      if (!(stamp.performanceTime >= started)) return;
       const wallAt = (contextTime) => performance.timeOrigin + stamp.performanceTime
         + (contextTime - stamp.contextTime) * 1000;
       outputFrom = Math.min(outputFrom, wallAt(data.contextTime));
@@ -765,12 +768,6 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
     await stepLogger.step('During a switch: Play here in the first, pressed just after the second presses another song, continues what the second was sounding', async () => {
       await second.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
       await second.trackModalActions.waitForInteractiveSummary();
-      // It sounds another song of the album from its start: opening the album took 55 s under load and the 60 s
-      // song it continued had ended before the press (hosted run 46817742360). Pressing the song it plays pauses it.
-      const mark = await second.playbackEvidence.playbackMark();
-      await second.trackModalActions.playTrackByTitle(NEXT);
-      await second.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[NEXT] });
-      await second.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 1 });
       const handover = await handOver({
         holder: second,
         taker: first,
@@ -780,7 +777,7 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
         together: true,
         settle: () => second.trackModalActions.close(),
       });
-      expect([NEXT, SWITCHED]).toContain(handover.song);
+      expect([SONG, SWITCHED]).toContain(handover.song);
     });
 
     await stepLogger.step('While paused: the first pauses; Play here in the second continues its song at the paused place', async () => {

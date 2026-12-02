@@ -1058,8 +1058,9 @@ async function fallSilentAndAnswer(requestId) {
 }
 
 /**
- * The press that asked this tab is over: it shows who plays now and, if nobody took over, plays on. It
- * plays on as a new claim, which voids the answer it gave: a taker still on its way is refused, not doubled.
+ * The press that asked this tab is over: it shows who plays now and, if nobody took over, plays on as a new
+ * claim. The server says so only once that press is decided, and the press always wins: a song this tab
+ * claimed while asked was taken over with it.
  */
 async function settlePlaybackHandover() {
   const ownership = getPlaybackOwnershipState();

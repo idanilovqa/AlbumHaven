@@ -48,10 +48,7 @@ READY_SECONDS = 180
 
 PAGE = """<!doctype html><title>Update Target</title><body style="background:#2a6">Update Target
 <script>
-// The app opens on '/', which only moves on: were it to answer the bridge too, an Update it pressed
-// would start the download while leaving the page cut off its reports.
 if (location.pathname === '/') location.replace('UPDATE_PAGE');
-else {
 const report = (event, value) => fetch('/report?' + new URLSearchParams({ event, value }));
 const send = (name) => AlbumHavenBridge.postMessage(JSON.stringify({
   protocol: 1, id: crypto.randomUUID(), type: 'command', name, payload: name === 'bridge.handshake'
@@ -59,6 +56,9 @@ const send = (name) => AlbumHavenBridge.postMessage(JSON.stringify({
 }));
 let pressed = false;
 const follow = (state) => {
+  // '/' is leaving for the update page: an Update pressed there would start the download while
+  // leaving the page cut off its reports, so only the update page follows the state.
+  if (location.pathname === '/') return;
   report('state', state.state + (state.reason ? ':' + state.reason : ''));
   if (state.state === 'idle' || state.state === 'upToDate') send('updates.check');
   // The web's Update button, pressed once.
@@ -78,7 +78,6 @@ AlbumHavenBridge.onmessage = (event) => {
   }
 };
 send('bridge.handshake');
-}
 </script>""".replace("UPDATE_PAGE", UPDATE_PAGE)
 
 

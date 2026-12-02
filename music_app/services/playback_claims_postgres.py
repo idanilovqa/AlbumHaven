@@ -444,12 +444,13 @@ class PostgresPlaybackClaims:
         if not confirmed:
             with self._connect(self._database_url) as connection:
                 account_id, library_id = require_playback_membership(connection, actor)
-                if observed.get("track") is not None:
-                    row = {"track": observed["track"]}
-                elif observed["digest"] is not None:
+                if observed["digest"] is not None:
+                    # Its newest save; a holder that claimed a song since hands on what it held when asked.
                     row = connection.execute("""select track from app.playback_claims
                         where account_id = %s and library_id = %s and token_digest = %s""",
                         (account_id, library_id, observed["digest"])).fetchone()
+                    if row is None and observed.get("track") is not None:
+                        row = {"track": observed["track"]}
                 else:
                     row = connection.execute("""select track, position_ms, duration_ms from app.playback_last_played
                         where account_id = %s and library_id = %s""", (account_id, library_id)).fetchone()

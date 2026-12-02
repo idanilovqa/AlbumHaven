@@ -18,8 +18,9 @@ const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filt
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
-  ['gallery-search-visual-1', 47],
-  ['gallery-search-visual-2', 95],
+  ['gallery-search-visual-1', 53],
+  ['gallery-search-visual-2', 71],
+  ['gallery-search-visual-3', 18],
   ['cover-providers-1', 30],
   ['cover-providers-2', 25],
   ['metadata-mutations', 47],
@@ -30,6 +31,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
   ['gallery-search-visual-2', 'Gallery, Search & Visual 2'],
+  ['gallery-search-visual-3', 'Gallery, Search & Visual 3'],
   ['cover-providers-1', 'Cover Providers 1'],
   ['cover-providers-2', 'Cover Providers 2'],
   ['metadata-mutations', 'Metadata Mutations'],
@@ -124,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 347-case assignment', () => {
+test('functional shard contract pins the approved nine-way 347-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -1013,13 +1015,14 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   );
 });
 
-validatorTest('all eight shards use explicit effect-compatible wave budgets', () => {
+validatorTest('all nine shards use explicit effect-compatible wave budgets', () => {
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
-    ['gallery-search-visual-1', { cases: 47, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 95, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-1', { cases: 53, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 71, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-3', { cases: 18, waves: [2, 3, 4] }],
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
     ['cover-providers-2', { cases: 25, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 47, waves: [1, 2, 3] }],
@@ -1180,13 +1183,13 @@ validatorTest('shard runner rejects missing or root-level output ownership', () 
   );
 });
 
-test('functional workflow uses the approved selectable eight-shard Windows matrix with isolated names and ports', () => {
+test('functional workflow uses the approved selectable nine-shard Windows matrix with isolated names and ports', () => {
   const { workflow, job } = functionalJobSource();
   assert.match(job, /name:\s*["']E2E:\s*\$\{\{\s*matrix\.shard\s*\}\}["']/);
   assert.match(workflow, /e2e_production_parity:\s*\r?\n\s+name:\s*["']E2E:\s*Production Parity["']/);
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /fail-fast:\s*false/);
-  assert.match(job, /max-parallel:\s*8\b/);
+  assert.match(job, /max-parallel:\s*9\b/);
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
@@ -1201,7 +1204,7 @@ test('functional workflow uses the approved selectable eight-shard Windows matri
   for (const field of ['portBase']) {
     const values = matrix.map((entry) => entry[field]);
     assert.ok(values.every(Boolean), `every functional matrix row must define ${field}`);
-    assert.equal(new Set(values).size, 8, `${field} must be unique per functional shard`);
+    assert.equal(new Set(values).size, 9, `${field} must be unique per functional shard`);
   }
   assert.ok(matrix.every((entry) => Number(entry.portBase) > 1024));
   assert.match(job, /\$arguments = @\("--run-shard=\$\{\{\s*matrix\.shard\s*\}\}"\)/);

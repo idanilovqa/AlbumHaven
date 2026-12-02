@@ -121,7 +121,7 @@ Invoke-Checked {
         --config=playwright.component.config.js --workers=1
 } 'Search component tests'
 
-foreach ($searchShard in @('gallery-search-visual-1', 'gallery-search-visual-2')) {
+foreach ($searchShard in @('gallery-search-visual-1', 'gallery-search-visual-2', 'gallery-search-visual-3')) {
     Invoke-Checked {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $functionalRunner `
             -Shard $searchShard -PythonPath $PythonPath `

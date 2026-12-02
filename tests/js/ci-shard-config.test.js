@@ -13,6 +13,7 @@ test('functional shard resolver preserves the existing port and artifact mapping
     outputDir: 'functional-output-gallery-search-visual-1',
     blobName: 'functional-blob-gallery-search-visual-1',
   });
+  assert.equal(resolveFunctionalShard('gallery-search-visual-3').portBase, 5450);
   assert.equal(resolveFunctionalShard('cover-providers-2').portBase, 5350);
   assert.equal(resolveFunctionalShard('playback-utilities-3').portBase, 5600);
   assert.throws(() => resolveFunctionalShard('unknown'), /Unknown functional shard/);

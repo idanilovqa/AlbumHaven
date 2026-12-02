@@ -13,8 +13,9 @@ const EXPECTED_CONFIGS = Object.freeze([
   'playwright.non-album-rescan.config.js',
 ]);
 const EXPECTED_SHARDS = Object.freeze([
-  ['gallery-search-visual-1', 47],
-  ['gallery-search-visual-2', 95],
+  ['gallery-search-visual-1', 53],
+  ['gallery-search-visual-2', 71],
+  ['gallery-search-visual-3', 18],
   ['cover-providers-1', 30],
   ['cover-providers-2', 25],
   ['metadata-mutations', 47],
@@ -137,7 +138,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   const shards = Array.isArray(contract?.shards) ? contract.shards : [];
   const expectedNames = EXPECTED_SHARDS.map(([name]) => name);
   if (JSON.stringify(shards.map((shard) => shard.name)) !== JSON.stringify(expectedNames)) {
-    errors.push('functional shards must use the exact approved eight-shard order');
+    errors.push('functional shards must use the exact approved nine-shard order');
   }
   for (const [name, expectedCount] of EXPECTED_SHARDS) {
     const shard = shards.find((candidate) => candidate.name === name);

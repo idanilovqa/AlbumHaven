@@ -8,8 +8,9 @@
     "decision": "Approve the eight static shard assignments and unmeasured relative balance units before enabling jobs."
   },
   "relativeDurationBalanceUnits": {
-    "gallery-search-visual-1": 23,
-    "gallery-search-visual-2": 22,
+    "gallery-search-visual-1": 15,
+    "gallery-search-visual-2": 15,
+    "gallery-search-visual-3": 15,
     "cover-providers-1": 21,
     "cover-providers-2": 20,
     "metadata-mutations": 26,
@@ -21,7 +22,7 @@
     {
       "name": "gallery-search-visual-1",
       "fixtureProfile": "functional-core",
-      "relativeDurationUnits": 23,
+      "relativeDurationUnits": 15,
       "suitePrerequisites": [
         "functional-core seeded before application startup",
         "approved cover pool and Joseph fixture mounted read-only",
@@ -367,6 +368,48 @@
               "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
               "case": "FTC-SEARCH-NAV-054 a dropped connection keeps the selected artist its mounted gallery and its position",
               "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
+              "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-033 watcher projects one joint-credit release under both constituent artists",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/instantReturnCopyOff.spec.js",
+              "case": "FTC-IAR-W28 with ALBUM_HAVEN_APP_COPY=off the next visit still loads the library, deletes the copy on the device and its worker, and a new tab offline shows the browser's connection error, never the library",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-038 a CD name search opens Album Details scrolled to that CD",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-037 a CD name search finds its album and highlights that disc",
+              "area": "gallery-search"
             }
           ]
         }
@@ -375,7 +418,7 @@
     {
       "name": "gallery-search-visual-2",
       "fixtureProfile": "functional-core",
-      "relativeDurationUnits": 22,
+      "relativeDurationUnits": 15,
       "suitePrerequisites": [
         "functional-core seeded before application startup",
         "approved cover pool and Joseph fixture mounted read-only",
@@ -412,13 +455,6 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/responsiveGallery.spec.js",
-              "case": "FTC-MOBILE-WEB-007 keeps ratings on one line while narrower galleries preserve selected card scale",
-              "area": "responsive-visual"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/responsiveGallery.spec.js",
               "case": "FTC-MOBILE-WEB-008 switching Chrome device emulation from phone back to web restores the full web layout and mouse input",
               "area": "responsive-visual"
             },
@@ -432,43 +468,8 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/compilationTitleSearch.spec.js",
-              "case": "FTC-SEARCH-NAV-036 a title-only search selects the artist owning every matching compilation",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/searchDuringScan.spec.js",
-              "case": "FTC-SEARCH-NAV-035 a pasted search URL without an artist loads its results while a full rescan runs",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
               "case": "FTC-SEARCH-NAV-028 limits a content-matched family artist while keeping an artist-name match complete",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-037 a CD name search finds its album and highlights that disc",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-038 a CD name search opens Album Details scrolled to that CD",
               "area": "gallery-search"
             },
             {
@@ -496,67 +497,8 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from base artist",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured On",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing display names",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-032 watcher sorts I\u2019m with Her before IZZ without changing display names",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-033 watcher projects one joint-credit release under both constituent artists",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
               "case": "FTC-ALBUM-TRACK-CREDITS-003 groups repeated featured artists under one marker",
               "area": "album-details"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-034 keeps empty artist-scoped Non-album tracks disabled after hydration",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/offlineDeletionReconciliation.spec.js",
-              "case": "FTC-LIBROOTS-019 reconciles offline legacy deletions without stale active tracks",
-              "area": "library-roots"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/trackSubtitleProjection.spec.js",
-              "case": "FTC-LIBROOTS-020 watcher collapses track subtitle and part frames without Full Scan",
-              "area": "library-roots",
-              "relatedAreas": [
-                "album-details"
-              ]
             },
             {
               "config": "playwright.config.js",
@@ -799,13 +741,6 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/instantReturnCopyOff.spec.js",
-              "case": "FTC-IAR-W28 with ALBUM_HAVEN_APP_COPY=off the next visit still loads the library, deletes the copy on the device and its worker, and a new tab offline shows the browser's connection error, never the library",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/instantReturnSignOut.spec.js",
               "case": "FTC-IAR-W02 signing out deletes the copy; the next start is the sign-in page, never the library",
               "area": "gallery-search"
@@ -897,20 +832,6 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
-              "case": "FTC-SEARCH-NAV-003 a reloaded exact-artist search shows the same tree as the typed search when only another artist's file name matches",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
-              "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/looseTracksNavigation.functional.spec.js",
               "case": "FTC-LOOSE-NAV-001 the navigation-tree header sits on the Gallery title baseline",
               "area": "gallery-search"
@@ -934,13 +855,6 @@
               "project": "functional",
               "test": "tests/e2e/specs/artistTreeSearchScroll.functional.spec.js",
               "case": "FTC-NAV-TREE-SCROLL-001 a search shows no tree scrollbar while it runs or once its short results fit",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/looseTracksScanNote.functional.spec.js",
-              "case": "FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends",
               "area": "gallery-search"
             },
             {
@@ -989,13 +903,6 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
-              "case": "FTC-LOOSE-OWNER-003 a loose-only search opens Loose Tracks on its highlighted row during a scan and never shows Nothing found",
-              "area": "gallery-search"
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
-              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
               "case": "FTC-LOOSE-OWNER-004 only a loose track with a real problem shows the problem mark whose hover names the reason and which opens that entry",
               "area": "gallery-search"
             },
@@ -1017,14 +924,71 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
-              "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
+              "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+              "area": "gallery-search"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "gallery-search-visual-3",
+      "fixtureProfile": "functional-core",
+      "relativeDurationUnits": 15,
+      "suitePrerequisites": [
+        "functional-core seeded before application startup",
+        "approved cover pool and Joseph fixture mounted read-only",
+        "visual snapshots use pinned Chrome for Testing"
+      ],
+      "invocations": [
+        {
+          "config": "playwright.config.js",
+          "project": "functional",
+          "workers": 1,
+          "cases": [
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/offlineDeletionReconciliation.spec.js",
+              "case": "FTC-LIBROOTS-019 reconciles offline legacy deletions without stale active tracks",
+              "area": "library-roots"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/compilationTitleSearch.spec.js",
+              "case": "FTC-SEARCH-NAV-036 a title-only search selects the artist owning every matching compilation",
               "area": "gallery-search"
             },
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
-              "case": "FTC-GALLERY-SOURCES-003 New Arrivals alone and empty says No new arrivals until an album arrives",
+              "test": "tests/e2e/specs/looseTracksScanNote.functional.spec.js",
+              "case": "FTC-LOOSE-SCAN-NOTE-001 Loose Tracks notes that a running scan may add tracks and drops the note when it ends",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/trackSubtitleProjection.spec.js",
+              "case": "FTC-LIBROOTS-020 watcher collapses track subtitle and part frames without Full Scan",
+              "area": "library-roots",
+              "relatedAreas": [
+                "album-details"
+              ]
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-SEARCH-NAV-003 a reloaded exact-artist search shows the same tree as the typed search when only another artist's file name matches",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/artistTreeAfterEdits.spec.js",
+              "case": "FTC-GALLERY-034 an album whose Album Artist repeats one artist is that artist's own album, never Featured On",
               "area": "gallery-search"
             },
             {
@@ -1037,8 +1001,8 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
-              "case": "FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in release order and an old search clears after a restart",
+              "test": "tests/e2e/specs/searchDuringScan.spec.js",
+              "case": "FTC-SEARCH-NAV-035 a pasted search URL without an artist loads its results while a full rescan runs",
               "area": "gallery-search"
             },
             {
@@ -1051,8 +1015,64 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured On",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/watcherSearchIdentity.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in release order and an old search clears after a restart",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/looseTracksOwnerDefects.functional.spec.js",
+              "case": "FTC-LOOSE-OWNER-003 a loose-only search opens Loose Tracks on its highlighted row during a scan and never shows Nothing found",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-032 watcher sorts I\u2019m with Her before IZZ without changing display names",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from base artist",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing display names",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+              "case": "FTC-SEARCH-NAV-034 keeps empty artist-scoped Non-album tracks disabled after hydration",
+              "area": "gallery-search"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/responsiveGallery.spec.js",
+              "case": "FTC-MOBILE-WEB-007 keeps ratings on one line while narrower galleries preserve selected card scale",
+              "area": "responsive-visual"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/gallerySourceSwitchLoading.functional.spec.js",
-              "case": "FTC-GALLERY-SOURCES-010 every source switch shows its exact count on the first frame and the subheader never moves",
+              "case": "FTC-GALLERY-SOURCES-002 the Sources selection follows Back and Forward and reload and is remembered for the account",
               "area": "gallery-search"
             }
           ]
@@ -1606,7 +1626,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/sameFolderFormatCopies.spec.js",
-              "case": "FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks shows one card with the Duplicate files marker, Files 1 · FLAC and Files 2 · MP3 tabs of one row per track each totalled once, and a Problematic Files entry",
+              "case": "FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks shows one card with the Duplicate files marker, Files 1 \u00b7 FLAC and Files 2 \u00b7 MP3 tabs of one row per track each totalled once, and a Problematic Files entry",
               "area": "album-details"
             },
             {

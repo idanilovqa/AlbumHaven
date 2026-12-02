@@ -31,7 +31,7 @@ jobs:
         if: ${{ matrix.app == 'main' }}
         run: |
           git fetch --depth=1 origin main
-          git checkout FETCH_HEAD -- apps/android-shell
+          git restore --source=FETCH_HEAD --staged --worktree -- apps/android-shell
 
       - uses: actions/setup-java@v4
         with:

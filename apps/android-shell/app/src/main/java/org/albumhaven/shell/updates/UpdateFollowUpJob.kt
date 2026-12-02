@@ -13,7 +13,9 @@ import org.albumhaven.shell.BuildConfig
  * The follow-up's second path. Android can lose its replacement broadcast: when the app's screen
  * comes back as the old version is stopped, Android may start it from the removed package, and that
  * process fails with the broadcast. A scheduled job outlives the replacement, so the old version
- * schedules one as it commits the install; it checks again until the new version runs it.
+ * schedules one as it commits the install; it checks again until the new version runs it. A run
+ * Android ends mid-way with the old version is lost with it, so two jobs take turns, half a check
+ * apart: while one runs, the other waits.
  */
 class UpdateFollowUpJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
@@ -21,7 +23,7 @@ class UpdateFollowUpJob : JobService() {
         when (val next = watch.next(BuildConfig.VERSION_CODE.toLong(), System.currentTimeMillis())) {
             UpdateWatch.Next.FollowUp -> UpdatedFollowUp.run(this)
             UpdateWatch.Next.GiveUp -> stopWatching(this)
-            is UpdateWatch.Next.CheckAfter -> schedule(this, next.delayMs)
+            is UpdateWatch.Next.CheckAfter -> schedule(this, params.jobId, next.delayMs)
         }
         return false
     }
@@ -29,12 +31,12 @@ class UpdateFollowUpJob : JobService() {
     override fun onStopJob(params: JobParameters) = false
 
     companion object {
-        private const val JOB_ID = 7302
+        private val JOB_IDS = intArrayOf(7302, 7303)
 
         /** Called as the old version commits [sessionId]. */
         fun watch(context: Context, sessionId: Int) {
             FollowUpStore(context).start(UpdateWatch(BuildConfig.VERSION_CODE.toLong(), sessionId, System.currentTimeMillis()))
-            schedule(context, UpdateWatch.FAST_CHECK_MS)
+            JOB_IDS.forEachIndexed { turn, id -> schedule(context, id, UpdateWatch.FAST_CHECK_MS * (2 + turn) / 2) }
         }
 
         /** Ends the watch: the follow-up ran, or [sessionId], when given and still watched, will not install. */
@@ -43,11 +45,12 @@ class UpdateFollowUpJob : JobService() {
             val watch = store.watch ?: return
             if (sessionId != null && watch.sessionId != sessionId) return
             store.endWatch()
-            context.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            JOB_IDS.forEach(scheduler::cancel)
         }
 
-        private fun schedule(context: Context, delayMs: Long) {
-            val job = JobInfo.Builder(JOB_ID, ComponentName(context, UpdateFollowUpJob::class.java))
+        private fun schedule(context: Context, id: Int, delayMs: Long) {
+            val job = JobInfo.Builder(id, ComponentName(context, UpdateFollowUpJob::class.java))
                 .setMinimumLatency(delayMs)
                 .build()
             context.getSystemService(JobScheduler::class.java).schedule(job)

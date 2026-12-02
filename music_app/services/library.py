@@ -9,7 +9,11 @@ import time
 import unicodedata
 from music_app.models.library import Album, Track
 from music_app.services.move_planner import build_move_availability_payload
-from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
+from music_app.services.library_roots import (
+    build_root_provenance_payload,
+    open_directory_ref,
+    summarize_root_provenance_payloads,
+)
 from music_app.services.client_surfaces import resolve_client_surface_class
 from music_app.services.album_note_read_seams import (
     build_album_note_payload,
@@ -759,12 +763,13 @@ def _album_tag_rating_source(tag_album_rating: object) -> str | None:
     return "file_tag" if _album_tag_rating(tag_album_rating) is not None else None
 
 
-def _preview_open_directory_paths(album: Album) -> list[str]:
-    cached_paths = getattr(album, "_cached_preview_open_directory_paths", None)
-    if isinstance(cached_paths, list):
-        return list(cached_paths)
+def _preview_open_directory_refs(album: Album) -> list[str]:
+    """The album's folders as `open_directory_ref` values (a track in each, and how far up)."""
+    cached_refs = getattr(album, "_cached_preview_open_directory_refs", None)
+    if isinstance(cached_refs, list):
+        return list(cached_refs)
 
-    paths: list[str] = []
+    refs: list[str] = []
     seen: set[str] = set()
     tracks = list(getattr(album, "tracks", []) or [])
     directories = _contextual_album_containers([
@@ -776,15 +781,17 @@ def _preview_open_directory_paths(album: Album) -> list[str]:
         )
         for track in tracks
     ])
-    for directory in directories:
+    for track, directory in zip(tracks, directories):
         directory_key = directory.casefold()
         if not directory or directory_key in seen:
             continue
-        seen.add(directory_key)
-        paths.append(directory)
+        reference = open_directory_ref(getattr(track, "path", None), directory)
+        if reference:
+            seen.add(directory_key)
+            refs.append(reference)
 
-    setattr(album, "_cached_preview_open_directory_paths", list(paths))
-    return paths
+    setattr(album, "_cached_preview_open_directory_refs", list(refs))
+    return refs
 
 
 def _album_payload_signature_core(
@@ -842,7 +849,7 @@ def _album_preview_payload_signature(
             viewer_opinion_preferences=viewer_opinion_preferences,
         ),
         len(getattr(album, "tracks", []) or []),
-        tuple(_preview_open_directory_paths(album)),
+        tuple(_preview_open_directory_refs(album)),
         include_album_note_seams,
         _freeze_payload_signature(album_note_payload),
         _freeze_payload_signature(visible_album_notes_payload),
@@ -1090,7 +1097,7 @@ def _normalize_album_preview_payload(
     payload: dict[str, object],
     *,
     track_count: int,
-    open_directory_paths: list[str],
+    open_directory_ref: list[str],
 ) -> dict[str, object]:
     album_key = str(payload.get("key") or "").strip()
     payload["album_artist"] = _album_artist_display_value(payload.get("album_artist"))
@@ -1104,7 +1111,7 @@ def _normalize_album_preview_payload(
     payload.setdefault("has_duplicate_files", False)
     payload.setdefault("duplicate_sources", [])
     payload.setdefault("tracks", [])
-    payload.setdefault("open_directory_paths", list(open_directory_paths))
+    payload.setdefault("open_directory_ref", list(open_directory_ref))
     payload["album_preference"] = normalize_album_preference_overlay(payload.get("album_preference"))
     payload["top_viewer_overlay"] = normalize_top_viewer_overlay(payload.get("top_viewer_overlay"))
     payload.setdefault("tag_album_rating", _album_tag_rating(payload.get("album_rating")))
@@ -1162,7 +1169,7 @@ def album_preview_to_dict(
         payload = _normalize_album_preview_payload(
             payload,
             track_count=len(payload.get("tracks") or []),
-            open_directory_paths=list(payload.get("open_directory_paths") or []),
+            open_directory_ref=list(payload.get("open_directory_ref") or []),
         )
         payload = _apply_album_display_metadata_if_present(payload, payload)
         if public_safe:
@@ -1207,7 +1214,7 @@ def album_preview_to_dict(
     payload = _normalize_album_preview_payload(
         payload,
         track_count=len(getattr(album, "tracks", []) or []),
-        open_directory_paths=_preview_open_directory_paths(album),
+        open_directory_ref=_preview_open_directory_refs(album),
     )
     payload = _apply_album_display_metadata_if_present(payload, album)
     payload = _apply_album_note_seams(

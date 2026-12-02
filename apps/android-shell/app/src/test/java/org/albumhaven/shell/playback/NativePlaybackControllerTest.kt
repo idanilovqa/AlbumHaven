@@ -104,6 +104,13 @@ class ControllerHarness(
     val events = mutableListOf<NativePlaybackEvent>()
     val warms = mutableListOf<Boolean>()
 
+    /** The listen outbox, and the replays sent from it with how each is answered. */
+    val outbox = ListenOutbox(MemoryOutboxStorage())
+    val replays = mutableListOf<JSONObject>()
+    var replayAnswer: () -> ListenEffectResult = { ListenEffectResult.Answered(200, JSONObject().put("ok", true)) }
+    /** Each time kept listens started (true) or stopped (false) waiting for the server. */
+    val listensWaiting = mutableListOf<Boolean>()
+
     /** Every [StartTiming] line the controller reported, in order. */
     val timings = mutableListOf<String>()
     var listener: PcmTransportListener? = null
@@ -128,6 +135,9 @@ class ControllerHarness(
 
     /** When each socket was asked for, on the controller's clock. */
     val connectTimes = mutableListOf<Long>()
+
+    /** Every stall line the controller logged, in order. */
+    val stalls = mutableListOf<String>()
 
     val controller = NativePlaybackController(
         transports = { socketListener ->
@@ -167,8 +177,16 @@ class ControllerHarness(
         startTimings = { timings += it },
         decoders = if (encoded) { _ -> decoders } else null,
         codecs = { setOf(org.albumhaven.playback.decode.AudioCodec.MP3) },
+        outbox = outbox,
+        replayApi = { body ->
+            replays += body
+            replayAnswer()
+        },
+        listenOrigin = "https://sandbox2.albumhaven.org",
         // The middle of the jitter range: every retry waits exactly its scheduled time.
         random = { 0.5 },
+        stalls = { stalls += it },
+        listensWaiting = { listensWaiting += it },
     )
 
     fun item(track: SyntheticTrack) = QueueItem(
@@ -455,6 +473,79 @@ class NativePlaybackControllerTest {
     }
 
     @Test
+    fun aPauseCheckpointIsKeptBeforeItIsSentAndGoesOnceTheServerAcceptsIt() {
+        val listenIo = ManualExecutor()
+        val long = SyntheticTrack(tag = 3, frames = 30L * RATE)
+        val harness = ControllerHarness(long, listenIo = listenIo)
+        harness.controller.listenOwnerSeen("owner-1")
+        harness.load(1, long)
+        harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 12 * RATE }
+        // The checkpoint waits for the now-playing write, as the web's does.
+        harness.settleListening(listenIo)
+        harness.controller.pause()
+        repeat(5) { harness.step() }
+        val kept = harness.outbox.records().single()
+        assertEquals("owner-1", kept.owner)
+        assertEquals("paused", kept.payload.getString("completion_reason"))
+        assertTrue(harness.listen.posts.none { it.first == ListenEffect.COMPLETE })
+
+        harness.settleListening(listenIo)
+        assertEquals("paused", harness.writes().last().second.getString("completion_reason"))
+        assertTrue(harness.outbox.records().isEmpty())
+        assertTrue(harness.replays.isEmpty())
+    }
+
+    @Test
+    fun aListenHeardAfterTheClaimLapsedIsKeptAndReplayedWithoutAClaim() {
+        val long = SyntheticTrack(tag = 3, frames = 60L * RATE)
+        val other = SyntheticTrack(tag = 4, frames = 60L * RATE)
+        val harness = ControllerHarness(long, other, realTime = true)
+        harness.controller.listenOwnerSeen("owner-1")
+        harness.controller.loadQueue(QueueLoad(1, listOf(harness.item(long).copy(resumeToken = "rt1.long")), 0, 0, null, true))
+        harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 12 * RATE }
+        harness.claims.renewResponse = { ClaimResponse.Conflict }
+        harness.runUntil { harness.ownership().contains("lost") }
+        // Another track ends the listen while this client holds no claim: nothing can be sent live.
+        harness.controller.loadQueue(QueueLoad(2, listOf(harness.item(other)), 0, 0, null, autoplay = false))
+        repeat(5) { harness.step() }
+        assertTrue(harness.listen.posts.none { it.first == ListenEffect.COMPLETE })
+        val kept = harness.outbox.records().single()
+        assertEquals("track-change", kept.payload.getString("completion_reason"))
+        assertEquals("rt1.long", kept.resumeToken)
+
+        harness.controller.networkAvailable()
+        harness.step()
+        val replayed = harness.replays.single()
+        assertEquals(true, replayed.get("replay"))
+        assertEquals("owner-1", replayed.getString("listenOwner"))
+        assertEquals("rt1.long", replayed.getString("resumeToken"))
+        assertFalse(replayed.has("playbackRef") || replayed.has("clientId") || replayed.has("claimToken"))
+        assertTrue(harness.outbox.records().isEmpty())
+    }
+
+    @Test
+    fun aNetworkReturningWithNoQueueLoadedReplaysAKeptListenWhoseWaitWasReported() {
+        val harness = ControllerHarness(first)
+        harness.outbox.keep(completionBody("5d1f6a0e-7a2b-4c3d-9e8f-1a2b3c4d5e6f", 1), "rt1.kept", "owner-1")
+        harness.replayAnswer = { ListenEffectResult.Unreachable }
+        harness.controller.listenOwnerSeen("owner-1")
+        repeat(5) { harness.step() }
+        // Nothing plays and the server cannot be reached: the listen stays kept, and its wait is
+        // reported so the service keeps hearing the network for it.
+        assertEquals(1, harness.replays.size)
+        assertEquals(1, harness.outbox.records().size)
+        assertEquals(listOf(true), harness.listensWaiting)
+
+        harness.replayAnswer = { ListenEffectResult.Answered(200, JSONObject().put("ok", true)) }
+        harness.controller.networkAvailable()
+        repeat(3) { harness.step() }
+        assertEquals("the network's return sends it without waiting out the backoff", 2, harness.replays.size)
+        assertEquals("rt1.kept", harness.replays.last().getString("resumeToken"))
+        assertTrue(harness.outbox.records().isEmpty())
+        assertEquals(listOf(true, false), harness.listensWaiting)
+    }
+
+    @Test
     fun aListenWriteWithoutTheClaimIsNotSent() {
         val harness = ControllerHarness(first)
         harness.claims.acquireResponse = { ClaimResponse.Conflict }
@@ -552,13 +643,13 @@ class NativePlaybackControllerTest {
     }
 
     @Test
-    fun aTrackChangeAtAnUnknownPositionAndDurationTakesTheIncomingItemsAsTheWebDoes() {
+    fun aTrackChangeAtZeroKeepsTheOutgoingPositionAndTakesTheIncomingDurationAsTheWebDoes() {
         val long = SyntheticTrack(tag = 3, frames = 40L * RATE)
         val harness = ControllerHarness(long, first)
         harness.controller.loadQueue(QueueLoad(1, listOf(harness.item(long).copy(durationMs = 0)), 0, 0, null, true))
         harness.runUntil { (harness.sinks.lastOrNull()?.writtenFrames ?: 0) >= 12 * RATE }
         // Back to the start, then another track before anything more is heard: the outgoing
-        // position reads zero and its duration is unknown.
+        // position is a real zero and its duration is unknown.
         harness.sinks.last().acceptFrames = 0
         harness.controller.seek(1, 0)
         harness.runUntil { harness.controller.snapshot.positionMs == 0L }
@@ -568,10 +659,11 @@ class NativePlaybackControllerTest {
         val complete = harness.writes().single { it.first == ListenEffect.COMPLETE }.second
         assertEquals(long.pcm.playbackRef, complete.getString("playbackRef"))
         assertEquals(3.0, complete.getDouble("duration_seconds"), 0.0)
+        // Only the stretch heard before the seek: none is made up from the incoming item's 1.5 s.
         val segments = complete.getJSONArray("segments")
-        val last = segments.getJSONObject(segments.length() - 1)
-        assertEquals(0.0, last.getDouble("start_seconds"), 0.0)
-        assertEquals(1.5, last.getDouble("end_seconds"), 0.0)
+        assertEquals(1, segments.length())
+        assertEquals(0.0, segments.getJSONObject(0).getDouble("start_seconds"), 0.0)
+        assertTrue(segments.getJSONObject(0).getDouble("end_seconds") >= 12.0)
     }
 
     @Test
@@ -2054,5 +2146,43 @@ class EncodedNativePlaybackControllerTest {
         assertTrue("the reopen starts where playback stopped", startFrame > 0)
         assertEquals(listOf("mp3"), harness.opens().first().first)
         assertEquals(long.frames - 1, harness.sinks.flatMap { it.runs() }.maxOf { it.start + it.length - 1 })
+    }
+
+    // Owner report, 2026-12-01 (stable 12): over a mobile link the socket can stay open while nothing
+    // arrives for longer than the received audio lasts. That is a stall, never a wait for the server:
+    // playback stays wanted, plays both songs whole once the bytes come, the advance names the next
+    // song, and each stall is one log line saying how long it was and what the socket brought.
+    @Test
+    fun aLinkThatKeepsItsSocketButDeliversNothingStallsWithoutWaitingForTheServerAndAdvancesToTheNextSong() {
+        // Longer than the engine keeps ahead (16 MiB of the fake codec, about 44 s, plus its rings).
+        val long = SyntheticTrack(tag = 3, frames = 90L * RATE)
+        val next = SyntheticTrack(tag = 2, frames = 6L * RATE)
+        val harness = ControllerHarness(long, next, realTime = true, encoded = true)
+        harness.load(1, long, next)
+        val states = mutableSetOf<NativePlaybackState>()
+        var steps = 0
+        // From 5 s to 65 s the socket stays open and delivers nothing: longer than the engine keeps ahead.
+        while (harness.state() != NativePlaybackState.ENDED) {
+            check(++steps < 100_000) { "playback did not end; last ${harness.events.takeLast(3)}" }
+            harness.now += ControllerHarness.STEP_MS
+            if (harness.now < 5_000 || harness.now >= 65_000) harness.deliver()
+            harness.controller.runOnce()
+            while (harness.decoders.run()) Unit
+            states += harness.state()
+            assertNull("an open socket is never a wait for the server", harness.offline())
+        }
+
+        assertTrue(harness.events.none { it is NativePlaybackEvent.Error })
+        assertFalse(NativePlaybackState.PAUSED in states)
+        assertEquals(1, harness.connects)
+        assertEquals(listOf(CurrentItemReason.LOAD to 0, CurrentItemReason.ADVANCE to 1), harness.reasons())
+        val runs = harness.sinks.last().runs()
+        assertEquals(listOf(3, 2), runs.map { it.tag }.distinct())
+        assertEquals(long.frames + next.frames, runs.sumOf { it.length })
+        val stall = Regex("""stall item=0 positionMs=\d+ stalledMs=(\d+) receivedBytes=(\d+) socket=open""")
+        val stalls = harness.stalls.map { checkNotNull(stall.matchEntire(it)) { "unexpected stall line: $it" }.groupValues }
+        assertEquals(1, stalls.size)
+        assertTrue("the stall lasted until the bytes came: ${stalls.single()[1]} ms", stalls.single()[1].toLong() in 5_000L..20_000L)
+        assertTrue("the bytes that ended it are counted", stalls.single()[2].toLong() > 0)
     }
 }

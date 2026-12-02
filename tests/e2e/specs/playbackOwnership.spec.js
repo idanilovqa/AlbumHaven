@@ -23,9 +23,10 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
       username: 'fixture_listener', password: 'fixture-password',
     });
     baseline = await first.utilityIntegrationsActions.readPersistedPlaybackStatistics();
-    await first.utilityIntegrationsActions.expectPlaybackStatistics(
-      baseline.local_playcount, baseline.total_listening_seconds,
-    );
+    await first.utilityIntegrationsActions.expectPlaybackStatistics({
+      fullPlays: baseline.full_plays, partialPlays: baseline.partial_plays,
+      totalListeningSeconds: baseline.total_listening_seconds,
+    });
     providerBaseline = await first.utilityIntegrationsActions.readLastfmSummary();
     expect((await lastfmProviderFixture.readState()).scrobble_mode).toBe('accept');
     await first.settingsModalAppBarActions.closeSettings();
@@ -76,9 +77,10 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
     await first.settingsModalAppBarActions.openSettings();
     await first.utilityTabBarActions.openTab('integrations');
     await first.utilityIntegrationsActions.waitForReady();
-    await first.utilityIntegrationsActions.expectPlaybackStatistics(
-      baseline.local_playcount + 1, baseline.total_listening_seconds + firstPause.entry.measured_listened_seconds,
-    );
+    await first.utilityIntegrationsActions.expectPlaybackStatistics({
+      fullPlays: baseline.full_plays + 1, partialPlays: baseline.partial_plays,
+      totalListeningSeconds: baseline.total_listening_seconds + firstPause.entry.measured_listened_seconds,
+    });
     await first.settingsModalAppBarActions.closeSettings();
     await second.galleryActions.clickAlbumDetailsByArtistAndAlbum(ARTIST, ALBUM);
     await second.trackModalActions.waitForInteractiveSummary();
@@ -136,8 +138,11 @@ test('FTC-PLAYBACK-LASTFM-010 two browsers hand off playback without duplicate p
       await first.settingsModalAppBarActions.openSettings();
       await first.utilityTabBarActions.openTab('integrations');
       await first.utilityIntegrationsActions.waitForReady();
-      await first.utilityIntegrationsActions.expectPlaybackStatistics(baseline.local_playcount + 2,
-        baseline.total_listening_seconds + completed.response.entry.measured_listened_seconds + secondPause.entry.measured_listened_seconds);
+      await first.utilityIntegrationsActions.expectPlaybackStatistics({
+        fullPlays: baseline.full_plays + 2, partialPlays: baseline.partial_plays,
+        totalListeningSeconds: baseline.total_listening_seconds + completed.response.entry.measured_listened_seconds
+          + secondPause.entry.measured_listened_seconds,
+      });
       await first.utilityIntegrationsActions.waitForLastfmSummary({
         scrobbled: providerBaseline.scrobbled + 2, pending: providerBaseline.pending,
         lastfmTotal: providerBaseline.lastfmTotal + 2,

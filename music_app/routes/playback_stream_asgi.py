@@ -816,6 +816,10 @@ class _PlaybackPcmConnection:
     async def _handle_control(self, control: dict[str, Any]) -> bool:
         command_type = control.get("type")
         if command_type in ("probe", "open"):
+            raw_path = control.get("path")
+            if "track" not in control and isinstance(raw_path, str) and REFERENCE_PATTERN.fullmatch(raw_path):
+                # Pages name every track by its reference; one sent as `path` is read as `track`.
+                control = {key: value for key, value in control.items() if key != "path"} | {"track": raw_path}
             if len(self._pending_controls) >= MAX_PENDING_CONTROLS_PER_CONNECTION:
                 await asyncio.wait(self._pending_controls, return_when=asyncio.FIRST_COMPLETED)
             task = (

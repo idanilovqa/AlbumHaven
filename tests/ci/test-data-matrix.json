@@ -4471,6 +4471,127 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-030 two fingers pinch the full cover in and out, and below fit it rests at fit",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "touch-pinch-zoom-follows-fingers",
+      "touch-pinch-below-fit-rests-at-fit"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-031 a pinch goes on from a double tap zoom, out and in",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "touch-pinch-continues-from-double-tap-zoom"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-032 a double tap still zooms out and in after a pinch",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "touch-double-tap-after-pinch"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-033 one finger drags the zoomed cover, which stays zoomed where it is left",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "touch-drag-zoomed-cover"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-034 a swipe at fit moves to the next and the previous gallery cover",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "gallery:root-pagination"
+    ],
+    "filesystemScenarios": [
+      "media:root-pagination"
+    ],
+    "expectedContracts": [
+      "touch-swipe-at-fit-steps-gallery-covers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "wheel-zoom-out-recentres-dragged-cover"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
     "case": "FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Album Details components",
     "profile": "functional-core",
     "setupScope": "isolated",

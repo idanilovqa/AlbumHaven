@@ -292,10 +292,15 @@ class InMemoryCoverReferences:
 
 
 class InMemoryTrackReferences:
-    """Test double of `TrackReferenceStore`: a file is a track of a library once `add`ed, as if scanned."""
+    """Test double of `TrackReferenceStore`: a file is a track of a library once `add`ed, as if scanned.
 
-    def __init__(self):
+    By default every track file a response names counts as scanned, as route tests hold their
+    library in memory; a test of unscanned files passes `names_every_track=False`.
+    """
+
+    def __init__(self, *, names_every_track: bool = True):
         self.files: set[tuple[int, str]] = set()
+        self.names_every_track = names_every_track
 
     def add(self, library_id: int, *paths) -> None:
         self.files.update((library_id, str(path)) for path in paths)
@@ -306,6 +311,8 @@ class InMemoryTrackReferences:
         return InMemoryCoverReferences.reference(f"track:{library_id}:{path}")
 
     def references_for(self, library_id, paths):
+        if self.names_every_track:
+            self.add(library_id, *paths)
         return {path: self.reference(path, library_id) for path in paths if (library_id, path) in self.files}
 
     def paths_for(self, library_id, references):

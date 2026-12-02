@@ -20,42 +20,13 @@ function parseControlFrame(payload) {
   return value && typeof value === 'object' ? value : null;
 }
 
-// The player names a song on its socket by the opaque reference the server gave it (track_id). The
-// server's own answers, observed from before the page loads (the fixture starts this observer), pair
-// each reference with the song's path, so an observed control that names a reference is also named
-// by that path, as every assertion reads it.
-const TRACK_REFERENCE_PAIR = /"path":\s*("(?:[^"\\]|\\.)*"),\s*"track_id":\s*"([A-Za-z0-9_-]{22})"/g;
-
-// One store per page, shared by every observer on it: one started later (after the album opened)
-// still names the references the fixture's observer saw arrive.
-const trackReferenceStores = new WeakMap();
-
-function trackReferencePaths(page) {
-  if (trackReferenceStores.has(page)) return trackReferenceStores.get(page);
-  const paths = new Map();
-  const failures = [];
-  const store = {
-    learn(response) {
-      if (!/json|html/.test(response.headers?.()['content-type'] || '')) return;
-      void response.text().then((text) => {
-        for (const [, path, reference] of text.matchAll(TRACK_REFERENCE_PAIR)) paths.set(reference, JSON.parse(path));
-      }, error => failures.push(`${response.url()}: ${error.message}`));
-    },
-    pathFor(reference) {
-      const path = paths.get(reference);
-      if (!path && failures.length) {
-        throw new Error(`Track reference ${reference} has no known path; unread sources: ${failures.join('; ')}`);
-      }
-      return path || '';
-    },
-    named(control) {
-      if (typeof control?.track !== 'string' || 'path' in control) return control;
-      const path = this.pathFor(control.track);
-      return path ? { ...control, path } : control;
-    },
-  };
-  trackReferenceStores.set(page, store);
-  return store;
+// Pages name every song by the opaque reference the server gave it, and the player names it the
+// same way on its socket, as `track` (or as `path`, which then holds that reference). An observed
+// control is named by its reference as `path`, as every assertion reads it; a test that knows a
+// fixture file compares with that file's reference (trackReferences.js).
+function namedControl(control) {
+  if (typeof control?.track !== 'string' || 'path' in control) return control;
+  return { ...control, path: control.track };
 }
 
 function parsePcmFrame(payload) {
@@ -222,7 +193,6 @@ async function readPlaybackRendererCheckpoint(page) {
 }
 
 export function observePlaybackPcmTraffic(page) {
-  const trackReferences = trackReferencePaths(page);
   const sockets = [];
   const controls = [];
   const events = [];
@@ -265,7 +235,6 @@ export function observePlaybackPcmTraffic(page) {
     }
   };
   const onResponse = (response) => {
-    trackReferences.learn(response);
     const record = diagnosticRequest(response.request());
     if (!record) return;
     events.push({
@@ -299,7 +268,7 @@ export function observePlaybackPcmTraffic(page) {
     const record = { url: socket.url(), openedAtEpochMs: Date.now(), closedAtEpochMs: null };
     sockets.push(record);
     socket.on('framesent', ({ payload }) => {
-      const control = trackReferences.named(parseControlFrame(payload));
+      const control = namedControl(parseControlFrame(payload));
       if (control) {
         const record = { ...control, sentAtEpochMs: Date.now() };
         controls.push(record);
@@ -466,7 +435,6 @@ export function observePlaybackPcmTraffic(page) {
 }
 
 export function observeWaveformTraffic(page) {
-  const trackReferences = trackReferencePaths(page);
   const requests = [];
   const waiters = new Set();
   const matches = (record, criteria) => (
@@ -491,14 +459,13 @@ export function observeWaveformTraffic(page) {
     requests.push({
       cachedOnly: url.searchParams.get('cachedOnly') === '1',
       priority: url.searchParams.get('priority') || '',
-      path: String(url.searchParams.get('path') || trackReferences.pathFor(url.searchParams.get('track'))),
+      path: String(url.searchParams.get('path') || url.searchParams.get('track') || ''),
       requestedAtEpochMs: Date.now(),
       request,
       response: null,
     });
   };
   const onResponse = async (response) => {
-    trackReferences.learn(response);
     const request = response.request();
     const record = requests.find((candidate) => candidate.request === request);
     if (!record) return;

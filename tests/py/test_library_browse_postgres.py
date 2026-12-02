@@ -2735,7 +2735,7 @@ def test_postgres_library_browse_builds_root_album_browse_payload_from_rows(all_
     }
     assert "total_duration_seconds" not in broadcast_album
     assert "tracks" not in broadcast_album
-    assert "open_directory_paths" not in broadcast_album
+    assert "open_directory_ref" not in broadcast_album
     assert payload["artist_groups"][0]["sections"] == []
 
     assert executed[1] == {
@@ -3163,7 +3163,8 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
                 "is_problematic": False,
             }
         ]
-    assert first_album["open_directory_paths"] == [r"D:\Music\Broadcast\Noise"]
+    # The folder is named by a track in it and how far up it is; the boundary sends a reference.
+    assert first_album["open_directory_ref"] == [r"D:\Music\Broadcast\Noise\01.flac::0"]
 
     selected_query_index = next(
         index
@@ -11138,7 +11139,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                         "track_preference_overlay": {"rating": None, "love_tier": None},
                     }
                 ],
-                "open_directory_paths": [r"D:\Music\Split Artist\Split Album\1999"],
+                "open_directory_ref": [f"{requested_path}::0"],
                 "artist_relationship": "owned",
                 "is_split_album": False,
             "preview_only": False,
@@ -11306,7 +11307,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                     "track_preference_overlay": {"rating": None, "love_tier": None},
                 }
             ],
-                "open_directory_paths": [r"D:\Synthetic Music\Exception Artist\Exception Album"],
+                "open_directory_ref": [f"{sibling_path}::0"],
                 "artist_relationship": "owned",
                 "is_split_album": False,
             "preview_only": False,
@@ -16945,7 +16946,7 @@ def test_root_album_browse_nonduplicate_retains_source_provenance(categories):
         "_root_provenance_by_year": {1999: {"categories": ["main_library"]}},
     }) == provenance
     assert "tracks" not in album
-    assert "open_directory_paths" not in album
+    assert "open_directory_ref" not in album
 
 
 def test_root_album_browse_payload_deduplicates_repeated_composite_album_artist_credit():

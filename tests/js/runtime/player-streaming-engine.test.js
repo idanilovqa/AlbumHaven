@@ -18,6 +18,8 @@ function makeTrack(name = '01.flac') {
   return {
     path: `C:/Music/Album/${name}`,
     src: `/api/tracks/${encodeURIComponent(name)}`,
+    // The server names each track's format beside its opaque reference.
+    fileFormat: name.split('.').pop().toLowerCase(),
     durationSeconds: 240,
   };
 }

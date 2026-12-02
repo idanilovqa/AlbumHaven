@@ -326,19 +326,21 @@ test('FTC-PLAYBACK-LASTFM-016 consecutive tracks over 30 s each scrobble exactly
     expect(completionStartedAt.slice(1)).toEqual(scrobbleStartedAt);
   });
 
-  await stepLogger.step('Show every listen in playback statistics and only the longer tracks as scrobbled', async () => {
+  await stepLogger.step('Count the longer tracks as full plays and scrobbles, the short one as a partial play', async () => {
     // The tracks played from Album Details, which covers the app bar until it is closed.
     await trackModalActions.close();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('integrations');
     await utilityIntegrationsActions.waitForReady();
-    await utilityIntegrationsActions.expectPlaybackStatistics(
-      statisticsBaseline.local_playcount + playedTitles.length,
-      statisticsBaseline.total_listening_seconds + journeys.completions.reduce(
+    // A track of 30 s or less is only ever a partial play, as Last.fm never counts it.
+    await utilityIntegrationsActions.expectPlaybackStatistics({
+      fullPlays: statisticsBaseline.full_plays + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+      partialPlays: statisticsBaseline.partial_plays + playedTitles.length - LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+      totalListeningSeconds: statisticsBaseline.total_listening_seconds + journeys.completions.reduce(
         (total, event) => total + Number(event.response.entry.measured_listened_seconds),
         0,
       ),
-    );
+    });
     await utilityIntegrationsActions.waitForLastfmSummary({
       scrobbled: summaryBaseline.scrobbled + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
       pending: summaryBaseline.pending,

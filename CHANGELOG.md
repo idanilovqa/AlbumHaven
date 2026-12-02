@@ -3,6 +3,7 @@
 ## 0.11.63 - 2026-12-02
 
 - The automatic cover lookup now runs during a library scan instead of waiting until the scan finishes, so covers start improving right away. A cover saved while the scan runs is kept: the scan takes in the newer cover when it saves, instead of throwing away everything it read. After the scan saves, the lookup runs once more for the albums the scan just found.
+- Cancelling a scan also stops the cover lookup that started with it, so the library is idle right away and Full Rescan is offered again. A cover lookup you started yourself keeps going, and a cancelled lookup no longer starts again by itself.
 
 ## 0.11.62 - 2026-12-01
 

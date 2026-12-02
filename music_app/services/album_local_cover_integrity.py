@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Mapping
 
+from music_app.services import foreground_requests
 from music_app.services.album_local_membership import physical_album_folder, physical_album_root
 from music_app.services.covers import image_dimensions, score_image
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
@@ -67,7 +68,9 @@ def clear_ambiguous_folder_covers(
     albums_by_folder: dict[str, set[str]] = {}
     folder_by_cache_path: dict[str, str] = {}
     roots_by_cover_path: dict[str, set[str]] = {}
-    for cache_path, entry in file_cache.items():
+    # Over the whole walk's cache: each loop steps aside for requests (owner, 2026-12-02: 7.7 s unpaused at 160k).
+    for count, (cache_path, entry) in enumerate(file_cache.items(), start=1):
+        foreground_requests.pause_every(count)
         path = str(entry.get("path") or cache_path).strip()
         if not path:
             continue
@@ -90,7 +93,8 @@ def clear_ambiguous_folder_covers(
         and not (folder in strict_folders and len(automatic_images_by_folder.get(folder, ())) == 1)
     }
     changed: dict[str, dict[str, object]] = {}
-    for cache_path, entry in file_cache.items():
+    for count, (cache_path, entry) in enumerate(file_cache.items(), start=1):
+        foreground_requests.pause_every(count)
         path = str(entry.get("path") or cache_path).strip()
         cover_path = str(entry.get("cover_path") or "").strip()
         ambiguous_inferred_cover = (

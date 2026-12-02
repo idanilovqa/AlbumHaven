@@ -651,7 +651,9 @@ def refresh_library_state(
             # A root left unchanged as incomplete still needs its repair.
             "scan_metadata_repair_required": bool(publication_state.get("scan_incomplete_root_ids")),
         })
-        publish_library_albums(publication_state, rebuilt_albums)
+        if rebuilt_albums is not publication_state.get("albums"):
+            # The walk already published these albums and their index (about 0.8 s, unpaused, at 160k files).
+            publish_library_albums(publication_state, rebuilt_albums)
         publish_current_browse_snapshot()
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:

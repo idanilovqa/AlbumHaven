@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 from psycopg.types.json import Jsonb
@@ -100,6 +101,26 @@ class CoverSearchCache:
         payload = _row_payload(row)
         return dict(payload) if isinstance(payload, dict) else None
 
+    def get_many(self, keys: Iterable[str]) -> dict[str, dict[str, object]]:
+        """The answers for many keys in one query (staged answers win)."""
+        wanted = list(dict.fromkeys(str(key) for key in keys))
+        with self._lock:
+            found = {key: dict(self._staged[key]) for key in wanted if key in self._staged}
+        missing = [key for key in wanted if key not in found]
+        if not missing or not self.database_url:
+            return found
+        try:
+            with self._connect(self.database_url) as connection:
+                rows = connection.execute(_SELECT_ENTRIES_SQL, (missing,)).fetchall()
+        except Exception:
+            _LOGGER.warning("Cover provider cache batch read failed keys=%d", len(missing), exc_info=True)
+            return found
+        for row in rows:
+            key, payload = (row["cache_key"], row["payload"]) if isinstance(row, dict) else row
+            if isinstance(payload, dict):
+                found[str(key)] = dict(payload)
+        return found
+
     def set(self, key: str, value: dict[str, object]) -> None:
         with self._lock:
             self._staged.pop(key, None)
@@ -128,6 +149,9 @@ class CoverSearchCache:
 
 
 _SELECT_ENTRY_SQL = "select payload from library.cover_provider_cache_entries where cache_key = %s"
+_SELECT_ENTRIES_SQL = (
+    "select cache_key, payload from library.cover_provider_cache_entries where cache_key = any(%s)"
+)
 _UPSERT_ENTRIES_SQL = """
     insert into library.cover_provider_cache_entries (cache_key, payload, updated_at)
     select entry.key, entry.value, now() from jsonb_each(%s::jsonb) as entry

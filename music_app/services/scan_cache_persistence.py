@@ -891,7 +891,8 @@ class PostgresScanCacheAdapter:
                     "Inventory changed while cover selection was prepared."
                 )
             expected_cover_state_guard = expected_cover_state is not None or normalized_expected_origin is not None
-            if not reject_if_user_controlled and not expected_cover_state_guard:
+            increments_after_update = reject_if_user_controlled or expected_cover_state_guard
+            if not increments_after_update:
                 connection.execute(_increment_cover_mutation_revision_sql())
             result_row = _first_row(
                 connection.execute(
@@ -906,6 +907,11 @@ class PostgresScanCacheAdapter:
                     ),
                     {
                         "track_paths": normalized_track_paths,
+                        # The changed rows carry the cover revision this write produces
+                        # (current, plus the increment that follows a guarded update), so
+                        # a scan saving meanwhile keeps this newer cover (save_snapshot).
+                        # The advisory lock above orders cover writes.
+                        "cover_revision_after_write_offset": int(increments_after_update),
                         "selected_cover_path": str(resolved_cover_path) if resolved_cover_path else None,
                         "cover_revision": str(cover_revision) if cover_revision else None,
                         **({"local_cover_width": local_cover_width, "local_cover_height": local_cover_height} if has_local_dimensions else {}),
@@ -956,7 +962,7 @@ class PostgresScanCacheAdapter:
                     "track_file_rows_updated": 0,
                     "blocked_by_expected_cover_state": True,
                 }
-            if reject_if_user_controlled or expected_cover_state_guard:
+            if increments_after_update:
                 connection.execute(_increment_cover_mutation_revision_sql())
             if (
                 input_path_count != len(normalized_track_paths)
@@ -1851,6 +1857,7 @@ class PostgresScanCacheAdapter:
         publication_started_at = perf_counter()
         committed_relation_state: dict[str, object] | None = None
         repaired_cover_entries: dict[str, dict[str, object]] = {}
+        newer_cover_selections: dict[str, dict[str, object]] = {}
         with self._connect_to_database() as connection:
             prepared_cover_mutation_revision = expected_cover_mutation_revision
             prepared_inventory_mutation_revision = expected_inventory_mutation_revision
@@ -1886,26 +1893,50 @@ class PostgresScanCacheAdapter:
                     if str(key).strip()
                 }
             )
-            albums = self._build_albums(
-                _file_cache_with_inferred_blank_album_memberships(file_cache),
-                effective_separate_release_keys,
+            def inventory_rows(entries: dict[str, dict[str, object]]):
+                built_albums = self._build_albums(
+                    _file_cache_with_inferred_blank_album_memberships(entries),
+                    effective_separate_release_keys,
+                )
+                return built_albums, _inventory_rows_from_albums(entries, built_albums)
+
+            albums, (artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows) = (
+                inventory_rows(file_cache)
             )
-            artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows = _inventory_rows_from_albums(
-                file_cache,
-                albums,
-            )
+            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(relation_projection_advisory_lock_sql())
+            _ensure_bootstrap_context(connection)
+            if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:
+                # Covers were saved while this scan ran (the cover lookup runs during
+                # scans). Keep the scan and take those newer covers instead of
+                # discarding everything it read.
+                newer_cover_entries = dict(
+                    hydrated
+                    for row in connection.execute(
+                        _load_file_entries_sql(cover_changed_after=True),
+                        {"source": _SOURCE, "cover_changed_after": prepared_cover_mutation_revision},
+                    ).fetchall()
+                    if (hydrated := _hydrated_file_entry(_row_mapping(row))) is not None
+                )
+                merged_file_cache = _with_newer_cover_selections(file_cache, newer_cover_entries)
+                if merged_file_cache is not file_cache:
+                    newer_cover_selections = {
+                        path: {
+                            field: merged_file_cache[path].get(field)
+                            for field in (*_SCAN_ENTRY_COVER_SELECTION_FIELDS, *_SCAN_ENTRY_COVER_SIZE_FIELDS)
+                        }
+                        for path in newer_cover_entries
+                        if path in merged_file_cache
+                    }
+                    file_cache = merged_file_cache
+                    albums, (artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows) = (
+                        inventory_rows(file_cache)
+                    )
             current_private_paths = [
                 str(row["private_path"])
                 for row in track_file_rows
                 if str(row.get("private_path") or "")
             ]
-            connection.execute(_inventory_publication_advisory_lock_sql())
-            connection.execute(relation_projection_advisory_lock_sql())
-            _ensure_bootstrap_context(connection)
-            if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:
-                raise ScanCachePublicationSuperseded(
-                    "Cover selection changed while the scan snapshot was being prepared."
-                )
             if (
                 _load_inventory_mutation_revision(connection)
                 != prepared_inventory_mutation_revision
@@ -2084,9 +2115,13 @@ class PostgresScanCacheAdapter:
                 before_commit(connection)
             if publication_commit_guard is not None:
                 publication_commit_guard(connection.commit)
-        if repaired_cover_entries:
+        if repaired_cover_entries or newer_cover_selections:
+            # The caller applies these to the in-memory library, so it shows the
+            # covers saved during the scan as well as repaired ones.
             committed_relation_state = dict(committed_relation_state or {})
-            committed_relation_state["repaired_cover_entries"] = repaired_cover_entries
+            committed_relation_state["repaired_cover_entries"] = {
+                **newer_cover_selections, **repaired_cover_entries,
+            }
         return committed_relation_state
 
     def _connect_to_database(self) -> Any:
@@ -3943,6 +3978,39 @@ def _append_featured_artist_row(
             "metadata": _jsonb({"source": source}),
         }
     )
+
+
+# Cover choice fields a cover save owns on a track's scan entry.
+_SCAN_ENTRY_COVER_SELECTION_FIELDS = (
+    "cover_path", "cover_revision", "cover_selection_origin", "cover_selection_provenance",
+    "remote_cover_url", "remote_cover_thumbnail_url", "remote_cover_source",
+    "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
+)
+_SCAN_ENTRY_COVER_SIZE_FIELDS = ("local_cover_width", "local_cover_height")
+
+
+def _with_newer_cover_selections(
+    file_cache: dict[str, dict[str, object]],
+    newer_cover_entries: dict[str, dict[str, object]],
+) -> dict[str, dict[str, object]]:
+    """The scan's entries with cover choices saved after the scan prepared; the same dict when none apply.
+
+    Only the cover choice is taken; everything else the scan read stays. The stored
+    cover size is taken too, or dropped when the save did not measure the new cover.
+    """
+    changed = {path: newer for path, newer in newer_cover_entries.items() if path in file_cache}
+    if not changed:
+        return file_cache
+    merged = dict(file_cache)
+    for path, newer in changed.items():
+        entry = {**file_cache[path], **{field: newer.get(field) for field in _SCAN_ENTRY_COVER_SELECTION_FIELDS}}
+        for field in _SCAN_ENTRY_COVER_SIZE_FIELDS:
+            if field in newer:
+                entry[field] = newer[field]
+            else:
+                entry.pop(field, None)
+        merged[path] = entry
+    return merged
 
 
 def _file_entries_by_path(file_cache: dict[str, dict[str, object]]) -> dict[str, dict[str, object]]:
@@ -6504,6 +6572,8 @@ def _persist_local_cover_selection_sql(
                 )
         """
     )
+    # A new cover without a measured size also drops the track's old size, so the
+    # cover planner measures the new image instead of trusting a stale size.
     file_entry_metadata = (
         """
                   coalesce(
@@ -6530,6 +6600,8 @@ def _persist_local_cover_selection_sql(
                       '{}'::jsonb
                     )
                     - array[
+                      'local_cover_width',
+                      'local_cover_height',
                       'remote_cover_url',
                       'remote_cover_thumbnail_url',
                       'remote_cover_source',
@@ -6620,8 +6692,15 @@ def _persist_local_cover_selection_sql(
                 __FILE_ENTRY_METADATA__
               ),
             true
+          ) || jsonb_build_object(
+            'cover_mutation_revision',
+            coalesce((
+              select nullif(library.libraries.metadata ->> 'cover_mutation_revision', '')::bigint
+              from library.libraries
+              where library.libraries.id = bootstrap_context.library_id
+            ), 0) + %(cover_revision_after_write_offset)s::bigint
           )
-          from album_track_files
+          from album_track_files, bootstrap_context
           where library.local_track_files.id = album_track_files.track_file_id
             and exists (select 1 from updated_albums)
           returning library.local_track_files.id
@@ -6816,10 +6895,17 @@ def _load_cover_selections_sql() -> str:
     """
 
 
-def _load_file_entries_sql(*, targeted_albums: bool = False, targeted_paths: bool = False) -> str:
+def _load_file_entries_sql(
+    *, targeted_albums: bool = False, targeted_paths: bool = False, cover_changed_after: bool = False,
+) -> str:
     album_filter = "and library.local_albums.album_key = any(%(album_keys)s::text[])" if targeted_albums else ""
     if targeted_paths:
         album_filter += " and library.local_track_files.private_path = any(%(paths)s::text[])"
+    if cover_changed_after:
+        album_filter += (
+            " and (library.local_track_files.metadata ->> 'cover_mutation_revision')::bigint"
+            " > %(cover_changed_after)s::bigint"
+        )
     album_metadata_selection = (
         "library.local_albums.metadata as album_metadata,"
         if targeted_albums

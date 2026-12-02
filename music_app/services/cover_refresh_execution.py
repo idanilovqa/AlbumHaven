@@ -5,7 +5,7 @@ import logging
 import os
 import uuid
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -587,20 +587,11 @@ def _run_cover_jobs(
         for job in reachable_jobs if job.get("selected_cover_path")
     }
 
-    mixed_folder_jobs = {
-        id(job) for job in reachable_jobs
-        if len({
-            entry["album_id"] for path in job.get("track_paths") or []
-            if isinstance(entry := file_cache.get(str(path)), dict)
-            and type(entry.get("album_id")) is int and entry["album_id"] > 0
-        }) > 1
-    }
     # Jobs without a known album id are resolved together, over one connection,
-    # not with one query per job.
+    # not with one query per job. Planning already left out mixed-album folders.
     unresolved_jobs = [
         job for job in reachable_jobs
-        if id(job) not in mixed_folder_jobs
-        and not (isinstance(job.get("album_id"), int) and job["album_id"] > 0)
+        if not (isinstance(job.get("album_id"), int) and job["album_id"] > 0)
     ]
     resolved_album_ids: dict[int, int | None] = {}
     if unresolved_jobs:
@@ -615,8 +606,6 @@ def _run_cover_jobs(
         except Exception as exc:
             logger.warning("Automatic candidate snapshot album lookup failed error=%r", exc)
     for job in reachable_jobs:
-        if id(job) in mixed_folder_jobs:
-            continue
         album_id = job.get("album_id")
         try:
             repository = AlbumCoverCandidateSnapshotRepository(config)
@@ -1035,16 +1024,50 @@ def _run_cover_jobs(
                 "message": _library_root_unavailable_message(label),
                 "resolver_trace": [],
             })
-    not_searched = mixed_folder_jobs | set(unreachable_roots)
-    for index, job in enumerate(jobs, start=1):
-        if id(job) in mixed_folder_jobs:
-            apply_job_result(index, job, None, False, {
-                "reason": "mixed_album_folder",
-                "selection_conflict": True,
-                "resolver_trace": [],
-            })
-    if effective_job_workers > 1:
-        for index, job in enumerate(jobs, start=1):
+    not_searched = set(unreachable_roots)
+    def stop_before(job) -> bool:
+        # A running scan does not stop the lookup (a scan keeps covers saved while it
+        # runs); a newer scan, which advances the generation, or a cancel does.
+        current_state = get_state()
+        if scan_generation is not None and int(current_state.get("scan_generation") or 0) != scan_generation:
+            logger.warning(
+                "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s scan_in_progress=%s current_generation=%s expected_generation=%s",
+                str(job.get("folder") or ""),
+                str(job.get("artist") or ""),
+                str(job.get("album") or ""),
+                "scan_generation_changed",
+                bool(current_state.get("scan_in_progress")),
+                int(current_state.get("scan_generation") or 0),
+                scan_generation,
+            )
+            return True
+        if cover_generation is not None and int(current_state.get("cover_generation") or 0) != cover_generation:
+            logger.warning(
+                "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s current_cover_generation=%s expected_cover_generation=%s",
+                str(job.get("folder") or ""),
+                str(job.get("artist") or ""),
+                str(job.get("album") or ""),
+                "cover_generation_changed",
+                int(current_state.get("cover_generation") or 0),
+                cover_generation,
+            )
+            return True
+        return False
+
+    # At most `effective_job_workers` albums are searched at once. The next album
+    # starts only after one finishes, and only while the run is still current, so
+    # a cancel or a new scan stops the queue within one album per worker.
+    queue = ((index, job) for index, job in enumerate(jobs, start=1) if id(job) not in not_searched)
+    stopped = False
+
+    def start_next(executor, in_flight) -> None:
+        nonlocal stopped
+        if stopped or provider_outcome_error is not None:
+            return
+        for index, job in queue:
+            if stop_before(job):
+                stopped = True
+                return
             logger.verbose(
                 "Cover fetch queue item index=%s total=%s artist=%r album=%r year=%r folder=%r track_count=%s force_search=%s",
                 index,
@@ -1056,114 +1079,16 @@ def _run_cover_jobs(
                 len(job.get("track_paths") or []),
                 force_search,
             )
-        with ThreadPoolExecutor(max_workers=effective_job_workers, thread_name_prefix="albumhaven-cover-job") as executor:
-            future_map = {
-                executor.submit(
-                    # In the run's context, so the job's cover commits share its connection.
-                    contextvars.copy_context().run,
-                    execute_cover_job,
-                    job=job,
-                    image_extensions=image_extensions,
-                    user_agent=user_agent,
-                    cover_cache=cover_cache,
-                    force_search=force_search,
-                    allow_apple_web_fallback=allow_apple_web_fallback,
-                    allow_apple_web_fallback_when_has_cover=allow_apple_web_fallback_when_has_cover,
-                    negative_cache_ttl_seconds=negative_cache_ttl_seconds,
-                    enabled_provider_groups=config.get("COVER_PROVIDER_GROUPS"),
-                    config=config,
-                    candidate_callback=candidate_callbacks.get(id(job)),
-                    automatic_write_is_current=owns_progress,
-                    expected_inventory_mutation_revision=expected_inventory_mutation_revision,
-                    cache_lock=cache_lock,
-                    search_run=search_run,
-                ): (index, job)
-                for index, job in enumerate(jobs, start=1)
-                if id(job) not in not_searched
-            }
-            for future in as_completed(future_map):
-                _index, job = future_map[future]
-                try:
-                    cover_path, downloaded, detail = future.result()
-                except Exception as exc:
-                # A guarded persistence failure or provider exception belongs to
-                # this album only. Record it as a terminal outcome and continue
-                # the queue instead of aborting the entire cover pass.
-                    logger.warning(
-                    "Cover job failed album_id=%s folder=%r error=%r",
-                    job.get("album_id"),
-                    str(job.get("folder") or ""),
-                    exc,
-                )
-                    finish_job(
-                        _index,
-                        job,
-                        None,
-                        False,
-                        {
-                            "reason": "exception",
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                            "resolver_trace": [],
-                        },
-                    )
-                    continue
-                finish_job(_index, job, cover_path, downloaded, detail)
-    else:
-        for index, job in enumerate(jobs, start=1):
-            if id(job) in not_searched:
-                continue
-            current_state = get_state()
-            if scan_generation is not None and (
-                current_state.get("scan_in_progress")
-                or int(current_state.get("scan_generation") or 0) != scan_generation
-            ):
-                logger.warning(
-                    "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s scan_in_progress=%s current_generation=%s expected_generation=%s",
-                    str(job.get("folder") or ""),
-                    str(job.get("artist") or ""),
-                    str(job.get("album") or ""),
-                    "scan_generation_changed",
-                    bool(current_state.get("scan_in_progress")),
-                    int(current_state.get("scan_generation") or 0),
-                    scan_generation,
-                )
-                changed = False
-                break
-            if cover_generation is not None and int(current_state.get("cover_generation") or 0) != cover_generation:
-                logger.warning(
-                    "Cover fetch aborted before folder=%r artist=%r album=%r reason=%s current_cover_generation=%s expected_cover_generation=%s",
-                    str(job.get("folder") or ""),
-                    str(job.get("artist") or ""),
-                    str(job.get("album") or ""),
-                    "cover_generation_changed",
-                    int(current_state.get("cover_generation") or 0),
-                    cover_generation,
-                )
-                changed = False
-                break
-
-            folder = job["folder"]
-            artist = str(job.get("artist") or "")
-            album = str(job.get("album") or "")
-            logger.verbose(
-                "Cover fetch queue item index=%s total=%s artist=%r album=%r year=%r folder=%r track_count=%s force_search=%s",
-                index,
-                len(jobs),
-                artist,
-                album,
-                job.get("year"),
-                str(folder),
-                len(job.get("track_paths") or []),
-                force_search,
-            )
             with cache_lock:
                 if owns_progress():
-                    library_state["covers_current_folder"] = str(folder)
+                    library_state["covers_current_folder"] = str(job["folder"])
                     library_state["covers_processed"] = max(
                         int(library_state.get("covers_processed") or 0), index
                     )
-            cover_path, downloaded, detail = execute_cover_job(
+            future = executor.submit(
+                # In the run's context, so the job's cover commits share its connection.
+                contextvars.copy_context().run,
+                execute_cover_job,
                 job=job,
                 image_extensions=image_extensions,
                 user_agent=user_agent,
@@ -1180,9 +1105,40 @@ def _run_cover_jobs(
                 cache_lock=cache_lock,
                 search_run=search_run,
             )
-            finish_job(index, job, cover_path, downloaded, detail)
-            if provider_outcome_error is not None:
-                break
+            in_flight[future] = (index, job)
+            return
+
+    with ThreadPoolExecutor(max_workers=effective_job_workers, thread_name_prefix="albumhaven-cover-job") as executor:
+        in_flight: dict[object, tuple[int, dict[str, object]]] = {}
+        for _ in range(effective_job_workers):
+            start_next(executor, in_flight)
+        while in_flight:
+            done, _pending = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done:
+                index, job = in_flight.pop(future)
+                try:
+                    cover_path, downloaded, detail = future.result()
+                except Exception as exc:
+                    # A guarded persistence failure or provider exception belongs to
+                    # this album only. Record it as a terminal outcome and continue
+                    # the queue instead of aborting the entire cover pass.
+                    logger.warning(
+                        "Cover job failed album_id=%s folder=%r error=%r",
+                        job.get("album_id"),
+                        str(job.get("folder") or ""),
+                        exc,
+                    )
+                    cover_path, downloaded, detail = None, False, {
+                        "reason": "exception",
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "resolver_trace": [],
+                    }
+                finish_job(index, job, cover_path, downloaded, detail)
+                start_next(executor, in_flight)
+    if stopped:
+        # A stale run publishes nothing, even if an album already in flight finished after the stop.
+        changed = False
 
     if provider_outcome_error is not None:
         raise provider_outcome_error

@@ -217,7 +217,7 @@ class Config:
     )
     BULK_COVER_JOB_WORKERS = max(
         1,
-        int(os.environ.get("MUSIC_BULK_COVER_JOB_WORKERS", "1")),
+        int(os.environ.get("MUSIC_BULK_COVER_JOB_WORKERS", "3")),
     )
     CACHE_MAX_AGE_SECONDS = int(os.environ.get("MUSIC_CACHE_MAX_AGE_SECONDS", "0"))
     SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav"}

@@ -20,6 +20,7 @@ from music_app.services.cover_provider_deadline import (
     AutomaticCoverSearchFailed,
     classify_automatic_provider_failure,
     automatic_cover_budget_active,
+    extend_automatic_cover_deadline,
     remaining_automatic_cover_seconds,
 )
 
@@ -29,6 +30,12 @@ except ImportError:
     certifi = None
 
 _HTTP_TRACE_LOCAL = threading.local()
+# Shortest gap between two requests to one provider, shared by every album the
+# cover lookup searches at once. Apple's search has answered ~22 requests a minute
+# without refusing; Deezer allows 50 requests every 5 seconds.
+_SERVICE_REQUEST_INTERVAL_SECONDS = {"apple": 1.5, "deezer": 0.12}
+_SERVICE_PACE_LOCK = threading.Lock()
+_SERVICE_NEXT_ALLOWED_AT: dict[str, float] = {}
 _DEFAULT_LOGGER = logging.getLogger(__name__)
 _NO_WINDOW_CREATION_FLAGS = (
     getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -107,6 +114,31 @@ def _http_request_headers(
     return headers
 
 
+_PACED_REQUEST_CONTEXTS = ("search:", "artist-search:", "artist-id-search:", "artist-lookup:")
+
+
+def _wait_for_service_slot(service: str, context: str) -> None:
+    """Hold an automatic search until the provider's pace allows it.
+
+    The wait is the album's turn in line, not the provider being slow, so it is
+    given back to the album's time limit; an album whose time is already up
+    raises before it takes a turn that would push every later album back.
+    A lookup the owner starts is not paced.
+    """
+    interval = _SERVICE_REQUEST_INTERVAL_SECONDS.get(service)
+    if not interval or not context.startswith(_PACED_REQUEST_CONTEXTS) or not automatic_cover_budget_active():
+        return
+    remaining_automatic_cover_seconds(float("inf"))
+    with _SERVICE_PACE_LOCK:
+        now = time.monotonic()
+        slot = max(now, _SERVICE_NEXT_ALLOWED_AT.get(service, 0.0))
+        _SERVICE_NEXT_ALLOWED_AT[service] = slot + interval
+    delay = slot - now
+    if delay > 0:
+        time.sleep(delay)
+        extend_automatic_cover_deadline(delay)
+
+
 def _http_get_bytes(
     url: str,
     user_agent: str,
@@ -137,6 +169,7 @@ def _http_get_bytes(
         headers=headers,
     )
     ssl_context = _http_ssl_context()
+    _wait_for_service_slot(service, context)
     request_timeout = remaining_automatic_cover_seconds(15.0)
     try:
         with urllib.request.urlopen(request, timeout=request_timeout, context=ssl_context) as response:
@@ -205,9 +238,7 @@ def _http_get_bytes(
                 rate_limit_total=rate_limit_total,
             )
         status = int(getattr(exc, "code", 0) or 0)
-        apple_api_request = service == "apple" and context.startswith((
-            "search:", "artist-search:", "artist-id-search:", "artist-lookup:",
-        ))
+        apple_api_request = service == "apple" and context.startswith(_PACED_REQUEST_CONTEXTS)
         # API failures and denied requests cannot establish a no-match result.
         # Discovery pages and alternate artwork sizes may legitimately be absent.
         if automatic_cover_budget_active() and (
@@ -353,6 +384,9 @@ def _http_get_json(
             blocked_reason=str(meta.get("blocked_reason") or ""),
             retry_after_seconds=float(meta.get("retry_after_seconds") or 0.0),
         )
+        if meta.get("status") == "mirror_unavailable":
+            # The caller falls back to the public service; this is not a failed search.
+            return None
         if automatic_cover_budget_active() and meta.get("status") != "http_404":
             remaining_automatic_cover_seconds(float("inf"))
             raise AutomaticCoverSearchFailed()

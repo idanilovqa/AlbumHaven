@@ -1994,9 +1994,9 @@ def test_handoff_migration_preserves_rows_enforces_shape_and_retains_runtime_acc
     assert consumed["leaseMs"] == 30_000
 
 
-def measured_listen_body(client_id, claim_token, *, session_id, track, sequence=2):
+def measured_listen_body(client_id, claim_token, *, session_id, track, sequence=2, started=None):
     # An hour ago: Last.fm refuses a listen that started more than 14 days ago.
-    started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    started = started or datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
     return {
         "clientId": client_id, "claimToken": claim_token, **track,
         "title": "Track", "artist": "Owner", "album": "Album", "album_artist": "Owner",
@@ -2038,9 +2038,11 @@ def test_reference_listen_writes_store_the_same_history_as_path_writes(playback_
         "ref": {"playbackRef": reference},
     }
     sessions = {form: str(uuid4()) for form in forms}
+    # One start for both forms, so their stored times match even across a second boundary.
+    started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
     try:
         for form, track in forms.items():
-            body = measured_listen_body(client_id, token, session_id=sessions[form], track=track)
+            body = measured_listen_body(client_id, token, session_id=sessions[form], track=track, started=started)
             for effect, sequence in (("now-playing", 0), ("scrobble", 1), ("complete", 2)):
                 status, _, raw = run_asgi_request(playback_app, "POST", "/playback/session/" + effect,
                                                   json_body={**body, "sequence": sequence,

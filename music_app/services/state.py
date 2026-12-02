@@ -1312,8 +1312,9 @@ def refresh_library_for_state(
             ),
             force_search=force_search,
         ),
-        start_background_cover_refresh=lambda: start_background_cover_refresh_request(
+        start_background_cover_refresh=lambda scan_generation=None: start_background_cover_refresh_request(
             get_state=lambda: library_state,
+            scan_generation=scan_generation,
             cache_lock=_CACHE_LOCK,
             submit_cover_job=_COVER_EXECUTOR.submit,
             refresh_cover_artwork=lambda: refresh_cover_artwork_request(

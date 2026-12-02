@@ -403,6 +403,30 @@ def test_cancel_cover_refresh_status_returns_service_snapshot():
     assert library_state["covers_current_folder"] == ""
 
 
+@pytest.mark.parametrize(
+    ("scan_state", "starts"),
+    [
+        ({"scan_generation": 5, "scan_in_progress": True}, True),
+        # Cancelled (generation moved on) before the scan reached its lookup start.
+        ({"scan_generation": 6, "scan_in_progress": False}, False),
+    ],
+)
+def test_a_scan_starts_its_lookup_only_while_it_still_runs(scan_state, starts):
+    library_state = dict(scan_state)
+    submitted = []
+
+    cover_refresh_runtime.start_background_cover_refresh(
+        get_state=lambda: library_state,
+        submit_cover_job=submitted.append,
+        refresh_cover_artwork_worker=lambda: None,
+        cache_lock=threading.Lock(),
+        scan_generation=5,
+    )
+
+    assert bool(submitted) is starts
+    assert bool(library_state.get("covers_in_progress")) is starts
+
+
 def test_cancelled_cover_refresh_does_not_come_back_as_the_follow_up_pass():
     library_state = {"covers_in_progress": True, "background_cover_refresh_requested": True}
 

@@ -475,17 +475,27 @@ def start_background_cover_refresh(
     submit_cover_job: ExecutorSubmitter,
     refresh_cover_artwork_worker: Callable[[], None],
     app=None,
+    cache_lock=None,
+    scan_generation: int | None = None,
 ) -> None:
-    library_state = get_state()
-    if library_state.get("covers_in_progress"):
-        # Asked again while a pass runs (a scan started or saved): run once more
-        # after it, so albums the scan just found are looked up too.
-        library_state["background_cover_refresh_requested"] = True
-        return
-    library_state["background_cover_refresh_requested"] = False
-    library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
-    _reset_cover_refresh_progress(library_state, in_progress=True)
-    library_state["covers_run_mode"] = "background"
+    # A scan starting its lookup claims it under the lock and only while that scan
+    # still runs, so a scan cancelled meanwhile leaves no lookup behind.
+    with cache_lock if scan_generation is not None and cache_lock is not None else nullcontext():
+        library_state = get_state()
+        if scan_generation is not None and (
+            int(library_state.get("scan_generation") or 0) != scan_generation
+            or not library_state.get("scan_in_progress")
+        ):
+            return
+        if library_state.get("covers_in_progress"):
+            # Asked again while a pass runs (a scan started or saved): run once more
+            # after it, so albums the scan just found are looked up too.
+            library_state["background_cover_refresh_requested"] = True
+            return
+        library_state["background_cover_refresh_requested"] = False
+        library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
+        _reset_cover_refresh_progress(library_state, in_progress=True)
+        library_state["covers_run_mode"] = "background"
     try:
         submit_cover_job(refresh_cover_artwork_worker)
     except Exception as exc:
@@ -500,6 +510,7 @@ def start_background_cover_refresh_request(
     refresh_cover_artwork: RefreshRunner,
     app=None,
     cache_lock=None,
+    scan_generation: int | None = None,
 ) -> None:
     runner = build_background_cover_refresh_runner(
         get_state=get_state,
@@ -527,6 +538,8 @@ def start_background_cover_refresh_request(
         submit_cover_job=submit_cover_job,
         refresh_cover_artwork_worker=run_then_rerun_if_requested,
         app=app,
+        cache_lock=cache_lock,
+        scan_generation=scan_generation,
     )
 
 

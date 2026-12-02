@@ -545,9 +545,10 @@ def test_startup_rechecks_after_joining_a_refresh_that_published_nothing(monkeyp
     published = {"scopes": 0}
     calls = []
 
-    def prepare(*_args, **_kwargs):
+    def prepare(*_args, source_snapshot, **_kwargs):
         calls.append(threading.current_thread().name)
         if threading.current_thread().name == "refresh":
+            source_snapshot["token"] = (1, {"status": "stale"})
             refresh_started.set()
             release_refresh.wait(5)
             return {"built": 0}  # the relations were stale: nothing published
@@ -555,6 +556,8 @@ def test_startup_rechecks_after_joining_a_refresh_that_published_nothing(monkeyp
         return {"built": 8}
 
     monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready", prepare)
+    # The relations were rebuilt after the refresh started: the library is no longer at its snapshot.
+    monkeypatch.setattr(gallery, "_current_gallery_source_token", lambda *_args: (1, {"status": "ready"}))
     joined = _joining_future(monkeypatch)
     refresh = threading.Thread(target=gallery.ensure_gallery_projection_ready, args=(config,), name="refresh")
     refresh.start()
@@ -575,8 +578,9 @@ def test_startup_rechecks_after_joining_a_refresh_that_published_nothing(monkeyp
 
 def test_a_refresh_queued_after_a_scan_rebuilds_what_the_running_preparation_left_behind(monkeypatch):
     # FTC-OPS-016 (hosted, 2026-12-01): startup's preparation read the library before the scan's final
-    # publication and published its scopes a generation behind; the scan's refresh joined it. The joiner checks
-    # again once it ends and builds what is still missing; a later check with every scope current builds nothing.
+    # publication and published its scopes a generation behind; the scan's refresh joined it. The library is no
+    # longer at the snapshot startup started from, so the joiner checks again once it ends and builds what is
+    # still missing; a later check with every scope current builds nothing.
     import threading
 
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated-join"}
@@ -584,8 +588,9 @@ def test_a_refresh_queued_after_a_scan_rebuilds_what_the_running_preparation_lef
     current = {"scopes": 0}
     calls = []
 
-    def prepare(*_args, **_kwargs):
+    def prepare(*_args, source_snapshot, **_kwargs):
         calls.append(threading.current_thread().name)
+        source_snapshot["token"] = (1, None)
         if threading.current_thread().name == "startup":
             started.set()
             release.wait(5)
@@ -594,8 +599,9 @@ def test_a_refresh_queued_after_a_scan_rebuilds_what_the_running_preparation_lef
         return {"built": built}
 
     monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready", prepare)
+    monkeypatch.setattr(gallery, "_current_gallery_source_token", lambda *_args: (2, None))  # the scan published
     joined = _joining_future(monkeypatch)
-    owner = threading.Thread(target=gallery.ensure_gallery_projection_ready, args=(config,), name="startup")
+    owner =threading.Thread(target=gallery.ensure_gallery_projection_ready, args=(config,), name="startup")
     owner.start()
     assert started.wait(5)
     results = []

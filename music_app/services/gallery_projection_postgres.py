@@ -843,10 +843,11 @@ def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_me
 def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None):
     """Share one background preparation across startup and queued refreshes.
 
-    A caller that joins a preparation already running checks again once it ends: that preparation read the
-    library before this caller's change (a scan's final publication queues its refresh while startup is still
-    building, FTC-OPS-016), so its scopes can be a generation behind, or it published nothing while the
-    relations were not servable. The check is keyed header reads; only scopes still missing are built."""
+    A caller that joins a preparation already running takes its result when the library is still at the source
+    snapshot that preparation started from (keyed reads). When it changed meanwhile (a scan's final publication
+    queues its refresh while startup is still building, FTC-OPS-016), the preparation's scopes can be a
+    generation behind, or it published nothing while the relations were not servable: the joiner checks again
+    and builds only the scopes still missing."""
     from music_app.services.relation_projection_postgres import _raise_if_projection_cancelled
 
     if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
@@ -860,6 +861,7 @@ def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=No
         owns_preparation = future is None
         if owns_preparation:
             future = Future()
+            future.source_snapshot = {}
             _PREPARATIONS[identity] = future
     if not owns_preparation:
         while True:
@@ -870,13 +872,16 @@ def ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=No
             except FutureTimeoutError:
                 if future.done():
                     raise
-        del joined  # the shared preparation's result describes the library it read, not the current one
+        started_from = future.source_snapshot
+        if "token" in started_from and started_from["token"] == _current_gallery_source_token(config, connect):
+            return joined
         return ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
         )
     try:
         result = _ensure_gallery_projection_ready(
             config, connect=connect, cancel_requested=cancel_requested, view_state=view_state,
+            source_snapshot=future.source_snapshot,
         )
         future.set_result(result)
         return result
@@ -944,8 +949,33 @@ def finish_full_relation_publication(connection, config, relation_views):
                                      'Gallery changed during full relation publication.')
 
 
-def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None, allow_shared_seed=False):
+def _gallery_source_snapshot(connection):
+    """The projection context and the token of the library state a preparation reads from: its source
+    generation and relation metadata (keyed reads). Both are None without a context."""
+    context = gallery_projection_context(connection)
+    if not context:
+        return None, None
+    row = _first(connection.execute("""
+        select metadata #> '{scan_cache,relation_projection}' as relation_projection
+        from library.libraries where id = %(library_id)s
+    """, {"library_id": context["library_id"]})) or {}
+    return context, (context["generation"], row.get("relation_projection"))
+
+
+def _current_gallery_source_token(config, connect=None):
+    from music_app.services import library_browse_postgres as browse
+
+    repository = browse.PostgresLibraryBrowseRepository(config, connect=connect)
+    with repository._connect_to_database() as connection:
+        return _gallery_source_snapshot(connection)[1]
+
+
+def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=None, view_state=None,
+                                     allow_shared_seed=False, source_snapshot=None):
     """Publish each common scope from its own coherent source snapshot.
+
+    ``source_snapshot["token"]`` records the library state this preparation started from, before any source
+    read, so a caller that joined it can tell whether the library changed since.
 
     When every scope is already published from current relations, this returns
     before it loads the library's alias maps.
@@ -963,18 +993,16 @@ def _ensure_gallery_projection_ready(config, *, connect=None, cancel_requested=N
     scopes = ([view_state] if view_state is not None else
               [browse._root_sidebar_view_state(params) for params in common_gallery_scope_params()])
 
+    source_snapshot = {} if source_snapshot is None else source_snapshot
+
     def published_and_current():
         with repository._connect_to_database() as connection:
-            context = gallery_projection_context(connection)
+            context, source_snapshot["token"] = _gallery_source_snapshot(connection)
             if not context or not all(_ready_header(connection, context, state) for state in scopes):
                 return False
             # A ready header implies a complete relation structure, so the small
             # metadata object alone says whether a relation rebuild is still due.
-            row = _first(connection.execute("""
-                select metadata #> '{scan_cache,relation_projection}' as relation_projection
-                from library.libraries where id = %(library_id)s
-            """, {"library_id": context["library_id"]})) or {}
-            return not relation_projection_metadata_stale_reason(row.get("relation_projection"))
+            return not relation_projection_metadata_stale_reason(source_snapshot["token"][1])
 
     def publish_scopes():
         built = 0

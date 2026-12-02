@@ -359,7 +359,7 @@ export class GalleryActions {
         // parity-check: allow-read-only-measurement-evaluate -- read the rendered divider between the count and genre
         ? (await galleryContextSummaryDivider.evaluate((element) => (
           getComputedStyle(element, '::before').content
-        ))).replace(/^['"]|['"]$/gu, '')
+        ))).replace(/^none$/u, '').replace(/^['"]|['"]$/gu, '')
         : '',
       albumCount: String(await galleryContextSummaryCount.textContent() || '').trim(),
       titleLineAligned: titleBoxes.every(overlapsNameLine),

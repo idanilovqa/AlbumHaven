@@ -865,14 +865,19 @@ def test_empty_prepared_manual_refresh_finishes_without_provider_execution(runti
     assert logged[0]["jobs"] == []
 
 
-def test_a_background_pass_cancelled_after_reading_the_library_leaves_covers_idle(runtime_config, logger):
+# The pass reads its context before or after the cancel; it starts once its albums are chosen.
+@pytest.mark.parametrize("context_read", ["before the cancel", "after the cancel"])
+def test_a_background_pass_cancelled_while_it_prepares_leaves_covers_idle(runtime_config, logger, context_read):
     # Cancel Scan landed while the scan's lookup was choosing its albums (FTC-OPS-003E): the pass
     # then marked covers busy again, and its finish skipped the cancelled generation, so covers
     # stayed "in progress" with nothing running and the status menu never offered Full Rescan.
-    state = {"cover_generation": 3, "scan_generation": 4, "covers_in_progress": True}
+    # Claimed under generation 3, as start_background_cover_refresh leaves it.
+    state = {"cover_generation": 3, "covers_claimed_generation": 3, "scan_generation": 4, "covers_in_progress": True}
     lock = threading.Lock()
-    context = cover_refresh_runtime.build_cover_refresh_context(get_state=lambda: state, config=runtime_config)
+    build = lambda: cover_refresh_runtime.build_cover_refresh_context(get_state=lambda: state, config=runtime_config)
+    context = build() if context_read == "before the cancel" else None
     cover_refresh_runtime.cancel_cover_refresh(lambda: state, cache_lock=lock)
+    context = context or build()
 
     result = cover_refresh_runtime.execute_cover_refresh_request(
         context=context, cache_lock=lock, jobs=[{"folder": "Artist/Album"}],

@@ -283,9 +283,15 @@ def execute_cover_refresh_request(
             _start_cover_refresh_progress(current, queued_count=len(jobs))
     else:
         with cache_lock:
-            # Cancelled since this pass read the library: it must not mark covers busy again,
-            # since its finish leaves a generation moved on untouched.
-            if int(context.library_state.get("cover_generation") or 0) != context.cover_generation:
+            # A cancelled pass must not mark covers busy again: its finish leaves a generation
+            # that moved on untouched. It was cancelled once the generation moved on since it read
+            # the library, or, read after the cancel, since its lookup was started.
+            current_generation = int(context.library_state.get("cover_generation") or 0)
+            claimed_generation = context.library_state.get("covers_claimed_generation")
+            if current_generation != context.cover_generation or (
+                mode == "background" and claimed_generation is not None
+                and int(claimed_generation) != context.cover_generation
+            ):
                 return _empty_cover_refresh_result(include_job_results=include_job_results_when_empty)
             _start_cover_refresh_progress(context.library_state, queued_count=len(jobs))
     with cache_lock:
@@ -500,6 +506,8 @@ def start_background_cover_refresh(
         library_state["background_cover_refresh_requested"] = False
         claimed_generation = int(library_state.get("cover_generation") or 0) + 1
         library_state["cover_generation"] = claimed_generation
+        # The pass reads its generation once it runs; this is the one it was started under.
+        library_state["covers_claimed_generation"] = claimed_generation
         _reset_cover_refresh_progress(library_state, in_progress=True)
         library_state["covers_run_mode"] = "background"
 

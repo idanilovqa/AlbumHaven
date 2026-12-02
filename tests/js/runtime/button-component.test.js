@@ -245,3 +245,15 @@ test('external service link CSS uses panel text, a non-colour cue and the real s
     assert.doesNotMatch(body, /filter/, `${selector}: the MusicBrainz hexagon is never recoloured`);
   }
 });
+
+test('the indicator dot is one solid fill with no ring, hidden while its button holds an open menu', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
+  const dotRule = css.match(/\[data-indicator='dot'\]::before \{([^}]*)\}/);
+  assert.ok(dotRule, 'the shared dot rule exists');
+  assert.match(dotRule[1], /background: var\(--appearance-info, #64a8ff\);/);
+  assert.doesNotMatch(dotRule[1], /box-shadow|border(?!-radius)|outline/, 'the dot has no ring or outline');
+  assert.match(css, /\[data-indicator='dot'\]\[aria-expanded='true'\]::before \{ content: none; \}/,
+    'the dot waits until the menu it opens closes');
+  const mobileCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
+  assert.doesNotMatch(mobileCss, /#mobile-search-button::before/, 'no page-local copy of the dot rule');
+});

@@ -88,7 +88,6 @@ html[data-client-profile="mobile"] :is([data-open-track-modal-duplicate-folder],
   .app-bar-offline:focus .app-bar-offline__full .offline-notice__text { white-space: normal; }
   .app-bar-offline__full { display: none; }
   #mobile-search-button { position: relative; }
-  .app-bar--library.is-search-open #mobile-search-button::before { content: none; }
   .app-bar--library .search-field {
     font-size: 16px; --search-field-height: 40px; --search-field-radius: 12px;
     --search-field-background: var(--appearance-panel-control, var(--app-control));

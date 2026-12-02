@@ -137,8 +137,8 @@ border-right-color: transparent;
 border-radius: 50%;
 animation: spin 0.8s linear infinite;
 }
-/* Indicator dot (owner-approved 2026-12-01): a state marker on a compact icon button, such as an
-   active search or a hidden gallery source. Its app-bar ring keeps it readable on every palette. */
+/* Indicator dot (owner-approved 2026-12-01): a solid state marker on a compact icon button, such as an
+   active search or a hidden gallery source. It waits while the button's own menu or field is open. */
 :is(.action-button, .search-field-button)[data-indicator='dot'] { position: relative; }
 :is(.action-button, .search-field-button)[data-indicator='dot']::before {
 content: '';
@@ -149,9 +149,9 @@ width: 8px;
 height: 8px;
 border-radius: 50%;
 background: var(--appearance-info, #64a8ff);
-box-shadow: 0 0 0 2px var(--app-chrome);
 pointer-events: none;
 }
+:is(.action-button, .search-field-button)[data-indicator='dot'][aria-expanded='true']::before { content: none; }
 .action-button--round { border-radius: 50%; }
 .action-button:hover:not(:disabled):not([aria-disabled='true']) {
 border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173));

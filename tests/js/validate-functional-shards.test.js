@@ -25,7 +25,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['metadata-mutations', 16],
   ['playback-utilities-1', 25],
   ['playback-utilities-2', 26],
-  ['playback-utilities-3', 20],
+  ['playback-utilities-3', 26],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -124,7 +124,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 209-case assignment', () => {
+test('functional shard contract pins the approved eight-way 215-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +138,7 @@ test('functional shard contract pins the approved eight-way 209-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 209);
+  assert.equal(total, 215);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -899,6 +899,12 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     waveInvocations(1).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover',
+      'FTC-ALBUM-DETAILS-030 two fingers pinch the full cover in and out, and below fit it rests at fit',
+      'FTC-ALBUM-DETAILS-031 a pinch goes on from a double tap zoom, out and in',
+      'FTC-ALBUM-DETAILS-032 a double tap still zooms out and in after a pinch',
+      'FTC-ALBUM-DETAILS-033 one finger drags the zoomed cover, which stays zoomed where it is left',
+      'FTC-ALBUM-DETAILS-034 a swipe at fit moves to the next and the previous gallery cover',
+      'FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit',
       'FTC-PLAYBACK-TAKEOVER-004 after a playing browser closes without a word, the first press in another browser plays the song and never stops it',
       'FTC-SETTINGS-H04 Period includes complete local dates across skipped midnight',
       'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import',
@@ -995,7 +1001,7 @@ validatorTest('all eight shards use explicit effect-compatible wave budgets', ()
     ['metadata-mutations', { cases: 16, waves: [1, 2, 3] }],
     ['playback-utilities-1', { cases: 25, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 26, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-3', { cases: 20, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-3', { cases: 26, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

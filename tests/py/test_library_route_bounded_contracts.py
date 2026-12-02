@@ -17,7 +17,7 @@ import pytest
 
 from music_app.services import library_roots as library_roots_module
 from music_app.services.library_roots import normalize_library_root_settings
-from tests.py.asgi_testing import create_test_asgi_app, decode_json, run_asgi_request
+from tests.py.asgi_testing import InMemoryTrackReferences, create_test_asgi_app, decode_json, run_asgi_request
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
@@ -545,7 +545,10 @@ def test_repair_album_route_contract_reads_only_the_repaired_album_at_production
         result = decode_json(body)
         if repair == "separate-release":
             assert saved_separate_keys[-1] == {"broadcast::tender buttons"}
-            assert {track["path"] for album in result["updated_albums"] for track in album["tracks"]} == set(album_paths)
+            # Responses name each track by its reference.
+            assert {track["path"] for album in result["updated_albums"] for track in album["tracks"]} == {
+                InMemoryTrackReferences.reference(path) for path in album_paths
+            }
             # The release now splits by year, in the response and in the published albums.
             assert result["updated_problematic_album"]["key"] == "broadcast::tender buttons::year::2005"
             assert library_album_index(library_app.state.library_state).album("broadcast::tender buttons::year::2005")
@@ -719,7 +722,10 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             status, _headers, body = run_asgi_request(library_app, "POST", "/utilities/edit-tags", json_body=payload)
         assert status == 200, body
         result = decode_json(body)
-        assert result["ok"] is True and result["changed_files"] == [{"path": moved, "fields": sorted(update)}]
+        assert result["ok"] is True
+        assert [(item["path"], item["fields"]) for item in result["changed_files"]] == [
+            (InMemoryTrackReferences.reference(moved), sorted(update))
+        ]
         assert save_task_result(result["save_task_id"])["status"] == "completed"
         # Persisted and published: the store holds the edit, and the live cache
         # entry and the published albums reflect it.

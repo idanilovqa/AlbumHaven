@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
 
@@ -28,6 +30,7 @@ def _complete_payload(
     total_listened_seconds: object = 180,
     max_contiguous_seconds: object = 180,
     scrobbled: bool = False,
+    age_seconds: int = 240,
 ) -> dict[str, object]:
     return {
         "path": "C:/Music/Artist/Album/Song.flac",
@@ -37,7 +40,7 @@ def _complete_payload(
         "album_artist": "Artist",
         "started_at": "2026-05-13T12:00:00+00:00",
         "ended_at": "2026-05-13T12:04:00+00:00",
-        "started_at_unix": 100,
+        "started_at_unix": int(time.time()) - age_seconds,
         "duration_seconds": duration_seconds,
         "total_listened_seconds": total_listened_seconds,
         "max_contiguous_seconds": max_contiguous_seconds,
@@ -134,3 +137,51 @@ def test_measured_completion_retries_only_a_failure_last_fm_cannot_have_recorded
         stored["scrobble_submission_state"], stored["scrobble_retryable"], stored["sync_problem"]["status"]
     ) == expected
     assert stored["scrobble_retry_count"] == 1
+
+
+@pytest.mark.parametrize(("age_days", "submitted"), [(13, True), (15, False)])
+def test_a_listen_last_fm_can_no_longer_take_is_stored_too_old_and_never_submitted(monkeypatch, age_days, submitted):
+    from contextlib import nullcontext
+
+    from music_app.services import lastfm_sync_bridge
+    from music_app.services.listen_history import is_meaningful_listen_session
+
+    stored: dict[str, object] = {}
+    submissions = []
+    woken = []
+    monkeypatch.setattr(lastfm_sync_bridge, "measured_provider_guard", lambda *_args, **_kwargs: nullcontext())
+    monkeypatch.setattr(lastfm_sync_bridge, "wake_lastfm_retry", lambda: woken.append(True))
+
+    def append_entry(_config, entry, **_scope):
+        stored.update(entry, id="listen-1")
+        return dict(stored)
+
+    def update_entry(_config, _entry_id, updates, **_scope):
+        stored.update(updates)
+        return dict(stored)
+
+    payload = {
+        **_complete_payload(age_seconds=age_days * 86400),
+        "measurement_version": "rendered-pcm-v1",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "session_id": "22222222-2222-4222-8222-222222222222",
+        "sequence": 1, "finalized": True,
+        "measured_listened_seconds": 180.0, "max_measured_contiguous_seconds": 180.0,
+    }
+    response, status = lastfm_sync_bridge.record_playback_session_complete(
+        {}, payload, account_id=1, library_id=1, lastfm_session=object(), user_timezone="UTC",
+        normalize_playback_track_payload=lambda value: value,
+        is_meaningful_listen_session=is_meaningful_listen_session,
+        append_listen_history_entry=append_entry, update_listen_history_entry=update_entry,
+        scrobble_track=lambda *_args, **_kwargs: submissions.append(True),
+        log_lastfm_scrobble_event=lambda *_args, **_kwargs: None,
+    )
+
+    assert status == 200
+    assert bool(submissions) is submitted
+    if not submitted:
+        assert response["scrobbled"] is False and response["scrobble_attempted"] is False
+        assert response["scrobble_error"] == "Listened more than 14 days ago; Last.fm no longer accepts it"
+        assert (stored["scrobble_submission_state"], stored["scrobble_retryable"], stored["sync_problem"]["status"]) == (
+            "too_old", False, "too_old")
+        assert woken == [], "the retry worker never waits on a listen Last.fm cannot take"

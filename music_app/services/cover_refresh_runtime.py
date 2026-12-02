@@ -84,6 +84,7 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
     finished = None if pending_handoff else library_state.get("covers_finished_monotonic")
     elapsed = max(0.0, (finished or now) - started) if started is not None else None
     processed = 0 if pending_handoff else int(library_state.get("covers_processed") or 0)
+    current_folder = "" if pending_handoff else str(library_state.get("covers_current_folder") or "")
     completed = 0 if pending_handoff else int(
         library_state.get("covers_completed", processed) or 0
     )
@@ -109,7 +110,9 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
         "covers_total": total,
         "covers_downloaded": 0 if pending_handoff else int(library_state.get("covers_downloaded") or 0),
         "covers_change_revision": int(library_state.get("covers_change_revision") or 0),
-        "covers_current_folder": "" if pending_handoff else library_state.get("covers_current_folder") or "",
+        "covers_current_folder": current_folder,
+        # Anyone may see the folder's name; its location only actors who may read paths.
+        "covers_current_folder_name": current_folder.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1],
     }
 
 

@@ -66,6 +66,8 @@ run_phone() {
 
 outage=0
 run_phone PhoneOutageAndFocusTest || outage=$?
+controls=0
+run_phone MediaControlsTest || controls=$?
 
 playing="$reports/web-playing"
 rm -f "$playing"
@@ -87,4 +89,4 @@ run_phone PhoneWebHandoverTest || phone=$?
 web_status=0
 wait "$web" || web_status=$?
 cp -r "$root/test-results/playwright-artifacts/android-handover" "$reports/web" 2>/dev/null || true
-test "$outage" -eq 0 && test "$phone" -eq 0 && test "$web_status" -eq 0
+test "$outage" -eq 0 && test "$controls" -eq 0 && test "$phone" -eq 0 && test "$web_status" -eq 0

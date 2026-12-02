@@ -3,6 +3,7 @@ import {
   expectPostgresBrowse,
   expectStartupProjectionRebuilt,
 } from '../helpers/artistAliasParityHelpers.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 const COMPILATION_LEAD = 'Compilation Signal Lead';
 const COMPILATION_GUEST = 'Compilation Signal Guest';
@@ -45,7 +46,8 @@ test('FTC-TAGS-027 loads every disc when expanding an indexed album folder', { t
     await tagEditorActions.loadAllFilesFromFolder({ expectedTrackCount: 18 });
     const payload = await (await responsePromise).json();
 
-    const paths = await tagEditorActions.readTrackPaths();
+    // Rows name their files by reference; each is compared as the fixture file it names.
+    const paths = await withTrackPaths(await tagEditorActions.readTrackPaths());
     expect(paths.some((path) => /[\\/]Disc 1[\\/]/u.test(path))).toBe(true);
     expect(paths.some((path) => /[\\/]Disc 2[\\/]/u.test(path))).toBe(true);
     expect(payload.folder_path).toMatch(

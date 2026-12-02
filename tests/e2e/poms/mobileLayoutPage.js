@@ -23,6 +23,7 @@ export class MobileLayoutPage {
     this.libraryButton = page.locator('#mobile-library-button');
     this.sourcesButton = page.locator('#gallery-sources-button');
     this.sourceFilterEmpty = page.locator('[data-gallery-source-filter-empty]');
+    this.selectedTreeArtist = page.locator('#sidebar-list [data-sidebar-artist].active');
     this.artistRail = page.locator('#shell-navigation-rail');
     this.closeArtistRail = this.artistRail.locator('[data-close-artists-drawer]');
     this.artistPlaceholderTabs = page.locator('[data-mobile-library-mode]');

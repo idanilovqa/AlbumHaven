@@ -2743,3 +2743,21 @@ test('paged source hydration retains navigation location but captures continuati
   assert.equal(c.state.view.gallery_page_scope.gallery_scope, 'all');
   assert.deepEqual(Array.from(c.state.view.gallery_page_scope.visible_library_categories), ['hoard']);
 });
+
+// A source change re-selects the artist the gallery shows once the scoped tree lists it again.
+{
+  const context = loadHelpers();
+  context.state.view = { selected_artist: 'Echo Harbor', artists_sidebar: [{ artist: 'Mira Vale', count: 1 }] };
+  context.applyViewPayload({
+    selected_artist: 'Echo Harbor',
+    artists_sidebar: [{ artist: 'Echo Harbor', count: 1 }, { artist: 'Mira Vale', count: 1 }],
+  }, { revealSidebarSelection: true });
+  assert.equal(context.state.ui.pendingSidebarRevealArtist, 'Echo Harbor');
+
+  context.state.ui.pendingSidebarRevealArtist = '';
+  context.applyViewPayload({
+    selected_artist: 'Echo Harbor',
+    artists_sidebar: [{ artist: 'Mira Vale', count: 1 }],
+  }, { revealSidebarSelection: true });
+  assert.equal(context.state.ui.pendingSidebarRevealArtist, '', 'an artist the tree no longer lists has nothing to reveal');
+}

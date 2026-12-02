@@ -935,16 +935,17 @@ function transitionGalleryMain(action) {
   if (typeof syncMobileHome === 'function') syncMobileHome();
   if (typeof syncMobileGalleryControls === 'function') syncMobileGalleryControls();
   if (hydrationCategories?.length && typeof buildApiUrl === 'function' && typeof fetchAndRender === 'function') {
+    // An artist page stays on its artist; only the root tree, scoped to the sources, comes with it.
     const hydrationUrl = buildApiUrl(buildGallerySourceHydrationView({
       currentView: state.view,
       hydrationCategories,
-    }), { omitSidebar: false });
+    }), { omitSidebar: false, rootSidebar: Boolean(state.view.selected_artist && !state.view.query) });
     void fetchAndRender(hydrationUrl, false, {
       preserveScroll: true,
       preserveAbsoluteScroll: true,
       preserveGalleryOptionsMenu: true,
       preserveSidebarState: false,
-      fallbackToAllArtistsWhenSelectionMissing: true,
+      revealSidebarSelection: true,
       preserveGalleryBrowseLocationState: true,
       skipPendingViewTransition: true,
     });

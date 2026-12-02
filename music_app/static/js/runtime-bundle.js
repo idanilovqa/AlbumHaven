@@ -1947,7 +1947,13 @@ function commitViewPayload(previousView, nextView, options = {}) {
       && String(nextView.selected_artist || '').trim(),
     );
     const selectedArtistChanged = Boolean(selectionChanged && nextSelectedArtist);
-    if (clearedSearchWithSelection || selectedArtistChanged) {
+    // A source change re-selects the artist the gallery kept once the scoped tree lists it again.
+    const sidebarRegainedSelection = Boolean(
+      options.revealSidebarSelection === true
+      && nextSelectedArtist
+      && (nextView.artists_sidebar || []).some(item => String(item?.artist || '').trim() === nextSelectedArtist),
+    );
+    if (clearedSearchWithSelection || selectedArtistChanged || sidebarRegainedSelection) {
       state.ui.pendingSidebarRevealArtist = String(nextView.selected_artist || '');
     } else if (!nextSelectedArtist) {
       state.ui.pendingSidebarRevealArtist = '';
@@ -8136,16 +8142,17 @@ function transitionGalleryMain(action) {
   if (typeof syncMobileHome === 'function') syncMobileHome();
   if (typeof syncMobileGalleryControls === 'function') syncMobileGalleryControls();
   if (hydrationCategories?.length && typeof buildApiUrl === 'function' && typeof fetchAndRender === 'function') {
+    // An artist page stays on its artist; only the root tree, scoped to the sources, comes with it.
     const hydrationUrl = buildApiUrl(buildGallerySourceHydrationView({
       currentView: state.view,
       hydrationCategories,
-    }), { omitSidebar: false });
+    }), { omitSidebar: false, rootSidebar: Boolean(state.view.selected_artist && !state.view.query) });
     void fetchAndRender(hydrationUrl, false, {
       preserveScroll: true,
       preserveAbsoluteScroll: true,
       preserveGalleryOptionsMenu: true,
       preserveSidebarState: false,
-      fallbackToAllArtistsWhenSelectionMissing: true,
+      revealSidebarSelection: true,
       preserveGalleryBrowseLocationState: true,
       skipPendingViewTransition: true,
     });
@@ -22973,29 +22980,6 @@ async function fetchAndRender(url, push = true, options = {}) {
       apiUrl = recovered.url;
     }
     let data = await readGalleryResponse(response, ownsInitialResponse);
-    const selectedArtist = String(data?.selected_artist || '').trim();
-    const selectedArtistStillVisible = Array.isArray(data?.artists_sidebar)
-      && data.artists_sidebar.some((item) => (
-        String(item?.artist_display || item?.artist || '').trim() === selectedArtist
-      ));
-    if (
-      requestOptions.fallbackToAllArtistsWhenSelectionMissing === true
-      && selectedArtist
-      && !String(data?.query || '').trim()
-      && Array.isArray(data?.artists_sidebar)
-      && !selectedArtistStillVisible
-    ) {
-      const fallbackUrl = new URL(apiUrl, 'http://localhost');
-      for (const name of [
-        'artist', 'related_artist', 'primary_filter', 'family_display',
-        'selected_artist_family_display_mode', 'gallery_anchor_artist',
-        'gallery_cursor', 'gallery_page_direction',
-      ]) fallbackUrl.searchParams.delete(name);
-      fallbackUrl.searchParams.set('all_artists', '1');
-      apiUrl = `${fallbackUrl.pathname}${fallbackUrl.search}`;
-      response = await fetchGalleryViewResponse(apiUrl, controller?.signal);
-      data = await readGalleryResponse(response, ownsInitialResponse);
-    }
     if (rootWindow) {
       data = {
         ...data,

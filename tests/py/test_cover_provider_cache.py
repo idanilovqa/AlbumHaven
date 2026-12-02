@@ -12,11 +12,14 @@ from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_ski
 
 
 class _Result:
-    def __init__(self, row):
-        self._row = row
+    def __init__(self, row, rows=()):
+        self._row, self._rows = row, list(rows)
 
     def fetchone(self):
         return self._row
+
+    def fetchall(self):
+        return self._rows
 
 
 class _Connection:
@@ -40,6 +43,10 @@ class _Connection:
         self.statements.append((" ".join(sql.split()), params))
         if "from library.cover_provider_cache_imports" in sql:
             return _Result((1,) if self.imported else None)
+        if "where cache_key = any(" in sql:
+            return _Result(None, [
+                {"cache_key": key, "payload": self.rows[key]} for key in params[0] if key in self.rows
+            ])
         if "from library.cover_provider_cache_entries where cache_key" in sql:
             payload = self.rows.get(params[0])
             return _Result(None if payload is None else {"payload": payload})
@@ -79,6 +86,21 @@ def test_a_lookup_reads_one_row_by_its_key_and_never_the_whole_cache():
         ("select payload from library.cover_provider_cache_entries where cache_key = %s", ("artist::album",)),
         ("select payload from library.cover_provider_cache_entries where cache_key = %s", ("other::album",)),
     ]
+
+
+def test_many_lookups_are_one_query_and_staged_answers_need_no_read():
+    connection = _Connection({"artist::album": {"missing": True}, "artist::other": {"missing": False}})
+    cache = CoverSearchCache("postgresql://cache", connect=connection)
+    cache.set("artist::staged", {"missing": True})
+
+    found = cache.get_many(["artist::album", "artist::staged", "artist::absent", "artist::album"])
+
+    assert found == {"artist::album": {"missing": True}, "artist::staged": {"missing": True}}
+    assert connection.statements == [(
+        "select cache_key, payload from library.cover_provider_cache_entries where cache_key = any(%s)",
+        (["artist::album", "artist::absent"],),
+    )]
+    assert CoverSearchCache("postgresql://cache", connect=_Connection(fail=True)).get_many(["a"]) == {}
 
 
 def test_construction_reads_nothing():

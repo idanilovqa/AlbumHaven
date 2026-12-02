@@ -15981,7 +15981,10 @@ async function playbackOwnershipRequest(method, url, payload, timeoutMs = PLAYBA
       if (retryAfterSeconds > 0) error.retryAfterMs = retryAfterSeconds * 1000;
       throw error;
     }
-    return await response.json().catch(markUnanswered);
+    const data = await response.json().catch(markUnanswered);
+    // Every state answer names who this device's stored listens belong to.
+    if (method === 'GET' && typeof rememberListenOwner === 'function') rememberListenOwner(data?.listenOwner);
+    return data;
   } finally { clearTimeout(timeout); }
 }
 
@@ -17035,6 +17038,7 @@ function initPlaybackOwnershipCoordinator() {
     ownership.channel.addEventListener('message', receivePlaybackOwnershipMessage);
   }
   startPlaybackOwnershipHeartbeat();
+  if (typeof initListenOutbox === 'function') initListenOutbox();
   // Back online, a claim kept through the outage renews at once instead of at its next retry.
   window.addEventListener?.('online', () => {
     if (ownership.activeClaim && isPlaybackClaimRenewable()) void refreshPlaybackOwnershipClaim();
@@ -25362,16 +25366,17 @@ function buildUtilityIntegrationDetail(item) {
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
   const enabled = item.api_configured && !item.connected;
-  const statistics = item.playback_statistics;
-  const plays = statistics && Number.isFinite(Number(statistics.local_playcount)) ? String(statistics.local_playcount) : 'Unavailable';
+  const scrobbleState = state.utility.lastfmScrobbles || {};
+  const summary = scrobbleState.summary;
+  const statistics = summary?.playback_statistics ?? item.playback_statistics;
+  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
   const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
   const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
   const duration = Number.isFinite(seconds) && seconds >= 0
     ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable';
-  const scrobbleState = state.utility.lastfmScrobbles || {};
-  const summary = scrobbleState.summary;
   const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
   const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  const tooOld = Number(summary?.too_old) || 0;
   const lastfmTotal = scrobbleState.loading
     ? 'Loading...'
     : summary?.lastfm_total == null ? 'Unavailable' : String(summary.lastfm_total);
@@ -25379,6 +25384,7 @@ function buildUtilityIntegrationDetail(item) {
       <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
       <p data-lastfm-pending>Pending: ${escapeHtml(String(pending))}</p>
+      ${tooOld ? `<p data-lastfm-too-old>Too old for Last.fm: ${escapeHtml(String(tooOld))}. Listened more than 14 days ago; Last.fm no longer accepts it</p>` : ''}
     </div>` : '';
   const submitScrobbles = item.connected ? `<div class="settings-lastfm-submit-action">${button({
     label: scrobbleState.submitting ? 'Submitting...' : 'Submit',
@@ -25394,7 +25400,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}
-      <section class="library-settings-section settings-playback-statistics"><h4>Playback statistics</h4><dl><div><dt>Local playcount</dt><dd>${escapeHtml(plays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics"><h4>Playback statistics</h4><dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -34224,6 +34230,12 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
       pending,
       nonnegativeInteger(fallback.pending, nonnegativeInteger(fallback.pending_scrobble_count)),
     ),
+    // Listens Last.fm can no longer take; a submission pass leaves the count as it was.
+    too_old: nonnegativeInteger(payload?.too_old, nonnegativeInteger(fallback.too_old)),
+    // Full plays, Partial plays and Total listening time, refreshed with the counts they sit beside.
+    playback_statistics: Object.prototype.hasOwnProperty.call(payload || {}, 'playback_statistics')
+      ? payload.playback_statistics
+      : fallback.playback_statistics,
     can_submit: typeof payload?.can_submit === 'boolean'
       ? payload.can_submit
       : fallback.can_submit === true,
@@ -43557,6 +43569,359 @@ function restoreSavedPlayer(parsed, resumesThisTab, pageShown) {
 
 // END js/runtime/player-state-persistence-helpers.js
 
+// BEGIN js/runtime/player-listen-outbox.js
+
+// The device's listen outbox: no heard listen is lost to an outage, a closed tab or a lapsed claim.
+// Every listen completion is stored here before it is sent and removed only once the server stored
+// it; whatever stays is replayed, claim-free, by this account's next session on this device. The
+// server records a listen once per identity, so a replay of a listen the live write already stored
+// is the same listen, never a second one.
+const LISTEN_OUTBOX_DATABASE = 'album-haven-listen-outbox';
+const LISTEN_OUTBOX_STORE = 'records';
+// Where the records live when IndexedDB cannot open, as in some private windows.
+const LISTEN_OUTBOX_FALLBACK_KEY = 'album-haven-listen-outbox';
+// Who this device's next stored listens belong to, as the server last named it.
+const LISTEN_OWNER_KEY = 'album-haven-listen-owner';
+// While records wait, replay is tried this often even without another trigger.
+const LISTEN_OUTBOX_TICK_MS = 30000;
+const LISTEN_OUTBOX_REQUEST_TIMEOUT_MS = 10000;
+const LISTEN_OWNER_MISMATCH_ERROR = 'listen_owner_mismatch';
+// Claim credentials are only good for the live write; a replay sends none.
+const LISTEN_CLAIM_FIELDS = ['clientId', 'claimToken'];
+
+const listenOutbox = {
+  store: null,
+  owner: '',
+  replaying: null,
+  retry: { attempts: 0, at: 0 },
+  timer: 0,
+  // Records this page's account was refused for: kept for their own account, not asked about again.
+  foreign: new Set(),
+  // Records this page stored before it knew its owner; only this page's account can have heard them.
+  unowned: new Set(),
+  // Live writes this page has on their way, by record: replay leaves those records to them.
+  live: new Map(),
+  started: false,
+};
+
+function listenOutboxKey(payload) {
+  return `${payload.device_id}:${payload.session_id}`;
+}
+
+function listenOutboxRecord(payload) {
+  const stored = { ...payload };
+  LISTEN_CLAIM_FIELDS.forEach((field) => { delete stored[field]; });
+  return {
+    key: listenOutboxKey(payload),
+    owner: currentListenOwner(),
+    startedAtUnix: Number(payload.started_at_unix) || 0,
+    sequence: Number(payload.sequence) || 0,
+    failed: false,
+    payload: stored,
+  };
+}
+
+/** A record's ordering: oldest listen first, ties by identity so the order is stable. */
+function compareListenOutboxRecords(left, right) {
+  return left.startedAtUnix - right.startedAtUnix || (left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+}
+
+// ---- Storage: IndexedDB, else one localStorage entry, else this page's memory ----
+
+function openIndexedDbListenOutbox() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(LISTEN_OUTBOX_DATABASE, 1);
+    request.onupgradeneeded = () => {
+      const records = request.result.createObjectStore(LISTEN_OUTBOX_STORE, { keyPath: 'key' });
+      records.createIndex('startedAtUnix', 'startedAtUnix');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('The listen outbox is open in an older page.'));
+  });
+}
+
+function idbRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function indexedDbListenOutbox(database) {
+  const records = (mode) => database.transaction(LISTEN_OUTBOX_STORE, mode).objectStore(LISTEN_OUTBOX_STORE);
+  return {
+    get: (key) => idbRequest(records('readonly').get(key)),
+    put: (record) => idbRequest(records('readwrite').put(record)),
+    delete: (key) => idbRequest(records('readwrite').delete(key)),
+    /** The oldest record [eligible] accepts, walking the start-time index only as far as it. */
+    next: (eligible) => new Promise((resolve, reject) => {
+      const request = records('readonly').index('startedAtUnix').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(null);
+        if (eligible(cursor.value)) return resolve(cursor.value);
+        cursor.continue();
+      };
+    }),
+  };
+}
+
+function mapListenOutbox(read, write) {
+  return {
+    get: async (key) => read().get(key) || null,
+    put: async (record) => { const records = read(); records.set(record.key, record); write(records); },
+    delete: async (key) => { const records = read(); records.delete(key); write(records); },
+    next: async (eligible) => [...read().values()].filter(eligible).sort(compareListenOutboxRecords)[0] || null,
+  };
+}
+
+function localStorageListenOutbox() {
+  const read = () => {
+    try {
+      return new Map(Object.entries(JSON.parse(localStorage.getItem(LISTEN_OUTBOX_FALLBACK_KEY) || '{}')));
+    } catch (_error) {
+      return new Map();
+    }
+  };
+  const write = (records) => localStorage.setItem(LISTEN_OUTBOX_FALLBACK_KEY, JSON.stringify(Object.fromEntries(records)));
+  write(read());
+  return mapListenOutbox(read, write);
+}
+
+function memoryListenOutbox() {
+  const records = new Map();
+  return mapListenOutbox(() => records, () => {});
+}
+
+function listenOutboxStore() {
+  listenOutbox.store ||= (async () => {
+    try {
+      if (typeof indexedDB !== 'undefined' && indexedDB) return indexedDbListenOutbox(await openIndexedDbListenOutbox());
+    } catch (error) {
+      console.warn('[AlbumHaven][ListenOutbox] IndexedDB is unavailable; listens wait in local storage.', error);
+    }
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorageListenOutbox();
+    } catch (error) {
+      console.warn('[AlbumHaven][ListenOutbox] Local storage is unavailable; listens wait only while this page lives.', error);
+    }
+    return memoryListenOutbox();
+  })();
+  return listenOutbox.store;
+}
+
+// ---- Owner ----
+
+function currentListenOwner() {
+  if (!listenOutbox.owner && typeof getLocalStorageItem === 'function') {
+    listenOutbox.owner = String(getLocalStorageItem(LISTEN_OWNER_KEY) || '');
+  }
+  return listenOutbox.owner;
+}
+
+/** The server named who this page's account is: its listens are stamped and replayed as that owner. */
+function rememberListenOwner(owner) {
+  if (typeof owner !== 'string' || !owner || owner === currentListenOwner()) return;
+  listenOutbox.owner = owner;
+  listenOutbox.foreign.clear();
+  if (typeof setLocalStorageItem === 'function') setLocalStorageItem(LISTEN_OWNER_KEY, owner);
+  void adoptUnownedListens(owner).then(replayListenOutbox);
+}
+
+/** Stamps the listens this page stored before it knew its owner with the owner it now knows. */
+async function adoptUnownedListens(owner) {
+  const keys = [...listenOutbox.unowned];
+  listenOutbox.unowned.clear();
+  try {
+    const store = await listenOutboxStore();
+    for (const key of keys) {
+      const record = await store.get(key);
+      if (record && !record.owner) await store.put({ ...record, owner });
+    }
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] Stored listens could not be given their owner.', error);
+  }
+}
+
+// ---- Writes ----
+
+/**
+ * Keeps a listen completion on the device before it is sent. A newer checkpoint of the same listen
+ * replaces an older one; an older one never replaces a newer one.
+ */
+async function storeListenCompletion(payload) {
+  if (!payload?.device_id || !payload?.session_id) return;
+  try {
+    const store = await listenOutboxStore();
+    const record = listenOutboxRecord(payload);
+    const existing = await store.get(record.key);
+    if (existing && existing.sequence > record.sequence) return;
+    // An existing record keeps the owner it was heard under.
+    const kept = existing?.owner ? { ...record, owner: existing.owner } : record;
+    await store.put(kept);
+    if (!kept.owner) listenOutbox.unowned.add(kept.key);
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] A listen could not be kept on this device.', error);
+  }
+}
+
+/** The server stored [payload]'s listen: its record goes, unless a newer checkpoint replaced it meanwhile. */
+async function forgetListenCompletion(payload) {
+  try {
+    const store = await listenOutboxStore();
+    const key = listenOutboxKey(payload);
+    const existing = await store.get(key);
+    if (existing && existing.sequence <= (Number(payload.sequence) || 0)) await store.delete(key);
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] A stored listen could not be removed.', error);
+  }
+}
+
+/**
+ * A live write of [payload]'s listen is on its way: replay leaves its record to that write, which
+ * removes it once stored, until the returned release runs.
+ */
+function holdListenForLiveWrite(payload) {
+  const key = listenOutboxKey(payload);
+  listenOutbox.live.set(key, (listenOutbox.live.get(key) || 0) + 1);
+  return () => {
+    const left = (listenOutbox.live.get(key) || 1) - 1;
+    if (left > 0) listenOutbox.live.set(key, left);
+    else listenOutbox.live.delete(key);
+  };
+}
+
+/** The live listen writes were answered: the server is reachable, so anything waiting goes now. */
+function noteListenWriteAnswered() {
+  listenOutbox.retry.at = 0;
+  void replayListenOutbox();
+}
+
+// ---- Replay ----
+
+function isListenOutboxRecordDue(record) {
+  return !record.failed && record.owner === currentListenOwner() && !listenOutbox.foreign.has(record.key)
+    && !listenOutbox.live.has(record.key);
+}
+
+async function sendListenReplay(record) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), LISTEN_OUTBOX_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch('/playback/session/complete', {
+      method: 'POST',
+      signal: controller.signal,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...record.payload, replay: true, listenOwner: record.owner }),
+    });
+    const data = await response.json().catch(() => ({}));
+    return { status: Number(response.status) || 0, data, retryAfterMs: parseRetryAfterMs(response.headers?.get?.('Retry-After')) };
+  } catch (_error) {
+    return { status: 0, data: {}, retryAfterMs: null };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function backOffListenReplay(retryAfterMs) {
+  const retry = listenOutbox.retry;
+  retry.attempts += 1;
+  const backoff = LISTEN_WRITE_RETRY_BASE_MS * 2 ** Math.min(retry.attempts - 1, 16);
+  const jittered = Math.min(LISTEN_WRITE_RETRY_MAX_MS, Math.round(backoff * (0.8 + 0.4 * listenWriteRetryJitter())));
+  retry.at = listenWriteClockMs() + (Number.isFinite(retryAfterMs) ? retryAfterMs : jittered);
+}
+
+/** One replay: the oldest due record, one request; true when the next one may follow at once. */
+async function replayNextListen() {
+  const store = await listenOutboxStore();
+  const record = await store.next(isListenOutboxRecordDue);
+  if (!record) return false;
+  const { status, data, retryAfterMs } = await sendListenReplay(record);
+  if (status >= 200 && status < 300 && data?.ok) {
+    listenOutbox.retry.attempts = 0;
+    await forgetListenCompletion(record.payload);
+    return true;
+  }
+  if (status === 403 && data?.error === LISTEN_OWNER_MISMATCH_ERROR) {
+    listenOutbox.foreign.add(record.key);
+    return true;
+  }
+  if (!status || status === 429 || status >= 500) {
+    backOffListenReplay(retryAfterMs);
+    return false;
+  }
+  // A permanent refusal keeps the listen on the device, marked, and says so once.
+  await store.put({ ...record, failed: true });
+  console.warn('[AlbumHaven][ListenOutbox] The server refused a stored listen.', status, data?.error);
+  if (typeof showRepairAlert === 'function') {
+    showRepairAlert('A listen heard on this device could not be saved to your listening history.', 'error', null);
+  }
+  return true;
+}
+
+/**
+ * Sends the oldest waiting listen, one request at a time. A listen answered or skipped schedules the
+ * next one at once; otherwise, while any wait, a timer tries again. Every trigger shares the step in
+ * progress, so each sends at most one request however many listens wait.
+ */
+function replayListenOutbox() {
+  if (listenOutbox.replaying) return listenOutbox.replaying;
+  if (!currentListenOwner() || listenWriteClockMs() < listenOutbox.retry.at) {
+    return armListenOutboxTimer(LISTEN_OUTBOX_TICK_MS);
+  }
+  listenOutbox.replaying = (async () => {
+    let movedOn = false;
+    try {
+      movedOn = await replayNextListen();
+    } catch (error) {
+      console.warn('[AlbumHaven][ListenOutbox] Replay stopped.', error);
+    } finally {
+      listenOutbox.replaying = null;
+    }
+    await armListenOutboxTimer(movedOn ? 0 : LISTEN_OUTBOX_TICK_MS);
+  })();
+  return listenOutbox.replaying;
+}
+
+/**
+ * Runs the next replay step after [delay] while a listen this page could send waits, and no timer
+ * when none does. A step due at once replaces a slower one already waiting.
+ */
+async function armListenOutboxTimer(delay) {
+  let waiting = false;
+  try {
+    waiting = Boolean(await (await listenOutboxStore()).next(isListenOutboxRecordDue));
+  } catch (_error) {
+    waiting = false;
+  }
+  if (listenOutbox.timer && (!waiting || delay === 0)) {
+    clearTimeout(listenOutbox.timer);
+    listenOutbox.timer = 0;
+  }
+  if (waiting && !listenOutbox.timer) {
+    listenOutbox.timer = setTimeout(() => {
+      listenOutbox.timer = 0;
+      void replayListenOutbox();
+    }, delay);
+  }
+}
+
+/** Starts replay for this page: now, and whenever the device reports the network back. */
+function initListenOutbox() {
+  if (listenOutbox.started) return;
+  listenOutbox.started = true;
+  window.addEventListener?.('online', () => {
+    listenOutbox.retry.at = 0;
+    void replayListenOutbox();
+  });
+  void replayListenOutbox();
+}
+
+// END js/runtime/player-listen-outbox.js
+
 // BEGIN js/runtime/player-listen-session-helpers.js
 
 const MIN_RECORDED_LISTEN_SECONDS = 10;
@@ -43812,20 +44177,35 @@ function retryListenWritesNow(session) {
   Object.values(session?.writeRetries || {}).forEach((retry) => { retry.at = 0; });
 }
 
+/** Keeps a listen completion in the device's outbox, where one exists, until the server stores it. */
+function keepListenCompletion(payload) {
+  return typeof storeListenCompletion === 'function' ? storeListenCompletion(payload) : Promise.resolve();
+}
+
 async function postPlaybackSession(url, payload) {
   const claim = typeof getPlaybackClaimContext === 'function' ? getPlaybackClaimContext() : {};
+  const completion = url === '/playback/session/complete';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PLAYBACK_SESSION_REQUEST_TIMEOUT_MS);
+  // Replay leaves the kept completion to this write until it is answered.
+  const releaseLiveWrite = completion && typeof holdListenForLiveWrite === 'function' ? holdListenForLiveWrite(payload) : null;
   const promise = (async () => {
-    const response = await fetch(url, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, ...claim }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
-    return data;
+    try {
+      if (completion) await keepListenCompletion(payload);
+      const response = await fetch(url, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, ...claim }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
+      if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+      if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
+      return data;
+    } finally {
+      releaseLiveWrite?.();
+    }
   })();
   const pending = { claimToken: claim.claimToken, promise };
   pendingPlaybackSessionRequests.add(pending);
@@ -44017,14 +44397,8 @@ async function finalizeListenSession(reason, options = {}) {
     }
     return;
   }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    if (state.player.listenSession === session) {
-      state.player.listenSession = null;
-    }
-    return;
-  }
+  // Without the claim nothing is sent now, but the heard listen is kept for a replay.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
   const scrobbleEligible = canScrobbleListenSession(session);
   if (scrobbleEligible && !session.scrobbled) {
     // The listen's end is its last chance: a backed-off scrobble is sent once more without waiting.
@@ -44046,6 +44420,12 @@ async function finalizeListenSession(reason, options = {}) {
     segments: reportedListenSegments(session),
   };
   session.completionPayload = payload;
+  if (!canEmit) {
+    await keepListenCompletion(payload);
+    session.completionState = 'done';
+    clearListenPauseMarker(session);
+    return;
+  }
   try {
     await postPlaybackSession('/playback/session/complete', payload);
     session.completionState = 'done';
@@ -44069,8 +44449,7 @@ async function persistPausedListenSession(session = state.player.listenSession) 
   await Promise.all([session.nowPlayingPromise, session.scrobblePromise]);
   if (session !== state.player.listenSession
       || (typeof getPlaybackClaimContext === 'function' && claimToken !== getPlaybackClaimContext().claimToken)
-      || !shouldPersistListenSession(session)
-      || (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects())) return false;
+      || !shouldPersistListenSession(session)) return false;
   session.scrobblePayload = null;
   const payload = {
     ...buildNowPlayingPayload(session.track, session),
@@ -44085,6 +44464,11 @@ async function persistPausedListenSession(session = state.player.listenSession) 
     scrobbled: Boolean(session.scrobbled),
     segments: reportedListenSegments(session),
   };
+  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
+    // Without the claim nothing is sent now, but the heard checkpoint is kept for a replay.
+    await keepListenCompletion(payload);
+    return false;
+  }
   await postPlaybackSession('/playback/session/complete', payload);
   return true;
 }
@@ -44096,20 +44480,6 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
   if (!session || session.completionState === 'pending' || session.completionState === 'done') {
     return typeof stagePlaybackOwnershipHandoff === 'function'
       ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof canEmitPlaybackSessionSideEffects === 'function' && !canEmitPlaybackSessionSideEffects()) {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    // A lapsed lease saves no listen, but the claim still holds until this page says it is leaving.
-    return typeof stagePlaybackOwnershipHandoff === 'function'
-      ? stagePlaybackOwnershipHandoff(null, snapshot) : false;
-  }
-  if (typeof stagePlaybackOwnershipHandoff !== 'function') {
-    session.completionState = 'done';
-    clearListenPauseMarker(session);
-    state.player.listenSession = null;
-    return false;
   }
   closeListenSegment(snapshot.currentTime);
   session.duration_seconds = Math.round((Number(snapshot.duration) || Number(session.duration_seconds) || 0) * 1000) / 1000;
@@ -44129,10 +44499,14 @@ function flushListenSessionOnUnload(reason = 'unload', playbackSnapshot = null) 
     scrobbled: Boolean(session.scrobbled),
     segments: reportedListenSegments(session),
   } : null;
-  const accepted = stagePlaybackOwnershipHandoff(
-    completion?.measurement_version ? completion : null,
+  // The leaving page's last checkpoint is kept on the device whether or not its handoff lands.
+  if (completion?.measurement_version) void keepListenCompletion(completion);
+  // Without the claim the page sends no listen, but its claim still holds until it says it is leaving.
+  const canEmit = typeof canEmitPlaybackSessionSideEffects !== 'function' || canEmitPlaybackSessionSideEffects();
+  const accepted = typeof stagePlaybackOwnershipHandoff === 'function' ? stagePlaybackOwnershipHandoff(
+    canEmit && completion?.measurement_version ? completion : null,
     snapshot,
-  );
+  ) : false;
   session.completionState = 'done';
   clearListenPauseMarker(session);
   state.player.listenSession = null;

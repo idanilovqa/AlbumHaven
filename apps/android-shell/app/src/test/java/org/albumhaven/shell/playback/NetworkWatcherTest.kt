@@ -63,4 +63,25 @@ class NetworkWatcherTest {
         checkNotNull(source.listener)(mobile, true)
         assertEquals("a new registration starts over", 4, usable)
     }
+
+    /** Kept listens wait for the server while nothing plays: the network is heard for them until they are sent. */
+    @Test
+    fun keptListensKeepItListeningWhilePlaybackIsPaused() {
+        watcher.follow(NativePlaybackState.PAUSED)
+        watcher.followListens(true)
+        assertEquals(1, source.registered)
+        checkNotNull(source.listener)(Any(), true)
+        assertEquals(1, usable)
+
+        watcher.follow(NativePlaybackState.PLAYING)
+        watcher.followListens(false)
+        assertEquals("play still wanted", 0, source.closed)
+        watcher.follow(NativePlaybackState.PAUSED)
+        assertEquals("neither play nor kept listens", 1, source.closed)
+
+        watcher.followListens(true)
+        watcher.stop()
+        watcher.follow(NativePlaybackState.PAUSED)
+        assertEquals("stop forgets the kept listens too", source.registered, source.closed)
+    }
 }

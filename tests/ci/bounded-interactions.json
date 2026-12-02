@@ -5431,6 +5431,143 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/player-listen-outbox.js#armListenOutboxTimer",
+      "action": "One replay tick while stored listens wait and the server is unreachable",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-listen-outbox.js#armListenOutboxTimer:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-listen-outbox.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/playback/session/complete"
+        ],
+        "forbidden": [
+          "/playback/state",
+          "/playback/refs",
+          "/view-data",
+          "/home-data"
+        ]
+      },
+      "cardinalities": {
+        "small": 2,
+        "production": 1000
+      },
+      "budgets": {
+        "requests": 1,
+        "timers": 1,
+        "itemsVisited": 4
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/player-listen-outbox.test.js",
+      "testIdentity": "bounded interaction: one replay tick sends one listen however many wait on the device",
+      "performanceTargets": [],
+      "rollback": "Remove player-listen-outbox.js from the runtime bundle and its calls in player-listen-session-helpers.js and playback-ownership-helpers.js; listen writes return to in-memory retry only. Stored records stay in the device's IndexedDB unread; the server's replay path stays unused."
+    },
+    {
+      "id": "js:runtime/player-listen-outbox.js#idbRequest",
+      "action": "Settle one listen outbox IndexedDB request",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-listen-outbox.js#idbRequest:event:error",
+        "js:music_app/static/js/runtime/player-listen-outbox.js#idbRequest:event:success"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-listen-outbox.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/player-listen-outbox.js#indexedDbListenOutbox",
+      "action": "Walk the listen outbox start-time index to its oldest due record",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-listen-outbox.js#indexedDbListenOutbox:event:error",
+        "js:music_app/static/js/runtime/player-listen-outbox.js#indexedDbListenOutbox:event:success"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-listen-outbox.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/player-listen-outbox.js#initListenOutbox",
+      "action": "Replay waiting listens when the device reports the network back",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-listen-outbox.js#initListenOutbox:event:online"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-listen-outbox.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/player-listen-outbox.js#openIndexedDbListenOutbox",
+      "action": "Open or create the listen outbox IndexedDB database",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-listen-outbox.js#openIndexedDbListenOutbox:event:blocked",
+        "js:music_app/static/js/runtime/player-listen-outbox.js#openIndexedDbListenOutbox:event:error",
+        "js:music_app/static/js/runtime/player-listen-outbox.js#openIndexedDbListenOutbox:event:success",
+        "js:music_app/static/js/runtime/player-listen-outbox.js#openIndexedDbListenOutbox:event:upgradeneeded"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-listen-outbox.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/player-listen-outbox.js#sendListenReplay",
+      "action": "Replay one stored listen to the server without a claim",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/player-listen-outbox.js#sendListenReplay:request:fetch",
+        "js:music_app/static/js/runtime/player-listen-outbox.js#sendListenReplay:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/player-listen-outbox.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/playback/session/complete"
+        ],
+        "forbidden": [
+          "/playback/state",
+          "/playback/refs",
+          "/view-data",
+          "/home-data"
+        ]
+      }
+    },
+    {
       "id": "js:runtime/player-listen-session-helpers.js#finalizeListenSession",
       "action": "postPlaybackSession requests installed by finalizeListenSession",
       "entrypoints": [

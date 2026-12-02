@@ -176,7 +176,10 @@ async function playbackOwnershipRequest(method, url, payload, timeoutMs = PLAYBA
       if (retryAfterSeconds > 0) error.retryAfterMs = retryAfterSeconds * 1000;
       throw error;
     }
-    return await response.json().catch(markUnanswered);
+    const data = await response.json().catch(markUnanswered);
+    // Every state answer names who this device's stored listens belong to.
+    if (method === 'GET' && typeof rememberListenOwner === 'function') rememberListenOwner(data?.listenOwner);
+    return data;
   } finally { clearTimeout(timeout); }
 }
 
@@ -1230,6 +1233,7 @@ function initPlaybackOwnershipCoordinator() {
     ownership.channel.addEventListener('message', receivePlaybackOwnershipMessage);
   }
   startPlaybackOwnershipHeartbeat();
+  if (typeof initListenOutbox === 'function') initListenOutbox();
   // Back online, a claim kept through the outage renews at once instead of at its next retry.
   window.addEventListener?.('online', () => {
     if (ownership.activeClaim && isPlaybackClaimRenewable()) void refreshPlaybackOwnershipClaim();

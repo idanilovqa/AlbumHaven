@@ -427,6 +427,31 @@ def test_a_scan_starts_its_lookup_only_while_it_still_runs(scan_state, starts):
     assert bool(library_state.get("covers_in_progress")) is starts
 
 
+def test_a_lookup_cancelled_after_its_start_but_before_its_worker_runs_never_runs():
+    # Cancel Scan right after a scan claimed its lookup (FTC-OPS-003E): the worker was still
+    # queued, then ran a whole pass the status menu showed, hiding Full Rescan.
+    library_state = {"scan_generation": 5, "scan_in_progress": True}
+    lock = threading.Lock()
+    queued = []
+    passes = []
+
+    cover_refresh_runtime.start_background_cover_refresh_request(
+        get_state=lambda: library_state,
+        submit_cover_job=queued.append,
+        refresh_cover_artwork=lambda: passes.append(dict(library_state)),
+        cache_lock=lock,
+        scan_generation=5,
+    )
+    assert library_state["covers_in_progress"] is True
+    cover_refresh_runtime.cancel_cover_refresh(lambda: library_state, cache_lock=lock)
+
+    queued.pop()()
+
+    assert passes == []
+    assert library_state["covers_in_progress"] is False
+    assert library_state["covers_outcome"] == "cancelled"
+
+
 def test_cancelled_cover_refresh_does_not_come_back_as_the_follow_up_pass():
     library_state = {"covers_in_progress": True, "background_cover_refresh_requested": True}
 
@@ -609,7 +634,9 @@ def test_background_worker_lock_covers_capture_and_failure_not_callback(entrypoi
         with pytest.raises(RuntimeError, match="guarded background failure") as caught:
             executor.submit(runner).result(timeout=5)
     assert caught.value is failure
-    assert reads == [True, True, True, True], "capture and ownership recheck must hold cache_lock"
+    # A queued request first checks, under the lock, that its claim was not cancelled.
+    expected_reads = 5 if entrypoint == "request" else 4
+    assert reads == [True] * expected_reads, "claim check, capture and ownership recheck must hold cache_lock"
     assert writes and all(writes), "failure status updates must share the ownership-check lock"
     assert not cache_lock.locked()
 

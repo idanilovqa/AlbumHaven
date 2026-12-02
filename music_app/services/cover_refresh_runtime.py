@@ -493,11 +493,21 @@ def start_background_cover_refresh(
             library_state["background_cover_refresh_requested"] = True
             return
         library_state["background_cover_refresh_requested"] = False
-        library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
+        claimed_generation = int(library_state.get("cover_generation") or 0) + 1
+        library_state["cover_generation"] = claimed_generation
         _reset_cover_refresh_progress(library_state, in_progress=True)
         library_state["covers_run_mode"] = "background"
+
+    def run_unless_cancelled() -> None:
+        # Cancelled while still queued (Cancel Scan right after the scan claimed it), the
+        # lookup runs no pass: the library is idle and Full Rescan is offered.
+        with cache_lock if cache_lock is not None else nullcontext():
+            if int(get_state().get("cover_generation") or 0) != claimed_generation:
+                return
+        refresh_cover_artwork_worker()
+
     try:
-        submit_cover_job(refresh_cover_artwork_worker)
+        submit_cover_job(run_unless_cancelled)
     except Exception as exc:
         _handle_cover_refresh_failure(library_state, exc)
         raise

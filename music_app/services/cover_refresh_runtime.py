@@ -282,7 +282,12 @@ def execute_cover_refresh_request(
                 return _empty_cover_refresh_result(include_job_results=include_job_results_when_empty)
             _start_cover_refresh_progress(current, queued_count=len(jobs))
     else:
-        _start_cover_refresh_progress(context.library_state, queued_count=len(jobs))
+        with cache_lock:
+            # Cancelled since this pass read the library: it must not mark covers busy again,
+            # since its finish leaves a generation moved on untouched.
+            if int(context.library_state.get("cover_generation") or 0) != context.cover_generation:
+                return _empty_cover_refresh_result(include_job_results=include_job_results_when_empty)
+            _start_cover_refresh_progress(context.library_state, queued_count=len(jobs))
     with cache_lock:
         if int(context.library_state.get("cover_generation") or 0) == context.cover_generation:
             context.library_state["covers_execution_started_monotonic"] = time.monotonic()

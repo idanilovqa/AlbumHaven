@@ -865,6 +865,29 @@ def test_empty_prepared_manual_refresh_finishes_without_provider_execution(runti
     assert logged[0]["jobs"] == []
 
 
+def test_a_background_pass_cancelled_after_reading_the_library_leaves_covers_idle(runtime_config, logger):
+    # Cancel Scan landed while the scan's lookup was choosing its albums (FTC-OPS-003E): the pass
+    # then marked covers busy again, and its finish skipped the cancelled generation, so covers
+    # stayed "in progress" with nothing running and the status menu never offered Full Rescan.
+    state = {"cover_generation": 3, "scan_generation": 4, "covers_in_progress": True}
+    lock = threading.Lock()
+    context = cover_refresh_runtime.build_cover_refresh_context(get_state=lambda: state, config=runtime_config)
+    cover_refresh_runtime.cancel_cover_refresh(lambda: state, cache_lock=lock)
+
+    result = cover_refresh_runtime.execute_cover_refresh_request(
+        context=context, cache_lock=lock, jobs=[{"folder": "Artist/Album"}],
+        run_cover_jobs=lambda **kw: pytest.fail("a cancelled pass must not search providers"),
+        log_cover_refresh_completion=lambda **kw: None,
+        config=runtime_config, logger=logger, log_app_event=lambda *args, **kw: None,
+        mode="background", allow_apple_web_fallback=True,
+        allow_apple_web_fallback_when_has_cover=False,
+    )
+
+    assert result["processed"] == 0
+    assert state["covers_in_progress"] is False
+    assert state["covers_outcome"] == "cancelled"
+
+
 def test_manual_preparation_reservation_rechecks_competing_start(runtime_config, logger):
 
     submitted, results, errors = [], [], []

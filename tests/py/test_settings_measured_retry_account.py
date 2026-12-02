@@ -3,7 +3,7 @@ import pytest
 from music_app.services import lastfm_retry, lastfm_sync_bridge as bridge, listen_history as history
 from music_app.services.lastfm_postgres import LastfmPostgresAdapter
 from music_app.services.playback_session_payloads import normalize_playback_track_payload
-from tests.py.test_settings_measured_listen_ledger import ledger, measured
+from tests.py.test_settings_measured_listen_ledger import ledger, listen_time, listen_unix, measured
 from music_app.services.lastfm import LastfmSubmissionOutcome
 
 
@@ -40,7 +40,7 @@ def test_changed_pending_source_does_not_block_later_valid_listen(ledger, monkey
         assert status == 200
         return result['entry']['id']
 
-    old_id = queue(own, title='Earlier changed source', started_at='2026-09-08T12:00:00+00:00', started_at_unix=1788868800)
+    old_id = queue(own, title='Earlier changed source', started_at=listen_time(-86400), started_at_unix=listen_unix(-86400))
     valid_id = queue(valid_owner, title='Later valid listen')
     with ledger['connect']() as connection:
         if source_change == 'renamed':
@@ -179,7 +179,7 @@ def test_retry_limit_applies_after_connected_account_selection(ledger, monkeypat
             log_lastfm_scrobble_event=lambda *args, **kwargs: None)
         assert status == 200 and body['scrobbled'] is False
         return body['entry']['id']
-    predecessor_ids = {pending(other, started_at='2026-09-08T12:00:00+00:00', started_at_unix=1788868800)
+    predecessor_ids = {pending(other, started_at=listen_time(-86400), started_at_unix=listen_unix(-86400))
                        for _ in range(101)}
     target_id = pending(own)
     LastfmPostgresAdapter(config).save_settings({'username': 'target-account', 'session_key': 'target-fixture'}, account_id=own['account_id'])

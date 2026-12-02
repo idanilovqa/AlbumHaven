@@ -1626,6 +1626,48 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-030 two fingers pinch the full cover in and out, and below fit it rests at fit",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-031 a pinch goes on from a double tap zoom, out and in",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-032 a double tap still zooms out and in after a pinch",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-033 one finger drags the zoomed cover, which stays zoomed where it is left",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-034 a swipe at fit moves to the next and the previous gallery cover",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+              "case": "FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit",
+              "area": "album-details"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
               "test": "tests/e2e/specs/playerOverlaySpaceShortcut.spec.js",
               "case": "FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings",
               "area": "playback"

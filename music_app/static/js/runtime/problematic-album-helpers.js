@@ -93,15 +93,13 @@ function buildDiscogsSearchUrl(album) {
   return `https://www.discogs.com/search/?${params.toString()}`;
 }
 
-function getFileTypeFromPath(path) {
-  const filename = String(path || '').split(/[\\/]/).pop() || '';
-  const dotIndex = filename.lastIndexOf('.');
-  if (dotIndex < 0 || dotIndex === filename.length - 1) return '';
-  return filename.slice(dotIndex + 1).trim().toUpperCase();
+// Tracks are named by opaque references: the server sends each file's name and format with it.
+function getTrackFileType(item) {
+  return String(item?.file_format || '').trim().toUpperCase();
 }
 
-function getFilenameFromPath(path) {
-  return String(path || '').split(/[\\/]/).pop() || '';
+function getTrackFileName(item) {
+  return String(item?.file_name || item?.filename || '');
 }
 
 function getProblematicAlbumFileTypes(album) {
@@ -109,10 +107,10 @@ function getProblematicAlbumFileTypes(album) {
     return album.file_types.map((value) => String(value || '')).filter(Boolean);
   }
   return Array.from(new Set((Array.isArray(album?.tracks) ? album.tracks : [])
-    .map((track) => getFileTypeFromPath(track.path))
+    .map((track) => getTrackFileType(track))
     .filter(Boolean))).sort((a, b) => a.localeCompare(b));
 }
 
 function getRepairRowFileType(row) {
-  return getFileTypeFromPath(row?.path);
+  return getTrackFileType(row);
 }

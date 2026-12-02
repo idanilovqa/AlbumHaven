@@ -253,13 +253,17 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the O
     const navigation = tab.goto(`${relay.origin}${LIBRARY_PATH}`);
 
     // Before the wait ends the tab is still waiting for the server: no copy, no Offline line.
+    // A locator query here would itself wait for the pending navigation to commit, so the absence
+    // is proven from the settled page below.
     await expect.poll(() => Date.now() - started, { timeout: NO_ANSWER_WAIT_MS }).toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 1500);
     expect(tab.url(), 'nothing shown before the wait ends').toBe('about:blank');
-    await expect(galleryPage.appCopyOfflineNotice).toHaveCount(0);
 
     await navigation;
     const shownAfter = Date.now() - started;
     expect(shownAfter, 'the saved library waits the full 10 s').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
+    // The Offline line is part of the saved library's page, which the tab began receiving only once
+    // the wait ended: it was never on screen sooner.
+    expect(await galleryPage.readDocumentReceivedAt() - started, 'no Offline line before the wait ends').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
     expectTimingBudget(expect, shownAfter - NO_ANSWER_WAIT_MS, UNREACHABLE_VIEW_BUDGET, 'saved library once 10 s passed with no answer');
     await library.waitForGalleryReady();
     await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');

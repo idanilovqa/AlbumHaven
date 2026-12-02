@@ -35,10 +35,12 @@ _LOGGER = logging.getLogger(__name__)
 # (2026-11-24) changed which entries and reasons are listed. 3: album problems list their tracks.
 # 4: a loose card no longer names a placeholder artist or album ("Unknown Artist"), and a loose group records
 # each track's own reasons for its Loose Tracks "!" (own plus the folder's shared ones).
-BUILDER_VERSION = "4"
+# 5: copies one folder holds (owner, 2026-12-01: FLAC and MP3 of one track, several MP3s, a CUE image) list
+# the album with "Duplicate files".
+BUILDER_VERSION = "5"
 # Bump when a stored duplicate result changes for the same library data; a different
-# version backfills only library.album_duplicate_results.
-DUPLICATE_RESULTS_VERSION = "1"
+# version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
+DUPLICATE_RESULTS_VERSION = "2"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"

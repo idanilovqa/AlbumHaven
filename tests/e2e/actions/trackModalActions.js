@@ -422,6 +422,16 @@ export class TrackModalActions {
     return this.trackModal.albumTrackTable.readRowGeometry(this.trackModal.trackRows.nth(index));
   }
 
+  /** The table's "Total Length: 1h 2m 3s" (or "2:03") in seconds. */
+  async readTotalLengthSeconds() {
+    const text = String(await this.trackModal.albumTrackTable.total.textContent() || '');
+    expect(text).toMatch(/Total Length:/u);
+    const clock = text.match(/(\d+):(\d{2})\b/u);
+    if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+    const units = { h: 3600, m: 60, s: 1 };
+    return [...text.matchAll(/(\d+)\s*([hms])\b/gu)].reduce((sum, [, value, unit]) => sum + Number(value) * units[unit], 0);
+  }
+
   async readTrackAt(index) {
     const row = this.trackModal.trackRowAt(index);
     const playButton = this.trackModal.playButtonAt(index);

@@ -685,17 +685,13 @@ def _build_album_detail_track_payloads(
     tracks = album.tracks
     sources = get_album_duplicate_sources(album)
     if sources:
-        track_containers = _contextual_album_containers([
-            (track.path, track.disc_number, track.album, track.edition)
-            for track in tracks
-        ])
-        own_folders = {os.path.normcase(container) for container in track_containers}
-        folder = next(os.path.normcase(source["folder_path"]) for source in sources if os.path.normcase(source["folder_path"]) in own_folders)
-        tracks = [
-            track
-            for track, container in zip(tracks, track_containers)
-            if os.path.normcase(container) == folder
-        ]
+        # The first copy holding this album's tracks; copies of one folder differ by file, not folder.
+        own_paths = {os.path.normcase(str(track.path)) for track in tracks}
+        source_paths = next(
+            paths for source in sources
+            if (paths := {os.path.normcase(str(track["path"])) for track in source["tracks"]}) & own_paths
+        )
+        tracks = [track for track in tracks if os.path.normcase(str(track.path)) in source_paths]
     track_payloads = [_track_to_dict(track) for track in tracks]
     track_rows = build_track_rows(
         tracks,
@@ -1308,31 +1304,99 @@ def get_album_duplicate_sources(album: Album) -> list[dict[str, object]]:
     if isinstance(cached_sources, list):
         return cached_sources
 
-    ordered_groups = _ordered_album_duplicate_track_groups(getattr(album, "tracks", []) or [])
-    if not ordered_groups:
-        setattr(album, "_cached_duplicate_sources", [])
-        return []
-
-    duplicate_sources: list[dict[str, object]] = []
-    for index, (folder_path, tracks) in enumerate(ordered_groups, start=1):
-        duplicate_sources.append(
-            _build_album_duplicate_source_payload(
-                index=index - 1,
-                folder_path=folder_path,
-                tracks=tracks,
-            )
-        )
-
+    duplicate_sources = _build_duplicate_source_payloads(
+        _ordered_album_duplicate_track_groups(getattr(album, "tracks", []) or [])
+    )
     setattr(album, "_cached_duplicate_sources", duplicate_sources)
     return duplicate_sources
 
 
+# Owner, 2026-12-01 (FEAT-DUP-004 option A, widened the same day): in one album folder, two or more files
+# at the same disc, track number and title whose durations agree within this tolerance are copies of one
+# track, in any format and in any number. Each format is one copy (one Album Details "Files N · FORMAT" tab);
+# several files of one format at one position belong to that format's copies in file-name order.
+COPY_DURATION_TOLERANCE_SECONDS = 2
+# An unnumbered file (or one titled as its album) whose duration equals a copy's total, within one tolerance
+# per track, is that copy's whole-disc image (CUE virtual tracks are a follow-on feature: it stays one row).
+CUE_IMAGE_COPY_LABEL = "CUE image"
+
+
+def _copy_seconds(track: Track) -> int:
+    return safe_int(getattr(track, "duration_seconds", None)) or 0
+
+
+def _copy_position(track: Track) -> tuple[int, int, str] | None:
+    track_number = safe_int(getattr(track, "track_number", None))
+    title = _normalized_duplicate_card_text(getattr(track, "title", None))
+    if track_number is None or not title:
+        return None
+    return (safe_int(getattr(track, "disc_number", None)) or 1, track_number, title)
+
+
+def _copy_format(track: Track) -> str:
+    return os.path.splitext(str(track.path))[1].lstrip(".").upper()
+
+
+def _copy_file_name_order(track: Track) -> tuple[str, str]:
+    name = os.path.basename(str(track.path))
+    return (name.casefold(), name)
+
+
+def _same_folder_copy_groups(folder: str, tracks: list[Track]) -> list[tuple[str, list[Track], str]]:
+    """The copies one album folder holds (folder, tracks, copy label), or [] when it holds none.
+
+    Copies are ordered by format name, then by copy order within a format; whole-disc images come last.
+    Reads only the album's own tracks."""
+    album_title = _normalized_duplicate_card_text(getattr(tracks[0], "album", None))
+    by_position: dict[tuple[int, int, str], list[Track]] = {}
+    unplaced: list[Track] = []
+    image_candidates: list[Track] = []
+    for track in tracks:
+        position = _copy_position(track)
+        (by_position.setdefault(position, []) if position else unplaced).append(track)
+        if _copy_seconds(track) and (position is None or position[2] == album_title):
+            image_candidates.append(track)
+    has_copies = any(
+        abs(_copy_seconds(left) - _copy_seconds(right)) <= COPY_DURATION_TOLERANCE_SECONDS
+        for copies in by_position.values()
+        for index, left in enumerate(copies)
+        for right in copies[index + 1:]
+    )
+    if not has_copies and not image_candidates:
+        return []
+    # Copy (format, n): the n-th file of that format at each position, in file-name order.
+    slots: dict[tuple[str, int], list[Track]] = {}
+    for position_tracks in [*by_position.values(), *([track] for track in unplaced)]:
+        ranks: Counter[str] = Counter()
+        for track in sorted(position_tracks, key=_copy_file_name_order):
+            copy_format = _copy_format(track)
+            slots.setdefault((copy_format, ranks[copy_format]), []).append(track)
+            ranks[copy_format] += 1
+    images = sorted((
+        track for track in image_candidates
+        if any(
+            len(rest := [other for other in copy if other is not track]) >= 2
+            and abs(_copy_seconds(track) - sum(map(_copy_seconds, rest))) <= COPY_DURATION_TOLERANCE_SECONDS * len(rest)
+            for copy in slots.values()
+        )
+    ), key=_copy_file_name_order)
+    if not has_copies and not images:
+        return []
+    groups = [
+        (folder, copy_tracks, copy_format)
+        for (copy_format, _rank), slot_tracks in sorted(slots.items())
+        if (copy_tracks := [track for track in slot_tracks if not any(track is image for image in images)])
+    ]
+    groups.extend((folder, [image], CUE_IMAGE_COPY_LABEL) for image in images)
+    return groups if len(groups) > 1 else []
+
+
 def _ordered_album_duplicate_track_groups(
     tracks: list[Track],
-) -> list[tuple[str, list[Track]]]:
+) -> list[tuple[str, list[Track], str | None]]:
     ordered_groups = _ordered_album_track_groups(tracks)
     if len(ordered_groups) <= 1:
-        return []
+        return _same_folder_copy_groups(*ordered_groups[0]) if ordered_groups else []
     identities = [_duplicate_album_identity(group) for _, group in ordered_groups]
     qualifying_indexes = {
         index
@@ -1352,7 +1416,7 @@ def _ordered_album_duplicate_track_groups(
             if other_index != index
         ):
             qualifying_indexes.add(index)
-    return [group for index, group in enumerate(ordered_groups) if index in qualifying_indexes]
+    return [(*group, None) for index, group in enumerate(ordered_groups) if index in qualifying_indexes]
 
 
 def _ordered_album_track_groups(tracks: list[Track]) -> list[tuple[str, list[Track]]]:
@@ -1631,7 +1695,7 @@ def _collapse_equivalent_duplicate_album_cards(albums: list[Album]) -> list[Albu
         ))
         source_groups = _ordered_album_track_groups(source_tracks)
         canonical._cached_duplicate_sources = (
-            _build_duplicate_source_payloads(source_groups)
+            _build_duplicate_source_payloads([(*group, None) for group in source_groups])
             if len(source_groups) > 1
             else []
         )
@@ -1782,9 +1846,9 @@ def _link_duplicate_album_sources(
 
             contexts.append({
                 "has_duplicate_files": bool(duplicate_identities or fallback_groups),
-                "linked_tracks": linked_tracks or [track for _, tracks in fallback_groups for track in tracks],
+                "linked_tracks": linked_tracks or [track for _, tracks, _ in fallback_groups for track in tracks],
                 "materialize_sources": deferred_materializer,
-                "source_track_groups": source_track_groups or [tracks for _, tracks in fallback_groups],
+                "source_track_groups": source_track_groups or [tracks for _, tracks, _ in fallback_groups],
             })
         else:
             album._cached_duplicate_sources = (
@@ -1796,15 +1860,16 @@ def _link_duplicate_album_sources(
 
 
 def _build_duplicate_source_payloads(
-    groups: list[tuple[str, list[Track]]],
+    groups: list[tuple[str, list[Track], str | None]],
 ) -> list[dict[str, object]]:
     return [
         _build_album_duplicate_source_payload(
             index=index,
             folder_path=folder,
             tracks=tracks,
+            copy_format=copy_format,
         )
-        for index, (folder, tracks) in enumerate(groups)
+        for index, (folder, tracks, copy_format) in enumerate(groups)
     ]
 
 
@@ -1813,6 +1878,7 @@ def _build_album_duplicate_source_payload(
     index: int,
     folder_path: str,
     tracks: list[Track],
+    copy_format: str | None = None,
 ) -> dict[str, object]:
     sorted_tracks = sorted(tracks, key=lambda track: (
         safe_int(getattr(track, "disc_number", None)) or 999,
@@ -1830,6 +1896,8 @@ def _build_album_duplicate_source_payload(
         "total_duration_seconds": total_duration_seconds,
         "total_duration_display": format_duration(total_duration_seconds),
         "tracks": [_track_to_dict(track) for track in sorted_tracks],
+        # One of the copies a single folder holds (FLAC, MP3, CUE image): its Album Details tab names it.
+        **({"copy_format": copy_format} if copy_format else {}),
     }
 
 

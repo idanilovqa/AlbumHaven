@@ -3667,7 +3667,11 @@ def test_cover_runner_supplies_live_write_guard_to_every_worker(
     if workers > 1:
         jobs.append(dict(case.job))
 
+    # Every album is in flight before any of them makes the run stale.
+    started = threading.Barrier(len(jobs), timeout=10)
+
     def execute_cover_job(**kwargs):
+        started.wait()
         case.state["scan_generation"] = 99
         observed.append((
             kwargs["automatic_write_is_current"](),
@@ -4518,17 +4522,12 @@ def test_recovered_cover_pre_result_progress_preserves_newer_request(recovered_c
     monkeypatch.setattr(cover_refresh_execution, "execute_cover_job", lambda **kw: (None, False, {"reason": "no_match"}))
     if parallel:
         case.kwargs.update(job_workers=2, jobs=[case.job, dict(case.job)])
-        def completed_after_new_request(futures):
+    original_verbose = case.kwargs["logger"].verbose
+    def verbose(message, *args, **kwargs):
+        original_verbose(message, *args, **kwargs)
+        if message.startswith("Cover fetch queue item"):
             case.state.update(newer)
-            yield from futures
-        monkeypatch.setattr(cover_refresh_execution, "as_completed", completed_after_new_request)
-    else:
-        original_verbose = case.kwargs["logger"].verbose
-        def verbose(message, *args, **kwargs):
-            original_verbose(message, *args, **kwargs)
-            if message.startswith("Cover fetch queue item"):
-                case.state.update(newer)
-        monkeypatch.setattr(case.kwargs["logger"], "verbose", verbose)
+    monkeypatch.setattr(case.kwargs["logger"], "verbose", verbose)
     cover_refresh_execution.run_cover_jobs(**case.kwargs)
     assert {key: case.state[key] for key in newer} == newer
 

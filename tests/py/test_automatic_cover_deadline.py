@@ -480,3 +480,30 @@ def test_automatic_spotify_cooldown_is_retryable():
             select_largest_candidate=lambda **_kwargs: None,
             log_event=None,
         )
+
+
+def test_provider_searches_are_paced_across_albums_but_downloads_are_not(monkeypatch):
+    from music_app.services import cover_provider_http
+    from music_app.services.cover_provider_deadline import AutomaticCoverDeadlineExceeded, automatic_cover_budget
+
+    now = [100.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(round(seconds, 3))
+        now[0] += seconds
+
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_REQUEST_INTERVAL_SECONDS", {"apple": 1.5})
+    monkeypatch.setattr(cover_provider_http.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(cover_provider_http.time, "sleep", sleep)
+
+    cover_provider_http._wait_for_service_slot("apple", "search:Artist Album")
+    cover_provider_http._wait_for_service_slot("apple", "search:Other Album")
+    cover_provider_http._wait_for_service_slot("apple", "cover-download:Artist - Album")
+    cover_provider_http._wait_for_service_slot("deezer", "search:Artist Album")
+    assert sleeps == [1.5]
+
+    from music_app.services import cover_provider_deadline
+    monkeypatch.setattr(cover_provider_deadline.time, "perf_counter", lambda: now[0])
+    with automatic_cover_budget(0.5), pytest.raises(AutomaticCoverDeadlineExceeded):
+        cover_provider_http._wait_for_service_slot("apple", "search:Third Album")

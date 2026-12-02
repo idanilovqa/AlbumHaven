@@ -78,7 +78,8 @@ _MBID_ASSERTION_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_pre
 _RELATION_REBUILD_LOCK = threading.Lock()
 _RELATION_REBUILD_PENDING = False
 _RELATION_REBUILD_REQUEST_GENERATION = 0
-_BULK_COVER_JOB_WORKERS = 1
+# Albums searched at once; provider pacing (cover_provider_http) keeps the total within limits.
+_BULK_COVER_JOB_WORKERS = 3
 _WATCHER_COVER_REFRESH_MAX_ATTEMPTS = 3
 _SCAN_FILE_ERROR_HISTORY_LIMIT = 50
 

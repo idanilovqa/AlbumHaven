@@ -10,6 +10,12 @@ function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList = null;
 }
 
+// Mounts the list's rows for its current scroll position in this task, so no painted frame shows the
+// window of an earlier position.
+function syncProblematicFilesVirtualWindow() {
+  problematicFilesVirtualList?.sync?.();
+}
+
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.list || !els.detail || !els.count) return;

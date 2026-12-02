@@ -245,7 +245,10 @@
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
     global.addEventListener?.('resize', schedule, { passive: true });
-    return { render, reveal, dispose };
+    // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
+    const sync = () => renderNow();
+
+    return { render, reveal, sync, dispose };
   }
 
   global.ProblematicFilesVirtualList = { calculateRange, create, readAheadExtent };

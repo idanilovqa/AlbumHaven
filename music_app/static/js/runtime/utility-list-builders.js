@@ -2226,6 +2226,9 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
         retainedContent.style.height = `${retainedContentHeight}px`;
       }
       list.scrollTop = priorScrollTop;
+      // The render above read the offset the shrunken list clamped to; mount the restored offset's rows
+      // before this frame paints (FTC-UTIL-PROBLEMS-017: never one frame of the wrong window).
+      if (typeof syncProblematicFilesVirtualWindow === 'function') syncProblematicFilesVirtualWindow();
     };
     restoreOwnedScroll();
     if (typeof scheduleBrowserAnimationFrame === 'function') {

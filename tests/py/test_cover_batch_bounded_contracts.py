@@ -376,10 +376,10 @@ def test_watcher_cover_refresh_drain_contract_reads_only_the_queued_album_at_pro
         state_service.queue_watcher_cover_refresh_for_track_paths_for_state(library_state, config, logger, set(added))
         assert len(executor.submitted) == 1
         executor.run_all()
-        # A provider miss is retried up to the watcher's attempt cap, each
-        # attempt reading only the queued album; the negative cache keeps it to
-        # one provider search, and the queue drains.
-        assert counts.returned_rows == 2 * state_service._WATCHER_COVER_REFRESH_MAX_ATTEMPTS
+        # A provider miss is retried once, each attempt reading only the queued
+        # album: the retry finds the remembered miss, so it neither searches nor
+        # queues the album again, and the queue drains before the attempt cap.
+        assert counts.returned_rows == 2 * 2 < 2 * state_service._WATCHER_COVER_REFRESH_MAX_ATTEMPTS
         assert len(searches) == 1
         assert not library_state["_watcher_cover_refresh_pending_track_paths"]
         counts.queue_claims = len(searches)

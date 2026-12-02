@@ -286,7 +286,6 @@ def test_start_manual_cover_refresh_request_builds_jobs_from_snapshot(runtime_co
         "get_file_cache_snapshot": built[0]["get_file_cache_snapshot"],
         "logger": built[0]["logger"],
         "require_missing_cover": True,
-        "cover_cache": built[0]["cover_cache"],
     }]
     assert built[0]["logger"] is logger
     assert callable(built[0]["get_file_cache_snapshot"])
@@ -332,8 +331,6 @@ def test_start_manual_cover_refresh_request_queues_with_explicit_dependencies_ou
     assert callable(submitted[0][0])
     assert submitted[0][1] is True
     assert built[0]["logger"] is logger
-    # The manual batch shares this process's cache, so a provider miss spares the next batch a search.
-    assert built[0]["cover_cache"] is cover_provider_cache.cover_search_cache_for(runtime_config)
     assert library_state["cover_generation"] == 1
     assert library_state["covers_in_progress"] is True
 
@@ -903,7 +900,7 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
     jobs = [{"folder": "Artist/Album", "track_paths": ["track"], "cover_selection_origin": "user"}]
     planned, submitted, executed, snapshots = [], [], [], []
     def plan_snapshot(**kwargs):
-        planned.append(kwargs["cover_cache"])
+        planned.append(kwargs)
         assert kwargs["get_file_cache_snapshot"]() == snapshot
         return jobs
     monkeypatch.setattr(cover_refresh_runtime, "build_cover_jobs_for_snapshot", plan_snapshot)
@@ -914,7 +911,7 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
         return cover_refresh_runtime.refresh_unsuccessful_cover_artwork_request(
             get_state=lambda: state, cache_lock=threading.Lock(), config=runtime_config, logger=logger,
             log_app_event=lambda *args, **kw: None,
-            select_manual_bulk_cover_refresh_jobs=lambda **kw: planned.append(kw["cover_cache"]) or jobs,
+            select_manual_bulk_cover_refresh_jobs=lambda **kw: planned.append(kw) or jobs,
             build_cover_jobs=lambda *args, **kw: jobs, run_cover_jobs=execute,
             log_cover_refresh_completion=lambda **kw: None,
             bulk_negative_cache_ttl_seconds=321, job_workers=2, **kwargs,
@@ -954,6 +951,7 @@ def test_manual_submission_reuses_preparation_and_rejects_stale_work(runtime_con
         assert len(executed) == 1
         assert executed[0]["jobs"] is jobs
         assert executed[0]["file_cache"] == snapshot
-        assert executed[0]["cover_cache"] is planned[0]
+        # The manual batch shares this process's cache, so a provider miss spares the next batch a search.
+        assert executed[0]["cover_cache"] is cover_provider_cache.cover_search_cache_for(runtime_config)
         assert executed[0]["force_search"] is True
         assert executed[0]["job_workers"] == 2

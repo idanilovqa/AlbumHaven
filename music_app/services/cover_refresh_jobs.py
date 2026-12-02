@@ -1,11 +1,38 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
+
+from music_app.services.cover_provider_cache import _NEGATIVE_CACHE_TTL_SECONDS, cover_query_key
+from music_app.services.cover_provider_matching import MIN_AUTHORITATIVE_COVER_EDGE
+from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
 
 CoverJob = dict[str, object]
 BuildCoverJobs = Callable[..., list[CoverJob]]
 CoverRefreshResult = dict[str, object]
 CoverRefreshLogger = Callable[..., None]
+
+
+def _job_query_key(job: CoverJob) -> str:
+    year = job.get("year")
+    return cover_query_key(
+        str(job.get("artist") or "").strip(),
+        str(job.get("album") or "").strip(),
+        str(job.get("edition") or "").strip() or None,
+        year if isinstance(year, int) else None,
+    )
+
+
+def _recent_miss(entry: dict[str, object] | None, job: CoverJob, now: float) -> bool:
+    """The "not found" rule the search applies before asking providers (ensure_best_cover_for_folder)."""
+    if not isinstance(entry, dict) or not entry.get("missing"):
+        return False
+    user_controls_cover = str(job.get("cover_selection_origin") or "").casefold() == "user"
+    minimum_edge = MIN_AUTHORITATIVE_COVER_EDGE if user_controls_cover else automatic_cover_repair_minimum_edge()
+    updated_at = float(entry.get("updated_at") or 0.0)
+    return bool(updated_at) and now - updated_at <= _NEGATIVE_CACHE_TTL_SECONDS and entry.get(
+        "minimum_cover_edge", MIN_AUTHORITATIVE_COVER_EDGE,
+    ) == minimum_edge
 
 
 def select_background_cover_refresh_jobs(
@@ -17,9 +44,15 @@ def select_background_cover_refresh_jobs(
     logger,
     scan_generation: int,
 ) -> list[CoverJob]:
-    planned_jobs = build_cover_jobs(file_cache, cover_cache=cover_cache)
+    planned_jobs = [job for job in build_cover_jobs(file_cache) if job.get("needs_cover_fetch")]
     owned_paths = {str(path) for path in (user_owned_track_paths or set())}
+    query_keys = {id(job): _job_query_key(job) for job in planned_jobs}
+    # One read for the whole queue: an album searched recently without a match waits
+    # out its "not found" period instead of taking a place in every run.
+    remembered = cover_cache.get_many(query_keys.values()) if cover_cache is not None else {}
+    now = time.time()
     jobs: list[CoverJob] = []
+    remembered_misses = 0
     for job in planned_jobs:
         belongs_to_user_owned_album = any(
             str(path) in owned_paths
@@ -27,11 +60,14 @@ def select_background_cover_refresh_jobs(
         )
         if belongs_to_user_owned_album:
             job["cover_selection_origin"] = "user"
-        if bool(job.get("needs_cover_fetch")):
-            jobs.append(job)
+        if _recent_miss(remembered.get(query_keys[id(job)]), job, now):
+            remembered_misses += 1
+            continue
+        jobs.append(job)
     logger.verbose(
-        "Cover refresh background job selection queued=%s user_owned=%s scan_generation=%s file_cache_entries=%s",
+        "Cover refresh background job selection queued=%s remembered_misses=%s user_owned=%s scan_generation=%s file_cache_entries=%s",
         len(jobs),
+        remembered_misses,
         sum(
             1
             for job in jobs
@@ -46,12 +82,11 @@ def select_background_cover_refresh_jobs(
 def select_manual_bulk_cover_refresh_jobs(
     *,
     file_cache: dict[str, dict[str, object]],
-    cover_cache,
     build_cover_jobs: BuildCoverJobs,
     logger,
     force_search: bool,
 ) -> list[CoverJob]:
-    jobs = build_cover_jobs(file_cache, require_missing_cover=True, cover_cache=cover_cache)
+    jobs = build_cover_jobs(file_cache, require_missing_cover=True)
     logger.verbose(
         "Cover refresh manual bulk job selection queued=%s file_cache_entries=%s force_search=%s",
         len(jobs),
@@ -65,11 +100,10 @@ def select_manual_track_cover_refresh_jobs(
     *,
     file_cache: dict[str, dict[str, object]],
     track_paths: set[str],
-    cover_cache,
     build_cover_jobs: BuildCoverJobs,
     logger,
 ) -> list[CoverJob]:
-    all_jobs = build_cover_jobs(file_cache, cover_cache=cover_cache)
+    all_jobs = build_cover_jobs(file_cache)
     jobs: list[CoverJob] = []
     for job in all_jobs:
         matched = any(str(path) in track_paths for path in (job.get("track_paths") or []))

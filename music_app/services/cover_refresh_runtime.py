@@ -619,7 +619,7 @@ def start_manual_cover_refresh(
             scan_generation=scan_generation,
             cover_generation=generation,
         )
-        jobs = build_cover_jobs(file_cache=file_cache, require_missing_cover=True, cover_cache=context.cover_cache)
+        jobs = build_cover_jobs(file_cache=file_cache, require_missing_cover=True)
     except Exception as exc:
         with cache_lock:
             if get_state() is library_state and library_state.get("cover_generation") == generation:
@@ -807,7 +807,6 @@ def refresh_cover_artwork_for_track_paths_request(
     jobs = select_manual_track_cover_refresh_jobs(
         file_cache=context.file_cache,
         track_paths=track_paths,
-        cover_cache=context.cover_cache,
         build_cover_jobs=lambda current_file_cache, **kwargs: build_cover_jobs(
             current_file_cache,
             logger=logger,
@@ -870,7 +869,6 @@ def refresh_unsuccessful_cover_artwork_request(
         )
         jobs = select_manual_bulk_cover_refresh_jobs(
             file_cache=context.file_cache,
-            cover_cache=context.cover_cache,
             build_cover_jobs=lambda current_file_cache, **kwargs: build_cover_jobs(
                 current_file_cache,
                 logger=logger,

@@ -202,23 +202,13 @@ class _LoggerStub:
         self.verbose_calls.append((message, args))
 
 
-class _CoverCacheStub:
-    def __init__(self, entries: dict[str, object] | None = None) -> None:
-        self.entries = entries or {}
-        self.queries: list[str] = []
-
-    def get(self, key: str):
-        self.queries.append(key)
-        return self.entries.get(key)
-
-
 def test_cover_jobs_carry_selected_cover_without_replacing_physical_path(tmp_path, monkeypatch):
     selected = tmp_path / "Artwork" / "selected.jpg"
     physical = tmp_path / "Album" / "folder.jpg"
     entry = {"album_artist": "Artist", "album": "Album", "album_id": 12,
              "cover_selection_origin": "automatic", "selected_cover_origin": "user", "cover_path": str(physical),
              "selected_cover_path": str(selected)}
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: True)
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 100)
     jobs = cover_refresh_planning.build_cover_refresh_jobs({str(tmp_path / "Album" / "01.mp3"): entry})
     assert jobs[0]["selected_cover_path"] == str(selected)
     assert jobs[0]["cover_selection_origin"] == "user"
@@ -249,7 +239,7 @@ def test_conflicting_album_ids_do_not_supply_selected_cover_to_folder_job(tmp_pa
         "album_artist": "Artist", "album": "Album", "album_id": index,
         "cover_selection_origin": "user", "selected_cover_path": selected,
     } for index in (12, 13)}
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: False)
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 10_000)
     assert cover_refresh_planning.build_cover_refresh_jobs(entries) == []
 
 
@@ -341,8 +331,7 @@ def test_build_cover_refresh_jobs_skips_existing_cover_when_missing_only_request
     # missing-cover-only path when the upgrade check says no refresh is needed.
     monkeypatch.setattr(
         cover_refresh_planning,
-        "local_cover_requires_upgrade_check",
-        lambda *_args, **_kwargs: False,
+        "_local_cover_edge", lambda *_args: 10_000,
     )
 
     jobs = cover_refresh_planning.build_cover_refresh_jobs(
@@ -370,69 +359,25 @@ def test_build_cover_refresh_jobs_skips_existing_cover_when_missing_only_request
     ]
 
 
-def test_build_cover_refresh_jobs_marks_upgrade_candidates_for_refetch(tmp_path: Path, monkeypatch):
-    album_folder = tmp_path / "Artist" / "Album"
-    album_folder.mkdir(parents=True)
-    track_path = (album_folder / "song.mp3").resolve()
-    cover_path = (album_folder / "cover.jpg").resolve()
-    track_path.write_bytes(b"track")
-    cover_path.write_bytes(b"cover")
-    cache_stub = _CoverCacheStub({"cache-key": {"provider": "test"}})
-
-    monkeypatch.setattr(cover_refresh_planning, "cover_query_key", lambda *args: "cache-key")
-    monkeypatch.setattr(
-        cover_refresh_planning,
-        "local_cover_requires_upgrade_check",
-        lambda resolved_cover_path, cache_entry: resolved_cover_path == cover_path and cache_entry == {"provider": "test"},
-    )
-
-    jobs = cover_refresh_planning.build_cover_refresh_jobs(
-        {
-            str(track_path): {
-                "album_artist": "Artist",
-                "album": "Album",
-                "cover_path": str(cover_path),
-            }
-        },
-        require_missing_cover=True,
-        cover_cache=cache_stub,
-    )
-
-    assert cache_stub.queries == ["cache-key"]
-    assert len(jobs) == 1
-    assert jobs[0]["needs_cover_fetch"] is True
-
-
-def test_build_cover_refresh_jobs_checks_shared_cover_and_lookup_once(tmp_path: Path, monkeypatch):
+def test_build_cover_refresh_jobs_measures_a_shared_cover_once(tmp_path: Path, monkeypatch):
     folder = tmp_path / "Artist" / "Album"
     folder.mkdir(parents=True)
     cover = folder / "cover.jpg"
     cover.write_bytes(b"cover")
     tracks = [folder / f"0{index}.mp3" for index in (1, 2)]
-    cache = _CoverCacheStub()
     checked: list[Path] = []
-    identities = []
-    original_key = cover_refresh_planning.cover_query_key
-    def counted_key(*identity):
-        identities.append(identity)
-        return original_key(*identity)
-    monkeypatch.setattr(cover_refresh_planning, "cover_query_key", counted_key)
     monkeypatch.setattr(
-        cover_refresh_planning,
-        "local_cover_requires_upgrade_check",
-        lambda path, _cache_entry: checked.append(path) or False,
+        cover_refresh_planning, "_local_cover_edge",
+        lambda path, _entry, _entry_cover_path: checked.append(path) or 10_000,
     )
 
     jobs = cover_refresh_planning.build_cover_refresh_jobs(
         {str(track): {"album_artist": "Artist", "album": "Album", "cover_path": str(cover)} for track in tracks},
         require_missing_cover=True,
-        cover_cache=cache,
     )
 
     assert jobs == []
-    assert len(cache.queries) == 1
     assert checked == [cover]
-    assert identities == [("Artist", "Album", None, None)]
 
 
 def test_build_cover_refresh_jobs_keeps_missing_track_cover_semantics(tmp_path: Path, monkeypatch):
@@ -440,7 +385,7 @@ def test_build_cover_refresh_jobs_keeps_missing_track_cover_semantics(tmp_path: 
     folder.mkdir(parents=True)
     cover = folder / "cover.jpg"
     cover.write_bytes(b"cover")
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: False)
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 10_000)
 
     jobs = cover_refresh_planning.build_cover_refresh_jobs(
         {
@@ -452,40 +397,6 @@ def test_build_cover_refresh_jobs_keeps_missing_track_cover_semantics(tmp_path: 
 
     assert len(jobs) == 1
     assert jobs[0]["needs_cover_fetch"] is True
-
-
-def test_build_cover_refresh_jobs_rechecks_when_album_query_identity_changes(tmp_path: Path, monkeypatch):
-    folder = tmp_path / "Artist" / "Album"
-    folder.mkdir(parents=True)
-    cover = folder / "cover.jpg"
-    cover.write_bytes(b"cover")
-    cache = _CoverCacheStub()
-    checked: list[Path] = []
-    identities = []
-    original_key = cover_refresh_planning.cover_query_key
-    def counted_key(*identity):
-        identities.append(identity)
-        return original_key(*identity)
-    monkeypatch.setattr(cover_refresh_planning, "cover_query_key", counted_key)
-    monkeypatch.setattr(
-        cover_refresh_planning,
-        "local_cover_requires_upgrade_check",
-        lambda path, _cache_entry: checked.append(path) or False,
-    )
-
-    jobs = cover_refresh_planning.build_cover_refresh_jobs(
-        {
-            str(folder / "01.mp3"): {"album_artist": "Artist", "album": "Album", "cover_path": str(cover)},
-            str(folder / "02.mp3"): {"album_artist": "Artist", "album": "Album", "year": 2001, "cover_path": str(cover)},
-        },
-        require_missing_cover=True,
-        cover_cache=cache,
-    )
-
-    assert jobs == []
-    assert len(set(cache.queries)) == 2
-    assert checked == [cover, cover]
-    assert identities == [("Artist", "Album", None, None), ("Artist", "Album", None, 2001)]
 
 
 @pytest.mark.parametrize("kind,needs_fetch", [("missing", True), ("corrupt", True), ("disappearing", True), ("small", True), ("adequate", False)])
@@ -514,24 +425,21 @@ def test_planner_uses_one_owned_existence_probe_per_cover(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("shared_cover", [True, False])
-def test_planner_memoizes_query_independently_of_cover_path(tmp_path, monkeypatch, shared_cover):
-    identities, checked = [], []
-    original_key = cover_refresh_planning.cover_query_key
-    def counted_key(*identity):
-        identities.append(identity)
-        return original_key(*identity)
-    monkeypatch.setattr(cover_refresh_planning, "cover_query_key", counted_key)
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda path, entry: checked.append(path) or False)
+def test_planner_measures_each_cover_path_once(tmp_path, monkeypatch, shared_cover):
+    checked = []
+    monkeypatch.setattr(
+        cover_refresh_planning, "_local_cover_edge",
+        lambda path, _entry, _entry_cover_path: checked.append(path) or 10_000,
+    )
     entries = {}
     for index in range(2):
         folder = tmp_path / str(index)
         folder.mkdir()
         cover = tmp_path / ("shared.jpg" if shared_cover else f"{index}.jpg")
         cover.write_bytes(b"cover")
-        entries[str(folder / "song.mp3")] = {"album_artist": "Artist", "album": f"Album {index}" if shared_cover else "Album", "cover_path": str(cover)}
-    assert cover_refresh_planning.build_cover_refresh_jobs(entries, require_missing_cover=True, cover_cache=_CoverCacheStub()) == []
-    assert len(identities) == (2 if shared_cover else 1)
-    assert len(checked) == 2
+        entries[str(folder / "song.mp3")] = {"album_artist": "Artist", "album": f"Album {index}", "cover_path": str(cover)}
+    assert cover_refresh_planning.build_cover_refresh_jobs(entries, require_missing_cover=True) == []
+    assert len(checked) == (1 if shared_cover else 2)
 
 
 @pytest.mark.parametrize("explicit_first", [True, False])
@@ -550,7 +458,7 @@ def test_planner_shared_cover_keeps_explicit_and_repair_thresholds_independent(t
             "cover_selection_provenance": "explicit" if provenance == "explicit" else None,
         }
     jobs = cover_refresh_planning.build_cover_refresh_jobs(
-        entries, require_missing_cover=True, cover_cache=_CoverCacheStub(),
+        entries, require_missing_cover=True,
     )
     assert [job["folder"].name for job in jobs] == ["legacy"]
     assert jobs[0]["needs_cover_fetch"] is True
@@ -604,3 +512,32 @@ def test_loose_track_folder_is_not_queued_but_the_same_album_folder_is(tmp_path)
     })
     assert [job["folder"] for job in jobs] == [real]
     assert jobs[0]["album_id"] == 12
+
+
+def test_planning_uses_stored_cover_sizes_and_queues_worst_covers_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(cover_refresh_policy, "AUTOMATIC_COVER_REPAIR_MIN_EDGE", 1200)
+    monkeypatch.setattr(
+        cover_refresh_planning, "image_dimensions",
+        lambda _path: (_ for _ in ()).throw(AssertionError("a stored size must not open the image")),
+    )
+
+    def track(folder: str, album_id: int, cover_edge: int | None):
+        entry = {"album_artist": "Artist", "album": folder, "album_id": album_id}
+        if cover_edge is not None:
+            entry.update(
+                cover_path=str(tmp_path / folder / "cover.jpg"),
+                local_cover_width=cover_edge, local_cover_height=cover_edge + 10,
+            )
+        return str(tmp_path / folder / "01.mp3"), entry
+
+    jobs = cover_refresh_planning.build_cover_refresh_jobs(dict([
+        track("Good", 1, 1500),
+        track("Under goal", 2, 900),
+        track("Tiny", 3, 200),
+        track("No cover", 4, None),
+        track("Small", 5, 600),
+    ]))
+
+    assert [(job["folder"].name, job["needs_cover_fetch"]) for job in jobs] == [
+        ("No cover", True), ("Tiny", True), ("Small", True), ("Under goal", True), ("Good", False),
+    ]

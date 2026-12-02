@@ -4167,7 +4167,7 @@ def test_recovered_cover_planned_folder_requires_album_identity_agreement(
         **baseline[case.tracks[0]], "path": next_track, "album": "Following",
         "album_id": 25, "selected_cover_path": None,
     }
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: False)
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 10_000)
     jobs = cover_refresh_planning.build_cover_refresh_jobs(case.entries)
     # A folder holding several albums is left out at planning, never searched or counted.
     assert len(jobs) == (1 if mixed else 2)
@@ -4236,7 +4236,7 @@ def test_mixed_cover_folder_does_not_suppress_independent_missing_cover_report(r
         "album_id": 25, "album": "Independent", "cover_path": "missing-cover.jpg",
     }
     worker_entries = {path: dict(entry) for path, entry in case.entries.items()}
-    monkeypatch.setattr(cover_refresh_planning, "local_cover_requires_upgrade_check", lambda *_args: True)
+    monkeypatch.setattr(cover_refresh_planning, "_local_cover_edge", lambda *_args: 100)
     case.kwargs.update(
         file_cache=worker_entries,
         jobs=cover_refresh_planning.build_cover_refresh_jobs(worker_entries),

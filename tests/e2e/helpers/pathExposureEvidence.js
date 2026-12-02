@@ -1,6 +1,5 @@
 // Read-only evidence that a library path reached a browser: every same-origin response body and WebSocket text
-// frame the page receives is recorded and scanned. Nothing here changes a request or what the page does; the page
-// only keeps a copy of each blob: URL's text for the recorder.
+// frame the page receives is recorded and scanned. Nothing here changes a request or the page.
 
 // The application's own definition of path fields and path values (music_app/services/app_copy.py).
 const PATH_FIELDS = new Set([
@@ -80,26 +79,87 @@ export function findPathExposures(text, contentType, markers) {
   return findings;
 }
 
+// How long a blob: worker script may take to be parsed after its response, before it counts as unread.
+const WORKER_SCRIPT_WAIT_MS = 15000;
+
+/**
+ * The source of every blob: script a dedicated worker of `page` runs, read through the DevTools protocol: the
+ * session attaches to each worker as it starts (without pausing it) and asks its debugger for each blob: script
+ * it parsed. Playwright cannot read a blob: response body once the page revoked the URL, as the player does with
+ * its silence relay worker right after starting it. Exported for its unit test, which drives a fake session.
+ */
+export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT_WAIT_MS } = {}) {
+  // url -> { settled: Promise<{ text } | { error }>, settle }; a failure is kept as a value, so it is reported by
+  // `read` (an unread response) and never lost as an unhandled rejection.
+  const sources = new Map();
+  const workerFailures = [];
+  const calls = new Map();
+  let nextId = 1;
+  const sourceFor = (url) => {
+    if (!sources.has(url)) {
+      let settle;
+      const settled = new Promise((resolve) => { settle = resolve; });
+      sources.set(url, { settled, settle });
+    }
+    return sources.get(url);
+  };
+  const ask = (sessionId, method, params = {}) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    calls.set(`${sessionId}:${id}`, { resolve, reject });
+    session.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) })
+      .then(undefined, reject);
+  });
+  const onAttached = ({ sessionId, targetInfo }) => {
+    if (targetInfo?.type !== 'worker') return;
+    ask(sessionId, 'Debugger.enable').then(undefined, (error) => {
+      workerFailures.push(`worker ${targetInfo.url}: Debugger.enable failed: ${error.message}`);
+    });
+  };
+  const onMessage = ({ sessionId, message }) => {
+    const data = JSON.parse(message);
+    const call = data.id === undefined ? null : calls.get(`${sessionId}:${data.id}`);
+    if (call) {
+      calls.delete(`${sessionId}:${data.id}`);
+      if (data.error) call.reject(new Error(data.error.message || 'protocol error'));
+      else call.resolve(data.result || {});
+      return;
+    }
+    const url = data.method === 'Debugger.scriptParsed' ? String(data.params?.url || '') : '';
+    if (!url.startsWith('blob:')) return;
+    const { settle } = sourceFor(url);
+    ask(sessionId, 'Debugger.getScriptSource', { scriptId: data.params.scriptId })
+      .then(({ scriptSource }) => settle({ text: String(scriptSource) }), (error) => settle({ error }));
+  };
+  session.on('Target.attachedToTarget', onAttached);
+  session.on('Target.receivedMessageFromTarget', onMessage);
+  await session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
+  return {
+    /** The script's text; rejects when no worker parsed it within `waitMs`, naming any worker failure. */
+    async read(url) {
+      let timer;
+      const late = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ error: new Error(
+          ['no worker parsed this blob: script', ...workerFailures].join('; ')) }), waitMs);
+      });
+      const outcome = await Promise.race([sourceFor(url).settled, late]);
+      clearTimeout(timer);
+      if (outcome.error) throw outcome.error;
+      return outcome.text;
+    },
+    stop() {
+      session.off('Target.attachedToTarget', onAttached);
+      session.off('Target.receivedMessageFromTarget', onMessage);
+    },
+  };
+}
+
 /**
  * Records every same-origin response body and WebSocket text frame the page receives until `stop`.
  * `carrying(text)` names the scanned bodies that held `text`, so a scenario can prove what it read was scanned.
  */
-const BLOB_TEXTS = '__albumHavenPathExposureBlobTexts';
-
-/** In the page: keeps the text of every blob: URL it makes, for the recorder only. */
-function keepBlobTexts(key) {
-  const texts = new Map();
-  Object.defineProperty(window, key, { value: texts });
-  const create = URL.createObjectURL.bind(URL);
-  URL.createObjectURL = (object) => {
-    const url = create(object);
-    if (object instanceof Blob) texts.set(url, object.text());
-    return url;
-  };
-}
-
 export async function observePathExposure(page, { origin, markers }) {
-  await page.addInitScript(keepBlobTexts, BLOB_TEXTS);
+  const session = await page.context().newCDPSession(page);
+  const workerScripts = await observeWorkerBlobScripts(session);
   const pending = [];
   const received = [];
   const bodies = new Map();
@@ -116,13 +176,9 @@ export async function observePathExposure(page, { origin, markers }) {
     received.push(entry);
     if (response.status() >= 300 && response.status() < 400) return;
     if (!TEXT_TYPE.test(contentType)) return;
-    // A blob: URL keeps its page's origin, and Playwright cannot read its body (the player revokes its silence
-    // relay worker's URL as soon as the worker starts): its text is the copy the page kept when it made the blob.
+    // A blob: URL keeps its page's origin; its text is the source the worker that ran it parsed.
     const body = response.url().startsWith('blob:')
-      ? page.evaluate(([key, url]) => window[key]?.get(url), [BLOB_TEXTS, response.url()]).then((text) => {
-        if (typeof text !== 'string') throw new Error('the page kept no text for this blob');
-        return Buffer.from(text, 'utf8');
-      })
+      ? workerScripts.read(response.url()).then((text) => Buffer.from(text, 'utf8'))
       : response.body();
     pending.push(body.then(
       (body) => {
@@ -149,6 +205,8 @@ export async function observePathExposure(page, { origin, markers }) {
       page.off('response', onResponse);
       page.off('websocket', onWebSocket);
       await Promise.all(pending);
+      workerScripts.stop();
+      await session.detach();
       return received;
     },
     carrying(text) {

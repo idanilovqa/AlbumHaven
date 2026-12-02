@@ -4021,10 +4021,20 @@ def test_pcm_socket_first_after_start_up_plays_a_members_track_by_the_references
     decoder_factory,
     monkeypatch,
 ):
-    """COL-07: a member names its track by `track` or by the member reference it received as the
-    `path`; both resolve through the store's database on a cold start (empty caches)."""
+    """COL-07: a Listener (no library.paths.read) names its track by `track` or by the member reference it
+    received as the `path`; both resolve through the store's database on a cold start (empty caches).
+    The HTTP boundary never sees socket frames: `_control_media_path` resolves them."""
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
     from music_app.services.track_references import TrackReferenceStore, member_track_value
     from tests.py.asgi_testing import configure_test_bootstrap_actor
+
+    class ListenerResolver:
+        def resolve(self, _token):
+            return CurrentActor(
+                state=ActorState.ACTIVE, account_id=41, session_id=73, username_display="Listener",
+                current_library_id=1, library_relationships=(LibraryRelationship(1, "member", False),),
+                capability_grants=(CapabilityGrant("library.media.read", "library", 1),),
+            )
 
     monkeypatch.setattr(
         "music_app.routes.playback_stream_asgi.read_native_sample_rate",
@@ -4050,6 +4060,7 @@ def test_pcm_socket_first_after_start_up_plays_a_members_track_by_the_references
             found = [row for row in rows if row["reference"] in params[0]]
             return SimpleNamespace(fetchall=lambda: found)
 
+    playback_app.state.current_actor_resolver = ListenerResolver()
     configure_test_bootstrap_actor(playback_app)
     playback_app.state.track_reference_store = TrackReferenceStore(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=Database())

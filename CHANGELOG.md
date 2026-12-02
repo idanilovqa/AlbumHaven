@@ -1,10 +1,21 @@
 # Changelog
 
-## 0.11.65 - 2026-12-02
+## 0.11.66 - 2026-12-02
 
 - The cover lookup no longer stops partway with "Targeted cover persistence did not update the complete selected album inventory." A folder of loose tracks that belong to no album (a personal mix folder, for example) cannot hold an album cover; that folder now fails on its own and the lookup goes on with the rest of the queue.
 - The automatic cover lookup no longer searches folders that are not one album: loose tracks, custom collections and other non-album tracks, and folders whose songs carry three or more different album names (disc names like "CD 1" or "Disc 2" count as the same album). A cover lookup you start yourself still works on any folder.
 - The cover lookup keeps using the local MusicBrainz copy when one of its answers is slow. Before, a single request that ran out of time made the app treat the local copy as down for five minutes and send every Bandcamp search to the public MusicBrainz service, where nearly all of them failed.
+
+## 0.11.65 - 2026-12-02
+
+- The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.
+- A song's waveform now starts building once the server has answered the song's request to play, instead of at the moment you press Play. Built from the press, it competed with the song's own start for the server's CPU; it still appears with playback.
+- On Android, after an app update the app reopens on the page you had open, instead of sometimes landing on Home, and when it may not open on top it shows the "Album Haven updated" notification. This now also works when Android briefly relaunches the old version during the install.
+- "Play here" takes over reliably: a press waits up to 30 seconds for a busy server instead of giving up after 10 (when it used to give up, playback stopped everywhere), continues the song actually being heard even during the other device's song switch, and an explicit press always wins over the other device claiming a song at the same moment.
+- A page shown from the device copy while the server gives no answer arrives with its "Offline" line already shown, so it no longer depends on a script loading; the line goes away within a few seconds of the server answering again. A script missing from the copy now gives up after 10 seconds instead of waiting forever.
+- On Android, the media notification card keeps showing the song's cover: a cover that failed to load once no longer leaves the card black for the rest of the song. The app keeps the playing song's cover itself, retries a failed load, and no longer lets a system browse request push the playing cover out.
+- The gallery's Sources filter shows a blue dot on its button while any source is off (only once its menu is closed). Artists with no albums in the selected sources disappear from the artist list at once; the page you are on stays on its artist with "No albums in the selected sources" and a Show all sources button, and turning the source back on brings the artist back, selected.
+- Cancelling a scan right after it starts now leaves the library idle with Full Rescan offered. Before, a cover lookup the scan had just queued still ran after the cancel, so the status menu offered Go to Library Status Page instead.
 
 ## 0.11.64 - 2026-12-02
 

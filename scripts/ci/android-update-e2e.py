@@ -5,6 +5,8 @@ One press of Update downloads, verifies and installs the newer APK (Android's ow
 the only other tap); once Android has replaced the package, the new version reopens itself on the
 page Update was pressed on when "Appear on top" is allowed, without showing the old version's
 picture of that page; without it, and with notifications allowed, it posts "Album Haven updated".
+Both still happen when Android loses its replacement broadcast, as it does when it starts the app's
+screen from the removed package mid-replacement.
 
 A local server, reached by the device through `adb reverse`, is the debug build's origin
 (-PalbumHavenDevOrigin=http://127.0.0.1:18765): it serves the page, which drives the bridge as the
@@ -31,6 +33,8 @@ from urllib.parse import parse_qs, urlsplit
 
 PACKAGE = "org.albumhaven.app"
 ACTIVITY = f"{PACKAGE}/org.albumhaven.shell.ShellActivity"
+# Hears Android's replacement broadcast (MY_PACKAGE_REPLACED); a disabled component stays disabled in the update.
+UPDATED_RECEIVER = f"{PACKAGE}/org.albumhaven.shell.updates.UpdatedReceiver"
 DEV_PORT = 18765
 ORIGIN = f"http://127.0.0.1:{DEV_PORT}"
 UPDATE_PAGE = "/library?artist=Update%20Target"
@@ -56,6 +60,9 @@ const send = (name) => AlbumHavenBridge.postMessage(JSON.stringify({
 }));
 let pressed = false;
 const follow = (state) => {
+  // '/' is leaving for the update page: an Update pressed there would start the download while
+  // leaving the page cut off its reports, so only the update page follows the state.
+  if (location.pathname === '/') return;
   report('state', state.state + (state.reason ? ':' + state.reason : ''));
   if (state.state === 'idle' || state.state === 'upToDate') send('updates.check');
   // The web's Update button, pressed once.
@@ -69,7 +76,7 @@ AlbumHavenBridge.onmessage = (event) => {
   const message = JSON.parse(event.data);
   if (message.name === 'bridge.handshake') {
     report('handshake', location.pathname + location.search);
-    if (message.payload.updates && location.pathname !== '/') follow(message.payload.updates);
+    if (message.payload.updates) follow(message.payload.updates);
   } else if (message.name === 'updates.state') {
     follow(message.payload);
   }
@@ -304,8 +311,40 @@ def install_confirmed(device: Device, origin: Origin, button: str, new_version: 
     return origin.hold_after
 
 
-def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_version: int):
+def open_from_the_launcher(device: Device) -> float:
+    """The user opens the app as its icon does; returns when."""
+    opened_at = time.time()
+    device.shell(f"am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {ACTIVITY}")
+    return opened_at
+
+
+def shows_the_update_page(device: Device, origin: Origin, after: float, what: str):
+    """The app asked for the update page, and only it (never Home), the page itself answered, and its
+    own text is on the app's screen."""
+    wait(f"{what}: the update page's handshake", lambda: UPDATE_PAGE in origin.reported("handshake", after=after), 60)
+    pages = origin.pages_after(after)
+    expect(pages and all(page == UPDATE_PAGE for page in pages), f"{what}: opened {pages}, not only {UPDATE_PAGE}")
+    handshakes = origin.reported("handshake", after=after)
+    expect(all(page == UPDATE_PAGE for page in handshakes), f"{what}: pages answered from {handshakes}, not only {UPDATE_PAGE}")
+    wait(
+        f"{what}: the update page's own text on the app's screen",
+        lambda: any(node.get("package") == PACKAGE and node.get("text") == "Update Target" for node in device.nodes()),
+        30,
+    )
+
+
+def lose_the_replace_broadcast(device: Device):
+    """What Android does when it starts the app's screen from the removed package as it replaces it:
+    that process fails, and the replacement broadcast with it."""
+    # Only root may change another app's component state; the emulator image grants it to the shell.
+    disabled = device.shell(f"su 0 pm disable {UPDATED_RECEIVER}")
+    expect("disabled" in disabled, f"the replacement broadcast's receiver was not disabled: {disabled!r}")
+
+
+def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_version: int, broadcast_lost: bool = False):
     device.install_fresh(old, overlay=True)
+    if broadcast_lost:
+        lose_the_replace_broadcast(device)
     button = press_update_once(device, origin, decline_overlay=False)
     # Leaving for Android's confirmation pictured the page; the old version's picture must not show.
     about = device.shell(f"run-as {PACKAGE} cat cache/last-screen.properties", check=False)
@@ -320,11 +359,24 @@ def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_ve
     reopened = origin.pages_after(installed_at)
     expect(reopened[:1] == [UPDATE_PAGE], f"reopened on {reopened}, not {UPDATE_PAGE}")
     wait("the reopened page", lambda: UPDATE_PAGE in origin.reported("handshake", after=installed_at), 60)
+    shows_the_update_page(device, origin, installed_at, "the reopened app")
 
 
-def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, new_version: int):
+def reopens_on_the_update_page_after_its_first_process_ended(device: Device, origin: Origin, old: Path, new_version: int):
+    device.install_fresh(old, overlay=True)
+    button = press_update_once(device, origin, decline_overlay=False)
+    install_confirmed(device, origin, button, new_version)
+    wait("the updated app's page request", origin.held.is_set, 60)
+    # Android ends the new version's first process while its page is still loading.
+    device.shell(f"am force-stop {PACKAGE}")
+    shows_the_update_page(device, origin, open_from_the_launcher(device), "the next launch")
+
+
+def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, new_version: int, broadcast_lost: bool = False):
     # Installed with -g, so notifications are allowed.
     device.install_fresh(old, overlay=False)
+    if broadcast_lost:
+        lose_the_replace_broadcast(device)
     button = press_update_once(device, origin, decline_overlay=True)
     installed_at = install_confirmed(device, origin, button, new_version)
     wait(
@@ -335,17 +387,28 @@ def notifies_without_appear_on_top(device: Device, origin: Origin, old: Path, ne
     time.sleep(5)
     expect(not origin.pages_after(installed_at), "the app opened itself without Appear on top")
     expect(not device.resumed(), "the app is on screen without Appear on top")
+    # The notification opens the app as its icon does.
+    shows_the_update_page(device, origin, open_from_the_launcher(device), "opening the updated app")
 
 
 def failure_details(device: Device) -> str:
     """What Android did with the app since the case began: the replace broadcast, its receiver and notifications."""
     log = device.run("logcat", "-d", "-v", "time", check=False).splitlines()
-    related = [line for line in log if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver", line, re.IGNORECASE)]
+    related = [
+        line for line in log
+        if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver", line, re.IGNORECASE) and "missing application info" not in line
+    ]
     notifications = [
         line.strip() for line in device.shell("dumpsys notification --noredact", check=False).splitlines() if PACKAGE in line
     ]
     appops = device.shell(f"appops get {PACKAGE}", check=False).strip()
     return "\n  ".join(["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}"])
+
+
+def process_events(device: Device) -> list[str]:
+    """How Android started, killed and lost the app's processes since the case began, and why."""
+    events = device.run("logcat", "-d", "-b", "events", "-v", "time", check=False).splitlines()
+    return [line for line in events if PACKAGE in line and re.search(r"am_(proc_start|proc_died|crash|kill|proc_bound)", line)]
 
 
 def signing_certificate(apk: Path) -> str:
@@ -379,6 +442,18 @@ def main():
     cases = [
         ("one press installs; the update reopens on its page without the old picture", reopens_on_the_update_page),
         ("one press installs; without Appear on top a notification offers the update", notifies_without_appear_on_top),
+        (
+            "one press installs; when the updated app ends before its page shows, the next launch opens that page",
+            reopens_on_the_update_page_after_its_first_process_ended,
+        ),
+        (
+            "one press installs; with Android's replacement broadcast lost, the update still reopens on its page",
+            lambda *args: reopens_on_the_update_page(*args, broadcast_lost=True),
+        ),
+        (
+            "one press installs; with Android's replacement broadcast lost, a notification still offers the update",
+            lambda *args: notifies_without_appear_on_top(*args, broadcast_lost=True),
+        ),
     ]
     failures = 0
     for name, case in cases:
@@ -386,7 +461,7 @@ def main():
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         try:
             device.recover()
-            device.run("logcat", "-c", check=False)
+            device.run("logcat", "-b", "all", "-c", check=False)
             device.reverse(DEV_PORT, origin.server_address[1])
             case(device, origin, args.old, args.new_version_code)
             print(f"PASS {name}", flush=True)
@@ -402,6 +477,10 @@ def main():
                 flush=True,
             )
         finally:
+            try:
+                print("  processes:\n    " + "\n    ".join(process_events(device)), flush=True)
+            except Exception as unavailable:
+                print(f"  processes unavailable: {unavailable}", flush=True)
             origin.shutdown()
             device.clean_up()
     sys.exit(1 if failures else 0)

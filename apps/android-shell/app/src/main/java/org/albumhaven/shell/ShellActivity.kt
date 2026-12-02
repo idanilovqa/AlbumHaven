@@ -164,6 +164,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     private var mainFrameFailed = false
+    /** The page an in-app update kept is loading; it is let go once it shows. */
+    private var showingUpdatePage = false
     private var incompatibleWeb = false
     private var sandboxProbePending = false
     private var clearHistoryOnNextPage = false
@@ -236,7 +238,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         }
         if (origin != null) siteOrigin = origin
         // A saved page wins; after an in-app update, the page Update was pressed on.
-        val updatePage = preferences.takeUpdatePage()
+        val updatePage = preferences.updatePage
+        showingUpdatePage = updatePage != null
         val startUrl = origin?.let {
             if (savedInstanceState != null || updatePage == null) {
                 page.restore(savedInstanceState?.getString(STATE_ORIGIN), savedInstanceState?.getString(STATE_URL), it)
@@ -859,6 +862,10 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             hideLastScreen()
+            if (showingUpdatePage && !mainFrameFailed) {
+                showingUpdatePage = false
+                preferences.clearUpdatePage()
+            }
             if (!mainFrameFailed && !incompatibleWeb && !recovery.choosingSandbox) recovery.hide()
         }
 

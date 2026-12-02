@@ -77,5 +77,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Follows up an in-app update when Android lost the broadcast above. -->
+        <service
+            android:name=".updates.UpdateFollowUpJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

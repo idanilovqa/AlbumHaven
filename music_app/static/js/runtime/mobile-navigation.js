@@ -606,9 +606,13 @@ function syncMobileSearchQueryIndicator() {
   const button = document.getElementById('mobile-search-button');
   if (!button) return;
   const hasQuery = Boolean(String(document.getElementById('search-input')?.value || '').trim());
-  button.setAttribute('data-has-query', String(hasQuery));
-  if (hasQuery && usesMobilePageLayout()) button.setAttribute('aria-description', 'Search query present');
-  else button.removeAttribute('aria-description');
+  if (hasQuery && usesMobilePageLayout()) {
+    button.setAttribute('data-indicator', 'dot');
+    button.setAttribute('aria-description', 'Search query present');
+  } else {
+    button.removeAttribute('data-indicator');
+    button.removeAttribute('aria-description');
+  }
 }
 function handleMobileSearchOutsideClick(event) {
   if (!usesMobilePageLayout() || !mobilePageState.searchOpen) return;

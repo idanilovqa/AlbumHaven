@@ -37,6 +37,8 @@ function reduceGalleryMainState(current, action = {}) {
   const next = createGalleryMainState(current || {});
   if (action.type === 'toggle-source' && Object.hasOwn(next.sources, action.source)) {
     next.sources[action.source] = !next.sources[action.source];
+  } else if (action.type === 'show-all-sources') {
+    next.sources = { main_library: true, new_arrivals: true, hoard: true };
   } else if (action.type === 'toggle-featured-on') {
     next.showFeaturedOn = !next.showFeaturedOn;
   } else if (action.type === 'toggle-split-albums') {
@@ -153,6 +155,16 @@ function gallerySourceScopesEqual(left = [], right = []) {
 
 function withActiveGallerySources(view, mainState) {
   return mainState ? { ...view, gallery_scope: 'all', visible_library_categories: activeGallerySourceCategories(mainState) } : view;
+}
+
+// The device's source filter decides which sources a view request loads, so the server leaves
+// artists without albums in them out of the tree and counts (owner, 2026-12-01). Null keeps the view's own.
+function resolveRequestedGallerySources(view = {}, mainState = null) {
+  if (!mainState) return null;
+  const active = activeGallerySourceCategories(mainState);
+  const viewSources = view.visible_library_categories?.length
+    ? view.visible_library_categories : ['main_library', 'new_arrivals', 'hoard'];
+  return gallerySourceScopesEqual(active, viewSources) ? null : active;
 }
 
 function resolveGallerySourceHydrationRequest({ currentCategories = [], nextState, action } = {}) {

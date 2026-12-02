@@ -30,12 +30,13 @@ class ShellPreferences(context: Context) : SandboxSlots, AppCopyStore, BatteryPr
 
     val hasUpdatePage: Boolean get() = preferences.contains(KEY_UPDATE_PAGE)
 
-    /** One-shot: the updated app's first launch opens it. */
-    fun takeUpdatePage(): String? {
-        val url = preferences.getString(KEY_UPDATE_PAGE, null) ?: return null
-        preferences.edit { remove(KEY_UPDATE_PAGE) }
-        return url
-    }
+    /**
+     * The updated app opens it until it has shown it: Android can end the new version's first
+     * process before its page draws, and the launch after that must still open this page.
+     */
+    val updatePage: String? get() = preferences.getString(KEY_UPDATE_PAGE, null)
+
+    fun clearUpdatePage() = preferences.edit { remove(KEY_UPDATE_PAGE) }
 
     /**
      * A build Update chose on another sandbox: the app switched there, and installs it from that

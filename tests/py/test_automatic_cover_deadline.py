@@ -482,9 +482,13 @@ def test_automatic_spotify_cooldown_is_retryable():
         )
 
 
-def test_provider_searches_are_paced_across_albums_but_downloads_are_not(monkeypatch):
-    from music_app.services import cover_provider_http
-    from music_app.services.cover_provider_deadline import AutomaticCoverDeadlineExceeded, automatic_cover_budget
+def test_automatic_searches_are_paced_without_spending_the_albums_time(monkeypatch):
+    from music_app.services import cover_provider_deadline, cover_provider_http
+    from music_app.services.cover_provider_deadline import (
+        AutomaticCoverDeadlineExceeded,
+        automatic_cover_budget,
+        remaining_automatic_cover_seconds,
+    )
 
     now = [100.0]
     sleeps = []
@@ -496,14 +500,24 @@ def test_provider_searches_are_paced_across_albums_but_downloads_are_not(monkeyp
     monkeypatch.setattr(cover_provider_http, "_SERVICE_REQUEST_INTERVAL_SECONDS", {"apple": 1.5})
     monkeypatch.setattr(cover_provider_http.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(cover_provider_http.time, "sleep", sleep)
-
-    cover_provider_http._wait_for_service_slot("apple", "search:Artist Album")
-    cover_provider_http._wait_for_service_slot("apple", "search:Other Album")
-    cover_provider_http._wait_for_service_slot("apple", "cover-download:Artist - Album")
-    cover_provider_http._wait_for_service_slot("deezer", "search:Artist Album")
-    assert sleeps == [1.5]
-
-    from music_app.services import cover_provider_deadline
     monkeypatch.setattr(cover_provider_deadline.time, "perf_counter", lambda: now[0])
-    with automatic_cover_budget(0.5), pytest.raises(AutomaticCoverDeadlineExceeded):
-        cover_provider_http._wait_for_service_slot("apple", "search:Third Album")
+
+    # A lookup the owner starts is never held in line.
+    cover_provider_http._wait_for_service_slot("apple", "search:Manual Album")
+    cover_provider_http._wait_for_service_slot("apple", "search:Manual Album")
+    assert sleeps == []
+
+    with automatic_cover_budget(7.0):
+        cover_provider_http._wait_for_service_slot("apple", "search:Artist Album")
+        cover_provider_http._wait_for_service_slot("apple", "search:Other Album")
+        cover_provider_http._wait_for_service_slot("apple", "cover-download:Artist - Album")
+        cover_provider_http._wait_for_service_slot("deezer", "search:Artist Album")
+        assert sleeps == [1.5]
+        # The 1.5 s in line is given back: the album still has its full 7 s.
+        assert remaining_automatic_cover_seconds(float("inf")) == pytest.approx(7.0)
+
+    next_turn = dict(cover_provider_http._SERVICE_NEXT_ALLOWED_AT)
+    with automatic_cover_budget(0.0), pytest.raises(AutomaticCoverDeadlineExceeded):
+        cover_provider_http._wait_for_service_slot("apple", "search:Late Album")
+    # An album already out of time takes no turn, so it pushes no later album back.
+    assert cover_provider_http._SERVICE_NEXT_ALLOWED_AT == next_turn

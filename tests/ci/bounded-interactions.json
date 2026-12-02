@@ -13110,6 +13110,22 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:services/cover_refresh_provider.py#search_primary_remote_cover.<locals>.run_resolver",
+      "action": "One primary provider search (Apple, Deezer, YouTube Music or Spotify) for one album, on its own thread within the album's provider budget",
+      "entrypoints": [
+        "py:music_app/services/cover_refresh_provider.py#search_primary_remote_cover.<locals>.run_resolver:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_refresh_provider.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cover_refresh_runtime.py#_empty_cover_refresh_result",
       "action": "Run refresh _empty_cover_refresh_result",
       "entrypoints": [

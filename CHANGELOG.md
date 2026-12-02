@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.62 - 2026-12-01
+
+- The automatic cover lookup after a scan works through albums much faster and starts with the worst covers: albums with no cover, then tiny covers, then covers under the goal size. It no longer opens every cover image to plan the queue (the sizes are already stored), skips albums whose recent search found nothing, asks Apple, Deezer, YouTube Music and Spotify at the same time, and searches three albums at once, with each provider's searches paced so none of them is overloaded.
+- When the local MusicBrainz copy is down, cover searches use the public MusicBrainz service instead of waiting for the local copy on every request. Before, the Bandcamp search timed out for every album, so a "not found" result was never remembered and every scan searched the same albums again.
+- Folders of loose tracks whose songs belong to several albums are no longer queued for a cover search and reported as failed. Each of those albums is still searched through its own album folder.
+
 ## 0.11.61 - 2026-12-01
 
 - A library scan running while the watcher is on now finishes and saves. On Windows with file access times turned on, the scan reading each file made the watcher think the file had changed; the flood of changes started a catch-up of whole library folders, and the scan then threw away everything it had read and reported "cancelled". The watcher now ignores a file being read and still reacts to files being written, added, renamed or deleted.

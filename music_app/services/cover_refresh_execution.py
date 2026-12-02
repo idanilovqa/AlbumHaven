@@ -1062,13 +1062,12 @@ def _run_cover_jobs(
     stopped = False
 
     def start_next(executor, in_flight) -> None:
-        nonlocal stopped, changed
+        nonlocal stopped
         if stopped or provider_outcome_error is not None:
             return
         for index, job in queue:
             if stop_before(job):
                 stopped = True
-                changed = False
                 return
             logger.verbose(
                 "Cover fetch queue item index=%s total=%s artist=%r album=%r year=%r folder=%r track_count=%s force_search=%s",
@@ -1138,6 +1137,9 @@ def _run_cover_jobs(
                     }
                 finish_job(index, job, cover_path, downloaded, detail)
                 start_next(executor, in_flight)
+    if stopped:
+        # A stale run publishes nothing, even if an album already in flight finished after the stop.
+        changed = False
 
     if provider_outcome_error is not None:
         raise provider_outcome_error

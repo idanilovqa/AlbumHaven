@@ -556,6 +556,29 @@ def test_relation_source_fingerprint_cooperates_during_large_source_hashing():
     assert len(cooperative_yields) >= 2
 
 
+def test_relation_source_fingerprint_keeps_the_digest_stored_projections_carry():
+    # Computed by the earlier single json.dumps of the whole sorted array: a changed digest would
+    # rebuild every stored projection at the next start.
+    assert projection.relation_source_fingerprint(_morse_rows()) == (
+        "674448567fee0b7f6e3bc6634f6c4d2bb1d42c0418b36e52a6f7201bd520041d"
+    )
+    assert projection.relation_source_fingerprint(_compilation_rows()) == (
+        "69f59a84a4e6935e129e75ddc20bf13070d87236ba245592123728ac26374892"
+    )
+
+
+def test_relation_source_fingerprint_yields_while_hashing_not_only_while_collecting():
+    source = _morse_rows()[0]
+    rows = [{**source, "album_id": index + 1} for index in range(2048)]
+    cooperative_yields = []
+
+    projection.relation_source_fingerprint(rows, cooperate=lambda: cooperative_yields.append(None))
+
+    # 8 yields collecting 2048 rows and 8 more hashing their 2048 facts: no long stretch holds the
+    # interpreter lock while requests wait.
+    assert len(cooperative_yields) == 16
+
+
 def test_relation_source_fingerprint_changes_with_root_category():
     rows = _compilation_rows()
     changed = deepcopy(rows)

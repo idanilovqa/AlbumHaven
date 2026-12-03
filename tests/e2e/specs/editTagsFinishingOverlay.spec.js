@@ -124,7 +124,8 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       const physicalTags = await readGeneratedMp3AlbumTags({ artist: FIXTURE_ARTIST, album: FINISHING_ALBUM });
       expect(physicalTags).toHaveLength(FINISHING_TRACK_COUNT);
       for (const track of physicalTags) expect(track.albumValues).toEqual([FINISHING_RENAMED_ALBUM]);
-      // Answered: the server names the album only once the library holds it (proven after release), so the applied view shows the card.
+      // Answered: the server names the album only once the library holds it (proven after release), so the applied page shows the card.
+      await expect.poll(() => pendingTagEditIds(page), { timeout: 30000 }).toHaveLength(1);
       try {
         await galleryActions.waitForTrackedViewLoadsApplied(answerLoads);
       } finally {

@@ -1203,8 +1203,8 @@ export class GalleryActions {
     return tracker;
   }
 
-  // The view loads the tracker saw have all answered, their replies are read, and the page has applied them
-  // (no busy runtime, no pending view transition).
+  // Every view load the tracker saw has answered and the page has applied it (no busy runtime, no pending view
+  // transition). An answer that starts no load needs none.
   async waitForTrackedViewLoadsApplied(tracker, options = {}) {
     const timeout = Number(options.timeout || 30000);
     const deadline = Date.now() + timeout;
@@ -1213,6 +1213,7 @@ export class GalleryActions {
       const observation = this.galleryPage.productionViewObserver.read();
       const projection = await this.galleryPage.readAppliedGalleryProjection();
       last = {
+        triggered: tracker.triggered,
         loads: tracker.urls,
         inFlight: tracker.inFlight.size,
         pendingPayloadReads: observation.pendingPayloadReadCount,
@@ -1220,7 +1221,7 @@ export class GalleryActions {
         busy: projection.busy,
         pendingViewTransition: projection.pendingViewTransition,
       };
-      if (tracker.urls.length > 0 && tracker.inFlight.size === 0 && !last.galleryBusy
+      if (tracker.triggered && tracker.inFlight.size === 0 && !last.galleryBusy
         && !last.busy && !last.pendingViewTransition) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }

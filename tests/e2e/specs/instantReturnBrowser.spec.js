@@ -160,15 +160,21 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   (await import('node:fs')).mkdirSync(DIAG, { recursive: true });
   const profiled = async (target, name, action) => {
     const cdp = await target.context().newCDPSession(target);
-    await cdp.send('Profiler.enable');
-    await cdp.send('Profiler.setSamplingInterval', { interval: 200 });
-    await cdp.send('Profiler.start');
+    const events = [];
+    cdp.on('Tracing.dataCollected', ({ value }) => events.push(...value));
+    const traced = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
+    await cdp.send('Tracing.start', {
+      transferMode: 'ReportEvents',
+      traceConfig: { includedCategories: ['devtools.timeline', 'v8', 'v8.execute', 'disabled-by-default-v8.compile', 'blink.user_timing', 'loading', 'toplevel'] },
+    });
     const t = Date.now();
     await action();
     const took = Date.now() - t;
-    const { profile } = await cdp.send('Profiler.stop');
+    await cdp.send('Tracing.end');
+    await traced;
+    (await import('node:fs')).writeFileSync(`${DIAG}/${name}.trace.json`, JSON.stringify(events));
+    const profile = {};
     const nav = await target.evaluate(() => JSON.stringify(performance.getEntriesByType('navigation')[0]));
-    (await import('node:fs')).writeFileSync(`${DIAG}/${name}.cpuprofile`, JSON.stringify(profile));
     (await import('node:fs')).writeFileSync(`${DIAG}/${name}.nav.json`, JSON.stringify({ took, nav: JSON.parse(nav) }));
     console.log(`[W10-DIAG] ${name} took ${took} ms`);
   };

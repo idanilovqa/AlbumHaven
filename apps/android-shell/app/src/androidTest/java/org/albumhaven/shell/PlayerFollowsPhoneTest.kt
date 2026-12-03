@@ -63,8 +63,7 @@ class PlayerFollowsPhoneTest {
         phone.playTrack(first, LONG_TRACK)
         waitFollowing(first, LONG_TRACK)
 
-        phone.relaunchClearingTask()
-        val relaunched = phone.shownScreen()
+        val relaunched = phone.relaunchClearingTask()
         phone.playTrack(relaunched, SHORT_TRACK)
         waitFollowing(relaunched, SHORT_TRACK, timeoutMs = AT_ONCE_MS)
 

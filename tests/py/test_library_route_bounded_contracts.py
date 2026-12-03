@@ -1261,24 +1261,42 @@ def test_problematic_files_summary_contract_builds_once_per_library_publication_
 
 
 class _FoldRelationDatabase:
-    """The Postgres seams an Edit Tags typo fold reads: the published relation projection,
-    sized with the library (one unrelated artist per four tracks), the orphan check and the
-    albums crediting the folded group. Only these stand in; the relation patch is real."""
+    """The Postgres seams a typo artist correction reads: the published relation projection,
+    sized with the library (one unrelated artist per four tracks), the orphan check, the albums
+    crediting the renamed names and, for a family member, its family links. Only these stand in;
+    the relation patch is real. [shape] "fold": the typo is an alias of the artist it becomes;
+    "family": the typo is its own artist and a member of a three-artist folder family."""
 
-    def __init__(self, track_count: int):
+    def __init__(self, track_count: int, shape: str):
         from music_app.services import scan_cache_persistence as persistence
         from music_app.services.cache import serialize_relation_views
 
         unrelated = [f"Artist {index:05d}" for index in range(track_count // 4)]
+        if shape == "fold":
+            named = {"Overhead": 2}
+            alias_to_canonical = {"Ovderhead": "Overhead", "Overhead": "Overhead"}
+            canonical_to_aliases = {"Overhead": ["Ovderhead", "Overhead"]}
+            families = {"family_to_artists": {}, "folder_related": {}, "sidebar_families": []}
+        else:
+            named = {"Ovderhead": 1, "Overhead": 2, "Studio Band": 3}
+            alias_to_canonical = {name: name for name in named}
+            canonical_to_aliases = {name: [name] for name in named}
+            members = ["Ovderhead", "Studio Band", "Unrelated Guest"]
+            families = {
+                "family_to_artists": {"1:Imports/Live": members},
+                "folder_related": {name: set(members) - {name} for name in members},
+                "sidebar_families": [{"family": "1:Imports/Live", "label": "Imports/Live", "artists": members, "count": 3}],
+            }
         views = {
-            "artists": sorted(["Overhead", *unrelated], key=str.casefold),
+            "artists": sorted([*named, *unrelated], key=str.casefold),
             "artists_sidebar": sorted(
-                [{"artist": "Overhead", "count": 2}, *({"artist": name, "count": 1} for name in unrelated)],
+                [*({"artist": name, "count": count} for name, count in named.items()),
+                 *({"artist": name, "count": 1} for name in unrelated)],
                 key=lambda entry: entry["artist"].casefold(),
             ),
-            "family_to_artists": {}, "folder_related": {}, "sidebar_families": [],
-            "alias_to_canonical": {"Ovderhead": "Overhead", "Overhead": "Overhead", **{name: name for name in unrelated}},
-            "canonical_to_aliases": {"Overhead": ["Ovderhead", "Overhead"], **{name: [name] for name in unrelated}},
+            **families,
+            "alias_to_canonical": {**alias_to_canonical, **{name: name for name in unrelated}},
+            "canonical_to_aliases": {**canonical_to_aliases, **{name: [name] for name in unrelated}},
         }
         self.snapshot = {
             "relation_views": serialize_relation_views(views),
@@ -1288,8 +1306,10 @@ class _FoldRelationDatabase:
             ),
         }
         self.saved: list[dict[str, object]] = []
+        self.family_link_rows: list[int] = []
 
     def execute(self, sql, params=None):
+        from music_app.services import artist_family_postgres as artist_family
         from music_app.services import relation_projection_postgres as projection
         from music_app.services import scan_cache_persistence as persistence
 
@@ -1308,7 +1328,10 @@ class _FoldRelationDatabase:
             return SimpleNamespace(fetchall=lambda: rows)
         if sql == projection._patch_artist_search_projection_sql():
             return SimpleNamespace(fetchone=lambda: {"patch_row_count": 1})
-        raise AssertionError(f"A typo fold reads nothing else: {sql[:120]}")
+        if sql == artist_family._patch_artist_family_links_sql():
+            self.family_link_rows.append(params["row_count"])
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [], rowcount=params["row_count"], description=None)
+        raise AssertionError(f"A typo artist correction reads nothing else: {sql[:120]}")
 
 
 def test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_production_track_count(
@@ -1397,21 +1420,23 @@ def test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_pr
         assert [album.key for album in index.albums_with_any_track({moved})] == ["broadcast::tender buttons (demos)"]
         (source,) = index.albums_with_any_track({sibling})
         assert source.key == "broadcast::tender buttons" and len(source.tracks) == 11
-        _finalize_typo_fold(library_app, state, moved, counts, track_count)
+        for shape in ("fold", "family"):
+            _finalize_typo_correction(library_app, state, moved, counts, track_count, shape)
         return counts
 
     measure_scale_pair(run=run, **_registered("py:services/save_tasks.py#finalize_structural_tag_edit_save_task"))
 
 
-def _finalize_typo_fold(library_app, state, path, counts, track_count):
-    """The same finalizer saving a typo artist renamed to the artist it is grouped under: the
-    real relation patch recounts that one group from the albums crediting it, whatever the
-    library's size, and schedules no relation rebuild."""
+def _finalize_typo_correction(library_app, state, path, counts, track_count, shape):
+    """The same finalizer saving a typo artist renamed to the real artist (FTC-TAGS-026P): the
+    real relation patch reads only the albums crediting the renamed names and, for a family
+    member, rewrites only that family's links, whatever the library's size; it schedules no
+    relation rebuild."""
     from music_app.services import edit_state
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services.save_tasks import create_save_task, finalize_structural_tag_edit_save_task, save_task_result
 
-    database = _FoldRelationDatabase(track_count)
+    database = _FoldRelationDatabase(track_count, shape)
     connection = CountingConnection(database, counts)
     scheduled: list[str] = []
     previous = {path: {**dict.__getitem__(state["file_cache"], path), "artist": "Ovderhead", "album_artist": "Ovderhead"}}
@@ -1458,6 +1483,8 @@ def _finalize_typo_fold(library_app, state, path, counts, track_count):
     (saved,) = database.saved
     assert saved[persistence.RELATION_PROJECTION_METADATA_KEY]["status"] == "ready"
     assert result["orphaned_source_artists"] == ["Ovderhead"]
+    # The family's three members link to each other (6 rows), whatever the library's size.
+    assert database.family_link_rows == ([] if shape == "fold" else [6])
 
 
 @pytest.mark.parametrize("track_count", [60, 5012])

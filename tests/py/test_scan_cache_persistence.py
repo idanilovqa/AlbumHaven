@@ -3408,6 +3408,155 @@ def test_a_fold_that_moves_files_is_not_patched_as_a_fold(monkeypatch):
     assert calls["scoped"] == []
 
 
+def test_an_unused_typo_artist_in_a_family_is_renamed_there_without_a_full_rebuild(monkeypatch):
+    # FTC-TAGS-026P's real shape: the typo is its own one-name group and a family member.
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.cache import serialize_relation_views
+    from music_app.services.relation_projection_postgres import load_relation_source_rows_for_artists_sql
+
+    monkeypatch.setattr(persistence, "Jsonb", None)
+    relation_views = {
+        "artists": ["Ovderhead", "Overhead", "Studio Band"],
+        "artists_sidebar": [
+            {"artist": "Ovderhead", "count": 1},
+            {"artist": "Overhead", "count": 2},
+            {"artist": "Studio Band", "count": 3},
+        ],
+        "family_to_artists": {"1:Imports/Live": ["Ovderhead", "Studio Band"]},
+        "folder_related": {"Ovderhead": {"Studio Band"}, "Studio Band": {"Ovderhead"}},
+        "sidebar_families": [
+            {"family": "1:Imports/Live", "label": "Imports/Live", "artists": ["Ovderhead", "Studio Band"], "count": 2},
+        ],
+        "alias_to_canonical": {"Ovderhead": "Ovderhead", "Overhead": "Overhead", "Studio Band": "Studio Band"},
+        "canonical_to_aliases": {"Ovderhead": ["Ovderhead"], "Overhead": ["Overhead"], "Studio Band": ["Studio Band"]},
+    }
+    snapshot = {
+        "relation_views": serialize_relation_views(relation_views),
+        "relations_last_built": 100.0,
+        persistence.RELATION_PROJECTION_METADATA_KEY: (
+            persistence.build_ready_relation_projection_metadata("e" * 64, reason="scan", duration_ms=1.0)
+        ),
+    }
+    calls = {"saved": [], "search": [], "links": [], "scoped": []}
+
+    class Cursor:
+        def __init__(self, rows=None):
+            self.rows = list(rows or [])
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if sql == persistence._load_scan_snapshot_sql():
+                return Cursor([{"scan_cache": snapshot}])
+            if sql == persistence._save_scan_snapshot_sql():
+                calls["saved"].append(params["scan_cache"])
+                return Cursor()
+            if "with source_artist_names as" in sql:
+                assert params == {"artist_names": ["Ovderhead"]}
+                return Cursor([{"artist_name": "Ovderhead"}])
+            if sql == load_relation_source_rows_for_artists_sql():
+                calls["scoped"].append(params)
+                return Cursor([
+                    {"album_id": album_id, "owner_artist_name": "Overhead", "album_artist": "Overhead"}
+                    for album_id in (1, 2, 3)
+                ])
+            raise AssertionError(f"Unexpected SQL in family rename: {sql[:120]}")
+
+    monkeypatch.setattr(
+        persistence, "patch_artist_search_projection_in_transaction",
+        lambda _connection, _views, **kwargs: calls["search"].append(kwargs) or 1, raising=False,
+    )
+    monkeypatch.setattr(
+        persistence, "patch_artist_family_links_in_transaction",
+        lambda _connection, views, **kwargs: calls["links"].append((views["folder_related"], kwargs)) or 1,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        persistence, "load_relation_source_rows_sql",
+        lambda: (_ for _ in ()).throw(AssertionError("full relation source load is forbidden")),
+    )
+
+    result = persistence._patch_structural_relation_projection(
+        Connection(),
+        previous_entries={"track.flac": {"artist": "Ovderhead", "album_artist": "Ovderhead"}},
+        updated_entries={"track.flac": {"artist": "Overhead", "album_artist": "Overhead"}},
+        source_album_vacated=True,
+    )
+
+    assert result["projection_mode"] == "targeted"
+    assert result["orphaned_source_artists"] == ["Ovderhead"]
+    views = result["relation_views"]
+    assert {family: set(members) for family, members in views["family_to_artists"].items()} == {
+        "1:Imports/Live": {"Overhead", "Studio Band"},
+    }
+    assert views["artists_sidebar"] == [
+        {"artist": "Overhead", "count": 3},
+        {"artist": "Studio Band", "count": 3},
+    ]
+    assert calls["scoped"] == [{"artist_keys": ["ovderhead", "overhead"]}]
+    ((folder_related, link_kwargs),) = calls["links"]
+    assert folder_related == {"Overhead": {"Studio Band"}, "Studio Band": {"Overhead"}}
+    assert link_kwargs["affected_artist_names"] == {"Ovderhead", "Overhead", "Studio Band"}
+    assert calls["saved"][0][persistence.RELATION_PROJECTION_METADATA_KEY]["status"] == "ready"
+
+
+def test_a_family_member_still_credited_elsewhere_falls_back_to_the_rebuild(monkeypatch):
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.cache import serialize_relation_views
+
+    monkeypatch.setattr(persistence, "Jsonb", None)
+    relation_views = {
+        "artists": ["Ovderhead", "Studio Band"],
+        "artists_sidebar": [{"artist": "Ovderhead", "count": 2}, {"artist": "Studio Band", "count": 3}],
+        "family_to_artists": {"1:Imports/Live": ["Ovderhead", "Studio Band"]},
+        "folder_related": {"Ovderhead": {"Studio Band"}, "Studio Band": {"Ovderhead"}},
+        "sidebar_families": [],
+        "alias_to_canonical": {"Ovderhead": "Ovderhead", "Studio Band": "Studio Band"},
+        "canonical_to_aliases": {"Ovderhead": ["Ovderhead"], "Studio Band": ["Studio Band"]},
+    }
+    snapshot = {
+        "relation_views": serialize_relation_views(relation_views),
+        "relations_last_built": 100.0,
+        persistence.RELATION_PROJECTION_METADATA_KEY: (
+            persistence.build_ready_relation_projection_metadata("f" * 64, reason="scan", duration_ms=1.0)
+        ),
+    }
+
+    class Cursor:
+        def __init__(self, rows=None):
+            self.rows = list(rows or [])
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if sql == persistence._load_scan_snapshot_sql():
+                return Cursor([{"scan_cache": snapshot}])
+            if sql == persistence._save_scan_snapshot_sql():
+                return Cursor()
+            if "with source_artist_names as" in sql:
+                return Cursor([])  # another album still credits the typo
+            raise AssertionError(f"Unexpected SQL: {sql[:120]}")
+
+    result = persistence._patch_structural_relation_projection(
+        Connection(),
+        previous_entries={"track.flac": {"artist": "Ovderhead", "album_artist": "Ovderhead"}},
+        updated_entries={"track.flac": {"artist": "Overhead", "album_artist": "Overhead"}},
+        source_album_vacated=True,
+    )
+
+    assert result["projection_mode"] == "stale"
+
+
 def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatch):
     from music_app.services import scan_cache_persistence as persistence
 
@@ -3444,6 +3593,9 @@ def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatc
 
 
 def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch):
+    # A family member whose files moved still needs the rebuild. Approved change (owner,
+    # 2026-12-03): the same member renamed with its files in place is now patched (see
+    # test_an_unused_typo_artist_in_a_family_is_renamed_there_without_a_full_rebuild).
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services.cache import serialize_relation_views
 
@@ -3506,8 +3658,8 @@ def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch
 
     result = persistence._patch_structural_relation_projection(
         Connection(),
-        previous_entries={"track.flac": {"artist": "Ovderhead"}},
-        updated_entries={"track.flac": {"artist": "Overhead"}},
+        previous_entries={"Ovderhead/track.flac": {"artist": "Ovderhead"}},
+        updated_entries={"Overhead/track.flac": {"artist": "Overhead"}},
         source_album_vacated=True,
     )
 

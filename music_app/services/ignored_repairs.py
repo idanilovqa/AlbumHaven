@@ -107,6 +107,11 @@ def create_ignored_repair_keys(
     return _after_write(config, status)
 
 
+def repair_key_for_rule(config: dict, rule_id: int) -> str:
+    select_runtime_persistence_adapter("ignored_repairs", config)
+    return RuleStatePostgresAdapter(config).repair_key_for_rule(rule_id)
+
+
 def delete_ignored_repair_keys(config: dict, row_keys: set[str]) -> str:
     select_runtime_persistence_adapter("ignored_repairs", config)
     return _after_write(config, RuleStatePostgresAdapter(config).delete_ignored_repair_keys(row_keys))

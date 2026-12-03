@@ -339,3 +339,50 @@ def test_create_problem_exclusions_applies_mixed_batch_once_and_returns_full_can
         "problem_reason",
         "album_group_key",
     }.issubset(item) for item in result.applied_items)
+
+
+def test_revert_rule_by_its_id_deletes_the_stored_key_it_reads_back(monkeypatch):
+    """A rule whose file is no longer in the library is shown under its own id (its path could leave the track
+    reference boundary only as null); Revert rule reads the stored key back by that id and deletes it."""
+    from music_app.services import problem_exclusions
+
+    deleted: list[set[str]] = []
+    monkeypatch.setattr(problem_exclusions, "repair_key_for_rule",
+                        lambda _config, rule_id: {7: "C:/Gone/03 Song.flac::problem-file::missing-year"}.get(rule_id, ""))
+    monkeypatch.setattr(problem_exclusions, "delete_ignored_repair_keys",
+                        lambda _config, keys: deleted.append(set(keys)) or "applied")
+
+    assert problem_exclusions.revert_problem_exclusion({}, problem_exclusions.rule_row_key(7)) == ("rule-7", "applied")
+    assert deleted == [{"C:/Gone/03 Song.flac::problem-file::missing-year"}]
+    # Already reverted: nothing is deleted, and the answer names only the id it was given.
+    assert problem_exclusions.revert_problem_exclusion({}, "rule-8") == ("rule-8", "applied")
+    assert deleted == [{"C:/Gone/03 Song.flac::problem-file::missing-year"}]
+
+
+@pytest.mark.parametrize("row_key", ["rule-0", "rule-x", "rule-7::problem-file::missing-year", "xrule-7"])
+def test_only_a_rule_id_reads_a_stored_key_back(monkeypatch, row_key):
+    from music_app.services import problem_exclusions
+
+    monkeypatch.setattr(problem_exclusions, "repair_key_for_rule",
+                        lambda *_args: pytest.fail("not a rule id"))
+    deleted: list[set[str]] = []
+    monkeypatch.setattr(problem_exclusions, "delete_ignored_repair_keys",
+                        lambda _config, keys: deleted.append(set(keys)) or "applied")
+
+    assert problem_exclusions.revert_problem_exclusion({}, row_key) == (row_key, "applied")
+    assert deleted == [{row_key}]
+
+
+def test_a_file_rule_with_no_file_in_the_library_is_keyed_by_its_rule_id():
+    from music_app.services.library_browse_postgres import _utility_problem_ignore_payload
+
+    gone = _utility_problem_ignore_payload({
+        "ignored_repair_key": "C:/Gone/03 Song.flac::problem-file::missing-year",
+        "rule_id": 42, "file_private_path": None, "source_kind": "rule"})
+    assert (gone["row_key"], gone["path"], gone["filename"], gone["target_missing"]) == (
+        "rule-42", "", "03 Song.flac", True)
+    present = _utility_problem_ignore_payload({
+        "ignored_repair_key": "C:/Here/01 Song.flac::problem-file::missing-year",
+        "rule_id": 43, "file_private_path": "C:/Here/01 Song.flac", "source_kind": "rule"})
+    assert (present["row_key"], present["path"]) == (
+        "C:/Here/01 Song.flac::problem-file::missing-year", "C:/Here/01 Song.flac")

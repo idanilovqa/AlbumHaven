@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.webkit.CookieManager
@@ -98,15 +99,16 @@ class RealServerPhone : AutoCloseable {
 
     /**
      * Opens the app's launcher entry again with NEW_TASK and CLEAR_TASK, as One UI does after an
-     * update: Android creates the new Activity before it destroys the one it replaces. Returns once
-     * the replaced Activity is destroyed.
+     * update: Android creates the new Activity before it destroys the one it replaces. Returns the
+     * new screen once the replaced Activity is destroyed and the new page shows the library.
      */
-    fun relaunchClearingTask() {
+    fun relaunchClearingTask(): Screen {
         val replaced = shownActivity()
         startFromLauncher(flags = "0x10008000")
         waitUntil("the relaunched screen shown and the one it replaced destroyed", PAGE_WAIT_MS) {
             shownActivityOrNull().let { it != null && it !== replaced } && replaced.isDestroyed
         }
+        return shownScreen().also(::signIn)
     }
 
     private fun startFromLauncher(flags: String?) {
@@ -117,7 +119,7 @@ class RealServerPhone : AutoCloseable {
     }
 
     /** The app's Activity shown now, whichever launch created it. */
-    fun shownScreen() = Screen { block ->
+    private fun shownScreen() = Screen { block ->
         val shown = shownActivity()
         instrumentation.runOnMainSync { block(shown) }
     }
@@ -202,9 +204,17 @@ class RealServerPhone : AutoCloseable {
         // The fixture artist has this one album.
         val album = "[data-open-tracklist]"
         waitShowing(screen, "the fixture album in the library") { visible(screen, album) }
-        tap(screen, album)
         val play = "#track-modal .album-track-table__play[data-track-title=${JSONObject.quote(title)}]"
-        waitShowing(screen, "$title in the album") { visible(screen, play) }
+        // A tap during a window's launch transition reaches no page, so an unopened album is tapped again.
+        var tapped = 0L
+        waitShowing(screen, "$title in the album") {
+            visible(screen, play) || false.also {
+                if (SystemClock.elapsedRealtime() - tapped >= ALBUM_RETAP_MS) {
+                    tap(screen, album)
+                    tapped = SystemClock.elapsedRealtime()
+                }
+            }
+        }
         tap(screen, play)
     }
 
@@ -473,6 +483,7 @@ class RealServerPhone : AutoCloseable {
 
         private const val SIGN_IN_PATH = "/login"
         private const val PAGE_WAIT_MS = 90_000L
+        private const val ALBUM_RETAP_MS = 3_000L
         private const val NETWORK_WAIT_MS = 30_000L
     }
 }

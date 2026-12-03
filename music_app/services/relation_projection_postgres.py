@@ -188,6 +188,79 @@ def _affected_folder_relations_are_empty(
     return True
 
 
+def _renamed_family_views(
+    relation_views: Mapping[str, object],
+    family_rename: Mapping[str, str],
+) -> dict[str, object]:
+    """Families, sidebar families and related artists after each renamed source artist became its
+    destination at the same folders. The caller guarantees no file moved and no other credit of a
+    source remains, so a family held a source only through the renamed albums."""
+    renames = {str(source).strip().casefold(): str(target).strip() for source, target in family_rename.items()}
+    family_to_artists = {
+        str(family): {str(member).strip() for member in members if str(member or "").strip()}
+        for family, members in (relation_views.get("family_to_artists") or {}).items()
+    }
+    affected_artists: set[str] = set()
+    for family, members in list(family_to_artists.items()):
+        if not {member.casefold() for member in members} & set(renames):
+            continue
+        renamed = {renames.get(member.casefold(), member) for member in members}
+        affected_artists |= members | renamed
+        if len(renamed) >= 2:
+            family_to_artists[family] = renamed
+        else:
+            del family_to_artists[family]
+    sidebar_families = []
+    for entry in relation_views.get("sidebar_families") or []:
+        family = str(entry.get("family") or "") if isinstance(entry, Mapping) else ""
+        if not family:
+            raise TargetedRelationPatchUnsupported("Sidebar family entries are incomplete.")
+        if family not in family_to_artists:
+            continue
+        members = sorted(family_to_artists[family], key=str.casefold)
+        sidebar_families.append({**entry, "artists": members, "count": len(members)})
+    folder_related = {
+        str(artist): set(related)
+        for artist, related in (relation_views.get("folder_related") or {}).items()
+        if str(artist) not in affected_artists
+    }
+    for artist in affected_artists:
+        related = {
+            other
+            for members in family_to_artists.values()
+            if artist in members
+            for other in members
+            if other != artist
+        }
+        if related:
+            folder_related[artist] = related
+    return {
+        "family_to_artists": family_to_artists,
+        "sidebar_families": sidebar_families,
+        "folder_related": folder_related,
+    }
+
+
+def relation_families_involve(relation_views: Mapping[str, object], artist_names: set[str]) -> bool:
+    """Whether any of [artist_names] is a family member, has related artists or heads a sidebar family."""
+    keys = {str(name or "").strip().casefold() for name in artist_names if str(name or "").strip()}
+    return (
+        _mapping_values_contain_artist(relation_views.get("family_to_artists"), keys)
+        or not _affected_folder_relations_are_empty(relation_views.get("folder_related"), keys)
+        or _relation_value_contains_artist(relation_views.get("sidebar_families"), keys)
+    )
+
+
+def folder_related_changed_artists(
+    before: Mapping[str, object],
+    after: Mapping[str, object],
+) -> set[str]:
+    """Artists whose related artists differ between two projections (their family links change)."""
+    old = {str(artist): set(related) for artist, related in (before.get("folder_related") or {}).items()}
+    new = {str(artist): set(related) for artist, related in (after.get("folder_related") or {}).items()}
+    return {artist for artist in old.keys() | new.keys() if old.get(artist, set()) != new.get(artist, set())}
+
+
 def patch_structural_relation_views(
     relation_views: Mapping[str, object],
     *,
@@ -195,7 +268,12 @@ def patch_structural_relation_views(
     source_artist_names: set[str],
     destination_artist_names: set[str],
     source_album_vacated: bool = False,
+    family_rename: Mapping[str, str] | None = None,
+    artist_album_counts: Mapping[str, int] | None = None,
 ) -> dict[str, object]:
+    """[family_rename] maps each unused source artist to its destination when no file moved; it
+    lets the patch carry families and related artists over instead of refusing them.
+    [artist_album_counts], when given, are the affected names' exact album counts."""
     if not relation_projection_structure_complete(relation_views):
         raise TargetedRelationPatchUnsupported("Relation projection is incomplete.")
 
@@ -212,21 +290,21 @@ def patch_structural_relation_views(
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in a nontrivial alias group."
         )
-    if _mapping_values_contain_artist(
+    if family_rename is None and _mapping_values_contain_artist(
         relation_views.get("family_to_artists"),
         affected_names,
     ):
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in family_to_artists."
         )
-    if not _affected_folder_relations_are_empty(
+    if family_rename is None and not _affected_folder_relations_are_empty(
         relation_views.get("folder_related"),
         affected_names,
     ):
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in folder_related."
         )
-    if _relation_value_contains_artist(
+    if family_rename is None and _relation_value_contains_artist(
         relation_views.get("sidebar_families"),
         affected_names,
     ):
@@ -272,16 +350,22 @@ def patch_structural_relation_views(
         for entry in sidebar_entries
         if str(entry.get("artist") or "").strip()
     }
-    updated_counts = {
-        key: current_counts.get(key, 0)
-        - int(
-            source_album_vacated
-            and key in source_names_by_key
-            and key not in destination_names_by_key
-        )
-        + int(key in destination_names_by_key and key not in source_names_by_key)
-        for key in affected_names
-    }
+    if artist_album_counts is not None:
+        exact_counts = {
+            str(name).strip().casefold(): int(count) for name, count in artist_album_counts.items()
+        }
+        updated_counts = {key: exact_counts.get(key, 0) for key in affected_names}
+    else:
+        updated_counts = {
+            key: current_counts.get(key, 0)
+            - int(
+                source_album_vacated
+                and key in source_names_by_key
+                and key not in destination_names_by_key
+            )
+            + int(key in destination_names_by_key and key not in source_names_by_key)
+            for key in affected_names
+        }
     patched = dict(relation_views)
     artists = {
         str(name or "").strip()
@@ -356,6 +440,8 @@ def patch_structural_relation_views(
     patched["alias_to_canonical"] = patched_alias_to_canonical
     patched["canonical_to_aliases"] = patched_canonical_to_aliases
     patched["folder_related"] = patched_folder_related
+    if family_rename is not None:
+        patched.update(_renamed_family_views(relation_views, family_rename))
     return patched
 
 

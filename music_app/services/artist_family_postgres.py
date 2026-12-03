@@ -187,6 +187,102 @@ def replace_artist_family_projection_in_transaction(
     return len(rows)
 
 
+def patch_artist_family_links_in_transaction(
+    connection: Any,
+    relation_views: Mapping[str, object],
+    *,
+    affected_artist_names: set[str],
+    relations_last_built: float | None = None,
+) -> int:
+    """Rewrites only the projection's family links that touch [affected_artist_names] (artists
+    whose related artists changed); every artist is looked up by its key."""
+    affected_keys = sorted({key for name in affected_artist_names if (key := _artist_key(name))})
+    if not affected_keys:
+        return 0
+    affected = set(affected_keys)
+    rows = [
+        row
+        for row in _projection_rows(relation_views, relations_last_built=relations_last_built)
+        if row["artist_key"] in affected or row["family_artist_key"] in affected
+    ]
+    connection.execute(
+        _patch_artist_family_links_sql(),
+        {
+            "affected_keys": affected_keys,
+            "rows": _jsonb(rows),
+            "row_count": len(rows),
+            "relationship_source": _RELATIONSHIP_SOURCE,
+        },
+    )
+    return len(rows)
+
+
+def _patch_artist_family_links_sql() -> str:
+    return """
+        with bootstrap_context as (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        ),
+        affected_artist as (
+          select library.local_artists.id
+          from bootstrap_context
+          join library.local_artists
+            on library.local_artists.library_id = bootstrap_context.library_id
+           and library.local_artists.artist_key = any(%(affected_keys)s::text[])
+        ),
+        delete_existing as (
+          delete from library.local_artist_family_links
+          using bootstrap_context
+          where library.local_artist_family_links.library_id = bootstrap_context.library_id
+            and library.local_artist_family_links.source_family = %(relationship_source)s
+            and (
+              library.local_artist_family_links.artist_id in (select id from affected_artist)
+              or library.local_artist_family_links.related_artist_id in (select id from affected_artist)
+            )
+        ),
+        input_row as (
+          select rows.artist_key, rows.family_artist_key, rows.metadata
+          from jsonb_to_recordset(
+            case when %(row_count)s::int > 0 then %(rows)s::jsonb else '[]'::jsonb end
+          ) as rows(artist_key text, family_artist_key text, metadata jsonb)
+        ),
+        artist_lookup as (
+          select library.local_artists.id, library.local_artists.artist_key
+          from bootstrap_context
+          join library.local_artists
+            on library.local_artists.library_id = bootstrap_context.library_id
+           and library.local_artists.artist_key in (
+             select artist_key from input_row union select family_artist_key from input_row
+           )
+        )
+        insert into library.local_artist_family_links (
+          library_id, artist_id, related_artist_id, relationship_weight, source_family, source_ref, metadata
+        )
+        select
+          bootstrap_context.library_id,
+          selected_artist.id,
+          family_artist.id,
+          1,
+          %(relationship_source)s,
+          'relation_views.folder_related',
+          coalesce(input_row.metadata, '{}'::jsonb)
+        from bootstrap_context
+        join input_row on true
+        join artist_lookup as selected_artist on selected_artist.artist_key = input_row.artist_key
+        join artist_lookup as family_artist on family_artist.artist_key = input_row.family_artist_key
+        where selected_artist.id <> family_artist.id
+        on conflict (library_id, artist_id, related_artist_id, relationship_weight, source_family) do update
+          set source_ref = excluded.source_ref,
+              metadata = library.local_artist_family_links.metadata || excluded.metadata;
+    """
+
+
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for Postgres artist-family projection.")

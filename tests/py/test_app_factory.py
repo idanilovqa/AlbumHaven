@@ -1753,10 +1753,12 @@ def test_postgres_warmup_runs_recovery_before_metadata_without_full_hydration(mo
         lambda _url: calls.append("prewarm"),
         hydrate_metadata=lambda _runtime: calls.append("metadata"),
         recover_persistence=lambda _runtime: calls.append("recovery"),
+        freeze_startup_objects=lambda: calls.append("freeze"),
     )
     handle._worker.join(timeout=2)
     assert not handle._worker.is_alive()
-    assert calls == ["prewarm", "recovery", "metadata", "relations"]
+    # Start-up objects are frozen once warm-up is done, so later full collections skip them.
+    assert calls == ["prewarm", "recovery", "metadata", "relations", "freeze"]
 
 def test_lifespan_compiles_templates_without_rendering_before_first_request(monkeypatch):
     from jinja2 import DictLoader, Template

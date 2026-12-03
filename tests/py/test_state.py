@@ -3745,6 +3745,28 @@ def test_recovered_cover_selection_commits_before_memory_and_survives_interrupti
     assert case.cover.read_bytes() == b"recovered-cover-bytes"
 
 
+def test_recovering_a_cover_for_loose_tracks_fails_only_that_folder(recovered_cover_case, monkeypatch):
+    from music_app.services.scan_cache_persistence import CoverSelectionWithoutAlbum
+
+    case = recovered_cover_case
+    baseline = {path: dict(entry) for path, entry in case.entries.items()}
+    attempts = []
+    case.kwargs["jobs"] = [case.job, dict(case.job)]
+
+    def no_album(*_args, **_kwargs):
+        attempts.append(True)
+        raise CoverSelectionWithoutAlbum("Targeted cover persistence did not update the complete selected album inventory.")
+
+    monkeypatch.setattr(cover_refresh_execution, "persist_cover_selection_in_shared_transaction", no_album)
+
+    cover_refresh_execution.run_cover_jobs(**case.kwargs)
+
+    # Both queued folders were tried: the first failure did not end the pass.
+    assert len(attempts) == 2
+    assert case.entries == baseline
+    assert case.cover.read_bytes() == b"recovered-cover-bytes"
+
+
 def test_recovered_cover_persistence_failure_leaves_memory_unchanged(recovered_cover_case, monkeypatch):
     case = recovered_cover_case
     baseline = {path: dict(entry) for path, entry in case.entries.items()}

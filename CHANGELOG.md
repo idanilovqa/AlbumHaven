@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.68 - 2026-12-03
+## 0.11.69 - 2026-12-03
 
 - On Android, a paused song's media card no longer disappears from the notifications, the Now Bar and the lock screen about a minute after the pause on Samsung phones. While paused, the app shows its own card again every 40 seconds, still paused with a working Play, for up to 8 hours of one pause. It stops on Play, Stop, swiping the card away, or when another app starts playing.
 

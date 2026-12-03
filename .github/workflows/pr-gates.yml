@@ -576,8 +576,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Four shards: three filled the 30-minute step (2/3 ran about 4,060 tests in 26-30 minutes).
-        shard: [1, 2, 3, 4]
+        # Five shards: four ran 27 minutes each, with about 4 minutes of setup (PR Gates 46973386404), near the
+        # 30-minute step; five leave each about 19 minutes of tests.
+        shard: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout
         uses: actions/checkout@v5

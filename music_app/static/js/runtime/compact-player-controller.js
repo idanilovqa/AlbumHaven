@@ -150,6 +150,24 @@ function syncDockedCompactGeometry() {
   player.style.setProperty('--compact-docked-left', `${geometry.left}px`);
 }
 
+let dockedCompactGeometryFrame = null;
+
+// Reading the rail's position forces a layout. Presentation also syncs from a class change on
+// <body>, such as Album Details opening, while the page is mid-update, when that layout is of the
+// whole gallery: so the read waits for the next frame, which lays the page out for painting anyway,
+// and is skipped unless the player is docked to the rail.
+function scheduleDockedCompactGeometry() {
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    syncDockedCompactGeometry();
+    return;
+  }
+  if (dockedCompactGeometryFrame !== null) return;
+  dockedCompactGeometryFrame = window.requestAnimationFrame(() => {
+    dockedCompactGeometryFrame = null;
+    syncDockedCompactGeometry();
+  });
+}
+
 function syncCompactPlayerOverlayDetachment(els = compactPlayerElements()) {
   els.player?.classList.toggle('is-overlay-detached', shouldDetachCompactPlayerForOverlay({
     presentation: compactPlayerPresentation,
@@ -206,7 +224,7 @@ function syncDockedCompactPresentation(els = compactPlayerElements()) {
   }
   document.documentElement.style.setProperty('--compact-player-width',
     floating ? '96px' : rail ? '64px' : '240px');
-  syncDockedCompactGeometry();
+  if (compact && !floating) scheduleDockedCompactGeometry();
   if (floating) {
     if (!compactPlayerPosition) resetCompactPlayerPosition();
     else positionFloatingCompactPlayer();

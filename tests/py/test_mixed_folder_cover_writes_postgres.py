@@ -1,5 +1,7 @@
-"""An automatic job writes no cover into a folder that holds more than one album; each album still searches and gets
-its suggestion, and the cover the folder already has stays shown for all of them.
+"""An automatic job writes no cover into a folder that holds more than one album, and the cover the folder already has
+stays shown for all of them. Planned over the whole folder, it is left out of the automatic cover lookup (owner,
+2026-12-02): no job, no search, no suggestion. A pass that sees only one of its albums (a watcher or single fetch)
+still searches and suggests, and is refused at the write.
 
 Real planner, run_cover_jobs and guard; generated images and a throwaway database only.
 """
@@ -51,8 +53,9 @@ def _case(fixture, tracks, *, covered):
             cover = Path(entry["path"]).parent / "cover.jpg"
             covers[cover] = _jpeg("folder", 300)  # small, so the automatic repair wants to replace it
             cover.write_bytes(covers[cover])
+            # As a scan stores it: the planner reads the cover's size from the entry, not from the file.
             entry.update(cover_path=str(cover), cover_revision=hashlib.sha256(covers[cover]).hexdigest(),
-                         cover_selection_origin="automatic")
+                         cover_selection_origin="automatic", local_cover_width=300, local_cover_height=300)
         entries.append(entry)
     fixture.seed(*entries)
     config = {**fixture.config, "IMAGE_EXTENSIONS": {".jpg"}}
@@ -96,13 +99,15 @@ def _run(case, monkeypatch, *, workers=1, only=None):
     )
     library_state = {"file_cache": entries, "cover_generation": 0, "scan_generation": 0}
     cache = SimpleNamespace(get=lambda _key: None, set=lambda *_args: None, save=lambda: None)
-    jobs = build_cover_refresh_jobs(entries, cover_cache=cache)
+    planner_log = []
+    jobs = build_cover_refresh_jobs(entries, logger=SimpleNamespace(verbose=lambda *args: planner_log.append(args)))
     result = execution.run_cover_jobs(
         get_state=lambda: library_state, config=case.config, logger=_Logger(), cache_lock=state._CACHE_LOCK,
         jobs=jobs, file_cache=entries, separate_release_keys=set(), image_extensions={".jpg"},
         user_agent="AlbumHavenTests/1.0", cover_cache=cache, job_workers=workers,
     )
-    return jobs, result, len(searched)
+    skipped = {(sample["album"], sample["reason"]) for *_counts, samples in planner_log for sample in samples}
+    return jobs, result, len(searched), skipped
 
 
 @pytest.mark.parametrize("workers", [1, 2], ids=["serial", "parallel"])
@@ -117,11 +122,16 @@ def test_live_an_automatic_job_writes_nothing_into_a_folder_of_two_albums(
     before = _albums(case)
     targeted = {"First Album", "Second Album"} if planned == "whole_folder" else {"Second Album"}
 
-    jobs, result, searches = _run(case, monkeypatch, workers=workers, only=None if len(targeted) == 2 else "Second Album")
+    jobs, result, searches, skipped = _run(
+        case, monkeypatch, workers=workers, only=None if len(targeted) == 2 else "Second Album")
 
-    assert {job["album"] for job in jobs} == targeted
+    if planned == "whole_folder":
+        assert jobs == [] and searches == 0, "a folder of two albums was queued for the automatic cover lookup"
+        assert skipped == {(title, "mixed_album_folder") for title in targeted}, "it was left out for another rule"
+    else:
+        assert {job["album"] for job in jobs} == targeted
+        assert searches == len(jobs), "the album keeps its own search"
     assert result["downloaded"] == 0, "an automatic job wrote into a folder of two albums"
-    assert searches == len(jobs), "every album keeps its own search"
     assert result["failed"] == 0, "a refusal is not a failed job"
     for detail in result["job_results"]:
         assert "mixed_album_folder" in (detail.get("reason"), detail.get("search_reason")), "another rule refused"
@@ -136,7 +146,9 @@ def test_live_an_automatic_job_writes_nothing_into_a_folder_of_two_albums(
         assert [album[key] for key in shown] == [before[title][key] for key in shown], f"{title} changed"
         if covered:
             assert album["cover_path"] == str(folder / "cover.jpg"), "the folder's cover stays shown for both albums"
-        if title in targeted:
+        if planned == "whole_folder":
+            assert album["suggested"] is None, f"{title} was searched although its folder was left out"
+        elif title in targeted:
             assert album["suggested"] == 1, f"{title} got no suggestion"
 
 
@@ -161,9 +173,11 @@ def test_live_an_ambiguous_entry_without_an_id_is_refused_for_its_folder(
                 (ambiguous,),
             )
 
-    jobs, result, _searches = _run(case, monkeypatch)
+    jobs, result, searches, skipped = _run(case, monkeypatch)
 
-    assert [job["track_paths"] for job in jobs if not job["album_id"]] == [[ambiguous]], "it joined one of the albums"
+    # The folder holds two identified albums, so none of its entries is looked up, the one without an id included.
+    assert jobs == [] and searches == 0, "a folder of two albums was queued for the automatic cover lookup"
+    assert skipped == {("Same Tags", "mixed_album_folder")}, "it was left out for another rule"
     assert result["downloaded"] == 0, "an automatic job wrote into a folder of two albums"
     folder = next(iter(case.folders))
     if covered:
@@ -181,7 +195,7 @@ def test_live_one_album_across_cd_subfolders_is_still_written(watcher_repair_inv
         ("Owner/Album/CD1/01.flac", "One Album", 1), ("Owner/Album/CD2/01.flac", "One Album", 2),
     ], covered=covered)
 
-    _jobs, result, _searches = _run(case, monkeypatch)
+    _jobs, result, _searches, _skipped = _run(case, monkeypatch)
 
     assert result["failed"] == 0
     assert result["downloaded"] >= 1

@@ -12,6 +12,12 @@ const CHANNELS = Object.freeze({
   stable: Object.freeze({ applicationId: 'org.albumhaven.app', flavor: 'Stable', ciGate: 'complete-pipeline' }),
   sandbox: Object.freeze({ applicationId: 'org.albumhaven.app.sandbox', flavor: 'Sandbox', ciGate: 'not-required' }),
 });
+// The owner's deliberate exception for a stable release commit on main that was admin-merged
+// without a complete pipeline (owner decision, December 2, 2026): it records why, and the
+// promotion run itself runs the Android unit tests before the release build.
+const FORCED_CI_GATE = 'forced-main-release';
+const FORCE_REASON_MAX = 200;
+const GATE_RECORD_KEYS = Object.freeze(['pipelineRunId', 'forceReason', 'smokeRunId']);
 // The canonical artifact host. The synchronizer may bind apkUrl to the origin of the server it
 // publishes into (a sandbox's own origin); every other manifest field is published unchanged.
 const ARTIFACT_ORIGIN = 'https://albumhaven.org';
@@ -191,6 +197,44 @@ function ciGateFor(channel, pipeline) {
   return { ciGate, pipelineRunId: pipeline.runId };
 }
 
+function isForceReason(reason) {
+  return typeof reason === 'string' && reason.length >= 1 && reason.length <= FORCE_REASON_MAX
+    && reason === reason.trim() && !/[\p{Cc}\p{Cf}]/u.test(reason);
+}
+
+/**
+ * The forced stable gate in place of a complete pipeline: only the repository owner may dispatch
+ * it, with a printable reason, for a commit main contains (`mainStatus` is GitHub's comparison of
+ * the commit to main: `ahead` when main descends from it, `identical` at its tip). The stable
+ * release check still applies, and this run's own smoke checks are recorded as its evidence.
+ */
+function forcedGateFor(channel, { reason, mainStatus, owner, actor, triggeringActor, runId }) {
+  if (requireChannel(channel) !== 'stable') fail('A forced promotion is only for stable');
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (!isForceReason(text)) fail(`A forced promotion needs a reason of at most ${FORCE_REASON_MAX} printable characters`);
+  if (!owner || actor !== owner || triggeringActor !== owner) fail('Only the repository owner may force a stable promotion');
+  if (mainStatus !== 'ahead' && mainStatus !== 'identical') fail('A forced promotion commit is not on main');
+  if (!Number.isSafeInteger(runId) || runId < 1) fail('A forced promotion needs its own run id');
+  return { ciGate: FORCED_CI_GATE, forceReason: text, smokeRunId: runId };
+}
+
+/** The plan's CI gate provenance as promotion.json records it, or null when the channel does not allow it. */
+function gateRecord(channel, plan) {
+  const only = (...keys) => GATE_RECORD_KEYS.every((key) => keys.includes(key) || plan[key] === undefined);
+  const { ciGate } = CHANNELS[channel];
+  if (plan.ciGate === ciGate && ciGate === 'not-required') return only() ? { ciGate } : null;
+  if (plan.ciGate === ciGate) {
+    return only('pipelineRunId') && Number.isSafeInteger(plan.pipelineRunId) && plan.pipelineRunId >= 1
+      ? { ciGate, pipelineRunId: plan.pipelineRunId } : null;
+  }
+  if (channel === 'stable' && plan.ciGate === FORCED_CI_GATE) {
+    return only('forceReason', 'smokeRunId') && isForceReason(plan.forceReason)
+      && Number.isSafeInteger(plan.smokeRunId) && plan.smokeRunId === plan.runId
+      ? { ciGate: FORCED_CI_GATE, forceReason: plan.forceReason, smokeRunId: plan.smokeRunId } : null;
+  }
+  return null;
+}
+
 /** `aapt2 dump badging` facts the manifest and the version allocation must agree with. */
 function parseBadging(text) {
   const pkg = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'/m.exec(text);
@@ -343,11 +387,8 @@ function finalizePromotion({ plan, apkBytes, badging, signerDigest, recipientPub
   const errors = [];
   if (!SHA256_HEX.test(String(plan.certificate))) errors.push('Expected signing certificate is not configured');
   if (signerDigest !== plan.certificate) errors.push('APK is not signed by the channel certificate');
-  const { ciGate } = CHANNELS[channel];
-  const pipelineMatches = ciGate === 'complete-pipeline'
-    ? Number.isSafeInteger(plan.pipelineRunId) && plan.pipelineRunId >= 1
-    : !Object.hasOwn(plan, 'pipelineRunId');
-  if (plan.ciGate !== ciGate || !pipelineMatches) errors.push('CI gate does not match the channel');
+  const gate = gateRecord(channel, plan);
+  if (!gate) errors.push('CI gate does not match the channel');
   let target = null;
   if (channel === 'sandbox') {
     try {
@@ -392,8 +433,7 @@ function finalizePromotion({ plan, apkBytes, badging, signerDigest, recipientPub
     workflow: PROMOTE_WORKFLOW,
     runId: plan.runId,
     runAttempt: plan.runAttempt,
-    ciGate,
-    ...(ciGate === 'complete-pipeline' && { pipelineRunId: plan.pipelineRunId }),
+    ...gate,
     versionTag: versionTag(channel, plan.versionCode),
     encryptedApk: `${name}.enc`,
     ...(target && { target }),
@@ -454,6 +494,7 @@ module.exports = {
   encryptForRecipient,
   finalizePromotion,
   findCompletePipelineRun,
+  forcedGateFor,
   nextVersionCode,
   parseBadging,
   parseSignerDigest,

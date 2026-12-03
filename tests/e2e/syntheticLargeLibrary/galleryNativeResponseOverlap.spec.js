@@ -81,13 +81,12 @@ async function readLoadedAlbumCount(page) {
   return page.evaluate(() => flattenVisibleAlbums().length);
 }
 
+// The bounded event list can turn over between reads while the wheel keeps the grid busy, so the
+// deferral is read from the grid's latest event of that type.
 async function readDeferredGroupUpdate(galleryActions, afterSequence) {
   const diagnostics = await galleryActions.readVirtualGridDiagnostics();
-  const events = Array.isArray(diagnostics?.events) ? diagnostics.events : [];
-  return events.find(event => (
-    event.type === 'group-update-deferred'
-    && Number(event.sequence || 0) > Number(afterSequence || 0)
-  )) || null;
+  const event = diagnostics?.lastByType?.['group-update-deferred'];
+  return event && Number(event.sequence || 0) > Number(afterSequence || 0) ? event : null;
 }
 
 async function readLatestDiagnosticSequence(galleryActions) {
@@ -102,8 +101,7 @@ async function readLatestDiagnosticSequence(galleryActions) {
 // Response headers are not the commit: the body, parse and merge can land after
 // the 96 ms settle window, when merging immediately is correct. A gesture that
 // must overlap the merge stays alive until production has deferred the update.
-// The grid keeps only its last 24 diagnostic events, which a busy render can fill
-// before a second read, so the boundary hands on the event it saw.
+// The boundary hands on the event it saw.
 function deferredUpdateBoundary(galleryActions, afterSequence, responseAt) {
   return responseAt.then(async (epoch) => {
     const deadline = Date.now() + RESPONSE_BOUNDARY_TIMEOUT_MS;

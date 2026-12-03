@@ -156,7 +156,7 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
 
   await context.setOffline(true);
   // TEMPORARY W10 DIAGNOSIS: CPU profiles of each measured load, in the test's output folder.
-  const DIAG = testInfo.outputPath('w10-profiles');
+  const DIAG = new URL('../../../test-results/playwright-artifacts/w10-profiles', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   (await import('node:fs')).mkdirSync(DIAG, { recursive: true });
   const profiled = async (target, name, action) => {
     const cdp = await target.context().newCDPSession(target);
@@ -170,6 +170,7 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
     const nav = await target.evaluate(() => JSON.stringify(performance.getEntriesByType('navigation')[0]));
     (await import('node:fs')).writeFileSync(`${DIAG}/${name}.cpuprofile`, JSON.stringify(profile));
     (await import('node:fs')).writeFileSync(`${DIAG}/${name}.nav.json`, JSON.stringify({ took, nav: JSON.parse(nav) }));
+    console.log(`[W10-DIAG] ${name} took ${took} ms`);
   };
   const started = Date.now();
   // The whole page finishes loading, not only its first paint: nothing it asks for may hang.
@@ -183,6 +184,11 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   await expect(galleryPage.unreachable).toHaveCount(0);
   await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
 
+  // TEMPORARY W10 DIAGNOSIS: the unseen artist's load, repeated in the same tab.
+  for (let repeat = 1; repeat <= 6; repeat += 1) {
+    await profiled(page, `repeat-${repeat}-goto-unseen-same-tab`, () => page.goto(unseenUrl.href, { waitUntil: 'load' }));
+    await profiled(page, `repeat-${repeat}-goto-kept-artist`, () => page.goto(artistUrl.href, { waitUntil: 'load' }));
+  }
   // The artist never opened, reloaded at its address and in a new tab, says Offline by name.
   for (const target of [page, await page.context().newPage()]) {
     const targetStarted = Date.now();

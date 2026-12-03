@@ -87,6 +87,11 @@ const WORKER_SCRIPT_WAIT_MS = 15000;
  * session attaches to each worker as it starts (without pausing it) and asks its debugger for each blob: script
  * it parsed. Playwright cannot read a blob: response body once the page revoked the URL, as the player does with
  * its silence relay worker right after starting it. Exported for its unit test, which drives a fake session.
+ *
+ * A worker's DevTools session can end while the worker still runs (run 47097010034: `No session with given id`
+ * for the long-lived relay worker), so a failed read attaches to that worker once more by its target id and reads
+ * the script from the new session. A worker that is gone cannot be attached again, so its script, like one that
+ * fails twice, stays unread and fails the scan.
  */
 export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT_WAIT_MS } = {}) {
   // url -> { settled: Promise<{ text } | { error }>, settle }; a failure is kept as a value, so it is reported by
@@ -94,6 +99,9 @@ export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT
   const sources = new Map();
   const workerFailures = [];
   const calls = new Map();
+  // sessionId -> the worker's target id, and the target ids already attached again once.
+  const targets = new Map();
+  const reattached = new Set();
   let nextId = 1;
   const sourceFor = (url) => {
     if (!sources.has(url)) {
@@ -109,11 +117,23 @@ export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT
     session.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) })
       .then(undefined, reject);
   });
+  // Attaches the worker behind `sessionId` once more; its new session's Debugger.enable reports every script it
+  // parsed again, and their sources are read from there. Calls `fail` when it was attached again already or the
+  // attach fails.
+  const attachAgain = (sessionId, error, fail) => {
+    const targetId = targets.get(sessionId);
+    if (!targetId || reattached.has(targetId)) return fail(error);
+    reattached.add(targetId);
+    session.send('Target.attachToTarget', { targetId, flatten: false }).then(undefined, (again) => {
+      fail(new Error(`${error.message}; attaching the worker again failed: ${again.message}`));
+    });
+  };
   const onAttached = ({ sessionId, targetInfo }) => {
     if (targetInfo?.type !== 'worker') return;
-    ask(sessionId, 'Debugger.enable').then(undefined, (error) => {
-      workerFailures.push(`worker ${targetInfo.url}: Debugger.enable failed: ${error.message}`);
-    });
+    targets.set(sessionId, targetInfo.targetId);
+    ask(sessionId, 'Debugger.enable').then(undefined, (error) => attachAgain(sessionId, error, (failure) => {
+      workerFailures.push(`worker ${targetInfo.url}: Debugger.enable failed: ${failure.message}`);
+    }));
   };
   const onMessage = ({ sessionId, message }) => {
     const data = JSON.parse(message);
@@ -128,7 +148,8 @@ export async function observeWorkerBlobScripts(session, { waitMs = WORKER_SCRIPT
     if (!url.startsWith('blob:')) return;
     const { settle } = sourceFor(url);
     ask(sessionId, 'Debugger.getScriptSource', { scriptId: data.params.scriptId })
-      .then(({ scriptSource }) => settle({ text: String(scriptSource) }), (error) => settle({ error }));
+      .then(({ scriptSource }) => settle({ text: String(scriptSource) }),
+        (error) => attachAgain(sessionId, error, (failure) => settle({ error: failure })));
   };
   session.on('Target.attachedToTarget', onAttached);
   session.on('Target.receivedMessageFromTarget', onMessage);

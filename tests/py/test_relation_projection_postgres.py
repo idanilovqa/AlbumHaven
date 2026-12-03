@@ -574,9 +574,32 @@ def test_relation_source_fingerprint_yields_while_hashing_not_only_while_collect
 
     projection.relation_source_fingerprint(rows, cooperate=lambda: cooperative_yields.append(None))
 
-    # 8 yields collecting 2048 rows and 8 more hashing their 2048 facts: no long stretch holds the
-    # interpreter lock while requests wait.
-    assert len(cooperative_yields) == 16
+    # 8 yields collecting 2048 rows, 1 before sorting their one run and 8 hashing the 2048 facts: no
+    # long stretch holds the interpreter lock while requests wait.
+    assert len(cooperative_yields) == 17
+
+
+def test_relation_source_fingerprint_sorts_in_short_runs(monkeypatch):
+    # One sorted() over every fact is a single C call that holds the interpreter lock throughout
+    # (about 450 ms for 53k facts on a CI runner, py-spy at start-up), so requests waited for it.
+    import builtins
+    import random
+
+    source = _morse_rows()[0]
+    rows = [{**source, "album_id": index + 1, "track_file_id": index} for index in range(3 * 2048 + 17)]
+    random.Random(7).shuffle(rows)
+    expected = projection.relation_source_fingerprint(rows)
+    sorted_lengths = []
+    real_sorted = builtins.sorted
+
+    def recording_sorted(items, *args, **kwargs):
+        items = list(items)
+        sorted_lengths.append(len(items))
+        return real_sorted(items, *args, **kwargs)
+
+    monkeypatch.setattr(projection, "sorted", recording_sorted, raising=False)
+    assert projection.relation_source_fingerprint(rows) == expected
+    assert sorted_lengths and max(sorted_lengths) <= projection._FINGERPRINT_SORT_RUN
 
 
 def test_relation_source_fingerprint_changes_with_root_category():

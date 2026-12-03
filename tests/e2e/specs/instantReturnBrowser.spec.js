@@ -159,14 +159,13 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   const DIAG = new URL('../../../test-results/playwright-artifacts/w10-profiles', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   (await import('node:fs')).mkdirSync(DIAG, { recursive: true });
   const profiled = async (target, name, action) => {
-    if (!/repeat-1-|reload-kept|goto-unseen-new-tab/.test(name)) { const t = Date.now(); await action(); console.log(`[W10-DIAG] ${name} took ${Date.now() - t} ms`); return; }
     const cdp = await target.context().newCDPSession(target);
     const events = [];
     cdp.on('Tracing.dataCollected', ({ value }) => events.push(...value));
     const traced = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
     await cdp.send('Tracing.start', {
       transferMode: 'ReportEvents',
-      traceConfig: { includedCategories: ['devtools.timeline', 'v8', 'v8.execute', 'disabled-by-default-v8.compile', 'blink.user_timing', 'loading', 'toplevel', 'fonts', 'disabled-by-default-devtools.timeline.stack'] },
+      traceConfig: { includedCategories: ['devtools.timeline', 'v8', 'v8.execute', 'disabled-by-default-v8.compile', 'blink.user_timing', 'loading', 'toplevel'] },
     });
     const t = Date.now();
     await action();
@@ -191,27 +190,6 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   await expect(galleryPage.unreachable).toHaveCount(0);
   await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
 
-  // TEMPORARY W10 DIAGNOSIS: the first layout of the unseen artist's name (CJK font fallback?).
-  const fontLayoutMs = await page.evaluate((name) => {
-    const probe = document.createElement('div');
-    probe.textContent = name;
-    probe.style.cssText = 'position:absolute;left:0;top:0;font:inherit';
-    document.body.append(probe);
-    const started = performance.now();
-    probe.getBoundingClientRect();
-    const took = performance.now() - started;
-    probe.remove();
-    const again = document.createElement('div');
-    again.textContent = name;
-    again.style.cssText = 'position:absolute;left:0;top:0;font:inherit';
-    document.body.append(again);
-    const second = performance.now();
-    again.getBoundingClientRect();
-    const secondTook = performance.now() - second;
-    again.remove();
-    return { first: took, second: secondTook };
-  }, unseen);
-  console.log(`[W10-DIAG] first layout of ${unseen}: ${fontLayoutMs.first.toFixed(1)} ms, again ${fontLayoutMs.second.toFixed(1)} ms`);
   // TEMPORARY W10 DIAGNOSIS: the unseen artist's load, repeated in the same tab.
   for (let repeat = 1; repeat <= 6; repeat += 1) {
     await profiled(page, `repeat-${repeat}-goto-unseen-same-tab`, () => page.goto(unseenUrl.href, { waitUntil: 'load' }));

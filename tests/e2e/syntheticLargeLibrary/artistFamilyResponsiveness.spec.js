@@ -662,9 +662,10 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     expect(nealAlbumNames.length).toBeGreaterThan(6);
     expect(nealAlbumNames[0]).not.toEqual(nealAlbumNames[6]);
 
-    await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 0);
     // Kept for an over-budget open only: its requests, long tasks and frames, and album-open marks.
+    // It starts before the preparation, so nothing but the click stands between that and the timing.
     const firstAlbumOpenBreakdown = await observeInteractionBreakdown(page);
+    await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 0);
     const firstAlbumOpenMs = await stepLogger.step('Open the first visible Neal Morse album details', async () => (
       measureActionTime(
         async () => {

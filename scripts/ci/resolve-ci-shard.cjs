@@ -7,6 +7,10 @@ const FUNCTIONAL_SHARDS = Object.freeze({
     displayName: 'Gallery, Search & Visual 2',
     portBase: 5250,
   },
+  'gallery-search-visual-3': {
+    displayName: 'Gallery, Search & Visual 3',
+    portBase: 5450,
+  },
   'cover-providers-1': {
     displayName: 'Cover Providers 1',
     portBase: 5300,

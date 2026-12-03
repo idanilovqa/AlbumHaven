@@ -54,10 +54,13 @@ from music_app.services.relation_projection_postgres import (
     artist_search_projection_stale_reason,
     build_ready_relation_projection_metadata,
     build_relation_views_from_postgres_rows,
+    fold_structural_alias_relation_views,
     inventory_publication_advisory_lock_sql as _inventory_publication_advisory_lock_sql,
+    load_relation_artist_album_counts,
     load_relation_source_rows_sql,
     patch_artist_search_projection_in_transaction,
     patch_structural_relation_views,
+    structural_alias_folds,
     relation_projection_advisory_lock_sql,
     relation_projection_structure_complete,
     relation_projection_stale_reason,
@@ -2930,14 +2933,41 @@ def _patch_structural_relation_projection(
         }
         for entry in updated_entries.values()
     ]
-    try:
-        patched_views = patch_structural_relation_views(
-            deserialize_relation_views(relation_views_payload),
-            affected_rows=affected_rows,
+    current_views = deserialize_relation_views(relation_views_payload)
+    # A typo renamed to its own canonical artist, with no file moved, stays in its alias group:
+    # only that group's aliases and count change, recounted from the albums crediting it.
+    folds = (
+        structural_alias_folds(
+            current_views,
             source_artist_names=source_artist_names,
             destination_artist_names=destination_artist_names,
-            source_album_vacated=source_album_vacated,
         )
+        if set(previous_entries) == set(updated_entries)
+        else None
+    )
+    fold_orphans: list[str] = []
+    try:
+        if folds:
+            fold_orphans = _orphaned_structural_source_artists(connection, set(folds))
+            group_names = {
+                str(alias).strip()
+                for canonical in set(folds.values())
+                for alias in current_views["canonical_to_aliases"].get(canonical) or []
+            }
+            patched_views = fold_structural_alias_relation_views(
+                current_views,
+                folds=folds,
+                artist_album_counts=load_relation_artist_album_counts(connection, group_names),
+                orphaned_source_names=set(fold_orphans),
+            )
+        else:
+            patched_views = patch_structural_relation_views(
+                current_views,
+                affected_rows=affected_rows,
+                source_artist_names=source_artist_names,
+                destination_artist_names=destination_artist_names,
+                source_album_vacated=source_album_vacated,
+            )
     except TargetedRelationPatchUnsupported:
         next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = {
             **projection_metadata,
@@ -2982,7 +3012,8 @@ def _patch_structural_relation_projection(
         )
         for artist in patched_views.get("artists", [])
     }
-    orphaned_source_artists = sorted(
+    # A folded typo was never a sidebar artist: whether it is gone is the database's answer.
+    orphaned_source_artists = sorted(fold_orphans) if folds else sorted(
         artist_name
         for artist_name in source_artist_names
         if local_inventory_identity_key(artist_name) not in remaining_artist_keys

@@ -261,6 +261,19 @@ def _services(request: Request):
     return preauth, login
 
 
+async def _auth_services(request: Request):
+    """The pre-auth and login services for an async route, built off the event loop.
+
+    Building the login service hashes a dummy password with Argon2 for timing parity, which holds
+    the first request after start-up for hundreds of milliseconds (BI-08).
+    """
+    preauth = getattr(request.app.state, "auth_preauth_service", None)
+    login = getattr(request.app.state, "auth_login_service", None)
+    if preauth is not None and login is not None:
+        return preauth, login
+    return await run_in_threadpool(_services, request)
+
+
 def _reset_request_service(request: Request):
     existing = getattr(request.app.state, "password_reset_request_service", None)
     if existing is not None:
@@ -354,7 +367,7 @@ async def _login_page(
         secure = _cookie_secure(request, config)
         if secure is None:
             return _generic_bad_request()
-        preauth, _ = _services(request)
+        preauth, _ = await _auth_services(request)
         issued = await run_in_threadpool(preauth.issue_login_token)
         resolved_return_to = _safe_return_path(
             request.query_params.get("return_to") if return_to is None else return_to
@@ -444,7 +457,7 @@ async def post_login(request: Request) -> Response:
         return await _expired_login_page(request, payload)
 
     try:
-        preauth, login = _services(request)
+        preauth, login = await _auth_services(request)
         consumed = await run_in_threadpool(preauth.consume_login_token, form_token)
     except Exception:
         return _generic_unavailable()
@@ -522,7 +535,7 @@ async def get_forgot_password(request: Request) -> Response:
         secure = _cookie_secure(request, config)
         if secure is None:
             return _generic_bad_request()
-        preauth, _ = _services(request)
+        preauth, _ = await _auth_services(request)
         issued = await run_in_threadpool(preauth.issue_forgot_token)
         response = _render_recovery(
             request,
@@ -566,7 +579,7 @@ async def post_forgot_password(
     ):
         return _generic_recovery_bad_request()
     try:
-        preauth, _ = _services(request)
+        preauth, _ = await _auth_services(request)
         consumed = await run_in_threadpool(
             preauth.consume_forgot_token,
             payload["csrf_token"],

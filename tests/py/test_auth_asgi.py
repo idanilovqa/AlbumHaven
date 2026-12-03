@@ -1509,6 +1509,8 @@ def test_fresh_token_from_a_stale_post_signs_in(auth_asgi):
 
 def test_lazy_service_initialization_failure_is_generic_unavailable(auth_asgi, monkeypatch):
     app, _, _ = _app(auth_asgi)
+    # Not built yet, so the first request builds them.
+    del app.state.auth_preauth_service, app.state.auth_login_service
     monkeypatch.setattr(
         auth_asgi,
         "_services",
@@ -2011,3 +2013,32 @@ def test_sign_out_forgets_the_last_played_record_and_never_fails_for_it(auth_asg
     asyncio.run(auth_asgi._forget_last_played(SimpleNamespace(state=SimpleNamespace(), app=None), {}))
 
     assert forgotten == [("owner", "db")]
+
+
+def test_login_routes_build_the_auth_services_off_the_event_loop(auth_asgi, monkeypatch):
+    # Building the login service hashes a dummy password with Argon2 (BI-08: never on the loop).
+    import threading
+
+    built_on = []
+    template, preauth, login = _app(auth_asgi)
+
+    def recorder(name, instance):
+        def build(*_args, **_kwargs):
+            built_on.append((name, threading.current_thread() is threading.main_thread()))
+            return instance
+        return build
+
+    monkeypatch.setattr(auth_asgi, "PostgresPreAuthCsrfService", recorder("preauth", preauth))
+    monkeypatch.setattr(auth_asgi, "PostgresAuthSessionService", recorder("sessions", FakeSessions()))
+    monkeypatch.setattr(auth_asgi, "PostgresSecurityAuditRepository", lambda: object())
+    monkeypatch.setattr(auth_asgi, "PostgresLoginAuthService", recorder("login", login))
+    for method in ("GET", "POST"):
+        app, *_ = _app(auth_asgi)
+        del app.state.auth_preauth_service, app.state.auth_login_service, app.state.auth_session_service
+        built_on.clear()
+        if method == "GET":
+            status, _headers, _body = _request(app, "GET")
+        else:
+            status, _headers, _body = _request(app, "POST", form=_valid_form(), headers=_valid_headers())
+        assert status in (200, 303, 400, 401), (method, status)
+        assert built_on and not any(on_loop for _name, on_loop in built_on), (method, built_on)

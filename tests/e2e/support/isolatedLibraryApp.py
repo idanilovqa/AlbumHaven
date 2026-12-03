@@ -5875,7 +5875,77 @@ def main() -> None:
         )
         import uvicorn
 
-        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        # TEMPORARY DIAGNOSTIC (claude/startup-loop-stall-probe only, never merged): slow requests and event-loop lag.
+        import asyncio as _diag_asyncio
+        import logging as _diag_logging
+        import time as _diag_time
+
+        _diag_log = _diag_logging.getLogger("music_app")
+        _diag_inner = app
+        _diag_lag_started = []
+
+        import faulthandler as _diag_faulthandler
+
+        async def _diag_lag_monitor():
+            while True:
+                before = _diag_time.perf_counter()
+                # A C watchdog dumps every thread's stack if the loop has not woken 150 ms on.
+                _diag_faulthandler.dump_traceback_later(0.2, repeat=False, file=sys.stderr)
+                await _diag_asyncio.sleep(0.05)
+                _diag_faulthandler.cancel_dump_traceback_later()
+                lag_ms = (_diag_time.perf_counter() - before) * 1000 - 50
+                if lag_ms > 150:
+                    _diag_log.info("DIAG event loop late %.0f ms", lag_ms)
+
+        async def _diag_app(scope, receive, send):
+            if scope.get("type") != "http":
+                return await _diag_inner(scope, receive, send)
+            if not _diag_lag_started:
+                _diag_lag_started.append(_diag_asyncio.get_running_loop().create_task(_diag_lag_monitor()))
+            started = _diag_time.perf_counter()
+            try:
+                await _diag_inner(scope, receive, send)
+            finally:
+                elapsed_ms = (_diag_time.perf_counter() - started) * 1000
+                if elapsed_ms > 150:
+                    _diag_log.info("DIAG slow request %s %s %.0f ms", scope.get("method"), scope.get("path"), elapsed_ms)
+
+        # py-spy in GIL mode: every sample is the thread holding the interpreter lock.
+        import os as _diag_os, subprocess as _diag_subprocess, threading as _diag_threading
+        from pathlib import Path as _DiagPath
+        _diag_dir = _DiagPath(__file__).resolve().parents[3] / "test-results" / "regression-gates" / "pyspy"
+        _diag_dir.mkdir(parents=True, exist_ok=True)
+        _diag_raw = _diag_dir / f"pyspy-{_diag_os.getpid()}.txt"
+        try:
+            _diag_subprocess.Popen(["py-spy", "record", "--pid", str(_diag_os.getpid()), "--gil", "--threads", "--rate", "200",
+                                    "--duration", "30", "--format", "raw", "--output", str(_diag_raw), "--nonblocking"],
+                                   stdout=_diag_subprocess.DEVNULL, stderr=_diag_subprocess.DEVNULL)
+        except Exception as _diag_error:
+            _diag_log.info("DIAG pyspy unavailable %s", _diag_error)
+
+        def _diag_report():
+            _diag_time.sleep(36)
+            try:
+                by_thread, by_stack, total = {}, {}, 0
+                for line in open(_diag_raw, encoding="utf-8", errors="replace"):
+                    stack, _, count = line.rstrip().rpartition(" ")
+                    count = int(count); total += count
+                    parts = stack.split(";")
+                    thread = next((p for p in parts if p.startswith("thread")), parts[0])
+                    by_thread[thread] = by_thread.get(thread, 0) + count
+                    mine = [p for p in parts if "music_app" in p or "psycopg" in p or "PIL" in p or "argon2" in p]
+                    key = thread[:40] + " | " + " <- ".join(reversed(mine[-4:])) if mine else thread[:40] + " | " + parts[-1]
+                    by_stack[key] = by_stack.get(key, 0) + count
+                print(f"DIAG pyspy GIL samples {total} (5 ms each)", file=sys.stderr, flush=True)
+                for key, count in sorted(by_thread.items(), key=lambda item: -item[1])[:8]:
+                    print(f"DIAG pyspy thread {count} {key[:120]}", file=sys.stderr, flush=True)
+                for key, count in sorted(by_stack.items(), key=lambda item: -item[1])[:25]:
+                    print(f"DIAG pyspy stack {count} {key[:500]}", file=sys.stderr, flush=True)
+            except Exception as _diag_error:
+                print(f"DIAG pyspy report failed {_diag_error}", file=sys.stderr, flush=True)
+
+        _diag_threading.Thread(target=_diag_report, daemon=True, name="diag-pyspy-report").start()
+        uvicorn.run(_diag_app, host="127.0.0.1", port=args.port, log_level="warning")
     except BaseException as exc:
         original_failure = exc
         raise

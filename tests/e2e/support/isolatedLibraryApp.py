@@ -5875,7 +5875,42 @@ def main() -> None:
         )
         import uvicorn
 
-        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        # TEMPORARY DIAGNOSTIC (claude/startup-loop-stall-probe only, never merged): slow requests and event-loop lag.
+        import asyncio as _diag_asyncio
+        import logging as _diag_logging
+        import time as _diag_time
+
+        _diag_log = _diag_logging.getLogger("music_app")
+        _diag_inner = app
+        _diag_lag_started = []
+
+        import faulthandler as _diag_faulthandler
+
+        async def _diag_lag_monitor():
+            while True:
+                before = _diag_time.perf_counter()
+                # A C watchdog dumps every thread's stack if the loop has not woken 150 ms on.
+                _diag_faulthandler.dump_traceback_later(0.2, repeat=False, file=sys.stderr)
+                await _diag_asyncio.sleep(0.05)
+                _diag_faulthandler.cancel_dump_traceback_later()
+                lag_ms = (_diag_time.perf_counter() - before) * 1000 - 50
+                if lag_ms > 150:
+                    _diag_log.info("DIAG event loop late %.0f ms", lag_ms)
+
+        async def _diag_app(scope, receive, send):
+            if scope.get("type") != "http":
+                return await _diag_inner(scope, receive, send)
+            if not _diag_lag_started:
+                _diag_lag_started.append(_diag_asyncio.get_running_loop().create_task(_diag_lag_monitor()))
+            started = _diag_time.perf_counter()
+            try:
+                await _diag_inner(scope, receive, send)
+            finally:
+                elapsed_ms = (_diag_time.perf_counter() - started) * 1000
+                if elapsed_ms > 150:
+                    _diag_log.info("DIAG slow request %s %s %.0f ms", scope.get("method"), scope.get("path"), elapsed_ms)
+
+        uvicorn.run(_diag_app, host="127.0.0.1", port=args.port, log_level="warning")
     except BaseException as exc:
         original_failure = exc
         raise

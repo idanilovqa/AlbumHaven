@@ -47,6 +47,7 @@ export {
   isRootAlbumsViewDataResponse,
   measureActionTime,
   measureInteractionToPaint,
+  observeInteractionBreakdown,
   sampleIdleMemory,
   sampleMemoryPoint,
   samplePeakMemory,

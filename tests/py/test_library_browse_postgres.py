@@ -18606,6 +18606,31 @@ def _seed_typo_family(fixture):
     return album, split, repository
 
 
+def test_live_scoped_relation_rows_count_a_typo_group_exactly_as_the_full_build(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection,
+):
+    """An Edit Tags fold recounts one alias group from only the albums crediting it; those
+    counts must equal what the full build counts for the same names."""
+    from music_app.services import relation_projection_postgres as projections
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    _album, _split, repository = _seed_typo_family(fixture)
+    group = {'Rhapsody of Fire', 'Rhapsody of Fyre'}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        full_rows = list(connection.execute(projections.load_relation_source_rows_sql()).fetchall())
+        scoped = projections.load_relation_artist_album_counts(connection, group)
+
+    assert scoped == projections.relation_artist_album_counts(full_rows, group)
+    assert scoped == {'Rhapsody of Fire': 2, 'Rhapsody of Fyre': 1}
+    published = repository._load_relation_alias_maps()
+    sidebar = _sidebar_counts(repository.build_projected_root_sidebar_payload())
+    assert sidebar['Rhapsody of Fire'] == sum(
+        scoped[alias] for alias in published['canonical_to_aliases']['Rhapsody of Fire']
+    )
+
+
 def _sidebar_counts(payload):
     return {entry['artist']: entry['count'] for entry in payload['artists_sidebar']}
 

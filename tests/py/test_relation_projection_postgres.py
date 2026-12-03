@@ -455,9 +455,11 @@ def test_patch_structural_relation_views_keeps_source_on_partial_artist_transfer
 @pytest.mark.parametrize(
     "relation_overrides",
     [
-        {"alias_to_canonical": {"Ovderhead": "Overhead"}},
-        {"family_to_artists": {"Progressive Metal": ["Ovderhead"]}},
-        {"folder_related": {"Ovderhead": {"Overhead"}}},
+        # Alias maps that disagree (the canonical lists no aliases). A consistent typo group is
+        # no longer refused as a whole: structural_alias_folds() recognises it (tests above).
+        pytest.param({"alias_to_canonical": {"Ovderhead": "Overhead"}}, id="inconsistent-alias-maps"),
+        pytest.param({"family_to_artists": {"Progressive Metal": ["Ovderhead"]}}, id="source-in-family"),
+        pytest.param({"folder_related": {"Ovderhead": {"Overhead"}}}, id="source-folder-related"),
     ],
 )
 def test_patch_structural_relation_views_refuses_unsafe_relation_shapes(
@@ -472,6 +474,264 @@ def test_patch_structural_relation_views_refuses_unsafe_relation_shapes(
             source_artist_names={"Ovderhead"},
             destination_artist_names={"Overhead"},
         )
+
+
+def _typo_alias_views(**overrides):
+    # A typo grouped under the real artist, which also belongs to a folder family.
+    return {
+        **_complete_relation_views(),
+        "artists": ["Overhead", "Unrelated Artist"],
+        "artists_sidebar": [
+            {"artist": "Overhead", "count": 3},
+            {"artist": "Unrelated Artist", "count": 7},
+        ],
+        "alias_to_canonical": {
+            "Ovderhead": "Overhead",
+            "Overhead": "Overhead",
+            "Unrelated Artist": "Unrelated Artist",
+        },
+        "canonical_to_aliases": {
+            "Overhead": ["Ovderhead", "Overhead"],
+            "Unrelated Artist": ["Unrelated Artist"],
+        },
+        "family_to_artists": {"Progressive Family": ["Overhead", "Unrelated Artist"]},
+        "folder_related": {"Overhead": {"Unrelated Artist"}, "Unrelated Artist": {"Overhead"}},
+        "sidebar_families": [{"family": "Progressive Family", "artists": ["Overhead", "Unrelated Artist"]}],
+        **overrides,
+    }
+
+
+def test_a_typo_alias_renamed_to_its_canonical_artist_is_a_fold():
+    assert projection.structural_alias_folds(
+        _typo_alias_views(),
+        source_artist_names={"Ovderhead"},
+        destination_artist_names={"Overhead"},
+    ) == {"Ovderhead": "Overhead"}
+
+
+@pytest.mark.parametrize(
+    ("source", "destination", "overrides"),
+    [
+        # Renamed to some other artist, not the typo's own canonical.
+        ({"Ovderhead"}, {"Unrelated Artist"}, {}),
+        # The renamed artist is a canonical, not an alias.
+        ({"Overhead"}, {"Ovderhead"}, {}),
+        # The alias maps disagree about the group.
+        ({"Ovderhead"}, {"Overhead"}, {"canonical_to_aliases": {"Overhead": ["Overhead"]}}),
+        # A destination name the edit adds beyond the fold.
+        ({"Ovderhead"}, {"Overhead", "Guest Artist"}, {}),
+        # The typo itself is a family member.
+        ({"Ovderhead"}, {"Overhead"}, {"family_to_artists": {"Typo Family": ["Ovderhead"]}}),
+    ],
+)
+def test_other_structural_edits_are_not_alias_folds(source, destination, overrides):
+    assert projection.structural_alias_folds(
+        _typo_alias_views(**overrides),
+        source_artist_names=source,
+        destination_artist_names=destination,
+    ) is None
+
+
+def test_a_fold_drops_an_unused_typo_and_recounts_only_its_group():
+    relation_views = _typo_alias_views()
+    before = deepcopy(relation_views)
+
+    patched = projection.fold_structural_alias_relation_views(
+        relation_views,
+        folds={"Ovderhead": "Overhead"},
+        artist_album_counts={"Overhead": 3},
+        orphaned_source_names={"Ovderhead"},
+    )
+
+    assert patched["alias_to_canonical"] == {
+        "Overhead": "Overhead",
+        "Unrelated Artist": "Unrelated Artist",
+    }
+    assert patched["canonical_to_aliases"] == {
+        "Overhead": ["Overhead"],
+        "Unrelated Artist": ["Unrelated Artist"],
+    }
+    assert patched["artists_sidebar"] == [
+        {"artist": "Overhead", "count": 3},
+        {"artist": "Unrelated Artist", "count": 7},
+    ]
+    assert patched["artists"] == ["Overhead", "Unrelated Artist"]
+    # Families are kept under canonical names and the files did not move: they stay as they were.
+    for key in ("family_to_artists", "folder_related", "sidebar_families"):
+        assert patched[key] == before[key]
+    assert relation_views == before, "the input views are not changed"
+
+
+def test_a_fold_keeps_a_typo_still_credited_elsewhere_and_recounts_the_group():
+    patched = projection.fold_structural_alias_relation_views(
+        _typo_alias_views(),
+        folds={"Ovderhead": "Overhead"},
+        # The edited album moved over; another album still credits the typo.
+        artist_album_counts={"Ovderhead": 1, "Overhead": 3},
+        orphaned_source_names=set(),
+    )
+
+    assert patched["alias_to_canonical"]["Ovderhead"] == "Overhead"
+    assert patched["canonical_to_aliases"]["Overhead"] == ["Ovderhead", "Overhead"]
+    assert patched["artists_sidebar"][0] == {"artist": "Overhead", "count": 4}
+
+
+def test_a_fold_refuses_to_drop_a_typo_that_may_bridge_a_larger_group():
+    relation_views = _typo_alias_views(
+        alias_to_canonical={"Ovderhead": "Overhead", "Overhead": "Overhead", "Over-head": "Overhead"},
+        canonical_to_aliases={"Overhead": ["Ovderhead", "Over-head", "Overhead"]},
+    )
+
+    with pytest.raises(projection.TargetedRelationPatchUnsupported):
+        projection.fold_structural_alias_relation_views(
+            relation_views,
+            folds={"Ovderhead": "Overhead"},
+            artist_album_counts={"Overhead": 3, "Over-head": 1},
+            orphaned_source_names={"Ovderhead"},
+        )
+
+
+def test_a_fold_refuses_a_group_left_without_albums():
+    with pytest.raises(projection.TargetedRelationPatchUnsupported):
+        projection.fold_structural_alias_relation_views(
+            _typo_alias_views(),
+            folds={"Ovderhead": "Overhead"},
+            artist_album_counts={},
+            orphaned_source_names={"Ovderhead"},
+        )
+
+
+def test_artist_album_counts_follow_the_builder_rules_for_the_named_artists_only():
+    rows = [
+        # One album credited to the real artist as owner and as a featured track artist: counts once.
+        {"album_id": 1, "owner_artist_name": "Overhead", "album_artist": "Overhead"},
+        {"album_id": 1, "owner_artist_name": "Overhead", "album_artist": "Overhead", "member_artist_name": "Overhead"},
+        # Owned by the typo with the real artist featured: one album for each name.
+        {"album_id": 2, "owner_artist_name": "Ovderhead", "album_artist": "Ovderhead", "member_artist_name": "Overhead"},
+        # An album-artist credit with another owner.
+        {"album_id": 3, "owner_artist_name": "Unrelated Artist", "album_artist": "Overhead"},
+    ]
+
+    assert projection.relation_artist_album_counts(rows, {"overhead", "OVDERHEAD"}) == {
+        "Overhead": 3,
+        "Ovderhead": 1,
+    }
+
+
+def test_scoped_relation_source_rows_read_only_the_named_artists_albums():
+    sql = projection.load_relation_source_rows_for_artists_sql()
+    full = projection.load_relation_source_rows_sql()
+
+    assert "%(artist_keys)s" in sql
+    assert "target_albums" in sql
+    assert "library.local_tracks.album_id in (select album_id from target_albums)" in sql
+    # The same row shape as the full build, so the builder's album facts apply unchanged.
+    assert sql.split("album_facts as materialized", 1)[1] == full.split("album_facts as materialized", 1)[1]
+
+
+def _typo_family_views():
+    # FTC-TAGS-026P's shape: the typo is its own one-name group and a member of a folder family.
+    return {
+        **_complete_relation_views(),
+        "artists": ["Ovderhead", "Overhead", "Studio Band"],
+        "artists_sidebar": [
+            {"artist": "Ovderhead", "count": 1},
+            {"artist": "Overhead", "count": 2},
+            {"artist": "Studio Band", "count": 3},
+        ],
+        "alias_to_canonical": {"Ovderhead": "Ovderhead", "Overhead": "Overhead", "Studio Band": "Studio Band"},
+        "canonical_to_aliases": {"Ovderhead": ["Ovderhead"], "Overhead": ["Overhead"], "Studio Band": ["Studio Band"]},
+        "family_to_artists": {
+            "1:Imports/Live": {"Ovderhead", "Studio Band"},
+            "1:Imports/Pairs": {"Ovderhead", "Overhead"},
+            "1:Other/Folder": {"Overhead", "Studio Band"},
+        },
+        "folder_related": {
+            "Ovderhead": {"Studio Band", "Overhead"},
+            "Overhead": {"Ovderhead", "Studio Band"},
+            "Studio Band": {"Ovderhead", "Overhead"},
+        },
+        "sidebar_families": [
+            {"family": "1:Imports/Live", "label": "Imports/Live", "artists": ["Ovderhead", "Studio Band"], "count": 2},
+            {"family": "1:Imports/Pairs", "label": "Imports/Pairs", "artists": ["Ovderhead", "Overhead"], "count": 2},
+            {"family": "1:Other/Folder", "label": "Other/Folder", "artists": ["Overhead", "Studio Band"], "count": 2},
+        ],
+    }
+
+
+def test_an_unused_source_artist_is_renamed_in_the_families_it_was_in():
+    relation_views = _typo_family_views()
+    before = deepcopy(relation_views)
+
+    patched = projection.patch_structural_relation_views(
+        relation_views,
+        affected_rows=[{"owner_artist_name": "Overhead", "album_artist": "Overhead"}],
+        source_artist_names={"Ovderhead"},
+        destination_artist_names={"Overhead"},
+        source_album_vacated=True,
+        family_rename={"Ovderhead": "Overhead"},
+        artist_album_counts={"Overhead": 3},
+    )
+
+    # Its album still sits in the same folders, now credited to the destination.
+    assert patched["family_to_artists"] == {
+        "1:Imports/Live": {"Overhead", "Studio Band"},
+        "1:Other/Folder": {"Overhead", "Studio Band"},
+    }, "a family left with one member stops being a family"
+    assert patched["sidebar_families"] == [
+        {"family": "1:Imports/Live", "label": "Imports/Live", "artists": ["Overhead", "Studio Band"], "count": 2},
+        {"family": "1:Other/Folder", "label": "Other/Folder", "artists": ["Overhead", "Studio Band"], "count": 2},
+    ]
+    assert patched["folder_related"] == {"Overhead": {"Studio Band"}, "Studio Band": {"Overhead"}}
+    assert patched["artists"] == ["Overhead", "Studio Band"]
+    assert patched["artists_sidebar"] == [
+        {"artist": "Overhead", "count": 3},
+        {"artist": "Studio Band", "count": 3},
+    ]
+    assert relation_views == before
+
+
+def test_a_family_rename_still_refuses_a_nontrivial_alias_group():
+    relation_views = {
+        **_typo_family_views(),
+        "alias_to_canonical": {"Ovderhead": "Overhead", "Overhead": "Overhead", "Studio Band": "Studio Band"},
+        "canonical_to_aliases": {"Overhead": ["Ovderhead", "Overhead"], "Studio Band": ["Studio Band"]},
+    }
+    with pytest.raises(projection.TargetedRelationPatchUnsupported):
+        projection.patch_structural_relation_views(
+            relation_views,
+            affected_rows=[{"owner_artist_name": "Overhead"}],
+            source_artist_names={"Ovderhead"},
+            destination_artist_names={"Overhead"},
+            source_album_vacated=True,
+            family_rename={"Ovderhead": "Overhead"},
+            artist_album_counts={"Overhead": 3},
+        )
+
+
+def test_without_a_family_rename_a_family_member_is_still_refused():
+    with pytest.raises(projection.TargetedRelationPatchUnsupported):
+        projection.patch_structural_relation_views(
+            _typo_family_views(),
+            affected_rows=[{"owner_artist_name": "Overhead"}],
+            source_artist_names={"Ovderhead"},
+            destination_artist_names={"Overhead"},
+            source_album_vacated=True,
+        )
+
+
+def test_related_artist_changes_name_every_artist_whose_relations_changed():
+    before = _typo_family_views()
+    after = projection.patch_structural_relation_views(
+        before,
+        affected_rows=[{"owner_artist_name": "Overhead"}],
+        source_artist_names={"Ovderhead"},
+        destination_artist_names={"Overhead"},
+        source_album_vacated=True,
+        family_rename={"Ovderhead": "Overhead"},
+        artist_album_counts={"Overhead": 3},
+    )
+    assert projection.folder_related_changed_artists(before, after) == {"Ovderhead", "Overhead", "Studio Band"}
 
 
 def test_patch_artist_search_projection_in_transaction_deletes_source_and_upserts_destination(

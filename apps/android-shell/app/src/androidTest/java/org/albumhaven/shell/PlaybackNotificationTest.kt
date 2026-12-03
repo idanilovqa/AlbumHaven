@@ -10,12 +10,14 @@ import android.content.ServiceConnection
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.IBinder
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.albumhaven.playback.engine.FakeAhpcServer
 import org.albumhaven.playback.engine.RATE
 import org.albumhaven.playback.engine.SyntheticTrack
+import org.albumhaven.shell.playback.NativePlaybackPort
 import org.albumhaven.shell.playback.NativePlaybackState
 import org.albumhaven.shell.playback.PlaybackServiceBinder
 import org.albumhaven.shell.playback.PlaybackServiceHandle
@@ -100,6 +102,58 @@ class PlaybackNotificationTest {
         assertEquals(NativePlaybackState.PAUSED, handle.port.snapshot.state)
         val card = mediaNotification()!!
         assertEquals("Signal 5", card.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+    }
+
+    /**
+     * Owner report on build 14 (0.11.65): after a pause the card disappeared about a minute later,
+     * once the app was left. Leaving it ends the activity, which unbinds the shell; only Media3 and
+     * System UI hold the service then. The paused card and its session stay past that minute, and
+     * the card's own Play resumes.
+     */
+    @Test
+    fun thePausedCardOutlivesTheAppBeingLeftAndItsPlayResumes() {
+        play()
+        onMain { handle.port.pause() }
+        waitUntil("paused") { handle.port.snapshot.state == NativePlaybackState.PAUSED }
+        val port = handle.port
+        connection?.let { context.unbindService(it) }
+        connection = null
+
+        watchThePausedCardThenPlayFromIt(port)
+    }
+
+    /** Past the minute after which the owner's card went: the paused card, its service and session stay; its Play resumes. */
+    private fun watchThePausedCardThenPlayFromIt(port: NativePlaybackPort) {
+        val pausedAt = System.currentTimeMillis()
+        while (System.currentTimeMillis() - pausedAt < PAUSED_WATCH_MS) {
+            assertTrue("the paused card is gone", mediaNotification() != null)
+            assertTrue("the playback service ended", playbackService() != null)
+            Thread.sleep(1_000)
+        }
+        val card = mediaNotification()!!
+        val session = MediaController(context, card.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)!!)
+        assertEquals(PlaybackState.STATE_PAUSED, session.playbackState?.state)
+
+        onMain { session.transportControls.play() }
+        waitUntil("playing again from the card") { port.snapshot.state == NativePlaybackState.PLAYING }
+        onMain { session.transportControls.stop() }
+    }
+
+    /**
+     * The app swiped away from Recents while paused: Media3's default stopped the service with the
+     * task, and the card went with it. The paused card stays past a minute and its Play resumes.
+     */
+    @Test
+    fun thePausedCardOutlivesTheAppBeingSwipedAwayAndItsPlayResumes() {
+        play()
+        onMain { handle.port.pause() }
+        waitUntil("paused") { handle.port.snapshot.state == NativePlaybackState.PAUSED }
+        val port = handle.port
+        connection?.let { context.unbindService(it) }
+        connection = null
+        onMain { playbackServiceInstance().onTaskRemoved(Intent()) }
+
+        watchThePausedCardThenPlayFromIt(port)
     }
 
     /** Media3 leaves the foreground at most ten minutes after a pause; here its timeout is two seconds. */

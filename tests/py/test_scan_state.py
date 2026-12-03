@@ -306,6 +306,22 @@ def test_a_rescan_also_looks_up_every_album_with_missing_or_poor_art(monkeypatch
     assert "user_requested_cover_retry" not in library_state, "the next scan is not a rescan unless asked"
 
 
+def test_the_cover_lookup_a_rescan_starts_with_leaves_the_rescan_pass_to_its_end(monkeypatch):
+    """Every scan starts its cover lookup (main's rule), which reads the user's retry; the rescan's
+    missing-or-poor-art pass at the scan's end still runs (FTC-OPS-003C)."""
+    library_state = {
+        "user_requested_cover_retry": True,
+        "albums": [SimpleNamespace(key="album-1"), SimpleNamespace(key="album-2")],
+    }
+
+    assert state_module.background_cover_negative_cache_ttl_seconds(library_state, {}) == 0.0
+    added, poor_art = _finish_scan(library_state, {"album-1"}, monkeypatch)
+
+    assert added == [["album-2"]]
+    assert poor_art == [{"album-2"}]
+    assert "user_requested_cover_retry" not in library_state
+
+
 def test_a_first_scan_looks_up_every_album_once_as_added(monkeypatch):
     library_state = {"user_requested_cover_retry": True, "albums": [SimpleNamespace(key="album-1")]}
 

@@ -10,6 +10,25 @@ export async function workerReady(page) {
   expect(scriptURL).toMatch(/\/app-copy-worker\.js\?mode=web$/);
 }
 
+// Takes [context] offline and returns once each of its service workers also cannot reach the
+// server. Playwright applies offline to a worker through that worker's own session, and a worker
+// fetch once still reached the server 0.45 s after setOffline returned (FTC-IAR-W12).
+export async function goOffline(context, { timeoutMs = 5000, pollMs = 50 } = {}) {
+  await context.setOffline(true);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    // parity-check: allow-read-only-measurement-evaluate: a GET from inside the worker shows whether it is offline.
+    const answers = await Promise.all(context.serviceWorkers().map(worker => worker.evaluate(() => (
+      fetch('/app-copy/account', { cache: 'no-store' }).then(() => 'online', () => 'offline')
+    ))));
+    if (answers.every(answer => answer === 'offline')) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`After setOffline(true) a service worker still reached the server for ${timeoutMs} ms.`);
+    }
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+  }
+}
+
 // The scripts of the workers registered for [page]'s origin, and whether one controls [page].
 export async function registeredWorkers(page) {
   // parity-check: allow-read-only-measurement-evaluate: lists the origin's worker registrations without changing them.

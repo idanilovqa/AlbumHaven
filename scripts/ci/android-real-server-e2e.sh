@@ -64,6 +64,13 @@ run_phone() {
   return "$status"
 }
 
+# TEMPORARY (proof run, never merged): only PlayerFollowsPhoneTest, 2 times.
+repeat_status=0
+for i in $(seq 1 2); do
+  run_phone PlayerFollowsPhoneTest || repeat_status=1
+  mv "$reports/PlayerFollowsPhoneTest" "$reports/PlayerFollowsPhoneTest-$i"
+done
+exit "$repeat_status"
 outage=0
 run_phone PhoneOutageAndFocusTest || outage=$?
 controls=0

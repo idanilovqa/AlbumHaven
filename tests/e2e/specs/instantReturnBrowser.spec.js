@@ -155,26 +155,10 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   unseenUrl.searchParams.set('artist', unseen);
 
   await context.setOffline(true);
-  // TEMPORARY W10 DIAGNOSIS: CPU profiles of each measured load, in the test's output folder.
-  const DIAG = testInfo.outputPath('w10-profiles');
-  (await import('node:fs')).mkdirSync(DIAG, { recursive: true });
-  const profiled = async (target, name, action) => {
-    const cdp = await target.context().newCDPSession(target);
-    await cdp.send('Profiler.enable');
-    await cdp.send('Profiler.setSamplingInterval', { interval: 200 });
-    await cdp.send('Profiler.start');
-    const t = Date.now();
-    await action();
-    const took = Date.now() - t;
-    const { profile } = await cdp.send('Profiler.stop');
-    const nav = await target.evaluate(() => JSON.stringify(performance.getEntriesByType('navigation')[0]));
-    (await import('node:fs')).writeFileSync(`${DIAG}/${name}.cpuprofile`, JSON.stringify(profile));
-    (await import('node:fs')).writeFileSync(`${DIAG}/${name}.nav.json`, JSON.stringify({ took, nav: JSON.parse(nav) }));
-  };
   const started = Date.now();
   // The whole page finishes loading, not only its first paint: nothing it asks for may hang.
-  await profiled(page, 'reload-kept', () => page.reload({ waitUntil: 'load' }));
-  expectTimingBudget(expect.soft, Date.now() - started, UNREACHABLE_VIEW_BUDGET, `page load after reloading ${artist} offline`);
+  await page.reload({ waitUntil: 'load' });
+  expectTimingBudget(expect, Date.now() - started, UNREACHABLE_VIEW_BUDGET, `page load after reloading ${artist} offline`);
   await expect(page).toHaveURL(artistUrl.href);
   await expect(galleryPage.galleryContextName).toHaveText(artist);
   await expect.poll(async () => (await visibleAlbumNames(galleryPage)).length).toBeGreaterThan(0);
@@ -186,8 +170,8 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
   // The artist never opened, reloaded at its address and in a new tab, says Offline by name.
   for (const target of [page, await page.context().newPage()]) {
     const targetStarted = Date.now();
-    await profiled(target, target === page ? 'goto-unseen-same-tab' : 'goto-unseen-new-tab', () => target.goto(unseenUrl.href, { waitUntil: 'load' }));
-    expectTimingBudget(expect.soft, Date.now() - targetStarted, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
+    await target.goto(unseenUrl.href, { waitUntil: 'load' });
+    expectTimingBudget(expect, Date.now() - targetStarted, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
     const targetGallery = new GalleryPage(target, testInfo);
     await expect(targetGallery.unreachable).toBeVisible();
     await expect(targetGallery.galleryContextName).toHaveText(unseen);

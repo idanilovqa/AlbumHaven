@@ -122,3 +122,32 @@ def test_shutdown_leaves_the_remaining_files_for_the_next_scan(missing_library, 
 
     assert done["stopped"] == 1 and done["batches"] == 1
     assert len(_stale_paths(setup_url, token)) == 20
+
+
+def test_marks_that_changed_the_library_advance_its_revision_once_and_are_announced(missing_library, monkeypatch):
+    setup_url, token, job = missing_library
+    monkeypatch.setattr(deferred_missing_marks, "BATCH_FILES", 25)
+    from music_app.services import gallery_projection_postgres
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    drains = []
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
+                        lambda *_args, **_kwargs: drains.append(True))
+    adapter = PostgresScanCacheAdapter({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=isolatedPostgres._connect)
+    before = adapter.load_inventory_mutation_revision()
+    announced = []
+
+    def mark_all():
+        deferred_missing_marks.run(job, connect=lambda: isolatedPostgres._connect(setup_url), stop=lambda: False,
+                                   after_batches=adapter._after_deferred_missing_marks(
+                                       lambda revision, marks: announced.append((revision, marks))))
+
+    mark_all()  # three batches mark the album's files: one revision, one announcement after them
+    assert announced == [(before + 1, deferred_missing_marks.MissingMarks(
+        (token,), tuple(row["private_path"] for row in job.candidates)))]
+    assert adapter.load_inventory_mutation_revision() == before + 1
+    assert drains == []  # the announcement's owner queues the drain
+
+    mark_all()  # already missing: nothing changes, so nothing is announced and only the drain runs
+    assert len(announced) == 1 and drains == [True]
+    assert adapter.load_inventory_mutation_revision() == before + 1

@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.11.66 - 2026-12-03
+## 0.11.67 - 2026-12-03
 
 - On a phone, the cover in Album Details is now sharp: once it shows, a 960-pixel version replaces the 480-pixel one wherever the screen would enlarge it. New cover previews also keep full colour detail, so coloured lettering no longer smears. Gallery tiles keep their 480-pixel previews.
+
+## 0.11.66 - 2026-12-02
+
+- The cover lookup no longer stops partway with "Targeted cover persistence did not update the complete selected album inventory." A folder of loose tracks that belong to no album (a personal mix folder, for example) cannot hold an album cover; that folder now fails on its own and the lookup goes on with the rest of the queue.
+- The automatic cover lookup no longer searches folders that are not one album: loose tracks, custom collections and other non-album tracks, and folders whose songs carry three or more different album names (disc names like "CD 1" or "Disc 2" count as the same album). A cover lookup you start yourself still works on any folder.
+- The cover lookup keeps using the local MusicBrainz copy when one of its answers is slow. Before, a single request that ran out of time made the app treat the local copy as down for five minutes and send every Bandcamp search to the public MusicBrainz service, where nearly all of them failed.
 
 ## 0.11.65 - 2026-12-02
 

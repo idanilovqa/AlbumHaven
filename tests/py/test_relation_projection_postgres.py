@@ -556,6 +556,52 @@ def test_relation_source_fingerprint_cooperates_during_large_source_hashing():
     assert len(cooperative_yields) >= 2
 
 
+def test_relation_source_fingerprint_keeps_the_digest_stored_projections_carry():
+    # Computed by the earlier single json.dumps of the whole sorted array: a changed digest would
+    # rebuild every stored projection at the next start.
+    assert projection.relation_source_fingerprint(_morse_rows()) == (
+        "674448567fee0b7f6e3bc6634f6c4d2bb1d42c0418b36e52a6f7201bd520041d"
+    )
+    assert projection.relation_source_fingerprint(_compilation_rows()) == (
+        "69f59a84a4e6935e129e75ddc20bf13070d87236ba245592123728ac26374892"
+    )
+
+
+def test_relation_source_fingerprint_yields_while_hashing_not_only_while_collecting():
+    source = _morse_rows()[0]
+    rows = [{**source, "album_id": index + 1} for index in range(2048)]
+    cooperative_yields = []
+
+    projection.relation_source_fingerprint(rows, cooperate=lambda: cooperative_yields.append(None))
+
+    # 8 yields collecting 2048 rows, 1 before sorting their one run and 8 hashing the 2048 facts: no
+    # long stretch holds the interpreter lock while requests wait.
+    assert len(cooperative_yields) == 17
+
+
+def test_relation_source_fingerprint_sorts_in_short_runs(monkeypatch):
+    # One sorted() over every fact is a single C call that holds the interpreter lock throughout
+    # (about 450 ms for 53k facts on a CI runner, py-spy at start-up), so requests waited for it.
+    import builtins
+    import random
+
+    source = _morse_rows()[0]
+    rows = [{**source, "album_id": index + 1, "track_file_id": index} for index in range(3 * 2048 + 17)]
+    random.Random(7).shuffle(rows)
+    expected = projection.relation_source_fingerprint(rows)
+    sorted_lengths = []
+    real_sorted = builtins.sorted
+
+    def recording_sorted(items, *args, **kwargs):
+        items = list(items)
+        sorted_lengths.append(len(items))
+        return real_sorted(items, *args, **kwargs)
+
+    monkeypatch.setattr(projection, "sorted", recording_sorted, raising=False)
+    assert projection.relation_source_fingerprint(rows) == expected
+    assert sorted_lengths and max(sorted_lengths) <= projection._FINGERPRINT_SORT_RUN
+
+
 def test_relation_source_fingerprint_changes_with_root_category():
     rows = _compilation_rows()
     changed = deepcopy(rows)

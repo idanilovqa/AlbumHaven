@@ -396,6 +396,9 @@ def _find_existing_cover_variant(variant_base_path: Path) -> Path | None:
     return None
 
 
+_JPEG_DRAFT_MAX_SIZE = 480
+
+
 def _render_cover_variant(
     source_path: Path,
     *,
@@ -411,7 +414,12 @@ def _render_cover_variant(
         existing_variant = _find_existing_cover_variant(variant_base_path)
         if existing_variant is not None:
             return existing_variant
-        if str(source_path.suffix or "").strip().casefold() in {".jpg", ".jpeg"}:
+        # JPEG draft decodes at a reduced scale: fast for gallery-sized variants, but a larger one
+        # (Album Details on a dense screen) is rendered from the full decode.
+        if (
+            str(source_path.suffix or "").strip().casefold() in {".jpg", ".jpeg"}
+            and normalized_size <= _JPEG_DRAFT_MAX_SIZE
+        ):
             source_image.draft("RGB", (normalized_size, normalized_size))
         source_image.load()
         rendered = source_image.copy()
@@ -419,14 +427,11 @@ def _render_cover_variant(
         save_kwargs: dict[str, object] = {}
         if save_format == "JPEG":
             rendered = rendered.convert("RGB")
+            # Full colour resolution: 4:2:0 subsampling smears coloured lettering and edges.
             save_kwargs = {
-                "quality": 85,
+                "quality": 95 if source_path.suffix.casefold() == ".png" else 90,
+                "subsampling": 0,
             }
-            if source_path.suffix.casefold() == ".png":
-                save_kwargs = {
-                    "quality": 95,
-                    "subsampling": 0,
-                }
         elif save_format == "WEBP":
             rendered = rendered.convert("RGB")
             save_kwargs = {

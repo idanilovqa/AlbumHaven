@@ -832,6 +832,8 @@ function getLightboxGalleryItems() {
 }
 
 const DISPLAY_COVER_MAX_SIZE = 480;
+// Album Details on a dense screen (a phone draws it 1,000 to 1,400 device pixels wide) takes this tier.
+const DISPLAY_COVER_SHARP_SIZE = 960;
 
 function getFailedLocalDisplayCoverRefState() {
   if (!state.coverFailures || typeof state.coverFailures !== 'object') {
@@ -1143,6 +1145,38 @@ function buildAlbumDisplayCoverUrl(album) {
     return buildAlbumRemoteCoverUrl(album, { preferThumbnail: true });
   }
   return '';
+}
+
+// The local cover's sharp tier where the display one would be enlarged at [drawnCssPx] times
+// [devicePixelRatio]; '' where 480 is enough or the cover is not local.
+function buildAlbumDetailsSharpCoverUrl(album, drawnCssPx, devicePixelRatio) {
+  const localCoverRef = String(album?.cover_ref || '').trim();
+  if (!localCoverRef || isKnownFailedLocalDisplayCoverRef(localCoverRef)) return '';
+  if (!(Number(drawnCssPx) * (Number(devicePixelRatio) || 1) > DISPLAY_COVER_MAX_SIZE)) return '';
+  return buildCoverUrl(localCoverRef, {
+    size: DISPLAY_COVER_SHARP_SIZE,
+    revision: String(album?.cover_revision || '').trim(),
+  });
+}
+
+// Album Details' cover, shown at the display tier, takes the sharp one once that has decoded off
+// the page, so it never blanks; never again for the same tier, nor on a cover [isShown] says moved on.
+async function sharpenAlbumDetailsCover(image, album, isShown, {
+  devicePixelRatio = globalThis.devicePixelRatio || 1,
+  createImage = () => new Image(),
+} = {}) {
+  const sharpSrc = buildAlbumDetailsSharpCoverUrl(album, image.getBoundingClientRect().width, devicePixelRatio);
+  if (!sharpSrc || image.getAttribute('data-sharp-cover-src') === sharpSrc) return;
+  const loader = createImage();
+  loader.src = sharpSrc;
+  try {
+    await loader.decode();
+  } catch (_error) {
+    return;
+  }
+  if (!isShown()) return;
+  image.setAttribute('data-sharp-cover-src', sharpSrc);
+  image.src = sharpSrc;
 }
 
 function buildAlbumLightboxCoverUrl(album) {

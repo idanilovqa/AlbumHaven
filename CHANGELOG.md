@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.66 - 2026-12-03
+
+- On a phone, the cover in Album Details is now sharp: once it shows, a 960-pixel version replaces the 480-pixel one wherever the screen would enlarge it. New cover previews also keep full colour detail, so coloured lettering no longer smears. Gallery tiles keep their 480-pixel previews.
+
 ## 0.11.65 - 2026-12-02
 
 - The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.

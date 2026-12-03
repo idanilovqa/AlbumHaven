@@ -1699,6 +1699,14 @@ function handleTrackModalCoverImageLoad(imageElement) {
   if (visual instanceof HTMLElement) {
     visual.classList.remove('is-loading');
   }
+  // Shown at the display tier, the album's own local cover then sharpens on a dense screen.
+  const album = state.modalReleases?.[state.modalReleaseIndex] || null;
+  if (album && typeof sharpenAlbumDetailsCover === 'function'
+      && String(album.cover_ref || '').trim() === imageElement.getAttribute('data-cover-ref')) {
+    void sharpenAlbumDetailsCover(imageElement, album, () => imageElement.isConnected
+      && document.querySelector('#track-modal-cover .track-modal-cover-visual img') === imageElement
+      && state.modalReleases?.[state.modalReleaseIndex] === album);
+  }
 }
 
 const trackModalCoverRenderTokens = new WeakMap();

@@ -19,11 +19,12 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'generated-preview-storage',
   'problematic-files-missing-album',
   'watcher-problematic-live',
+  'watcher-rule-gone',
   'auto-apply-first-cover',
   'problematic-files-owner-defects',
 ];
 
-function resolveWatcherFixtureMediaRoot(environment = process.env) {
+export function resolveWatcherFixtureMediaRoot(environment = process.env) {
   return resolveWritableFixtureMediaRoot(environment, { allowedProfiles: WATCHER_FIXTURE_PROFILES });
 }
 

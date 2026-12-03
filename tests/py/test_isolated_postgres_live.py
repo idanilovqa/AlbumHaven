@@ -338,6 +338,65 @@ def _finish_live_reconciliation(config):
     ensure_gallery_projection_ready(config)
 
 
+def _clone_first_album_rows(connection, albums):
+    """Albums 1 .. albums - 1 ("Artist {i % 1500:04d}/Album {i:05d}/01.flac") as copies of album 0's rows as the
+    save wrote them: every text and JSON value names the copy, and each reference points at the copy's own row."""
+    def renamed(expression, data_type="text"):
+        if data_type not in ("text", "jsonb"):
+            return expression
+        text = f"{expression}::text" if data_type == "jsonb" else expression
+        for old, new in (("Artist 0000", "copy.artist"), ("artist 0000", "lower(copy.artist)"),
+                         ("Album 00000", "copy.album"), ("album 00000", "lower(copy.album)")):
+            text = f"replace({text}, '{old}', {new})"
+        return f"({text})::jsonb" if data_type == "jsonb" else text
+
+    def copy_of(table, key, reference):
+        copied_key = renamed(f"original.{key}")
+        return f"""(select id from library.{table} where (library_id, {key}) = (
+                      select original.library_id, {copied_key} from library.{table} original
+                      where original.id = template.{reference}))"""
+
+    first_album = "library.local_albums.album_key = 'artist 0000::album 00000'"
+    artist, album, track = (("local_artists", "artist_key", "artist_id"), ("local_albums", "album_key", "album_id"),
+                            ("local_tracks", "track_key", "track_id"))
+    for table, template, references, last in (
+        ("local_artists", "select * from library.local_artists where artist_key = 'artist 0000'", (), 1499),
+        ("local_albums", f"select * from library.local_albums where {first_album}", (artist,), albums - 1),
+        ("local_tracks", f"""select library.local_tracks.* from library.local_tracks
+                             join library.local_albums on library.local_albums.id = library.local_tracks.album_id
+                             where {first_album}""", (artist, album), albums - 1),
+        ("local_track_files", f"""select library.local_track_files.* from library.local_track_files
+                                  join library.local_tracks on library.local_tracks.id = library.local_track_files.track_id
+                                  join library.local_albums on library.local_albums.id = library.local_tracks.album_id
+                                  where {first_album}""", (track,), albums - 1),
+        ("local_album_featured_artists", f"""select library.local_album_featured_artists.*
+                                             from library.local_album_featured_artists
+                                             join library.local_albums
+                                               on library.local_albums.id = library.local_album_featured_artists.album_id
+                                             where {first_album}""", (artist, album), albums - 1),
+    ):
+        columns = connection.execute(
+            """select column_name, data_type from information_schema.columns
+               where table_schema = 'library' and table_name = %s and column_name <> 'id' and is_generated = 'NEVER'
+               order by ordinal_position""",
+            (table,),
+        ).fetchall()
+        by_reference = {reference: copy_of(table_name, key, reference) for table_name, key, reference in references}
+        values = [by_reference.get(row["column_name"]) or renamed(f"template.{row['column_name']}", row["data_type"])
+                  for row in columns]
+        inserted = connection.execute(
+            f"""insert into library.{table} ({", ".join(row["column_name"] for row in columns)})
+                select {", ".join(values)}
+                from ({template}) template
+                cross join lateral (
+                  select 'Artist ' || lpad((i %% 1500)::text, 4, '0') as artist, 'Album ' || lpad(i::text, 5, '0') as album
+                  from generate_series(1, %(last)s) i
+                ) copy""",
+            {"last": last},
+        ).rowcount
+        assert inserted == last, table
+
+
 @pytest.fixture
 def watcher_repair_inventory(monkeypatch, tmp_path):
     """Real migrated inventory used only by the bounded watcher repair cases."""
@@ -2410,11 +2469,20 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
 
     albums = 15_000
     fixture = watcher_repair_inventory
-    fixture.seed(*(
-        {**fixture.entry(f"Artist {index % 1500:04d}/Album {index:05d}/01.flac", artist=f"Artist {index % 1500:04d}",
-                         album=f"Album {index:05d}"), "album_artist": f"Artist {index % 1500:04d}"}
-        for index in range(albums)
-    ))
+
+    def album_entry(index):
+        artist = f"Artist {index % 1500:04d}"
+        return {**fixture.entry(f"{artist}/Album {index:05d}/01.flac", artist=artist, album=f"Album {index:05d}"),
+                "album_artist": artist}
+
+    # The first album goes through a scan's save and startup publishes it. The others are its rows, cloned in one
+    # statement per table: publishing 15,000 albums through the save took 379 s of this test's 30-minute shard
+    # (PR Gates 46973386404), and the replay below is what this test measures. Their inserts journal them too.
+    fixture.seed(album_entry(0))
+    for index in range(1, albums):
+        album_entry(index)  # each album's file exists, as a scan's would
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        _clone_first_album_rows(connection, albums)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         # One statement over every file, as a migration or a large missing-file mark: every album is journaled.
         connection.execute("update library.local_track_files set metadata = metadata || '{\"touched\": true}'::jsonb")

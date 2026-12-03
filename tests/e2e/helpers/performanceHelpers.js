@@ -115,7 +115,7 @@ export function expectAtLeastOnePostgresLibraryBrowseTelemetryPayload(payloads, 
   return authoritativePayload;
 }
 
-async function collectGarbage(cdpSession) {
+export async function collectGarbage(cdpSession) {
   if (!cdpSession) return;
   await cdpSession.send('HeapProfiler.enable');
   await cdpSession.send('HeapProfiler.collectGarbage');

@@ -78,7 +78,9 @@ test('an expanded SmallAlert shows its whole message, wrapping instead of cuttin
   });
   const alert = page.locator('.cover-lookup-local-alert');
   await alert.focus();
-  await page.waitForTimeout(250);
+  // The text may wrap only once the pill has fully widened (260 ms after focus, owner 11-16): measure that end state.
+  await expect.poll(() => alert.locator('.small-alert__text').evaluate((text) => getComputedStyle(text).whiteSpace))
+    .toBe('normal');
   const fit = await alert.evaluate((node) => {
     const text = node.querySelector('.small-alert__text');
     const box = node.getBoundingClientRect();

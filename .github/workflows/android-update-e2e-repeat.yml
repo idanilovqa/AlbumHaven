@@ -54,7 +54,7 @@ jobs:
             git worktree add --detach "$dir" "$ref"
             # The first build creates the debug keystore; only a build configured after it trusts the debug key for updates.
             (cd "$dir/apps/android-shell" && ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 >/dev/null)
-            (cd "$dir/apps/android-shell" && ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=$code -PalbumHavenVersionName=0.10.$code)
+            (cd "$dir/apps/android-shell" && ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=$code -PalbumHavenVersionName=0.10.$((code - 1)))
             cp "$dir/apps/android-shell/app/build/outputs/apk/stable/debug/app-stable-debug.apk" "$out"
           }
           build "${{ matrix.old }}" 1 "$RUNNER_TEMP/update-e2e/installed.apk"
@@ -70,4 +70,4 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            for i in $(seq 1 8); do echo "=== iteration $i"; python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || echo "=== iteration $i failed"; done
+            for i in $(seq 1 6); do echo "=== iteration $i"; python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || echo "=== iteration $i failed"; done

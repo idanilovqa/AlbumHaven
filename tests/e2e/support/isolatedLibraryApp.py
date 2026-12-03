@@ -5875,7 +5875,68 @@ def main() -> None:
         )
         import uvicorn
 
-        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        # TEMPORARY DIAGNOSTIC (never merged): when the event loop wakes 150 ms+ late, how much CPU the
+        # process and each of its threads used in that window. One busy thread names a long call; an
+        # idle process means the machine was starved.
+        import asyncio as _diag_asyncio
+        import faulthandler as _diag_faulthandler
+        import logging as _diag_logging
+        import threading as _diag_threading
+        import time as _diag_time
+
+        import psutil as _diag_psutil
+
+        _diag_log = _diag_logging.getLogger("music_app")
+        _diag_process = _diag_psutil.Process()
+        _diag_inner = app
+        _diag_started = []
+
+        def _diag_cpu():
+            return {thread.id: (thread.user_time + thread.system_time) for thread in _diag_process.threads()}
+
+        def _diag_names():
+            return {getattr(thread, "native_id", None): thread.name for thread in _diag_threading.enumerate()}
+
+        async def _diag_lag_monitor():
+            while True:
+                before_wall = _diag_time.perf_counter()
+                before_threads = _diag_cpu()
+                before_process = sum(_diag_process.cpu_times()[:2])
+                _diag_faulthandler.dump_traceback_later(0.2, repeat=False, file=sys.stderr)
+                await _diag_asyncio.sleep(0.05)
+                _diag_faulthandler.cancel_dump_traceback_later()
+                late_ms = (_diag_time.perf_counter() - before_wall) * 1000 - 50
+                if late_ms <= 150:
+                    continue
+                after_threads = _diag_cpu()
+                process_ms = (sum(_diag_process.cpu_times()[:2]) - before_process) * 1000
+                names = _diag_names()
+                busy = sorted(
+                    ((after_threads[tid] - before_threads.get(tid, 0.0)) * 1000, names.get(tid, str(tid)))
+                    for tid in after_threads
+                )[::-1][:5]
+                _diag_log.info(
+                    "DIAG stall %.0f ms: process cpu %.0f ms over %.0f ms wall, cores %d; threads %s",
+                    late_ms, process_ms, late_ms + 50, _diag_psutil.cpu_count(),
+                    ", ".join(f"{name}={ms:.0f}" for ms, name in busy),
+                )
+                _diag_log.info("DIAG system cpu %s%%", _diag_psutil.cpu_percent(interval=None))
+
+        async def _diag_app(scope, receive, send):
+            if scope.get("type") != "http":
+                return await _diag_inner(scope, receive, send)
+            if not _diag_started:
+                _diag_psutil.cpu_percent(interval=None)
+                _diag_started.append(_diag_asyncio.get_running_loop().create_task(_diag_lag_monitor()))
+            started = _diag_time.perf_counter()
+            try:
+                await _diag_inner(scope, receive, send)
+            finally:
+                elapsed_ms = (_diag_time.perf_counter() - started) * 1000
+                if elapsed_ms > 150:
+                    _diag_log.info("DIAG slow request %s %s %.0f ms", scope.get("method"), scope.get("path"), elapsed_ms)
+
+        uvicorn.run(_diag_app, host="127.0.0.1", port=args.port, log_level="warning")
     except BaseException as exc:
         original_failure = exc
         raise

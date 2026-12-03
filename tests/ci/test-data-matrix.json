@@ -20400,5 +20400,107 @@
       "wheel-zoom-out-recentres-dragged-cover"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/lastfmProductionPath.spec.js",
+    "case": "FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and scrobbled once with its start time when the network returns, and the plays and listening time refresh with Scrobbled",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "lastfm:offline-listen-replay"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:lastfm-offline-replay"
+    ],
+    "expectedContracts": [
+      "offline-listen-outbox-replay",
+      "single-history-row",
+      "single-provider-scrobble-with-start-time",
+      "playback-statistics-refresh-with-scrobbled"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:lastfm-offline-replay",
+      "filesystemCopy": "media/cases/lastfm-offline-replay"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "artists without albums in the selected sources are not in the artist tree",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "artists without albums in the selected sources are not in the artist tree"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "a source switched off on an artist page leaves its artist out of the tree until it is switched back on",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "a source switched off on an artist page leaves its artist out of the tree until it is switched back on"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.mobile-layout.config.js",
+    "project": "",
+    "test": "tests/e2e/mobile-layout/mobileLayout.spec.js",
+    "case": "an artist with no albums in the selected sources says so and can show every source again",
+    "profile": null,
+    "setupScope": "isolated",
+    "stateMode": "global-mutation",
+    "databaseScenarios": [
+      "generated:phase7-mobile-reset"
+    ],
+    "filesystemScenarios": [
+      "generated:mobile-layout-media"
+    ],
+    "expectedContracts": [
+      "an artist with no albums in the selected sources says so and can show every source again"
+    ],
+    "ownerApproval": "approved",
+    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W14: without app-copy.js, a copy shown after no answer says Offline at once and drops it soon after the server answers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W14: without app-copy.js, a copy shown after no answer says Offline at once and drops it soon after the server answers"
+    ],
+    "ownerApproval": "approved"
   }
 ]

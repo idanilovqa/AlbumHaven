@@ -189,6 +189,21 @@ transform: translate(-50%, -50%);
 @keyframes action-button-spin {
   to { transform: translate(-50%, -50%) rotate(360deg); }
 }
+/* Indicator dot (owner-approved 2026-12-01): a solid state marker on a compact icon button, such as an
+   active search or a hidden gallery source. It waits while the button's own menu or field is open,
+   whose open-anchor highlight owns ::before. */
+:is(.action-button, .search-field-button)[data-indicator='dot'] { position: relative; }
+:is(.action-button, .search-field-button)[data-indicator='dot']:not([aria-expanded='true'], .trigger-anchor-open)::before {
+content: '';
+position: absolute;
+top: 5px;
+right: 5px;
+width: 8px;
+height: 8px;
+border-radius: 50%;
+background: var(--appearance-info, #64a8ff);
+pointer-events: none;
+}
 .action-button--round { border-radius: 50%; }
 .action-button:hover:not(:disabled):not([aria-disabled='true']) {
 border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173));

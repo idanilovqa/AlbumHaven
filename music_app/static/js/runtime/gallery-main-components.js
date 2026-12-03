@@ -354,6 +354,13 @@ function buildGalleryEmptySelectionHtml(message = 'Select at least one artist in
   return `<div class="gallery-empty-selection" data-gallery-empty-selection role="status">${escapeHtml(message)}</div>`;
 }
 
+// An artist shown with no albums in the selected sources (owner, 2026-12-01): Show all sources
+// turns every source back on.
+function buildGallerySourceFilterEmptyHtml() {
+  const showAll = ButtonComponent.renderButton({ label: 'Show all sources', attributes: { 'data-gallery-show-all-sources': '1' } });
+  return `<div class="gallery-empty-selection" data-gallery-source-filter-empty><p role="status">No albums in the selected sources</p>${showAll}</div>`;
+}
+
 // A view the server could not be reached for: the centered OfflineNotice message in place of its
 // albums, [detail] under the "Offline" title.
 function buildGalleryUnreachableHtml(detail) {

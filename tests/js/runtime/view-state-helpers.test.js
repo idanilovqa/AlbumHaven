@@ -65,6 +65,33 @@ function loadHelpers(origin = 'http://localhost:5000') {
   return context;
 }
 
+test('view requests carry the device source filter so the server leaves out artists without albums in it', () => {
+  const context = loadHelpers();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);
+  const request = view => new URL(context.buildApiUrl(view), 'http://localhost').searchParams;
+  const all = ['main_library', 'hoard', 'new_arrivals'];
+  const artistView = { selected_artist: 'Source filter artist', gallery_scope: 'all', visible_library_categories: all };
+  const unfiltered = context.buildApiUrl(artistView);
+  context.state.gallery = { mainState: context.createGalleryMainState({ sources: { main_library: false, hoard: false } }) };
+  for (const view of [artistView, { surface: { active: 'albums' }, all_artists_active: true }, { query: 'Source', gallery_scope: 'new_arrivals' }]) {
+    assert.deepEqual(request(view).getAll('category'), ['new_arrivals']);
+    assert.equal(request(view).get('gallery_scope'), 'all');
+  }
+  assert.equal(context.buildApiUrl({}), '/home-data?gallery_scope=all&category=new_arrivals', 'Home scopes its artist tree too');
+  assert.equal(context.buildApiUrl({}, { omitSidebar: true }), '/home-data?omit_sidebar=1&gallery_scope=all&category=new_arrivals');
+  const sourceRefresh = { surface: { active: 'home' }, visible_library_categories: ['new_arrivals'] };
+  assert.equal(context.buildApiUrl(sourceRefresh), '/home-data?gallery_scope=all&category=new_arrivals', 'a source refresh on Home asks for its scope');
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false, hoard: false, new_arrivals: false } });
+  assert.deepEqual(request(artistView).getAll('category'), [], 'every source off asks for no source scope');
+  context.state.gallery.mainState = context.createGalleryMainState();
+  assert.equal(context.buildApiUrl(artistView), unfiltered, 'an unfiltered device keeps the view request unchanged');
+  assert.equal(context.buildApiUrl({}), '/home-data');
+  assert.equal(context.buildApiUrl({ visible_library_categories: ['main_library', 'hoard', 'new_arrivals'] }), '/home-data');
+  assert.equal(context.buildApiUrl({ visible_library_categories: ['hoard'] }), '/home-data', 'the device filter wins over the view scope');
+  assert.equal(context.buildApiUrl({}, { omitSidebar: true }), '/home-data?omit_sidebar=1');
+  assert.deepEqual(request({ selected_artist: 'Source filter artist' }).getAll('category'), []);
+});
+
 test('rootFullPayload requests full root albums without changing other browse URLs', () => {
   const { buildApiUrl } = loadHelpers();
   const root = { surface: { active: 'albums' }, visible_library_categories: ['hoard'] };

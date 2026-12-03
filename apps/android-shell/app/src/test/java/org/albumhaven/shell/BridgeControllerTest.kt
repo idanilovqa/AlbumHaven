@@ -1,5 +1,6 @@
 package org.albumhaven.shell
 
+import org.albumhaven.shell.playback.CommandResult
 import org.albumhaven.shell.playback.CommandSource
 import org.albumhaven.shell.playback.ControllerHarness
 import org.albumhaven.shell.playback.ControllerPlaybackPort
@@ -146,6 +147,32 @@ class BridgeControllerTest {
         assertEquals(1, host.bridgeConnections)
         // A page start, a reload, an error panel and a gone Activity all reset the bridge.
         sandbox.reset()
+        assertEquals(listOf(true, false), attachments)
+    }
+
+    // Owner report, 2026-12-02 (stable 14): One UI's relaunch after an update creates the next Activity
+    // before destroying the old one. The old page going must neither leave the service thinking no
+    // document is attached (it would then reload Android's queue itself under a new revision, whose
+    // events the page ignores) nor reset the revisions the new document already counts.
+    @Test
+    fun anActivityReplacedByARelaunchGoesWithoutDetachingTheNewDocument() {
+        val port = ControllerPlaybackPort({ playback.controller }, attachment = attachments::add)
+        fun page() = BridgeController(ShellIdentity("org.albumhaven.app", ShellChannel.STABLE, "0.9.50", 1), host, port, null, null, null, null)
+        val old = page()
+        val new = page()
+        val track = SyntheticTrack(tag = 1, frames = 10L * RATE)
+        send(old, handshake())
+        assertEquals(CommandResult.ACCEPTED, playback.load(5, track))
+
+        send(new, handshake())
+        // The new document counts its own queues from one.
+        assertEquals(CommandResult.ACCEPTED, playback.load(1, track))
+        old.reset()
+        assertEquals(listOf(true), attachments)
+        assertEquals(CommandResult.STALE_REVISION, playback.load(1, track))
+        assertEquals(CommandResult.ACCEPTED, playback.load(2, track))
+
+        new.reset()
         assertEquals(listOf(true, false), attachments)
     }
 

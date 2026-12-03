@@ -552,6 +552,21 @@
       "rollback": "Test-only request-capture contract; the worker answers the same requests. Reverting removes the test and returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:app-copy-worker.js#versionedAsset#2",
+      "action": "One timer per versioned asset the copy lacks: with no answer within the no-answer wait the request fails instead of holding the page",
+      "entrypoints": [
+        "js:music_app/static/js/app-copy-worker.js#versionedAsset:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/app-copy-worker.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:app-copy.js#ask",
       "action": "message listeners installed by ask",
       "entrypoints": [
@@ -896,6 +911,47 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:inline/app-copy-offline-line.js#check",
+      "action": "On a copy shown after no answer, until app-copy.js runs: one /health check every 2 s, each given up after 3 s, stopping at the first answer, which hides the Offline line",
+      "entrypoints": [
+        "js:music_app/static/js/inline/app-copy-offline-line.js#check:request:fetch",
+        "js:music_app/static/js/inline/app-copy-offline-line.js#check:timer:setTimeout",
+        "js:music_app/static/js/inline/app-copy-offline-line.js#watchOfflineLine:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/inline/app-copy-offline-line.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/health"
+        ],
+        "forbidden": []
+      },
+      "cardinalities": {
+        "small": 3,
+        "production": 1000
+      },
+      "budgets": {
+        "requests": 10,
+        "timers": 20,
+        "renderCommits": 0
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/app-copy-offline-line.test.js",
+      "testIdentity": "bounded interaction: the Offline line checks once per retry after 1,000 checks with no answer",
+      "performanceTargets": [],
+      "rollback": "Remove the inline way back; a copy shown after no answer then keeps its Offline line until app-copy.js loads and its account check is answered. No data or API change."
     },
     {
       "id": "js:login.js#<top-level>",

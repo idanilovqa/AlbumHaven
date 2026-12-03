@@ -199,7 +199,8 @@
 .album-card .album-subtitle.gallery-card__metadata { display: flex; align-items: baseline; gap: 4px; }
 .gallery-card__artist { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .gallery-card__year { flex: 0 0 auto; }
-.gallery-empty-selection { min-height: 180px; display: grid; place-items: center; padding: 32px; color: var(--muted); text-align: center; }
+.gallery-empty-selection { min-height: 180px; display: grid; place-items: center; align-content: center; gap: 12px; padding: 32px; color: var(--muted); text-align: center; }
+.gallery-empty-selection p { margin: 0; }
 /* The OfflineNotice message, centered both ways where the albums go (v004). */
 .gallery-unreachable { display: grid; place-items: center; min-height: min(60vh, 460px); padding: 32px 16px; }
 /* The end of a kept gallery when more albums cannot load: the OfflineNotice line. */

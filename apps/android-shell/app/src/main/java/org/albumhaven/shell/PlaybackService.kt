@@ -25,7 +25,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -45,6 +44,7 @@ import org.albumhaven.shell.playback.CommandSource
 import org.albumhaven.shell.playback.ConnectivityNetworkSource
 import org.albumhaven.shell.playback.ControllerPlaybackPort
 import org.albumhaven.shell.playback.CurrentItemReason
+import org.albumhaven.shell.playback.DocumentListeners
 import org.albumhaven.shell.playback.FocusChange
 import org.albumhaven.shell.playback.FocusEffect
 import org.albumhaven.shell.playback.FileListenOutboxStorage
@@ -75,6 +75,7 @@ import org.albumhaven.shell.playback.StartCommand
 import org.albumhaven.shell.playback.StartKind
 import org.albumhaven.shell.playback.StartTiming
 import org.albumhaven.shell.playback.SystemRequest
+import org.albumhaven.shell.playback.keepsPausedCard
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -109,12 +110,16 @@ class PlaybackService : MediaLibraryService() {
     private val main = Handler(Looper.getMainLooper())
     private val host: PlaybackHost get() = application as PlaybackHost
     private val client get() = host.client
-    private var eventListener: ((NativePlaybackEvent) -> Unit)? = null
+    private val eventListeners = DocumentListeners<NativePlaybackEvent>()
 
     /** Whether a document negotiated the bridge, so it refreshes the references it handed over. */
     private var documentAttached = false
     private val focusPolicy = AudioFocusPolicy(::requestFocus) { audioManager.abandonAudioFocusRequest(focusRequest) }
-    private val port = ControllerPlaybackPort({ controller }) { attached -> documentAttached = attached }
+    private val port = ControllerPlaybackPort({ controller }) { attached ->
+        documentAttached = attached
+        // Coming back to the app tries a cover that stopped retrying.
+        if (attached && ::artwork.isInitialized) artwork.retry()
+    }
 
     // One executor per controller lifetime, so a retired controller's release reaches its own origin.
     private var playbackIo: ExecutorService = Executors.newSingleThreadExecutor()
@@ -187,7 +192,7 @@ class PlaybackService : MediaLibraryService() {
         artwork = SessionArtworkLoader(client) { session(origin) }
         session = MediaLibrarySession.Builder(this, player, SessionCallback())
             .setSessionActivity(host.sessionActivity())
-            .setBitmapLoader(CacheBitmapLoader(artwork))
+            .setBitmapLoader(artwork)
             .build()
         // The Activity binds through its own intent, so the notification and foreground handling
         // start from this explicit registration rather than a controller's first bind.
@@ -214,7 +219,17 @@ class PlaybackService : MediaLibraryService() {
     override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void> =
         super.onUpdateNotificationAsync(session, startInForegroundRequired || keepsPausedCard(session.player))
 
-    private fun keepsPausedCard(player: Player) = player.playbackState == Player.STATE_READY && !player.playWhenReady
+    /**
+     * The app swiped away from Recents: Media3 stops a service whose player is not playing with its
+     * task, and the paused card went with it (owner, build 14). A paused, loaded queue keeps its
+     * service and card, so its Play resumes without opening the app; anything else stops as before.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (keepsPausedCard(player)) return
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun keepsPausedCard(player: Player) = keepsPausedCard(player.playbackState, player.playWhenReady)
 
     /**
      * Android starts the service for a media key or Bluetooth play with `startForegroundService`.
@@ -290,9 +305,9 @@ class PlaybackService : MediaLibraryService() {
             player.showResumption(false)
         }
 
-        override fun setEventListener(listener: ((NativePlaybackEvent) -> Unit)?) {
-            eventListener = listener
-        }
+        override fun attachEventListener(listener: (NativePlaybackEvent) -> Unit) = eventListeners.attach(listener)
+
+        override fun detachEventListener(listener: (NativePlaybackEvent) -> Unit) = eventListeners.detach(listener)
 
         override fun prepareForPackageReplacement(done: () -> Unit) = this@PlaybackService.prepareForPackageReplacement(done)
     }
@@ -444,11 +459,12 @@ class PlaybackService : MediaLibraryService() {
         if (event.snapshot.state == NativePlaybackState.PLAYING) player.showResumption(false)
         player.onEvent(event)
         if (event is NativePlaybackEvent.State) {
+            artwork.retry()
             apply(focusPolicy.onState(event.snapshot.state))
             network.follow(event.snapshot.state)
         }
         saveRestorable(event)
-        eventListener?.invoke(event)
+        eventListeners.emit(event)
         refreshAfterFailure(event)
     }
 

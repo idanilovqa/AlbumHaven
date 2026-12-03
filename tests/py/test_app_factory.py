@@ -1803,10 +1803,12 @@ def test_postgres_warmup_runs_recovery_before_metadata_without_full_hydration(mo
         lambda _url: calls.append("prewarm"),
         hydrate_metadata=lambda _runtime: calls.append("metadata"),
         recover_persistence=lambda _runtime: calls.append("recovery"),
+        freeze_startup_objects=lambda: calls.append("freeze"),
     )
     asyncio.run(handle.stop(timeout_seconds=2))
     assert "prewarm" in calls
-    assert [call for call in calls if call != "prewarm"] == ["recovery", "metadata", "relations"]
+    # Start-up objects are frozen once warm-up is done, so later full collections skip them.
+    assert [call for call in calls if call != "prewarm"] == ["recovery", "metadata", "relations", "freeze"]
 
 
 @pytest.mark.parametrize("outdated", [True, False])

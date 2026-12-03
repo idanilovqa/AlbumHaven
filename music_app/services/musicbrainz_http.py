@@ -283,8 +283,13 @@ def get_json(
                 if callable(should_cancel) and should_cancel():
                     return None, {"status": "canceled", "cache_hit": False, "attempt": attempt}
                 if not throttled:
-                    # A local mirror that cannot be reached is down, not busy:
-                    # skip it for a while so callers go straight to the public service.
+                    reason = getattr(exc, "reason", exc)
+                    if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout)):
+                        # Out of time (often the album's own lookup time, not the
+                        # mirror): the mirror stays in use and nothing is remembered.
+                        return None, {"status": "timeout", "cache_hit": False, "attempt": attempt}
+                    # A local mirror that refuses or cannot be reached is down, not
+                    # busy: skip it for a while so callers go straight to the public service.
                     _mark_mirror_down()
                     return None, {"status": "mirror_unavailable", "cache_hit": False, "attempt": attempt}
                 block_reason = _block_reason_from_exception(getattr(exc, "reason", exc))

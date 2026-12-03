@@ -2006,7 +2006,13 @@ function commitViewPayload(previousView, nextView, options = {}) {
       && String(nextView.selected_artist || '').trim(),
     );
     const selectedArtistChanged = Boolean(selectionChanged && nextSelectedArtist);
-    if (clearedSearchWithSelection || selectedArtistChanged) {
+    // A source change re-selects the artist the gallery kept once the scoped tree lists it again.
+    const sidebarRegainedSelection = Boolean(
+      options.revealSidebarSelection === true
+      && nextSelectedArtist
+      && (nextView.artists_sidebar || []).some(item => String(item?.artist || '').trim() === nextSelectedArtist),
+    );
+    if (clearedSearchWithSelection || selectedArtistChanged || sidebarRegainedSelection) {
       state.ui.pendingSidebarRevealArtist = String(nextView.selected_artist || '');
     } else if (!nextSelectedArtist) {
       state.ui.pendingSidebarRevealArtist = '';
@@ -2569,8 +2575,16 @@ function viewForSearchRefresh(view) {
 
 function buildApiUrl(view, options = {}) {
   const resolvedSurface = resolveViewSurface(view);
+  const requestedSources = typeof resolveRequestedGallerySources === 'function'
+    ? resolveRequestedGallerySources(view, state.gallery?.mainState) : null;
   if (resolvedSurface === 'home') {
-    return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    // Home carries a source scope only when it leaves a source out, as /view-data does.
+    const homeSources = requestedSources || view.visible_library_categories || [];
+    if (homeSources.length === 3 || (!requestedSources && !homeSources.length)) return options.omitSidebar ? '/home-data?omit_sidebar=1' : '/home-data';
+    const homeParams = new URLSearchParams(options.omitSidebar ? { omit_sidebar: '1' } : {});
+    homeParams.set('gallery_scope', 'all');
+    homeSources.forEach(category => homeParams.append('category', category));
+    return `/home-data?${homeParams}`;
   }
   const params = new URLSearchParams();
   params.set('surface', resolvedSurface);
@@ -2579,7 +2593,8 @@ function buildApiUrl(view, options = {}) {
   if (view.selected_artist) params.set('artist', view.selected_artist);
   else if (view.query && view.search_kept_artist) params.set('keep_artist', view.search_kept_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
-  if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
+  const galleryScope = requestedSources ? 'all' : view.gallery_scope;
+  if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
   const selectedArtistFamilyDisplayMode = resolveSelectedArtistFamilyDisplayMode(view);
@@ -2588,7 +2603,7 @@ function buildApiUrl(view, options = {}) {
   }
   const galleryScalePercent = normalizeGalleryScalePercent(view.gallery_scale_percent);
   if (galleryScalePercent !== 100) params.set('gallery_scale_percent', String(galleryScalePercent));
-  (view.visible_library_categories || []).forEach((category) => {
+  (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
   (view.related_filter_artists || []).forEach((artist) => {
@@ -4634,6 +4649,9 @@ function hideRepairAlert() {
 // BEGIN js/runtime/render-markup-helpers.js
 
 function resolveSidebarArtists(view = {}, sidebarArtistsOverride = null) {
+  // Every source off leaves no artist with albums to list; a request cannot scope to no source.
+  const mainState = typeof activeGallerySourceCategories === 'function' ? state.gallery?.mainState : null;
+  if (mainState && !activeGallerySourceCategories(mainState).length) return [];
   const override = Array.isArray(sidebarArtistsOverride) ? sidebarArtistsOverride : null;
   if (override && override.length) {
     return override;
@@ -5896,6 +5914,13 @@ function buildGalleryEmptySelectionHtml(message = 'Select at least one artist in
   return `<div class="gallery-empty-selection" data-gallery-empty-selection role="status">${escapeHtml(message)}</div>`;
 }
 
+// An artist shown with no albums in the selected sources (owner, 2026-12-01): Show all sources
+// turns every source back on.
+function buildGallerySourceFilterEmptyHtml() {
+  const showAll = ButtonComponent.renderButton({ label: 'Show all sources', attributes: { 'data-gallery-show-all-sources': '1' } });
+  return `<div class="gallery-empty-selection" data-gallery-source-filter-empty><p role="status">No albums in the selected sources</p>${showAll}</div>`;
+}
+
 // A view the server could not be reached for: the centered OfflineNotice message in place of its
 // albums, [detail] under the "Offline" title.
 function buildGalleryUnreachableHtml(detail) {
@@ -5987,6 +6012,8 @@ function reduceGalleryMainState(current, action = {}) {
   const next = createGalleryMainState(current || {});
   if (action.type === 'toggle-source' && Object.hasOwn(next.sources, action.source)) {
     next.sources[action.source] = !next.sources[action.source];
+  } else if (action.type === 'show-all-sources') {
+    next.sources = { main_library: true, new_arrivals: true, hoard: true };
   } else if (action.type === 'toggle-featured-on') {
     next.showFeaturedOn = !next.showFeaturedOn;
   } else if (action.type === 'set-split-albums') {
@@ -6125,6 +6152,16 @@ function gallerySourceScopeKey(categories = []) {
 
 function withActiveGallerySources(view, mainState) {
   return mainState ? { ...view, gallery_scope: 'all', visible_library_categories: activeGallerySourceCategories(mainState) } : view;
+}
+
+// The device's source filter decides which sources a view request loads, so the server leaves
+// artists without albums in them out of the tree and counts (owner, 2026-12-01). Null keeps the view's own.
+function resolveRequestedGallerySources(view = {}, mainState = null) {
+  if (!mainState) return null;
+  const active = activeGallerySourceCategories(mainState);
+  const viewSources = view.visible_library_categories?.length
+    ? view.visible_library_categories : ['main_library', 'new_arrivals', 'hoard'];
+  return gallerySourceScopesEqual(active, viewSources) ? null : active;
 }
 
 function resolveGallerySourceHydrationRequest({ currentCategories = [], nextState, action } = {}) {
@@ -8832,6 +8869,19 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   return true;
 }
 
+// The shared indicator dot marks the Sources button while the source filter hides any source.
+function syncGallerySourcesIndicator(mainState) {
+  const button = document.getElementById?.('gallery-sources-button');
+  if (!button) return;
+  if (activeGallerySourceCategories(mainState).length < 3) {
+    button.setAttribute('data-indicator', 'dot');
+    button.setAttribute('aria-description', 'Some sources hidden');
+  } else {
+    button.removeAttribute('data-indicator');
+    button.removeAttribute('aria-description');
+  }
+}
+
 function updateGalleryMainControls() {
   const mainState = ensureGalleryMainState();
   mainState.view = normalizeGalleryView(mainState.view);
@@ -8852,6 +8902,7 @@ function updateGalleryMainControls() {
   document.querySelectorAll('[data-gallery-source]').forEach((button) => {
     button.setAttribute('aria-checked', mainState.sources[button.dataset.gallerySource] === false ? 'false' : 'true');
   });
+  syncGallerySourcesIndicator(mainState);
   document.querySelectorAll('[data-gallery-album-type]').forEach((button) => {
     button.setAttribute('aria-pressed', mainState.albumTypes.includes(button.dataset.galleryAlbumType) ? 'true' : 'false');
     button.disabled = true;
@@ -9369,15 +9420,15 @@ function transitionGalleryMain(action, options = {}) {
   const nextState = applyGalleryClientTransition({ state: state.gallery.mainState, action, location: window.location, history: window.history });
   // Loose-track payloads have no per-track source provenance. Refresh their
   // authoritative scope on both hide and show; scope mismatch blocks stale edits.
-  const hydrationCategories = action.type === 'toggle-source'
-    ? activeGallerySourceCategories(nextState) : null;
+  const sourcesChanged = action.type === 'toggle-source' || action.type === 'show-all-sources';
+  const hydrationCategories = sourcesChanged ? activeGallerySourceCategories(nextState) : null;
   if (hydrationCategories) {
     state.gallery.pendingSourceHydrationCategories = hydrationCategories;
   }
   const sourceTotalsCurrent = state.gallery.sourceTotalsRevision === Number(
     state.status?.inventory_mutation_revision ?? state.view?.inventory_mutation_revision ?? 0,
   );
-  if (action.type === 'toggle-source' && options.sourceTotalsResolved !== true
+  if (sourcesChanged && options.sourceTotalsResolved !== true
     && (!sourceTotalsCurrent
       || !state.gallery.sourceTotalsByScope?.[gallerySourceScopeKey(hydrationCategories)])) {
     return Promise.resolve(prefetchGallerySourceTotalsForAllScopes())
@@ -9395,13 +9446,16 @@ function transitionGalleryMain(action, options = {}) {
     state.gallery.pendingSourceHydrationCategories,
     hydrationCategories,
   )) state.gallery.pendingSourceHydrationCategories = null;
-  if (action.type === 'toggle-source') prefetchGallerySourceTotalsForAllScopes();
+  if (sourcesChanged) prefetchGallerySourceTotalsForAllScopes();
   if (action.type === 'set-view') {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
   }
-  if (action.type === 'toggle-source') {
+  if (sourcesChanged) {
     window.AlbumHavenDevicePreferences?.write('gallerySources', nextState.sources);
+    // A tree a tree click kept lists the old sources; the refresh below brings the scoped one.
+    state.gallery.sidebarArtistsOverride = null;
+    state.gallery.sidebarShowAllArtistsOverride = null;
     const sourcesHref = window.location?.href && typeof window.history?.pushState === 'function'
       ? gallerySourcesLocationHref(window.location.href, nextState) : null;
     if (sourcesHref) window.history.pushState(window.history.state, '', sourcesHref);
@@ -9411,16 +9465,17 @@ function transitionGalleryMain(action, options = {}) {
   if (typeof syncMobileHome === 'function') syncMobileHome();
   if (typeof syncMobileGalleryControls === 'function') syncMobileGalleryControls();
   if (hydrationCategories?.length && typeof buildApiUrl === 'function' && typeof fetchAndRender === 'function') {
+    // An artist page stays on its artist; only the root tree, scoped to the sources, comes with it.
     const hydrationUrl = buildApiUrl(buildGallerySourceHydrationView({
       currentView: state.view,
       hydrationCategories,
-    }), { omitSidebar: false });
+    }), { omitSidebar: false, rootSidebar: Boolean(state.view.selected_artist && !state.view.query) });
     void fetchAndRender(hydrationUrl, false, {
       preserveScroll: true,
       preserveAbsoluteScroll: true,
       preserveGalleryOptionsMenu: true,
       preserveSidebarState: false,
-      fallbackToAllArtistsWhenSelectionMissing: true,
+      revealSidebarSelection: true,
       preserveGalleryBrowseLocationState: true,
       // Loaded albums may not cover the new sources; load instead of flashing an empty Library.
       showViewTransition: getFilteredGalleryMainModel().totals.albumCount === 0,
@@ -9583,6 +9638,7 @@ function handleGalleryMainClick(event) {
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
   const source = event.target.closest?.('[data-gallery-source]');
   if (source) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-source', source: source.dataset.gallerySource }); return true; }
+  if (event.target.closest?.('[data-gallery-show-all-sources]')) { event.preventDefault(); transitionGalleryMain({ type: 'show-all-sources' }); return true; }
   const featuredOn = event.target.closest?.('[data-gallery-featured-on]');
   if (featuredOn) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-featured-on' }); return true; }
   const splitAlbums = event.target.closest?.('[data-gallery-split-albums]');
@@ -11886,6 +11942,10 @@ function handleStreamingControl(message) {
       return;
     }
     roleState.metadataAccepted = true;
+    if (roleState.waveformOnOpen) {
+      roleState.waveformOnOpen = false;
+      loadStreamingTrackWaveform(roleState.track);
+    }
     // A kept track's metadata is the page's own and says nothing for the server.
     if (!roleState.local) {
       engine.timingRequested = message.timing === true;
@@ -13925,7 +13985,13 @@ function openLocalStreamingSeekRole(current, startFrame, continuityOptions) {
   return roleState;
 }
 
-// The waveform is part of starting a song, so it is asked for when its stream opens.
+// A song's waveform is asked for once the server has answered its open: built at the press, it
+// held the server's CPU while the song was still starting.
+function loadStreamingWaveformOnceOpened(roleState) {
+  if (roleState.metadataAccepted) loadStreamingTrackWaveform(roleState.track);
+  else roleState.waveformOnOpen = true;
+}
+
 function loadStreamingTrackWaveform(track) {
   if (typeof loadPlayingWaveformPeaks !== 'function') return;
   try {
@@ -14097,7 +14163,7 @@ async function openBrowserStreamingTrack(track, {
       kind: 'seek', startSeconds: Math.max(0, startSeconds), endSeconds: Math.max(0, startSeconds),
     });
     if (!replacement) return null;
-    loadStreamingTrackWaveform(track);
+    loadStreamingWaveformOnceOpened(replacement);
     if (!prepared) {
       replacement.targetBufferFrames = Math.min(
         streamingRoleCapacityFrames(replacement),
@@ -14222,7 +14288,7 @@ async function openBrowserStreamingTrack(track, {
   current.autoplay = autoplay;
   if (engine.pendingStart === pending) engine.pendingStart = null;
   if (guessedSampleRate) current.guessedStart = { startSeconds: Math.max(0, startSeconds), autoplay };
-  loadStreamingTrackWaveform(track);
+  loadStreamingWaveformOnceOpened(current);
   engine.node.port.postMessage({
     type: 'configure',
     generation: engine.generation,
@@ -17371,6 +17437,10 @@ const PLAYBACK_SOUND_WITHOUT_SERVER_MS = 24 * 60 * 60 * 1000;
 const PLAYBACK_OWNERSHIP_RETRY_MS = 2000;
 // A burst of seeks (a held arrow key) tells the claim its first place at once and its last when it settles.
 const PLAYBACK_POSITION_PUBLISH_MS = 200;
+// Play here waits this long for its answer. The server carries a press out once it has it: it asks the playing
+// client, which stops, and moves the claim here, which took 15 s on a starved host (hosted
+// FTC-PLAYBACK-TAKEOVER-006). A press that gave up sooner left both devices silent.
+const PLAYBACK_TAKEOVER_ANSWER_MS = 30000;
 const PLAYBACK_HANDOFF_STORAGE_KEY = 'albumhaven.playbackHandoff.v1';
 const PLAYBACK_HANDOFF_WINDOW_MS = 15000;
 const PLAYBACK_HANDOFF_RETRY_MS = 100;
@@ -18372,11 +18442,14 @@ async function fallSilentAndAnswer(requestId) {
   }
   const wasPlaying = ownership.handedOver?.wasPlaying || Boolean(starting.track) || isPlaybackClaimRenewable();
   if (typeof cancelPendingPlayerSelection === 'function') cancelPendingPlayerSelection();
+  const beforeSilence = playbackToHandOver(starting);
   const drained = typeof silenceStreamingPlaybackForHandover === 'function'
     ? await silenceStreamingPlaybackForHandover()
     : async () => true;
-  // Read only now: what was rendered until the silence is what was heard.
-  const sounding = playbackToHandOver(starting);
+  // Read only now: what was rendered until the silence is what was heard. A switch the audio thread cut over
+  // to meanwhile was not: at most its first frames faded out (hosted FTC-PLAYBACK-TAKEOVER-006).
+  const silenced = playbackToHandOver(starting);
+  const sounding = silenced.track?.path === beforeSilence.track?.path ? silenced : beforeSilence;
   const { track } = sounding;
   const known = [claim, ownership.previousClaim].find((held) => held?.path === track.path) || null;
   // As a claim taken over: no save and no release follows it with the token it hands on.
@@ -18407,8 +18480,9 @@ async function fallSilentAndAnswer(requestId) {
 }
 
 /**
- * The press that asked this tab is over: it shows who plays now and, if nobody took over, plays on. It
- * plays on as a new claim, which voids the answer it gave: a taker still on its way is refused, not doubled.
+ * The press that asked this tab is over: it shows who plays now and, if nobody took over, plays on as a new
+ * claim. The server says so only once that press is decided, and the press always wins: a song this tab
+ * claimed while asked was taken over with it.
  */
 async function settlePlaybackHandover() {
   const ownership = getPlaybackOwnershipState();
@@ -18418,6 +18492,8 @@ async function settlePlaybackHandover() {
   // No answer says nothing: the heartbeat asks again.
   if (!handedOver || !snapshot) return;
   ownership.handedOver = null;
+  // Taken over here since: playback is that claim's, and nothing of the earlier hand-over plays again.
+  if (ownership.activeClaim && ownership.activeClaim !== handedOver.claim) return;
   if (!snapshot.is_playing_here) return;
   if (isPlaybackClaimRenewable()) return;
   // The server still holds it for this tab: given back, unless the new claim replaces it.
@@ -18465,7 +18541,7 @@ async function takeOverAtConfirmedPlace() {
   let result;
   try {
     result = await requestPlaybackClaim({ protocol: 1, state: 'playing', clientId: getPlaybackOwnershipTabId(),
-      clientSurface: native ? 'mobile' : 'private_web', takeover: true, confirm: true });
+      clientSurface: native ? 'mobile' : 'private_web', takeover: true, confirm: true }, PLAYBACK_TAKEOVER_ANSWER_MS);
   } catch (error) {
     if (version === ownership.requestVersion) {
       // Without the server nothing moves here, and the other tab plays on: the network is what failed.
@@ -22509,7 +22585,7 @@ let playerWaveformPeakGeneration = null;
 let playerWaveformPeakController = null;
 let playerWaveformPeakCurrentIdentity = null;
 let playerWaveformForegroundSuspensionDepth = 0;
-// The waveform request sent when Play was pressed, until the playing generation takes it.
+// The waveform request of the song Play was pressed on, until the playing generation takes it.
 let playerWaveformStartRequest = null;
 // The track the page opened with, until another song sounds. Like a playing song's, its
 // waveform is never low priority; its one request outlives its stream opening,
@@ -22779,8 +22855,9 @@ function loadRestingTrackWaveform(resting) {
   return resting.promise;
 }
 
-// Play was pressed: the song's waveform starts building while its stream opens, and the
-// playing generation takes over this request instead of asking again.
+// Play was pressed: the restored track's build stops so the pressed song's builds alone, but that
+// is asked for only when the playing generation takes this request over, once the server has
+// answered the song's open. Built from the press, it held the server's CPU while the song started.
 function startSelectedTrackWaveformPeaks(path) {
   const rawPath = String(path || '');
   if (playerWaveformStartRequest?.path === rawPath) return;
@@ -22797,13 +22874,16 @@ function startSelectedTrackWaveformPeaks(path) {
   }
   stopRestingTrackWaveformRequest();
   const controller = new AbortController();
-  const promise = fetchWaveformPeaks(rawPath, PLAYER_WAVEFORM_DETAIL_PEAK_COUNT, {
-    current: true,
-    signal: controller.signal,
-    onPartial: (partial) => showPartialWaveformPeaks(rawPath, playerWaveformGeneration(), partial),
-    stillWanted: () => true,
-  }).catch(() => null);
-  playerWaveformStartRequest = { path: rawPath, controller, promise };
+  let open = null;
+  const promise = new Promise((resolve) => { open = resolve; })
+    .then(() => (controller.signal.aborted ? null : fetchWaveformPeaks(rawPath, PLAYER_WAVEFORM_DETAIL_PEAK_COUNT, {
+      current: true,
+      signal: controller.signal,
+      onPartial: (partial) => showPartialWaveformPeaks(rawPath, playerWaveformGeneration(), partial),
+      stillWanted: () => true,
+    })))
+    .catch(() => null);
+  playerWaveformStartRequest = { path: rawPath, controller, promise, open };
   if (!resting) return;
   resting.waitingFor = promise;
   void promise.then((peaks) => {
@@ -22846,7 +22926,10 @@ async function loadWaveformPeaks(
       && playerWaveformStartRequest?.path === rawPath
     ? playerWaveformStartRequest
     : null;
-  if (started) playerWaveformStartRequest = null;
+  if (started) {
+    playerWaveformStartRequest = null;
+    started.open();
+  }
   const generationSignal = playerWaveformPeakController.signal;
   const controller = started?.controller || new AbortController();
   const abortWithGeneration = () => controller.abort();
@@ -25647,29 +25730,6 @@ async function fetchAndRender(url, push = true, options = {}) {
       apiUrl = recovered.url;
     }
     let data = await readGalleryResponse(response, ownsInitialResponse);
-    const selectedArtist = String(data?.selected_artist || '').trim();
-    const selectedArtistStillVisible = Array.isArray(data?.artists_sidebar)
-      && data.artists_sidebar.some((item) => (
-        String(item?.artist_display || item?.artist || '').trim() === selectedArtist
-      ));
-    if (
-      requestOptions.fallbackToAllArtistsWhenSelectionMissing === true
-      && selectedArtist
-      && !String(data?.query || '').trim()
-      && Array.isArray(data?.artists_sidebar)
-      && !selectedArtistStillVisible
-    ) {
-      const fallbackUrl = new URL(apiUrl, 'http://localhost');
-      for (const name of [
-        'artist', 'related_artist', 'primary_filter', 'family_display',
-        'selected_artist_family_display_mode', 'gallery_anchor_artist',
-        'gallery_cursor', 'gallery_page_direction',
-      ]) fallbackUrl.searchParams.delete(name);
-      fallbackUrl.searchParams.set('all_artists', '1');
-      apiUrl = `${fallbackUrl.pathname}${fallbackUrl.search}`;
-      response = await fetchGalleryViewResponse(apiUrl, controller?.signal);
-      data = await readGalleryResponse(response, ownsInitialResponse);
-    }
     if (rootWindow) {
       data = {
         ...data,
@@ -56968,6 +57028,12 @@ function renderArtistGroups(options = {}) {
   } else if (state.ui?.galleryUnreachable && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
     virtualGrid.containerEl.innerHTML = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
+  } else if (
+    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
+    && activeGallerySourceCategories(state.gallery.mainState).length < 3 && virtualGrid.containerEl
+  ) {
+    rebuildAlbumIndex([]);
+    virtualGrid.containerEl.innerHTML = buildGallerySourceFilterEmptyHtml();
   }
   if (typeof updateGalleryMainChrome === 'function' && typeof document?.querySelector === 'function') updateGalleryMainChrome();
 }
@@ -64603,9 +64669,13 @@ function syncMobileSearchQueryIndicator() {
   const button = document.getElementById('mobile-search-button');
   if (!button) return;
   const hasQuery = Boolean(String(document.getElementById('search-input')?.value || '').trim());
-  button.setAttribute('data-has-query', String(hasQuery));
-  if (hasQuery && usesMobilePageLayout()) button.setAttribute('aria-description', 'Search query present');
-  else button.removeAttribute('aria-description');
+  if (hasQuery && usesMobilePageLayout()) {
+    button.setAttribute('data-indicator', 'dot');
+    button.setAttribute('aria-description', 'Search query present');
+  } else {
+    button.removeAttribute('data-indicator');
+    button.removeAttribute('aria-description');
+  }
 }
 function handleMobileSearchOutsideClick(event) {
   if (!usesMobilePageLayout() || !mobilePageState.searchOpen) return;

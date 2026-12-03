@@ -51,6 +51,7 @@ import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.albumhaven.shell.playback.NativePlaybackEvent
 import org.albumhaven.shell.playback.PlaybackServiceBinder
 import org.albumhaven.shell.playback.PlaybackServiceHandle
 import org.albumhaven.shell.updates.BuildAction
@@ -84,6 +85,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     // loads meanwhile; its messages wait in earlyBridgeMessages.
     private var playback: PlaybackServiceHandle? = null
     private var playbackBound = false
+
+    /** This Activity's own listener, so destroying it never silences the Activity that replaced it. */
+    private val playbackEvents: (NativePlaybackEvent) -> Unit = { event -> bridge.emit(event) }
     private val page = ShellPage(originPolicy)
     private var updater: Updater? = null
     private val updateEvents: (UpdateState) -> Unit = { state ->
@@ -131,7 +135,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
                 },
                 picker?.let { ShellBuildPort(it) },
             )
-            service.setEventListener { event -> bridge.emit(event) }
+            service.attachEventListener(playbackEvents)
             updater?.addListener(updateEvents)
             picker?.addListener(pickerEvents)
             earlyBridgeMessages.forEach { it() }
@@ -164,6 +168,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     private var mainFrameFailed = false
+    /** The page an in-app update kept is loading; it is let go once it shows. */
+    private var showingUpdatePage = false
     private var incompatibleWeb = false
     private var sandboxProbePending = false
     private var clearHistoryOnNextPage = false
@@ -236,7 +242,8 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         }
         if (origin != null) siteOrigin = origin
         // A saved page wins; after an in-app update, the page Update was pressed on.
-        val updatePage = preferences.takeUpdatePage()
+        val updatePage = preferences.updatePage
+        showingUpdatePage = updatePage != null
         val startUrl = origin?.let {
             if (savedInstanceState != null || updatePage == null) {
                 page.restore(savedInstanceState?.getString(STATE_ORIGIN), savedInstanceState?.getString(STATE_URL), it)
@@ -315,7 +322,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     override fun onDestroy() {
         // Playback belongs to the service and outlives the Activity; only its document and listeners go.
-        playback?.setEventListener(null)
+        playback?.detachEventListener(playbackEvents)
         if (::bridge.isInitialized) bridge.reset()
         updater?.removeListener(updateEvents)
         picker?.removeListener(pickerEvents)
@@ -859,6 +866,10 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             hideLastScreen()
+            if (showingUpdatePage && !mainFrameFailed) {
+                showingUpdatePage = false
+                preferences.clearUpdatePage()
+            }
             if (!mainFrameFailed && !incompatibleWeb && !recovery.choosingSandbox) recovery.hide()
         }
 

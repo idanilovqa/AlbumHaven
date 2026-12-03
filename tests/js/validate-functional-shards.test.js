@@ -22,7 +22,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['gallery-search-visual-2', 71],
   ['gallery-search-visual-3', 18],
   ['cover-providers-1', 30],
-  ['cover-providers-2', 25],
+  ['cover-providers-2', 26],
   ['metadata-mutations', 47],
   ['playback-utilities-1', 38],
   ['playback-utilities-2', 33],
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 354-case assignment', () => {
+test('functional shard contract pins the approved nine-way 355-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 354-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 354);
+  assert.equal(total, 355);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -1031,7 +1031,7 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
     ['gallery-search-visual-2', { cases: 71, waves: [1, 2, 3, 4] }],
     ['gallery-search-visual-3', { cases: 18, waves: [2, 3, 4] }],
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
-    ['cover-providers-2', { cases: 25, waves: [1, 2, 3, 4] }],
+    ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
     ['metadata-mutations', { cases: 47, waves: [1, 2, 3] }],
     ['playback-utilities-1', { cases: 38, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],

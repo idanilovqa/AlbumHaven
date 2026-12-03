@@ -6435,6 +6435,7 @@ test('source changes request an authoritative Artist Tree instead of preserving 
   context.state.view = {
     ...context.state.view,
     surface: { active: 'albums' },
+    selected_artist: '',
     visible_library_categories: ['main_library'],
     loaded_library_categories: ['main_library'],
   };
@@ -6449,8 +6450,38 @@ test('source changes request an authoritative Artist Tree instead of preserving 
   context.transitionGalleryMain({ type: 'toggle-source', source: 'new_arrivals' });
 
   assert.equal(calls.buildApiUrlOptions.at(-1).omitSidebar, false);
+  assert.equal(calls.buildApiUrlOptions.at(-1).rootSidebar, false, 'the root gallery response carries its own tree');
   assert.equal(calls.fetchAndRender.at(-1).runtimeOptions.preserveSidebarState, false);
-  assert.equal(calls.fetchAndRender.at(-1).runtimeOptions.fallbackToAllArtistsWhenSelectionMissing, true);
+});
+
+test('a source change on an artist page asks for the scoped tree and keeps the gallery on that artist', () => {
+  const { context, calls } = createContext({
+    useProductionBuildApiUrl: true,
+    currentUrl: 'http://localhost/?surface=albums&artist=Echo%20Harbor',
+  });
+  const runtimeRoot = path.dirname(helperPath);
+  vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'gallery-main-interactions.js'), 'utf8'), context);
+  context.state.view = {
+    ...context.state.view,
+    surface: { active: 'albums' },
+    selected_artist: 'Echo Harbor',
+    visible_library_categories: ['main_library', 'new_arrivals', 'hoard'],
+  };
+  context.state.gallery.mainState = context.createGalleryMainState({
+    sources: { main_library: true, new_arrivals: true, hoard: true },
+  });
+
+  context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
+
+  assert.equal(calls.buildApiUrlOptions.at(-1).rootSidebar, true);
+  const url = new URL(calls.fetchAndRender.at(-1).url, 'http://localhost');
+  assert.equal(url.searchParams.get('artist'), 'Echo Harbor');
+  assert.equal(url.searchParams.get('root_sidebar'), '1');
+  assert.deepEqual(url.searchParams.getAll('category'), ['new_arrivals', 'hoard']);
+  const options = calls.fetchAndRender.at(-1).runtimeOptions;
+  assert.equal(options.preserveSidebarState, false);
+  assert.equal(options.revealSidebarSelection, true);
+  assert.equal(options.fallbackToAllArtistsWhenSelectionMissing, undefined, 'the gallery stays on the artist');
 });
 
 

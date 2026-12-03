@@ -2446,7 +2446,13 @@ def test_postgres_cover_selection_guard_failure_reports_safe_counts(
             commit_guard=lambda _commit: pytest.fail("Failed inventory must not commit"),
         )
 
-    assert connection.exit_exc_type is RuntimeError
+    # Tracks that resolve to no album at all are loose tracks, reported as such.
+    expected_type = (
+        scan_cache_persistence.CoverSelectionWithoutAlbum
+        if result_counts["selected_album_count"] == 0
+        else RuntimeError
+    )
+    assert connection.exit_exc_type is expected_type
     assert connection.commit_calls == 0
     message = str(raised.value)
     for private_value in (*track_paths, str(cover_path), remote_url, cover_revision, database_url,

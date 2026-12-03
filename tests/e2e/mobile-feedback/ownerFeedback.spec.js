@@ -82,7 +82,7 @@ test('Home loading replaces the complete page and search expands beside the logo
   await phone.galleryContextName.click();
   await expect(phone.searchInput).not.toBeVisible();
   await expect(phone.searchInput).toHaveValue('Northlight');
-  await expect(phone.searchButton).toHaveAttribute('data-has-query', 'true');
+  await expect(phone.searchButton).toHaveAttribute('data-indicator', 'dot');
 });
 
 test('cover selection saves before closing, reopens with saved artwork, and backdrop closes full art', async ({ page, app, snapshot }) => {

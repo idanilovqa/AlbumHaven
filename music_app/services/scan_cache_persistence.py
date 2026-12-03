@@ -168,6 +168,10 @@ def _take_inventory_lock_for_a_save(connection: Any) -> None:
     connection.execute("set local lock_timeout to default")
 
 
+class CoverSelectionWithoutAlbum(RuntimeError):
+    """The tracks a cover was chosen for belong to no album (loose tracks); nothing was saved."""
+
+
 class ScanCachePublicationSuperseded(RuntimeError):
     """Raised when a newer inventory mutation makes a prepared scan stale."""
 
@@ -1341,7 +1345,8 @@ class PostgresScanCacheAdapter:
                 or album_track_file_count < resolved_path_count
                 or track_file_rows_updated != album_track_file_count
             ):
-                raise RuntimeError(
+                failure = CoverSelectionWithoutAlbum if selected_album_count == 0 else RuntimeError
+                raise failure(
                     "Targeted cover persistence did not update the complete selected album inventory."
                     f" expected_path_count={len(normalized_track_paths)}"
                     f" input_path_count={input_path_count}"

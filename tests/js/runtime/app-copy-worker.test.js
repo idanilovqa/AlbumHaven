@@ -1447,6 +1447,68 @@ test('IAR-W14: a navigation with no answer within the wait shows the copy, marke
   assert.match(await kept.text(), /Later/, 'the answer that came after the wait is kept');
 });
 
+// The Offline line once waited for app-copy.js, whose download could hang behind the same
+// stopped server: the copy shown after no answer arrives with the line already shown.
+test('IAR-W14: a copy shown after no answer arrives with its Offline line already shown', async () => {
+  const notice = '<div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0" hidden>Offline</div>';
+  let holding = false;
+  const respond = () => (holding ? new Promise(() => {}) : page('acct-a', { body: notice }));
+  const { worker, event } = setup({ mode: 'web', respond, noAnswerMs: 30 });
+  await worker.message({ type: 'save', url: `${ORIGIN}/` });
+  holding = true;
+
+  const html = await (await worker.handle('page', navigation('/'), event)).text();
+
+  assert.match(html, /data-unanswered="1"/);
+  assert.match(html, /<div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0">Offline<\/div>/);
+});
+
+test('a copy shown for another reason keeps its Offline line hidden for the page to decide', async () => {
+  const notice = '<div class="app-bar-offline" id="app-copy-offline-notice" tabindex="0" hidden>Offline</div>';
+  let down = false;
+  const respond = () => (down ? new TypeError('Failed to fetch') : page('acct-a', { body: notice }));
+  const { worker, event } = setup({ mode: 'web', respond });
+  await worker.message({ type: 'save', url: `${ORIGIN}/` });
+  down = true;
+
+  const html = await (await worker.handle('page', navigation('/'), event)).text();
+
+  assert.match(html, /content="cache"/);
+  assert.match(html, /id="app-copy-offline-notice" tabindex="0" hidden>/);
+});
+
+// A versioned asset the copy does not hold, asked for while the server holds every request, hung
+// the page's scripts behind it for as long as the server stayed away.
+test('IAR-W14: a versioned asset missing from the copy fails after the no-answer wait instead of hanging', async () => {
+  const { worker, event } = setup({
+    mode: 'web', noAnswerMs: 40,
+    respond: request => (new URL(request.url).pathname === '/' ? page('acct-a') : new Promise(() => {})),
+  });
+  await worker.message({ type: 'save', url: `${ORIGIN}/` });
+
+  const started = Date.now();
+  await assert.rejects(worker.handle('versioned-asset', resource('/static/js/app-copy.js?v=v1'), event));
+  const waited = Date.now() - started;
+  assert.ok(waited >= 35 && waited < 1000, `failed after ${waited} ms, not at the 40 ms wait`);
+});
+
+test('a versioned asset that answers within the wait is still served and kept', async () => {
+  const assetResponse = () => new Response('js', { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } });
+  const { calls, handle } = setup({
+    mode: 'web', noAnswerMs: 200,
+    respond: async (request) => {
+      if (new URL(request.url).pathname === '/') return page('acct-a');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return assetResponse();
+    },
+  });
+  await handle(navigation('/'));
+
+  assert.equal(await (await handle(resource('/static/js/app-copy.js?v=v1'))).text(), 'js');
+  assert.equal(await (await handle(resource('/static/js/app-copy.js?v=v1'))).text(), 'js');
+  assert.equal(calls.filter(request => request.url.includes('app-copy.js')).length, 1);
+});
+
 // On a busy computer, reading the copy took seconds after the wait had ended.
 test('IAR-W14: the copy is prepared while waiting, so it is ready the moment the wait ends', async () => {
   const server = heldServer();

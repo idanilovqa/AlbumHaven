@@ -5222,7 +5222,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
-    "case": "FTC-UTIL-PROBLEMS-023 a rule whose file left the library shows its file name with the no-longer-in-library line, and Revert rule removes it",
+    "case": "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -5242,7 +5242,7 @@
       "databaseIdentity": "case:watcher-rule-gone",
       "filesystemCopy": "media/cases/watcher-rule-gone"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

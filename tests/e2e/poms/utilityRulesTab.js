@@ -100,6 +100,10 @@ export class UtilityRulesTab extends BasePage {
     return row.getByRole('button', { name: 'Revert rule', exact: true });
   }
 
+  exclusionCell(row, column) {
+    return row.locator(`[role="cell"][data-cdt-column="${column}"]`);
+  }
+
 
   firstKeyedRow(table) {
     return table.locator(this.keyedTableRowSelector).first();

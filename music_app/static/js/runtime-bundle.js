@@ -28577,14 +28577,16 @@ function buildProblemIgnoresRuleDetail(rule) {
           .map((value) => String(value || '').trim())
           .filter(Boolean)
           .join(' - ');
+        // Owner (12-03): a rule whose album or file left the library shows as inactive; Revert rule stays enabled.
+        const inactive = item?.target_missing === true;
         return {
           key: String(item.row_key || ''),
           ariaBusy: Boolean(item.pending),
           cells: {
-            target: `<div class="utility-rule-album-title">${escapeHtml(
+            target: { ariaDisabled: inactive, content: `<div class="utility-rule-album-title">${escapeHtml(
               scope === 'album' ? (albumDisplay || 'Unknown album') : (item.filename || 'Unknown file'),
-            )}</div>${scope === 'file' && item.album ? `<div class="utility-rule-album-meta">${escapeHtml(item.album)}</div>` : ''}${buildProblemIgnoreTargetGoneAlert(item)}`,
-            reason: `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(item.problem_reason || item.reason || '')}</span>`,
+            )}</div>${scope === 'file' && item.album ? `<div class="utility-rule-album-meta">${escapeHtml(item.album)}</div>` : ''}${buildProblemIgnoreTargetGoneAlert(item)}` },
+            reason: { ariaDisabled: inactive, content: `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(item.problem_reason || item.reason || '')}</span>` },
             action: `<button class="button utility-rule-revert" type="button" data-revert-problem-ignore="${escapeHtml(item.row_key || '')}" ${item.pending ? 'aria-busy="true" disabled' : ''}>Revert rule</button>`,
           },
         };

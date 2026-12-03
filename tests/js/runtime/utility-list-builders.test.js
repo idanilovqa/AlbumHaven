@@ -8529,7 +8529,8 @@ test('Problem exclusions use separate album and file compact tables without coll
   context.buildCompactDataTable = (config) => {
     tableConfigs.push(config);
     return `<div role="table" data-action-track="${config.actionTrackWidth}">${config.rows.map((row) => (
-      `${row.cells.target}${row.cells.reason}${row.cells.action}`
+      // A cell is its content, or an object holding it (CompactDataTable's cell shape).
+      ['target', 'reason', 'action'].map((column) => row.cells[column]?.content ?? row.cells[column]).join('')
     )).join('')}</div>`;
   };
   const html = context.buildUtilityRuleDetail({
@@ -9150,6 +9151,16 @@ test('a rule whose album or file is gone says it applies to nothing, beside its 
   assert.match(html, /03 Song\.flac is no longer in your library\. This rule applies to nothing\. Revert rule\?/);
   assert.equal((html.match(/data-small-alert=/g) || []).length, 1, 'only the gone rule says so');
   assert.equal((html.match(/data-revert-problem-ignore=/g) || []).length, 2, 'each rule keeps its Revert rule button');
+  // Owner (12-03): its target and reason show as inactive; its Revert rule stays enabled and looks as ever.
+  const row = (name) => html.slice(html.lastIndexOf('<div role="row"', html.indexOf(name)), html.indexOf('</button>', html.indexOf(name)));
+  const cell = (rowHtml, column) => rowHtml.match(new RegExp(`<div role="cell" data-cdt-column="${column}"[^>]*>`))[0];
+  const gone = row('03 Song.flac');
+  assert.match(cell(gone, 'target'), /aria-disabled="true"/);
+  assert.match(cell(gone, 'reason'), /aria-disabled="true"/);
+  assert.doesNotMatch(cell(gone, 'action'), /aria-disabled/);
+  assert.doesNotMatch(gone.slice(gone.indexOf('<button')), /disabled/);
+  const here = row('01 Here.flac');
+  assert.doesNotMatch(here, /aria-disabled/);
 });
 
 // Owner (2026-11-24): problem filters narrow the list only. An open entry shows every problem it has, as

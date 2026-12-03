@@ -2046,7 +2046,7 @@ const GONE_LINE = (name) => `${name} is no longer in your library. This rule app
 // Owner (11-24): a rule whose file left the library says so and can be reverted. Two such rules: one made in
 // Problematic Files (its file was named, so its reference names it still), and one saved before track
 // references for a file since lost, which no reference ever named: it is keyed by its own id, never its path.
-test('FTC-UTIL-PROBLEMS-023 a rule whose file left the library shows its file name with the no-longer-in-library line, and Revert rule removes it', {
+test("FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)", {
   tag: '@area:problematic-files',
 }, async ({
   context,
@@ -2123,6 +2123,8 @@ test('FTC-UTIL-PROBLEMS-023 a rule whose file left the library shows its file na
       const ruled = (await readRules([excluded.filename]))[excluded.filename];
       expect(ruled.rows).toHaveLength(1);
       expect(ruled.goneLines, 'the file is still in the library').toEqual([]);
+      expect((await utilityRulesActions.readExclusionRowLook(excluded.filename)).target.ariaDisabled,
+        'a rule whose file is in the library is not inactive').toBeNull();
     });
 
     await stepLogger.step('The file leaves the library', async () => {
@@ -2143,6 +2145,17 @@ test('FTC-UTIL-PROBLEMS-023 a rule whose file left the library shows its file na
         expect(rules[name].rows[0]).not.toContain(fixture.mediaRoot);
       }
       expect(rules[excluded.filename].rows[0]).toContain(excluded.reasons[0]);
+      for (const name of [excluded.filename, LEGACY_RULE_FILE]) {
+        // Owner (12-03): the row looks disabled, as shared disabled controls do; Revert rule stays enabled and as ever.
+        const look = await utilityRulesActions.readExclusionRowLook(name);
+        expect(look, name).toEqual({
+          target: { ariaDisabled: 'true', opacity: '0.38' },
+          reason: { ariaDisabled: 'true', opacity: '0.38' },
+          action: { ariaDisabled: null, opacity: '1' },
+          revertEnabled: true,
+          revertAriaDisabled: null,
+        });
+      }
     });
 
     await stepLogger.step('Revert rule removes each, and they stay gone when Rules is read again', async () => {

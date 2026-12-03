@@ -14,7 +14,6 @@ import androidx.test.uiautomator.By
 import org.albumhaven.shell.RealServerPhone.Companion.LONG_TRACK
 import org.albumhaven.shell.RealServerPhone.Companion.SHORT_TRACK
 import org.albumhaven.shell.RealServerPhone.MediaCard
-import org.albumhaven.shell.playback.NativePlaybackSnapshot
 import org.albumhaven.shell.playback.NativePlaybackState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -263,8 +262,6 @@ class MediaControlsTest {
         val reopened = phone.launch().also { scenario = it }
         waitShownPlaying(reopened, LONG_TRACK)
     }
-
-    private val NativePlaybackSnapshot.currentTitle get() = items.getOrNull(currentIndex ?: -1)?.title
 
     private fun waitPlaying(title: String, heardMs: Long) = waitUntil("$title playing, ${heardMs / 1000} s heard") {
         phone.playback().let { it.state == NativePlaybackState.PLAYING && it.currentTitle == title && it.positionMs >= heardMs }

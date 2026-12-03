@@ -233,11 +233,19 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
                    select id, 'upsert', array[%s], jsonb_build_object(%s::text, %s::text)
                    from library.libraries where name = 'Local Library'""",
                 (pending["row_key"], pending["row_key"], pending["album_key"]))
-        # A rule whose file is no longer in the library (owner, 11-24), stored as any rule is.
-        gone = "C:/No Longer Here/03 Song.flac::problem-file::missing-year"
+        # A rule whose file is no longer in the library (owner, 11-24), stored as any rule is. Its file was named
+        # while Problematic Files showed it (track references are kept), so the rule leaves under that reference
+        # and never as the path.
+        gone_path = "C:/No Longer Here/03 Song.flac"
+        with psycopg.connect(setup_url) as connection:
+            gone_reference = connection.execute(
+                """insert into library.track_references (library_id, private_path)
+                   select id, %s from library.libraries where name = 'Local Library'
+                   returning reference""", (gone_path,)).fetchone()[0]
+        gone = f"{gone_reference}::problem-file::missing-year"
         from music_app.services.rule_state_postgres import RuleStatePostgresAdapter
 
-        assert RuleStatePostgresAdapter(_config).upsert_ignored_repair_keys({gone}) == "applied"
+        assert RuleStatePostgresAdapter(_config).upsert_ignored_repair_keys({f"{gone_path}::problem-file::missing-year"}) == "applied"
         with _held_publication(setup_url):
             assert _unignore(app, stored) == "pending"
         counts = OperationCounts()
@@ -250,8 +258,14 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
         assert pending["row_key"] in shown and stored["row_key"] not in shown
         # The gone target is told in the same read; the present one is not.
         assert items[gone]["target_missing"] is True and items[gone]["missing_name"] == "No Longer Here/03 Song.flac"
+        assert gone_path not in body.decode("utf-8"), "the rule's file leaves only as its reference"
         assert items[pending["row_key"]]["target_missing"] is False
         counts.count("returned_rows", len(shown))
+        # Revert rule works on the gone file's rule through the key the page was given.
+        assert _unignore(app, {"row_key": gone}) == "applied"
+        status, _headers, body = run_asgi_request(app, "GET", "/utilities/rules")
+        rule = next(rule for rule in decode_json(body)["rules"] if rule.get("key") == "problem-ignores")
+        assert gone not in {item["row_key"] for item in rule.get("items") or []}
         return counts
 
     measure_scale_pair(

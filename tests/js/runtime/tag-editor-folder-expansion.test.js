@@ -213,15 +213,17 @@ function loadDiscNumberRule() {
   const ruleStart = source.indexOf('const ALBUM_TRACK_DISC_FOLDER_PATTERN');
   const end = source.indexOf('\n}', source.indexOf('function getAlbumTrackDiscNumber')) + 2;
   const context = vm.createContext({});
-  vm.runInContext(`${source.slice(start, helperEnd)}\n${source.slice(ruleStart, end)}\nthis.getAlbumTrackDiscNumber = getAlbumTrackDiscNumber;`, context);
-  return context.getAlbumTrackDiscNumber;
+  vm.runInContext(`${source.slice(start, helperEnd)}\n${source.slice(ruleStart, end)}\nthis.getAlbumTrackDiscNumber = getAlbumTrackDiscNumber;\nthis.getAlbumTrackFolderName = getAlbumTrackFolderName;`, context);
+  return { getAlbumTrackDiscNumber: context.getAlbumTrackDiscNumber, getAlbumTrackFolderName: context.getAlbumTrackFolderName };
 }
 
 test('loading the folder puts CD1 files before CD2 files and marks each file with its disc', async () => {
-  const cd2 = 'C:/Music/Album/CD2/01 - Late.mp3';
-  const cd1a = 'C:/Music/Album/Disc 1/01 - Early.mp3';
-  const cd1b = 'C:/Music/Album/Disc 1/02 - Middle.mp3';
-  const tagEditor = { album: { key: 'a::b' }, anchorPath: cd2, tracks: [{ path: cd2, file_name: '01 - Late.mp3' }], selectedPaths: [cd2], values: {}, folderHasUnloadedTracks: true };
+  // Tracks are named by opaque references; an actor who may read paths gets each real location.
+  const cd2 = 'TrackReferenceCd2Late01';
+  const cd1a = 'TrackReferenceCd1Early1';
+  const cd1b = 'TrackReferenceCd1Middl2';
+  const located = (reference, location, title) => ({ path: reference, title, file_name: location.split('/').pop(), display_path: location });
+  const tagEditor = { album: { key: 'a::b' }, anchorPath: cd2, tracks: [located(cd2, 'C:/Music/Album/CD2/01 - Late.mp3')], selectedPaths: [cd2], values: {}, folderHasUnloadedTracks: true };
   const list = { innerHTML: '', setAttribute() {}, querySelectorAll: () => [] };
   const context = loadHelpers({
     state: { tagEditor },
@@ -229,11 +231,15 @@ test('loading the folder puts CD1 files before CD2 files and marks each file wit
     getSelectedTagEditorPaths: () => [cd2],
     getTrackTagInitialValues: (track) => ({ title: track.title }),
     getFileTypeFromPath: () => 'MP3',
-    getAlbumTrackDiscNumber: loadDiscNumberRule(),
+    ...loadDiscNumberRule(),
     syncTagEditorCollectionFields() {},
     syncTagEditorPendingChanges() {},
     fetch: async () => ({ ok: true, async json() {
-      return { ok: true, folder_path: 'C:/Music/Album', tracks: [{ path: cd1a, title: 'Early', file_name: '01 - Early.mp3' }, { path: cd1b, title: 'Middle', file_name: '02 - Middle.mp3' }, { path: cd2, title: 'Late', file_name: '01 - Late.mp3' }] };
+      return { ok: true, folder_path: 'C:/Music/Album', tracks: [
+        located(cd1a, 'C:/Music/Album/Disc 1/01 - Early.mp3', 'Early'),
+        located(cd1b, 'C:/Music/Album/Disc 1/02 - Middle.mp3', 'Middle'),
+        located(cd2, 'C:/Music/Album/CD2/01 - Late.mp3', 'Late'),
+      ] };
     } }),
   });
   await context.loadTagEditorFolderFiles();
@@ -242,4 +248,9 @@ test('loading the folder puts CD1 files before CD2 files and marks each file wit
   assert.match(list.innerHTML, /01 - Early\.mp3<\/span><span class="tag-editor-track-folder">CD 1<\/span>/);
   assert.match(list.innerHTML, /01 - Late\.mp3<\/span><span class="tag-editor-track-folder">CD 2<\/span>/);
   assert.doesNotMatch(list.innerHTML, /tag-editor-track-folder">C:/, 'the folder name, never its path');
+
+  // Without a real location (an actor who may not read paths) a reference never reads as a folder.
+  tagEditor.tracks = tagEditor.tracks.map(({ display_path: _location, ...track }) => track);
+  context.renderTagEditor();
+  assert.doesNotMatch(list.innerHTML, /tag-editor-track-folder/);
 });

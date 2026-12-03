@@ -83,6 +83,33 @@ def test_folder_files_route_validates_source_and_returns_service_payload(monkeyp
     assert request.app.state.track_reference_store.named == [(1, [source])]
 
 
+def test_folder_files_route_names_the_listed_paths_of_the_load_all_check(monkeypatch):
+    """The editor's "Load all tracks from the folder" check (`paths_only`) lists paths, not tracks: each is
+    named, so the response carries the folder's files (unscanned ones included) as references."""
+    source = "C:/Music/Album/one.mp3"
+    sibling = "C:/Music/Album/two.mp3"
+    album = {"key": "artist::album", "tracks": [{"path": source}]}
+    monkeypatch.setattr(
+        routes,
+        "allowed_actions_for_request",
+        lambda *_args: _actions(**{"library.files.edit_tags": True, "library.paths.read": True}),
+    )
+    monkeypatch.setattr(routes, "_is_selected_postgres_library_browse_request", lambda _request: False)
+    monkeypatch.setattr(
+        routes,
+        "load_tag_editor_folder_files",
+        lambda _config, path, *, indexed_paths, paths_only=False: (
+            {"folder_path": "C:/Music/Album", "paths": [path, sibling]} if paths_only else {}
+        ),
+    )
+
+    request = RequestStub({"source_path": source, "album": album, "paths_only": True}, library_state={"albums": [album]})
+    response = asyncio.run(routes.tag_editor_folder_files(request))
+    assert response.status_code == 200, response.body
+    assert b'"paths":["C:/Music/Album/one.mp3","C:/Music/Album/two.mp3"]' in response.body
+    assert request.app.state.track_reference_store.named == [(1, [source, sibling])]
+
+
 def _assert_folder_files_rejects_non_authoritative_source(
     monkeypatch,
     *,

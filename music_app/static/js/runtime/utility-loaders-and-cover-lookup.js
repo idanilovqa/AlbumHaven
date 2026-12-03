@@ -3199,11 +3199,6 @@ async function refreshTagEditorFolderCompleteness(tagEditor) {
   }
 }
 
-function getTagEditorTrackFolderName(path) {
-  const parts = String(path || '').split(/[\\/]/);
-  return parts.length > 1 ? parts[parts.length - 2] : '';
-}
-
 function getTagEditorFocusedPath() {
   const tracks = state.tagEditor?.tracks || [];
   const knownPaths = new Set(tracks.map((track) => String(track.path || '')).filter(Boolean));
@@ -3367,14 +3362,14 @@ function renderTagEditor(options = {}) {
   } else if (canPreserveTrackList) {
     existingTrackButtons.forEach(syncTrackRowSelection);
   } else {
-    const showFolderNames = new Set(tracks.map((track) => getTagEditorTrackFolderName(track.path))).size > 1;
+    const showFolderNames = new Set(tracks.map(getAlbumTrackFolderName)).size > 1;
     const rows = tracks.map((track) => {
       const path = String(track.path || '');
       const fileType = getTrackFileType(track);
       const filename = getTrackFileName(track) || track.title || '';
       // Multi-disc albums print the disc under the file name ("CD 2"); other multi-folder sets print the folder.
       const discNumber = showFolderNames ? getAlbumTrackDiscNumber(track) : null;
-      const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getTagEditorTrackFolderName(path)) : '';
+      const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getAlbumTrackFolderName(track)) : '';
       return `
         <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(track.display_path || filename)}">
           <span class="tag-editor-track-accent" aria-hidden="true"></span>

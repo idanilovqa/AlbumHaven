@@ -1234,12 +1234,13 @@ test('one CD with some tracks missing the disc tag shows as one track list in tr
 
 test('copies of an album in two folders are never pooled into one CD', () => {
   const context = loadHelper([]);
+  // Tracks are named by opaque references; the server names each one's album folder (`folder_id`).
   const copy = (folder, disc) => [1, 2].map((number) => ({
-    path: `${folder}\\${number}.flac`, disc_number: disc, disc_number_raw: disc ? String(disc) : '', track_number: number,
+    path: `${folder}TrackReference${number}`, folder_id: folder, disc_number: disc, disc_number_raw: disc ? String(disc) : '', track_number: number,
   }));
   const tracks = [
-    ...copy('N:\\Music\\Dragonland\\2002 - Holy War', 1),
-    ...copy('C:\\Downloads\\Dragonland - Holy War (Deluxe Edition) (2014)', null),
+    ...copy('HolyWarOriginalFolder', 1),
+    ...copy('HolyWarDeluxeDownload', null),
   ];
 
   const grouped = context.groupAlbumTracks(tracks);

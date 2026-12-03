@@ -267,7 +267,8 @@ test('SMALL-SOUNDTRACK-GUEST a guest copy stays off the gallery and beside its s
     const summary = await utilityProblematicFilesActions.selectAlbumByTitle('The Prince Of Egypt');
     expect(summary.artist).toBe('Various Artists');
     expect(summary.problemReasons).toContain('Duplicate files');
-    const rows = await utilityProblematicFilesActions.readDetectedTrackRows();
+    // Rows name their files by reference; each is compared as the fixture file it names.
+    const rows = await withTrackPaths(await utilityProblematicFilesActions.readDetectedTrackRows());
     const stray = rows.find(row => row.path === fixture.soundtrackStrayPath);
     expect(stray, 'missing guest duplicate beside soundtrack source').toBeTruthy();
     expect(stray.reasons.some(reason => /duplicate/iu.test(reason))).toBe(true);

@@ -5,6 +5,7 @@ import {
   SAME_FOLDER_COPIES_ALBUM, SAME_FOLDER_COPIES_TITLES,
   createSameFolderCopiesFixture, removeSameFolderCopiesFixture,
 } from '../helpers/sameFolderCopiesFixture.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 // Owner, 2026-12-01 (FEAT-DUP-004 option A): FLAC and MP3 copies of one album in one folder are duplicate
 // copies, each its own "Files N · FORMAT" tab with one row per track and its own total.
@@ -74,7 +75,10 @@ test('FTC-DUPES-004 an album folder holding FLAC and MP3 copies of its tracks sh
       await trackModal.duplicateSourceTabs.nth(index).click();
       await expect(trackModal.duplicateSourceTabs.nth(index)).toHaveClass(/\bis-active\b/u);
       await expect(trackModal.trackRows).toHaveCount(trackCount);
-      const tracks = await Promise.all(SAME_FOLDER_COPIES_TITLES.map((_title, row) => trackModalActions.readTrackAt(row)));
+      // Rows name their files by reference; each is compared as the fixture file it names.
+      const tracks = await withTrackPaths(
+        await Promise.all(SAME_FOLDER_COPIES_TITLES.map((_title, row) => trackModalActions.readTrackAt(row))),
+      );
       expect(tracks.map(track => track.title)).toEqual(SAME_FOLDER_COPIES_TITLES);
       expect(tracks.map(track => path.extname(track.path))).toEqual(Array(trackCount).fill(copy.extension));
       expect(new Set(tracks.map(track => track.path)).size).toBe(trackCount);

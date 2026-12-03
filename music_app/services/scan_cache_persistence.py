@@ -2912,6 +2912,7 @@ def _patch_structural_relation_projection(
         or not isinstance(projection_metadata, dict)
         or not isinstance(relations_last_built, (int, float))
     ):
+        _LOGGER.info("Targeted relation patch refused (no ready relation projection to patch)")
         return {
             "projection_mode": "stale",
             "rebuild_reason": "structural_tag_edit_requires_full_projection",
@@ -2968,7 +2969,16 @@ def _patch_structural_relation_projection(
                 destination_artist_names=destination_artist_names,
                 source_album_vacated=source_album_vacated,
             )
-    except TargetedRelationPatchUnsupported:
+    except TargetedRelationPatchUnsupported as refusal:
+        # Why this save falls back to the whole-library rebuild (each remaining trigger is
+        # tracked for the incremental relation projection).
+        _LOGGER.info(
+            "Targeted relation patch refused (%s): %s -> %s, fold=%s",
+            refusal,
+            sorted(source_artist_names),
+            sorted(destination_artist_names),
+            bool(folds),
+        )
         next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = {
             **projection_metadata,
             "status": "stale",

@@ -1443,6 +1443,9 @@ def test_structural_tag_edit_save_task_completes_only_after_targeted_commit(tmp_
 
 
 def test_structural_tag_edit_schedules_stale_projection_rebuild_after_commit(tmp_path):
+    # An artist change the targeted relation patch cannot apply (here a rename to another,
+    # unrelated artist) still falls back to the scheduled rebuild. A typo renamed to the artist
+    # it is grouped under no longer does: see the test below.
     task_id = create_save_task("edit-tags")
     scheduled: list[str] = []
 
@@ -1463,10 +1466,10 @@ def test_structural_tag_edit_schedules_stale_projection_rebuild_after_commit(tmp
         find_albums_by_track_paths=lambda _paths: [],
         find_problematic_album_by_track_paths=lambda _paths: None,
         updated_file_cache={
-            "track-1.mp3": {"path": "track-1.mp3", "artist": "Overhead"},
+            "track-1.mp3": {"path": "track-1.mp3", "artist": "Unrelated Artist"},
         },
         previous_file_cache={
-            "track-1.mp3": {"path": "track-1.mp3", "artist": "Ovderhead"},
+            "track-1.mp3": {"path": "track-1.mp3", "artist": "Overhead"},
         },
         changed_paths={"track-1.mp3"},
         requested_track_paths={"track-1.mp3"},
@@ -1480,6 +1483,50 @@ def test_structural_tag_edit_schedules_stale_projection_rebuild_after_commit(tmp
     terminal_task = save_task_result(task_id)
     assert terminal_task["status"] == "completed"
     assert "warnings" not in terminal_task
+
+
+def test_a_typo_artist_folded_into_its_canonical_artist_schedules_no_relation_rebuild(tmp_path):
+    # Approved behaviour change (owner, 2026-12-03): this edit used to schedule the
+    # whole-library rebuild; the relation patch now recounts only the typo's alias group.
+    task_id = create_save_task("edit-tags")
+    scheduled: list[str] = []
+
+    finalize_structural_tag_edit_save_task(
+        task_id,
+        config=_explicit_config(tmp_path),
+        logger=_logger_stub(),
+        get_state=lambda: {"albums": [], "file_cache": {}},
+        rebuild_affected_albums_in_state=lambda *_args, **_kwargs: None,
+        persist_structural_tag_edit=lambda **_kwargs: {
+            "album_rows_updated": 1,
+            "projection_mode": "targeted",
+            "relation_views": {},
+            "relations_last_built": 1.0,
+            "orphaned_source_artists": ["Ovderhead"],
+        },
+        schedule_relation_projection_rebuild=scheduled.append,
+        append_log_history=lambda *_args, **_kwargs: None,
+        log_app_event=lambda *_args, **_kwargs: None,
+        find_albums_by_track_paths=lambda _paths: [],
+        find_problematic_album_by_track_paths=lambda _paths: None,
+        updated_file_cache={
+            "track-1.mp3": {"path": "track-1.mp3", "artist": "Overhead"},
+        },
+        previous_file_cache={
+            "track-1.mp3": {"path": "track-1.mp3", "artist": "Ovderhead"},
+        },
+        changed_paths={"track-1.mp3"},
+        requested_track_paths={"track-1.mp3"},
+        separate_release_keys=set(),
+        changed_field_names={"artist"},
+        structural_edit_fields={"artist"},
+        log_entry={"action": "Tags edited"},
+    )
+
+    assert scheduled == []
+    terminal_task = save_task_result(task_id)
+    assert terminal_task["status"] == "completed"
+    assert terminal_task["orphaned_source_artists"] == ["Ovderhead"]
 
 
 def test_structural_year_edit_publishes_committed_separate_release_key_before_rebuild(

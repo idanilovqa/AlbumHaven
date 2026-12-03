@@ -827,9 +827,12 @@ def background_cover_negative_cache_ttl_seconds(
     library_state: dict[str, object],
     config: dict[str, object],
 ) -> float:
-    """Skip recent "nothing better found" results once after a user-requested scan."""
+    """Skip recent "nothing better found" results during a user-requested scan.
+
+    The scan's own cover lookup starts with the scan, so this only reads the flag: the scan that ends
+    consumes it (finalize_post_scan_actions), which also starts that rescan's missing-or-poor-art pass."""
     with _CACHE_LOCK:
-        user_requested = bool(library_state.pop("user_requested_cover_retry", False))
+        user_requested = bool(library_state.get("user_requested_cover_retry"))
     if user_requested:
         return 0.0
     return float(config.get("BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS", _BULK_NEGATIVE_CACHE_TTL_SECONDS))

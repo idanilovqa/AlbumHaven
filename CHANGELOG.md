@@ -1,5 +1,6 @@
 # Changelog
 
+- On a phone or a desktop with high display scaling, the cover in Album Details is now sharp: once it shows, a 1000-pixel version replaces the 480-pixel one wherever the screen would enlarge it. The 1000-pixel version is made the first time it is needed and kept. Gallery tiles keep their 480-pixel previews.
 ## 0.11.67 - 2026-12-02
 
 - On Android, the player bar and the track list follow the song the phone plays again after Samsung relaunches the app (for example right after an update). Before, the page stopped hearing the phone: the bar kept showing an earlier song with Pause, the track list sat at 0:00, and neither moved to the next song until you pressed Pause.

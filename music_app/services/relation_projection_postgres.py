@@ -37,6 +37,7 @@ _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _PROJECTION_READY_MAX_ATTEMPTS = 3
 _ARTIST_SEARCH_PROJECTION_ROWS_KEY = "_artist_search_projection_rows"
 _COOPERATIVE_YIELD_INTERVAL = 256
+_COOPERATIVE_FETCH_BATCH_ROWS = 2000
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
 
 
@@ -48,6 +49,21 @@ def _raise_if_projection_cancelled(cancel_requested: object | None) -> None:
 def _cooperate_with_foreground(cancel_requested: object) -> None:
     _raise_if_projection_cancelled(cancel_requested)
     sleep(_BACKGROUND_COOPERATIVE_SLEEP_SECONDS)
+
+
+def _fetch_rows_cooperatively(cursor, cancel_requested: object | None) -> list[object]:
+    """All rows of an executed query, turned into Python rows a batch at a time.
+
+    One fetchall of the relation source (53k rows) held the interpreter lock while it built every
+    row, so requests waited behind it at each start; a background caller yields between batches.
+    """
+    if cancel_requested is None:
+        return list(cursor.fetchall())
+    rows: list[object] = []
+    while batch := cursor.fetchmany(_COOPERATIVE_FETCH_BATCH_ROWS):
+        rows.extend(batch)
+        _cooperate_with_foreground(cancel_requested)
+    return rows
 
 
 @contextmanager
@@ -612,8 +628,9 @@ def _ensure_relation_projection_ready(
                         baseline_scan_cache.get(RELATION_PROJECTION_METADATA_KEY) or {}
                     )
                     phase_started_at = perf_counter()
-                    rows = list(
-                        source_connection.execute(load_relation_source_rows_sql()).fetchall()
+                    rows = _fetch_rows_cooperatively(
+                        source_connection.execute(load_relation_source_rows_sql()),
+                        cancel_requested,
                     )
                 phase_timings_ms["source_load"] = (
                     perf_counter() - phase_started_at

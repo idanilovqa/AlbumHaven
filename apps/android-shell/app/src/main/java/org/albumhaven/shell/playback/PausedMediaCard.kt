@@ -9,3 +9,66 @@ import androidx.media3.common.Player
  */
 fun keepsPausedCard(playbackState: Int, playWhenReady: Boolean) =
     playbackState == Player.STATE_READY && !playWhenReady
+
+/** The one pending refresh tick; [schedule] is called only with nothing pending. */
+interface RefreshTimer {
+    fun schedule(delayMs: Long, tick: () -> Unit)
+    fun cancel()
+}
+
+/**
+ * One UI drops a paused media card, its Now Bar and status chip about a minute after the pause, and
+ * Spotify's goes the same way (owner, 2026-12-03). While a pause keeps its card, [refresh] re-posts the
+ * app's own media notification every [intervalMs] on one timer, so One UI shows it again, still
+ * honestly Paused with Play. It stops when the pause ends (play, Stop, a swipe that stops the
+ * player, an end or an error), after [limitMs] of one pause, when another player took audio focus
+ * from this one, or when another app is heard at a tick; only the next pause after a play starts it again.
+ */
+class PausedCardRefresh(
+    private val timer: RefreshTimer,
+    private val clock: () -> Long,
+    private val otherPlayerActive: () -> Boolean,
+    private val intervalMs: Long = PAUSED_CARD_REFRESH_MS,
+    private val limitMs: Long = PAUSED_CARD_REFRESH_LIMIT_MS,
+    private val refresh: () -> Unit,
+) {
+    /** When the current pause began; set until playback is wanted again, including after the refresh gave up. */
+    private var pausedSinceMs: Long? = null
+    private var released = false
+
+    fun onPlayerState(playbackState: Int, playWhenReady: Boolean) {
+        if (keepsPausedCard(playbackState, playWhenReady)) {
+            if (pausedSinceMs != null || released) return
+            pausedSinceMs = clock()
+            timer.schedule(intervalMs, ::tick)
+        } else {
+            timer.cancel()
+            // Only a play makes the next pause a new one; a stop or an error clears the card anyway.
+            pausedSinceMs = null
+        }
+    }
+
+    /** Another player took audio focus: this pause no longer refreshes its card. */
+    fun otherPlayerTookOver() {
+        timer.cancel()
+        if (pausedSinceMs == null) pausedSinceMs = clock()
+    }
+
+    fun release() {
+        released = true
+        timer.cancel()
+    }
+
+    private fun tick() {
+        val since = pausedSinceMs ?: return
+        if (clock() - since >= limitMs || otherPlayerActive()) return
+        refresh()
+        timer.schedule(intervalMs, ::tick)
+    }
+}
+
+/** Below One UI's paused-card removal; measured on the owner's phone (see the pull request). */
+const val PAUSED_CARD_REFRESH_MS = 40_000L
+
+/** Eight hours of one pause; after that the card is left to the system. */
+const val PAUSED_CARD_REFRESH_LIMIT_MS = 8 * 60 * 60 * 1000L

@@ -61,10 +61,12 @@ import org.albumhaven.shell.playback.NetworkWatcher
 import org.albumhaven.shell.playback.OfflinePhase
 import org.albumhaven.shell.playback.OkHttpConnectionWarmer
 import org.albumhaven.shell.playback.OkHttpPcmTransportFactory
+import org.albumhaven.shell.playback.PausedCardRefresh
 import org.albumhaven.shell.playback.PlaybackHost
 import org.albumhaven.shell.playback.PlaybackRestoreStore
 import org.albumhaven.shell.playback.PlaybackServiceBinder
 import org.albumhaven.shell.playback.PlaybackServiceHandle
+import org.albumhaven.shell.playback.RefreshTimer
 import org.albumhaven.shell.playback.RestorableQueue
 import org.albumhaven.shell.playback.RestoreStorage
 import org.albumhaven.shell.playback.ResumeAnswer
@@ -137,6 +139,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var restoreStore: PlaybackRestoreStore
     private lateinit var audioManager: AudioManager
     private lateinit var focusRequest: AudioFocusRequest
+    private lateinit var pausedCard: PausedCardRefresh
 
     /** While play is wanted or kept listens wait, a validated network retries the server at once. */
     private lateinit var network: NetworkWatcher
@@ -197,6 +200,21 @@ class PlaybackService : MediaLibraryService() {
         // The Activity binds through its own intent, so the notification and foreground handling
         // start from this explicit registration rather than a controller's first bind.
         addSession(session)
+        pausedCard = PausedCardRefresh(
+            mainTimer,
+            clock = SystemClock::elapsedRealtime,
+            otherPlayerActive = audioManager::isMusicActive,
+        ) {
+            if (ShellChannel.tracesPlayback) Log.i(TAG, "[playback] re-posting the paused media card")
+            triggerNotificationUpdate()
+        }
+        player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+                    pausedCard.onPlayerState(player.playbackState, player.playWhenReady)
+                }
+            }
+        })
     }
 
     /**
@@ -244,6 +262,22 @@ class PlaybackService : MediaLibraryService() {
             main.postDelayed(meetForegroundStart, FOREGROUND_START_CHECK_MS)
         }
         return result
+    }
+
+    /** The paused card's one refresh tick, on the main thread. */
+    private val mainTimer = object : RefreshTimer {
+        private var pending: Runnable? = null
+
+        override fun schedule(delayMs: Long, tick: () -> Unit) {
+            val runnable = Runnable { pending = null; tick() }
+            pending = runnable
+            main.postDelayed(runnable, delayMs)
+        }
+
+        override fun cancel() {
+            pending?.let(main::removeCallbacks)
+            pending = null
+        }
     }
 
     /** As Media3 stops a service it cannot serve: briefly in the foreground with a hidden notification, then out. */
@@ -349,6 +383,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         destroyed = true
+        pausedCard.release()
         network.stop()
         session.release()
         player.release()
@@ -593,6 +628,7 @@ class PlaybackService : MediaLibraryService() {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> FocusChange.LOSS_TRANSIENT_CAN_DUCK
             else -> return
         }
+        if (mapped == FocusChange.LOSS) pausedCard.otherPlayerTookOver()
         apply(focusPolicy.onFocusChange(mapped))
     }
 

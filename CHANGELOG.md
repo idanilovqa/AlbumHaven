@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.67 - 2026-12-02
+
+- The automatic cover lookup asks Bandcamp only through addresses MusicBrainz links to the artist or label, and finds the album through the links on that Bandcamp page. It no longer guesses Bandcamp addresses from names: about 4% of guessed album pages existed, no guessed result had ever been saved, and the misses made Bandcamp answer "too many requests". Bandcamp requests are also spaced one second apart. A cover lookup you start yourself still searches Bandcamp more widely.
+- Saving a cover or editing tags now works on files marked read-only in Windows (common for files copied from CDs or archives). The app clears the read-only mark on exactly the file it is writing, at the moment it writes; no other file changes.
+
 ## 0.11.66 - 2026-12-02
 
 - The cover lookup no longer stops partway with "Targeted cover persistence did not update the complete selected album inventory." A folder of loose tracks that belong to no album (a personal mix folder, for example) cannot hold an album cover; that folder now fails on its own and the lookup goes on with the rest of the queue.

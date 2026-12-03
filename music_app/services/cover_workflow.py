@@ -13,6 +13,7 @@ from typing import Callable
 
 from music_app.services.cover_remote_image_downloads import fetch_remote_image
 from music_app.services.covers import Image, reserve_existing_cover_variant
+from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.generated_preview_storage import (
     is_generated_cover_artifact,
     is_managed_preview_path,
@@ -309,6 +310,7 @@ def save_pasted_image_as_authoritative_cover(data_url: str, album_root: Path) ->
         raise ValueError("Clipboard image data could not be decoded.") from exc
     target = album_root / "cover.jpg"
     with suppress_library_watch_events((target,)):
+        clear_read_only_flag(target)
         if Image is None:
             if mime_type != "image/jpeg":
                 raise ValueError("Clipboard image saving requires Pillow for non-JPEG images.")
@@ -445,6 +447,7 @@ def _atomic_replace_file_bytes(
                 os.fsync(temp_file.fileno())
             if atime_ns is not None and mtime_ns is not None:
                 os.utime(temp_path, ns=(atime_ns, mtime_ns))
+            clear_read_only_flag(target)
             os.replace(temp_path, target)
             temp_path = None
         finally:

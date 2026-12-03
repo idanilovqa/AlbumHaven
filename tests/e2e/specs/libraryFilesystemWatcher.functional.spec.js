@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
-import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { createWatchedAlbumFixture, resolveWatcherFixtureMediaRoot } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { removeLegacyIgnoredRepairRule, stageLegacyIgnoredRepairRule } from '../helpers/legacyIgnoredRepairRule.js';
 import {
   queryPersistedAlbumIdentity,
   queryPersistedAlbumTrackMetadata,
@@ -2033,6 +2034,142 @@ test('FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Pr
   } catch (error) {
     originalFailure = error;
   } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const RULE_GONE_ALBUM = 'Watcher Rule Gone Album';
+const LEGACY_RULE_FILE = '01 - Removed Before References.mp3';
+const GONE_LINE = (name) => `${name} is no longer in your library. This rule applies to nothing. Revert rule?`;
+
+// Owner (11-24): a rule whose file left the library says so and can be reverted. Two such rules: one made in
+// Problematic Files (its file was named, so its reference names it still), and one saved before track
+// references for a file since lost, which no reference ever named: it is keyed by its own id, never its path.
+test("FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)", {
+  tag: '@area:problematic-files',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  settingsModalAppBarActions,
+  stepLogger,
+  utilityProblematicFilesActions,
+  utilityRulesActions,
+  utilityTabBarActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  let fixture;
+  let originalFailure;
+  let excluded;
+  let legacyKey = '';
+  const readRules = async (names) => {
+    // Rules keeps what it read while the page is open: a new page reads it again from the server.
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('rules');
+    await utilityRulesActions.waitForReady();
+    await utilityRulesActions.openProblemExclusions();
+    const fileRows = (await utilityRulesActions.readProblemExclusionRows()).file;
+    const goneLines = await utilityRulesActions.readTargetGoneLines();
+    return Object.fromEntries(names.map((name) => [name, {
+      rows: fileRows.filter((row) => row.includes(name)),
+      goneLines: goneLines.filter((line) => line.includes(name)),
+    }]));
+  };
+  try {
+    await stepLogger.step('A rule saved before track references for a file the library has since lost', async () => {
+      // Its folder is the watcher fixture's own, which no file of the library has ever been in.
+      const legacyPath = path.join(resolveWatcherFixtureMediaRoot(),
+        'cases', 'watcher-rule-gone', 'Legacy Rule Artist', 'Legacy Rule Album', LEGACY_RULE_FILE);
+      legacyKey = `${legacyPath}::problem-file::invalid-track-number`;
+      await stageLegacyIgnoredRepairRule(legacyKey);
+    });
+
+    await stepLogger.step('The watcher indexes an album with one invalid track number', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      expect(status.scan_in_progress).toBe(false);
+      fixture = await createWatchedAlbumFixture({
+        artist: 'Watcher Rule Gone Artist',
+        album: RULE_GONE_ALBUM,
+        year: 2012,
+        trackTitles: ['Watcher Rule Gone Signal', 'Watcher Rule Kept Signal'],
+        trackNumbers: ['A', 2],
+        ownedDirectoryName: 'watcher-rule-gone',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    });
+
+    await stepLogger.step('Problematic Files excludes that file\'s problem', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('problematic-files');
+      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+      await utilityProblematicFilesActions.selectAlbumByTitle(RULE_GONE_ALBUM);
+      const rows = await utilityProblematicFilesActions.readDetectedTrackRows();
+      const withProblems = rows.filter((row) => row.reasons.length);
+      expect(withProblems.map(({ filename }) => filename), 'the file with the invalid number has a file problem')
+        .toEqual([fixture.tracks[0].filename]);
+      [excluded] = withProblems;
+      await utilityProblematicFilesActions.selectFileProblem(excluded.filename, excluded.reasons[0]);
+      await utilityProblematicFilesActions.openExclusionConfirmation();
+      await utilityProblematicFilesActions.confirmExclusion();
+      const ruled = (await readRules([excluded.filename]))[excluded.filename];
+      expect(ruled.rows).toHaveLength(1);
+      expect(ruled.goneLines, 'the file is still in the library').toEqual([]);
+      expect((await utilityRulesActions.readExclusionRowLook(excluded.filename)).target.ariaDisabled,
+        'a rule whose file is in the library is not inactive').toBeNull();
+    });
+
+    await stepLogger.step('The file leaves the library', async () => {
+      const previous = (await libraryFilesystemWatcherActions.readStatus()).inventory_mutation_revision;
+      fixture.deleteTrack(0);
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(previous);
+    });
+
+    await stepLogger.step('Rules shows both rules by their file names, says their files are gone, and names no folder', async () => {
+      let rules;
+      await expect.poll(async () => {
+        rules = await readRules([excluded.filename, LEGACY_RULE_FILE]);
+        return [rules[excluded.filename].goneLines, rules[LEGACY_RULE_FILE].goneLines];
+      }, { timeout: 30000, intervals: [500, 1000, 2000] })
+        .toEqual([[GONE_LINE(excluded.filename)], [GONE_LINE(LEGACY_RULE_FILE)]]);
+      for (const name of [excluded.filename, LEGACY_RULE_FILE]) {
+        expect(rules[name].rows, name).toHaveLength(1);
+        expect(rules[name].rows[0]).not.toContain(fixture.mediaRoot);
+      }
+      expect(rules[excluded.filename].rows[0]).toContain(excluded.reasons[0]);
+      for (const name of [excluded.filename, LEGACY_RULE_FILE]) {
+        // Owner (12-03): the row looks disabled, as shared disabled controls do; Revert rule stays enabled and as ever.
+        const look = await utilityRulesActions.readExclusionRowLook(name);
+        expect(look, name).toEqual({
+          target: { ariaDisabled: 'true', opacity: '0.38' },
+          reason: { ariaDisabled: 'true', opacity: '0.38' },
+          action: { ariaDisabled: null, opacity: '1' },
+          revertEnabled: true,
+          revertAriaDisabled: null,
+        });
+      }
+    });
+
+    await stepLogger.step('Revert rule removes each, and they stay gone when Rules is read again', async () => {
+      await utilityRulesActions.revertRuleContaining(LEGACY_RULE_FILE);
+      await utilityRulesActions.revertRuleContaining(excluded.filename);
+      const empty = { rows: [], goneLines: [] };
+      expect(await readRules([excluded.filename, LEGACY_RULE_FILE]))
+        .toEqual({ [excluded.filename]: empty, [LEGACY_RULE_FILE]: empty });
+      legacyKey = '';
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (legacyKey) await removeLegacyIgnoredRepairRule(legacyKey).catch(() => {});
     if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
     else if (originalFailure) throw originalFailure;
   }

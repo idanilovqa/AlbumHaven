@@ -8898,11 +8898,17 @@ def _utility_problem_ignore_payload(row_payload: Mapping[str, object]) -> dict[s
     target_missing = (
         row_payload.get("album_id") is None if scope == "album" else not str(row_payload.get("file_private_path") or "")
     )
+    if target_missing and scope == "file" and row_payload.get("rule_id") is not None:
+        # Its path names no track of the library, so the track reference boundary could only send it as null:
+        # it is keyed by its rule's id, which the Revert rule route reads back (problem_exclusions.rule_row_key).
+        from music_app.services.problem_exclusions import rule_row_key
+
+        row_key, path = rule_row_key(row_payload["rule_id"]), ""
     return {
         "row_key": row_key,
         "scope": scope,
         "path": path,
-        "filename": Path(path).name if path else "",
+        "filename": Path(identity).name if scope == "file" else "",
         "field": field or "problem",
         "album": album_name,
         "artist": artist_name,
@@ -15054,7 +15060,8 @@ def _utility_rules_sql() -> str:
         ),
         -- The stored ignored repairs with the pending intents laid over them (_utility_rules_params).
         ignored_source as (
-          select ignored.library_id, ignored.repair_key, ignored.metadata, 'rule'::text as source_kind
+          select ignored.library_id, ignored.repair_key, ignored.metadata, 'rule'::text as source_kind,
+            ignored.id as rule_id
           from library.ignored_repairs ignored
           where %(keeps_stored)s
             and ignored.repair_key <> all(%(removed_keys)s::text[])
@@ -15065,7 +15072,8 @@ def _utility_rules_sql() -> str:
             added.repair_key,
             case when added.album_key = '' then '{}'::jsonb
                  else jsonb_build_object('album_key', added.album_key) end,
-            'rule'::text
+            'rule'::text,
+            null::bigint
           from bootstrap_context
           cross join unnest(%(added_keys)s::text[], %(added_album_keys)s::text[]) as added(repair_key, album_key)
           union all
@@ -15075,7 +15083,8 @@ def _utility_rules_sql() -> str:
             failed.repair_key,
             case when failed.album_key = '' then '{}'::jsonb
                  else jsonb_build_object('album_key', failed.album_key) end,
-            'failed'::text
+            'failed'::text,
+            null::bigint
           from bootstrap_context
           cross join unnest(%(failed_keys)s::text[], %(failed_album_keys)s::text[]) as failed(repair_key, album_key)
         ),
@@ -15120,7 +15129,8 @@ def _utility_rules_sql() -> str:
             ) as artist_name,
             null::text as file_private_path,
             null::jsonb as file_entry,
-            null::jsonb as alias_to_canonical
+            null::jsonb as alias_to_canonical,
+            null::bigint as rule_id
           from library.ignored_versions
           join bootstrap_context
             on bootstrap_context.library_id = library.ignored_versions.library_id
@@ -15154,7 +15164,8 @@ def _utility_rules_sql() -> str:
             case
               when right(ignored_repairs.repair_key, 14) = '::album_artist'
                 then relation_context.alias_to_canonical
-            end as alias_to_canonical
+            end as alias_to_canonical,
+            ignored_repairs.rule_id
           from ignored_source ignored_repairs
           join bootstrap_context
             on bootstrap_context.library_id = ignored_repairs.library_id

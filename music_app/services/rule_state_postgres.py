@@ -112,6 +112,17 @@ class RuleStatePostgresAdapter:
             "upsert", normalized, _album_keys_for(normalized, album_keys_by_repair_key), removals,
             labels=_album_keys_for(normalized, labels_by_repair_key))
 
+    def repair_key_for_rule(self, rule_id: int) -> str:
+        """The stored repair key of this library's rule `rule_id`, read by its primary key; "" when none."""
+        with self._connect_to_database() as connection:
+            row = connection.execute(_bootstrap_context_sql() + """
+                select ignored.repair_key from library.ignored_repairs ignored
+                join bootstrap_context on bootstrap_context.library_id = ignored.library_id
+                where ignored.id = %s""", (rule_id,)).fetchone()
+        if row is None:
+            return ""
+        return str(row["repair_key"] if isinstance(row, Mapping) else row[0])
+
     def delete_ignored_repair_keys(self, ignored_repair_keys: Iterable[object]) -> str:
         normalized = _normalize_keys(ignored_repair_keys)
         if not normalized:

@@ -98,6 +98,28 @@ export class UtilityRulesActions {
     return read;
   }
 
+  // How a rule's row looks: whether its target and reason are marked inactive, and how its Revert rule button is.
+  async readExclusionRowLook(text) {
+    const tab = this.utilityRulesTab;
+    const row = tab.exclusionRowContaining(text);
+    const cellLook = async (column) => {
+      const cell = tab.exclusionCell(row, column);
+      return {
+        ariaDisabled: await cell.getAttribute('aria-disabled'),
+        // parity-check: allow-read-only-measurement-evaluate -- the cell's rendered opacity
+        opacity: await cell.evaluate((element) => getComputedStyle(element).opacity),
+      };
+    };
+    const button = tab.revertButtonForRow(row);
+    return {
+      target: await cellLook('target'),
+      reason: await cellLook('reason'),
+      action: await cellLook('action'),
+      revertEnabled: await button.isEnabled(),
+      revertAriaDisabled: await button.getAttribute('aria-disabled'),
+    };
+  }
+
   async readTargetGoneLines() {
     return (await this.utilityRulesTab.targetGoneAlerts.allTextContents())
       .map((value) => String(value || '').trim())

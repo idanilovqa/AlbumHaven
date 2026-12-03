@@ -3,6 +3,7 @@ import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFi
 import { framesWhere, recordProblematicRequests, startProblematicFrameRecorder } from '../helpers/problematicFrameRecorder.js';
 import { evaluateTimingBudget, expectTimingBudgetOutcome, performanceTimingBudget } from '../helpers/index.js';
 import { MobileSettingsFeedbackPage } from '../poms/mobileSettingsFeedbackPage.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 // Owner-raised Problematic Files defects (owner-approved E2E plan, 2026-11-29: S5, S-PF-2, S-PF-3, P4-P8).
 const OWNED_DIRECTORY = 'problematic-files-owner-defects';
@@ -158,7 +159,8 @@ test('FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with i
       expect(table.headers).toEqual(['Track / file', 'Problems', 'Current Value -> Suggested Value']);
       const own = fixture.tracks.slice(0, 2).map((track) => normalizedPath(track.path));
       const other = fixture.tracks.slice(2).map((track) => normalizedPath(track.path));
-      expect(table.rows.map((row) => normalizedPath(row.path))).toEqual([...own, ...other]);
+      // Rows name their files by reference; each is compared as the fixture file it names.
+      expect((await withTrackPaths(table.rows.map((row) => row.path))).map(normalizedPath)).toEqual([...own, ...other]);
       expect(table.rows.map((row) => Boolean(row.neighborAlbumKey))).toEqual([false, false, true, true]);
       expect(table.rows.map((row) => row.label)).toEqual(
         ['01. Mixed First One', '02. Mixed First Two', '01. Mixed Second One', '02. Mixed Second Two'],
@@ -243,7 +245,7 @@ test('FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with 
       const table = await utilityProblematicFilesActions.readDetectedTrackTable();
       expect(table.headers).toEqual(['Track / file', 'Problems', 'Current Value -> Suggested Value']);
       expect(table.rows).toHaveLength(await utilityProblematicFilesActions.readDetailTrackCount());
-      expect(table.rows.map((row) => normalizedPath(row.path)).sort())
+      expect((await withTrackPaths(table.rows.map((row) => row.path))).map(normalizedPath).sort())
         .toEqual(fixture.tracks.map((track) => normalizedPath(track.path)).sort());
       for (const row of table.rows) {
         expect(row.reasons, row.label).toContain('File rating mismatch');
@@ -391,7 +393,7 @@ test('FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and 
       const active = await utilityProblematicFilesActions.readActiveListItem();
       expect(normalizedPath(active.meta)).toBe(normalizedPath(untaggedFolder));
       const rows = (await utilityProblematicFilesActions.readDetectedTrackTable()).rows;
-      expect(rows.map((row) => normalizedPath(row.path))).toContain(normalizedPath(untaggedPath));
+      expect((await withTrackPaths(rows.map((row) => row.path))).map(normalizedPath)).toContain(normalizedPath(untaggedPath));
     });
   } catch (error) {
     originalFailure = error;

@@ -42,13 +42,14 @@ test('FTC-TAGS-027 opens an indexed two-disc album with both discs loaded and no
     // Every file of both discs is already in the editor, so the folder action stays hidden (INT-011).
     await tagEditorActions.expectFolderFullyLoaded();
     // Rows name their files by reference; each is compared as the fixture file it names.
-    const paths = await withTrackPaths(await tagEditorActions.readTrackPaths());
+    const references = await tagEditorActions.readTrackPaths();
+    const paths = await withTrackPaths(references);
     expect(paths.some((path) => /[\\/]Disc 1[\\/]/u.test(path))).toBe(true);
-    const secondDiscPath = paths.find((path) => /[\\/]Disc 2[\\/]/u.test(path));
-    expect(secondDiscPath).toBeTruthy();
+    const secondDiscIndex = paths.findIndex((path) => /[\\/]Disc 2[\\/]/u.test(path));
+    expect(secondDiscIndex).toBeGreaterThanOrEqual(0);
     // REC-005 (owner, 11-08): each row prints the disc number from its tags. This fixture tags both disc folders
     // as disc 1, so the Disc 2 file is proven by its own row, and every row reads "CD 1".
-    const secondDiscRow = tagEditorActions.tagEditor.trackListRowByPath(secondDiscPath);
+    const secondDiscRow = tagEditorActions.tagEditor.trackListRowByPath(references[secondDiscIndex]);
     await secondDiscRow.scrollIntoViewIfNeeded();
     await expect(secondDiscRow).toBeVisible();
     await expect(tagEditorActions.tagEditor.trackFolderLabel(secondDiscRow)).toHaveText('CD 1');
@@ -86,7 +87,8 @@ test('FTC-TAGS-028 adds the missing sibling disc without losing selection or uns
       await expect(tagEditor.trackNameInput).toHaveValue(unsavedTitle);
       await expect(tagEditor.albumNameInput).toHaveValue(mainAlbum);
       await expect(tagEditor.discNumberInput).toHaveValue('1');
-      const paths = await tagEditorActions.readTrackPaths();
+      // Rows name their files by reference; each is compared as the fixture file it names.
+      const paths = await withTrackPaths(await tagEditorActions.readTrackPaths());
       expect(paths.map((path) => path.split(/[\\/]/u).slice(-2).join('/'))).toEqual([
         ...Array.from({ length: 14 }, (_, index) => {
           const number = String(index + 1).padStart(2, '0');

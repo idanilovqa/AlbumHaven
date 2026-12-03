@@ -8529,7 +8529,8 @@ test('Problem exclusions use separate album and file compact tables without coll
   context.buildCompactDataTable = (config) => {
     tableConfigs.push(config);
     return `<div role="table" data-action-track="${config.actionTrackWidth}">${config.rows.map((row) => (
-      `${row.cells.target}${row.cells.reason}${row.cells.action}`
+      // A cell is its content, or an object holding it (CompactDataTable's cell shape).
+      ['target', 'reason', 'action'].map((column) => row.cells[column]?.content ?? row.cells[column]).join('')
     )).join('')}</div>`;
   };
   const html = context.buildUtilityRuleDetail({
@@ -8920,22 +8921,26 @@ test('watchSaveTask hydrates an open merged destination from canonical visible s
 
 test('Edit Tags orders untagged multi-disc files by the disc in their folder, then by file name (Kiama)', () => {
   const context = loadHelpers();
-  const track = (folder, file) => ({ path: ['N:', 'Music', 'Kiama', '2016 - Sign Of IV', folder, file].join('/') });
+  // Tracks are named by opaque references; an actor who may read paths gets each real location.
+  const track = (folder, file) => {
+    const location = ['N:', 'Music', 'Kiama', '2016 - Sign Of IV', folder, file].join('/');
+    return { path: `ref:${location}`, file_name: file, display_path: location };
+  };
   const ordered = context.orderAlbumTracks([
     track('cd2 (bonus)', '01. Come On Home.mp3'),
     track('CD1', '02. Tears.mp3'),
     track('cd2 (bonus)', '02. The Things You Do.mp3'),
     track('CD1', '01. Cold Black Heart.mp3'),
   ]);
-  assert.deepEqual(Array.from(ordered, (item) => item.path.split('/').slice(-2).join('/')), [
+  assert.deepEqual(Array.from(ordered, (item) => item.display_path.split('/').slice(-2).join('/')), [
     'CD1/01. Cold Black Heart.mp3',
     'CD1/02. Tears.mp3',
     'cd2 (bonus)/01. Come On Home.mp3',
     'cd2 (bonus)/02. The Things You Do.mp3',
   ]);
-  assert.equal(context.getAlbumTrackDiscNumber({ path: 'D:/Music/TFK/Adam & Eve CD2/01.flac' }), 2);
-  assert.equal(context.getAlbumTrackDiscNumber({ path: 'D:/Music/Band/Discography/01.flac' }), null);
-  assert.equal(context.getAlbumTrackDiscNumber({ path: 'D:/Music/CD3/01.flac', disc_number: '1' }), 1, 'a disc tag wins');
+  assert.equal(context.getAlbumTrackDiscNumber({ display_path: 'D:/Music/TFK/Adam & Eve CD2/01.flac' }), 2);
+  assert.equal(context.getAlbumTrackDiscNumber({ display_path: 'D:/Music/Band/Discography/01.flac' }), null);
+  assert.equal(context.getAlbumTrackDiscNumber({ display_path: 'D:/Music/CD3/01.flac', disc_number: '1' }), 1, 'a disc tag wins');
 });
 
 test('Problematic Files names tagged tracks with their number and untagged tracks by file name', () => {
@@ -9146,6 +9151,16 @@ test('a rule whose album or file is gone says it applies to nothing, beside its 
   assert.match(html, /03 Song\.flac is no longer in your library\. This rule applies to nothing\. Revert rule\?/);
   assert.equal((html.match(/data-small-alert=/g) || []).length, 1, 'only the gone rule says so');
   assert.equal((html.match(/data-revert-problem-ignore=/g) || []).length, 2, 'each rule keeps its Revert rule button');
+  // Owner (12-03): its target and reason show as inactive; its Revert rule stays enabled and looks as ever.
+  const row = (name) => html.slice(html.lastIndexOf('<div role="row"', html.indexOf(name)), html.indexOf('</button>', html.indexOf(name)));
+  const cell = (rowHtml, column) => rowHtml.match(new RegExp(`<div role="cell" data-cdt-column="${column}"[^>]*>`))[0];
+  const gone = row('03 Song.flac');
+  assert.match(cell(gone, 'target'), /aria-disabled="true"/);
+  assert.match(cell(gone, 'reason'), /aria-disabled="true"/);
+  assert.doesNotMatch(cell(gone, 'action'), /aria-disabled/);
+  assert.doesNotMatch(gone.slice(gone.indexOf('<button')), /disabled/);
+  const here = row('01 Here.flac');
+  assert.doesNotMatch(here, /aria-disabled/);
 });
 
 // Owner (2026-11-24): problem filters narrow the list only. An open entry shows every problem it has, as

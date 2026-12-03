@@ -5221,6 +5221,32 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/libraryFilesystemWatcher.functional.spec.js",
+    "case": "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "watcher:rule-target-deleted"
+    ],
+    "filesystemScenarios": [
+      "media-copy:watcher-rule-gone"
+    ],
+    "expectedContracts": [
+      "problem-exclusion-file-rule",
+      "rule-target-gone-line",
+      "rule-revert-by-opaque-key"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:watcher-rule-gone",
+      "filesystemCopy": "media/cases/watcher-rule-gone"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/offlineDeletionReconciliation.spec.js",
     "case": "FTC-LIBROOTS-019 reconciles offline legacy deletions without stale active tracks",
     "profile": "functional-core",

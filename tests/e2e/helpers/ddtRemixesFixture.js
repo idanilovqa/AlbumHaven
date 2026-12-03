@@ -30,7 +30,8 @@ const ALLOWED_PROFILES = ['synthetic-large-library'];
 const REQUEST_TIMEOUT_MS = 120000;
 
 export function trackFilename(track) {
-  return String(track?.filename || String(track?.path || '').split(/[\\/]/u).pop() || '').trim();
+  // Track paths leave the server as opaque references; the file name is its own field.
+  return String(track?.file_name || '').trim();
 }
 
 function remixesDirectory() {

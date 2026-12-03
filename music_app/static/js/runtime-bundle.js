@@ -28577,14 +28577,16 @@ function buildProblemIgnoresRuleDetail(rule) {
           .map((value) => String(value || '').trim())
           .filter(Boolean)
           .join(' - ');
+        // Owner (12-03): a rule whose album or file left the library shows as inactive; Revert rule stays enabled.
+        const inactive = item?.target_missing === true;
         return {
           key: String(item.row_key || ''),
           ariaBusy: Boolean(item.pending),
           cells: {
-            target: `<div class="utility-rule-album-title">${escapeHtml(
+            target: { ariaDisabled: inactive, content: `<div class="utility-rule-album-title">${escapeHtml(
               scope === 'album' ? (albumDisplay || 'Unknown album') : (item.filename || 'Unknown file'),
-            )}</div>${scope === 'file' && item.album ? `<div class="utility-rule-album-meta">${escapeHtml(item.album)}</div>` : ''}${buildProblemIgnoreTargetGoneAlert(item)}`,
-            reason: `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(item.problem_reason || item.reason || '')}</span>`,
+            )}</div>${scope === 'file' && item.album ? `<div class="utility-rule-album-meta">${escapeHtml(item.album)}</div>` : ''}${buildProblemIgnoreTargetGoneAlert(item)}` },
+            reason: { ariaDisabled: inactive, content: `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(item.problem_reason || item.reason || '')}</span>` },
             action: `<button class="button utility-rule-revert" type="button" data-revert-problem-ignore="${escapeHtml(item.row_key || '')}" ${item.pending ? 'aria-busy="true" disabled' : ''}>Revert rule</button>`,
           },
         };
@@ -40351,11 +40353,6 @@ async function refreshTagEditorFolderCompleteness(tagEditor) {
   }
 }
 
-function getTagEditorTrackFolderName(path) {
-  const parts = String(path || '').split(/[\\/]/);
-  return parts.length > 1 ? parts[parts.length - 2] : '';
-}
-
 function getTagEditorFocusedPath() {
   const tracks = state.tagEditor?.tracks || [];
   const knownPaths = new Set(tracks.map((track) => String(track.path || '')).filter(Boolean));
@@ -40519,14 +40516,14 @@ function renderTagEditor(options = {}) {
   } else if (canPreserveTrackList) {
     existingTrackButtons.forEach(syncTrackRowSelection);
   } else {
-    const showFolderNames = new Set(tracks.map((track) => getTagEditorTrackFolderName(track.path))).size > 1;
+    const showFolderNames = new Set(tracks.map(getAlbumTrackFolderName)).size > 1;
     const rows = tracks.map((track) => {
       const path = String(track.path || '');
       const fileType = getTrackFileType(track);
       const filename = getTrackFileName(track) || track.title || '';
       // Multi-disc albums print the disc under the file name ("CD 2"); other multi-folder sets print the folder.
       const discNumber = showFolderNames ? getAlbumTrackDiscNumber(track) : null;
-      const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getTagEditorTrackFolderName(path)) : '';
+      const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getAlbumTrackFolderName(track)) : '';
       return `
         <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(track.display_path || filename)}">
           <span class="tag-editor-track-accent" aria-hidden="true"></span>
@@ -47700,20 +47697,24 @@ function getAlbumTrackDisplayNumber(track, index) {
 // A disc marker in the file's folder name: "CD1", "cd2 (bonus)", "Disc 2", "Adam & Eve CD2".
 const ALBUM_TRACK_DISC_FOLDER_PATTERN = /(?:^|[^a-z])(?:cd|disc|disk)\s*[-_.]?\s*(\d{1,2})(?!\d)/i;
 
-// The album folder a track lives in; a "CD 2" style subfolder belongs to its parent.
+// The album folder a track lives in, as the server names it (`folder_id`: a "CD 2" style subfolder
+// belongs to its parent). A track path is an opaque reference and names no folder.
 function getAlbumTrackPhysicalFolder(track) {
-  const parts = String(track?.path || '').split(/[\\/]/).slice(0, -1);
-  if (parts.length && ALBUM_TRACK_DISC_FOLDER_PATTERN.test(parts[parts.length - 1])) parts.pop();
-  return parts.join('/').toLocaleLowerCase();
+  return String(track?.folder_id || '');
+}
+
+// The name of the folder holding a track, from its real location: only an actor who may read paths
+// gets `display_path`, so for anyone else it is ''.
+function getAlbumTrackFolderName(track) {
+  const parts = String(track?.display_path || '').split(/[\\/]/);
+  return parts.length > 1 ? parts[parts.length - 2] : '';
 }
 
 // The tagged disc number, or the disc marker in the file's folder when the tag is empty.
 function getAlbumTrackDiscNumber(track) {
   const tagged = getPositiveAlbumTrackSortNumber(track?.disc_number);
   if (tagged !== null) return tagged;
-  const parts = String(track?.path || '').split(/[\\/]/);
-  const folder = parts.length > 1 ? parts[parts.length - 2] : '';
-  return getPositiveAlbumTrackSortNumber(folder.match(ALBUM_TRACK_DISC_FOLDER_PATTERN)?.[1]);
+  return getPositiveAlbumTrackSortNumber(getAlbumTrackFolderName(track).match(ALBUM_TRACK_DISC_FOLDER_PATTERN)?.[1]);
 }
 
 function compareAlbumTracks(left, right) {

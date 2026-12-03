@@ -486,6 +486,20 @@ export async function waitForPostgresBrowseWarmRoot(page, galleryActions, naviga
   }
 }
 
+// The server's startup warmup (relation projection, gallery projection, cover cache import) runs a
+// few seconds after the app opens; a first-use measurement taken while it runs competes with it.
+export async function waitForStartupWarmupComplete(page, options = {}) {
+  const timeout = Number(options.timeout || 120000);
+  const pollMs = Number(options.pollMs ?? 100);
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const response = await page.request.get('/status');
+    if (response.ok() && (await response.json())?.startup_warmup_complete === true) return;
+    if (Date.now() >= deadline) throw new Error(`The server's startup warmup did not finish within ${timeout} ms.`);
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+  }
+}
+
 export async function enterAndWaitForPostgresBrowseWarmRoot(
   page,
   galleryActions,

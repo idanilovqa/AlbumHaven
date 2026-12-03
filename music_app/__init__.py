@@ -130,6 +130,9 @@ def _start_library_warmup(
                         import_cover_cache(runtime.config, stop_requested=stop_requested)
                     except Exception:
                         runtime.logger.exception("Cover provider cache import failed.")
+                # /status reports it, so a measurement can start once startup work no longer competes.
+                if not stop_requested.is_set():
+                    runtime.library_state["startup_warmup_complete"] = True
                 return
             hydrated = hydrate(runtime)
             if stop_requested.is_set():

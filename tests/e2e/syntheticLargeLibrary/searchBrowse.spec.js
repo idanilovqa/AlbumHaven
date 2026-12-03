@@ -11,6 +11,7 @@ import {
   readRuntimeView,
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
+  waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
 
 // Passive diagnostics only; the measured user flow and budgets remain unchanged.
@@ -111,6 +112,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
     await stepLogger.step('Warm the real app root before exercising the visible search path', async () => {
       await galleryActions.goto('/');
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
+      await waitForStartupWarmupComplete(page);
     });
 
     const searchQuery = pickSearchableArtistName(await navigationPanelActions.readSidebarArtistNames());

@@ -1797,3 +1797,36 @@ def test_lifespan_template_warmup_preserves_template_reload():
     after = environment.get_template("index.html")
     assert after is not before
     assert after.render() == "after"
+
+
+def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch):
+    import music_app
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0.0)
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-complete"),
+        library_state={},
+    )
+    seen_during = []
+
+    def ensure_relations(_runtime, cancel_requested=None):
+        seen_during.append(("relations", runtime.library_state.get("startup_warmup_complete")))
+
+    def import_cover_cache(_config, stop_requested=None):
+        seen_during.append(("cover-cache", runtime.library_state.get("startup_warmup_complete")))
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: (_ for _ in ()).throw(AssertionError("hydrate must not run")),
+        ensure_relations,
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scan must not start")),
+        lambda _database_url: None,
+        import_cover_cache=import_cover_cache,
+    )
+    handle._worker.join(timeout=5)
+
+    assert not handle._worker.is_alive()
+    assert seen_during == [("relations", None), ("cover-cache", None)]
+    assert runtime.library_state["startup_warmup_complete"] is True

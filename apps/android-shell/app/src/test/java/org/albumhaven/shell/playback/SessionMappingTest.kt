@@ -204,4 +204,11 @@ class SessionMappingTest {
         assertTrue(SessionMapping.jumped(10_000, 1_000, wasPlaying = true, positionMs = 60_000, nowMs = 1_250))
         assertTrue(SessionMapping.jumped(10_000, 1_000, wasPlaying = false, positionMs = 0, nowMs = 1_250))
     }
+    // The paused card's rule (keepsPausedCard) reads Media3's READY and not playWhenReady: a paused native player is that.
+    @Test
+    fun aPausedNativePlayerIsReadyAndNotPlayWhenReady() {
+        val paused = SessionMapping.view(snapshot(NativePlaybackState.PAUSED), origin)
+        assertEquals(SessionPlaybackState.READY, paused.state)
+        assertFalse(paused.playWhenReady)
+    }
 }

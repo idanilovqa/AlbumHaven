@@ -872,8 +872,50 @@ def create_scan_performance_asgi_app(scenario: str = "cold"):
     from tests.e2e.support.isolatedPostgres import prepare_app_to_serve
 
     app = create_asgi_app()
-    prepare_app_to_serve(app)
+    # The deploy step fills 1,000 albums in about 2 s; one that waits instead says on what before the runner's
+    # start-up allowance ends (PR Gates 46973386404: scan-page and scan-error waited out the 120 s silently).
+    stalled = threading.Timer(_DEPLOY_STEP_STALL_SECONDS, report_stalled_deploy_step)
+    stalled.daemon = True
+    stalled.start()
+    try:
+        prepare_app_to_serve(app)
+    finally:
+        stalled.cancel()
     return app
+
+
+_DEPLOY_STEP_STALL_SECONDS = 20
+
+
+def report_stalled_deploy_step() -> None:
+    """Print this process's threads and every other session on the scan database, with what each waits on.
+
+    Each role sees its own sessions' detail, so both roles look. Role names, states, wait events and the
+    start of each statement only: the statements this harness and the app send carry no credentials."""
+    import faulthandler
+
+    import psycopg
+
+    print("[scan-deploy-step-stalled] threads of the scan app:", file=sys.stderr, flush=True)
+    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+    for database_url in resolve_scan_performance_database_urls():
+        try:
+            with psycopg.connect(database_url, autocommit=True, connect_timeout=10) as connection:
+                rows = connection.execute(
+                    """select pid, usename, application_name, backend_type, state, wait_event_type, wait_event,
+                              pg_blocking_pids(pid) as blocked_by,
+                              round(extract(epoch from now() - backend_start)) as backend_age_s,
+                              round(extract(epoch from now() - xact_start)) as transaction_age_s,
+                              round(extract(epoch from now() - query_start)) as statement_age_s,
+                              left(regexp_replace(query, '\\s+', ' ', 'g'), 160) as statement
+                       from pg_stat_activity
+                       where datname = current_database() and pid <> pg_backend_pid() and usename = current_user"""
+                ).fetchall()
+        except Exception as error:  # a driver message can quote the connection string: the class only
+            print(f"[scan-deploy-step-stalled] session read failed: {type(error).__name__}", file=sys.stderr, flush=True)
+            continue
+        for row in rows:
+            print(f"[scan-deploy-step-stalled] session {json.dumps(list(row), default=str)}", file=sys.stderr, flush=True)
 
 
 class ProductionStatusFileSampler:

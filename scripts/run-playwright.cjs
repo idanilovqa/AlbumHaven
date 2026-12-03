@@ -128,6 +128,13 @@ function safeErrorSummary(error) {
   return Object.keys(summary).length > 0 ? summary : null;
 }
 
+// The wrapper's own failure messages ("Timed out after 120000 ms waiting for managed scan app on port 4325.")
+// say why a target failed before any test ran. A message that could quote a URL, a credential or a path is left out.
+function safeWrapperErrorMessage(error) {
+  const message = String(error?.message || '');
+  return /^[A-Za-z0-9 .,:;()_-]{1,200}$/.test(message) ? { message } : {};
+}
+
 const SAFE_LIFECYCLE_STAGE_STATUSES = new Set([
   'not-required',
   'pending',
@@ -3861,9 +3868,10 @@ if (require.main === module) {
     (error) => {
       const lifecycle = error?.lifecycle || {};
       console.error(
-        `[playwright-wrapper-error] ${JSON.stringify(
-          safeErrorSummary(error) || { name: 'Error' },
-        )}`,
+        `[playwright-wrapper-error] ${JSON.stringify({
+          ...(safeErrorSummary(error) || { name: 'Error' }),
+          ...safeWrapperErrorMessage(error),
+        })}`,
       );
       const exitCode = finalizeMainResult({ exitCode: 1, lifecycle });
       process.exit(exitCode);

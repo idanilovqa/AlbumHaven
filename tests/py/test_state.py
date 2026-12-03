@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from music_app.services import cover_refresh_execution
+from music_app.services import cover_refresh_execution, deferred_missing_marks
 from music_app.services import state as state_module
 from tests.py.runtime_testing import configure_test_app_paths
 
@@ -2300,6 +2300,16 @@ def test_postgres_relation_refresh_uses_canonical_rebuild_and_adopts_committed_s
         expected_inventory_mutation_revision=23,
     )
 
+    # The scan's deferred missing marks are announced to this live library as a watcher event is.
+    announced = []
+    monkeypatch.setattr(state_module, "invalidate_targeted_library_projections",
+                        lambda *args, **kwargs: announced.append((args, kwargs)))
+    saved[0][4].pop("after_missing_marks")(
+        7, deferred_missing_marks.MissingMarks(("artist::album",), ("track-1",)),
+    )
+    assert announced == [((library_state, config), {
+        "revision": 7, "affected_album_keys": ("artist::album",), "track_paths": ("track-1",),
+    })]
     assert saved == [(
         config,
         {"track-1": {"path": "track-1", "album": "Album"}},

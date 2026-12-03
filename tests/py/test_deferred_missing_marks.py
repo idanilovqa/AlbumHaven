@@ -37,12 +37,28 @@ def test_files_are_marked_in_id_order_one_committed_batch_at_a_time(monkeypatch)
     done = deferred_missing_marks.run(
         _job(5), connect=lambda: _Connection(log),
         mark_batch=lambda _connection, batch, _job: log.append([row["id"] for row in batch]),
-        after_batches=lambda: drains.append(True), stop=lambda: False, step_aside=lambda: None,
+        after_batches=drains.append, stop=lambda: False, step_aside=lambda: None,
     )
 
     assert log == ["begin", [1, 2], "commit", "begin", [3, 4], "commit", "begin", [5], "commit"]
     assert done == {"batches": 3, "files": 5, "stopped": 0}
-    assert drains == [True]  # the journal drain is queued once, after the marks
+    # Once, after the marks; these batches changed nothing.
+    assert drains == [deferred_missing_marks.MissingMarks((), ())]
+
+
+def test_the_job_reports_the_files_and_albums_of_the_batches_that_changed_something(monkeypatch):
+    monkeypatch.setattr(deferred_missing_marks, "BATCH_FILES", 2)
+    changes = iter([("artist::gone",), None, ()])  # an album marked; nothing new; loose tracks only
+    reported = []
+
+    deferred_missing_marks.run(
+        _job(5), connect=lambda: _Connection([]), mark_batch=lambda *_args: next(changes),
+        after_batches=reported.append, stop=lambda: False, step_aside=lambda: None,
+    )
+
+    assert reported == [deferred_missing_marks.MissingMarks(
+        ("artist::gone",), ("/m/1.flac", "/m/2.flac", "/m/5.flac"),
+    )]
 
 
 def test_shutdown_stops_at_the_next_batch(monkeypatch):
@@ -70,3 +86,17 @@ def test_requests_in_flight_get_their_turn_before_each_batch(monkeypatch):
     )
 
     assert events == ["step_aside", "batch", "step_aside", "batch"]
+
+
+def test_the_status_sees_a_queued_job_until_it_has_finished(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(deferred_missing_marks, "run", lambda *_args, **_kwargs: release.wait(10))
+
+    future = deferred_missing_marks.queue({}, _job(1), connect=lambda: _Connection([]))
+    assert deferred_missing_marks.in_progress()
+    release.set()
+    future.result(10)
+    deferred_missing_marks._EXECUTOR.submit(lambda: None).result(10)  # the done callback has run
+    assert not deferred_missing_marks.in_progress()

@@ -205,6 +205,7 @@ class ScanCacheAdapter(Protocol):
         publish_paths: set[str] | None = None,
         cover_inventory_checked_at: dict[str, float] | None = None,
         completes_root_change: bool = False,
+        after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
     ) -> dict[str, object] | None:
         ...
 
@@ -2453,6 +2454,7 @@ class PostgresScanCacheAdapter:
         publish_paths: set[str] | None = None,
         cover_inventory_checked_at: dict[str, float] | None = None,
         completes_root_change: bool = False,
+        after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
     ) -> dict[str, object] | None:
         """Publish the snapshot; with publish_paths, only the albums those files belong to.
 
@@ -2800,12 +2802,9 @@ class PostgresScanCacheAdapter:
             if publication_commit_guard is not None:
                 publication_commit_guard(connection.commit)
         if deferred_missing_job is not None:
-            from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
-
             deferred_missing_marks.queue(
                 self._config, deferred_missing_job, connect=self._connect_to_database,
-                # The marks journal their albums; the drain publishes them by key.
-                after_batches=lambda: queue_journaled_relation_drain(self._config, connect=self._connect),
+                after_batches=self._after_deferred_missing_marks(after_missing_marks),
             )
         if repaired_cover_entries or newer_cover_selections:
             # The caller applies these to the in-memory library, so it shows the
@@ -2827,6 +2826,7 @@ class PostgresScanCacheAdapter:
         publication_commit_guard: Callable[[Callable[[], object]], object],
         cover_inventory_checked_at: dict[str, float] | None = None,
         progress: Callable[[dict[str, object]], None] | None = None,
+        after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
     ) -> dict[str, int]:
         """A quick scan's end (owner, 2026-12-01): its batches already published each album whose files changed.
 
@@ -2875,22 +2875,41 @@ class PostgresScanCacheAdapter:
             # As every publication: a whole-library save prepared before this one rebases instead of overwriting it.
             connection.execute(_increment_inventory_mutation_revision_sql())
             publication_commit_guard(connection.commit)
-        from music_app.services.gallery_projection_postgres import (
-            drain_journaled_relations,
-            queue_journaled_relation_drain,
-        )
+        from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
         # The scan's albums and these marks, by key, on the scan's thread.
         drain_journaled_relations(self._config, connect=self._connect, progress=progress)
         if deferred_missing_job is not None:
             deferred_missing_marks.queue(
                 self._config, deferred_missing_job, connect=self._connect_to_database,
-                after_batches=lambda: queue_journaled_relation_drain(self._config, connect=self._connect),
+                after_batches=self._after_deferred_missing_marks(after_missing_marks),
             )
         with self._connect_to_database() as connection:
             # The status's relations step reports the published artists, as a full publication's end does: one
             # count over the projection's primary key, no rebuild.
             return {"artist_count": int(_first_row(connection.execute(_published_artist_count_sql()))["artists"])}
+
+    def _after_deferred_missing_marks(
+        self, announce: Callable[[int, deferred_missing_marks.MissingMarks], object] | None,
+    ) -> Callable[[deferred_missing_marks.MissingMarks], object]:
+        """The marks journal their albums. Marks that changed anything advance the inventory revision once, as the
+        scan's publication would have (a save prepared before them rebases; a scan started during a long job is
+        superseded at most once), and are announced as a watcher event is: the caller's live library takes the
+        revision and queues the keyed drain, so open pages refresh to the missing albums. Otherwise only the drain
+        publishes them by key."""
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+        def after(marks: deferred_missing_marks.MissingMarks) -> object:
+            if marks.track_paths and announce is not None:
+                with self._connect_to_database() as connection:
+                    connection.execute(_inventory_publication_advisory_lock_sql())
+                    revision = int(_row_mapping(_first_row(connection.execute(
+                        _increment_inventory_mutation_revision_sql(),
+                    ))).get("inventory_mutation_revision") or 0)
+                return announce(revision, marks)
+            return queue_journaled_relation_drain(self._config, connect=self._connect)
+
+        return after
 
     def _connect_to_database(self) -> Any:
         if not self._database_url:
@@ -9642,17 +9661,24 @@ def _mark_missing_track_files(
     ).fetchall()
 
 
-def mark_deferred_missing_batch(connection: Any, batch: Iterable[Mapping[str, object]], job: Any) -> None:
+def mark_deferred_missing_batch(
+    connection: Any, batch: Iterable[Mapping[str, object]], job: Any,
+) -> tuple[str, ...] | None:
     """One batch of a scan's deferred missing marks (deferred_missing_marks), as the scan's publication marked
-    them: under the inventory publication lock, then the auto-removal of files deleted and never touched."""
+    them: under the inventory publication lock, then the auto-removal of files deleted and never touched. Returns
+    the albums it marked or removed (empty for loose tracks only), or None when it changed nothing."""
     rows = list(batch)
     connection.execute(_inventory_publication_advisory_lock_sql())
-    _mark_missing_track_files(
+    marked = _mark_missing_track_files(
         connection, rows,
         unreachable_root_ids=job.unreachable_root_ids, unreachable_paths=job.unreachable_paths,
         published_at=job.published_at,
     )
-    remove_untouched_deleted(connection, (int(_row_mapping(row)["id"]) for row in rows))
+    removed = remove_untouched_deleted(connection, (int(_row_mapping(row)["id"]) for row in rows))
+    if not (marked or removed.album_keys or removed.loose_track_ids):
+        return None
+    album_keys = {str(key) for row in marked if (key := _row_mapping(row).get("affected_album_key"))}
+    return tuple(sorted(album_keys | set(removed.album_keys)))
 
 
 def _try_inventory_publication_advisory_lock_sql() -> str:

@@ -249,6 +249,8 @@ export class AppBarActions {
         lastStatus.scan_in_progress
         || lastStatus.covers_in_progress
         || lastStatus.pending_cover_refresh_after_scan
+        // A full scan's missing files are marked after it reports done: the library is still changing.
+        || lastStatus.missing_marks_in_progress
       ) return true;
       if (!options.includeStartupAndLookups) return false;
       if (

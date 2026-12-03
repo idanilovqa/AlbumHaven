@@ -166,6 +166,15 @@ def invalidate_targeted_cover_projections(
     drop_in_memory_cover_payloads(library_state)
 
 
+def _announce_missing_marks(library_state: dict[str, object], config: dict[str, object]):
+    """A scan's deferred missing marks change the inventory after the scan has finished: once they are done, the
+    live library takes their revision as it does a committed watcher event's, so open pages refresh."""
+    return lambda revision, marks: invalidate_targeted_library_projections(
+        library_state, config, revision=revision, affected_album_keys=marks.album_keys,
+        track_paths=marks.track_paths,
+    )
+
+
 def _mark_targeted_albums(
     library_state: dict[str, object],
     *,
@@ -1222,6 +1231,7 @@ def refresh_relation_views_for_state(
         }
     if postgres_relation_projection:
         snapshot_options["rebuild_relation_projection"] = True
+        snapshot_options["after_missing_marks"] = _announce_missing_marks(library_state, config)
     else:
         relation_views = refresh_relation_views_in_state(target_state, config)
         target_state["relation_views"] = relation_views
@@ -1375,6 +1385,7 @@ def finish_quick_scan_for_state(
             library_state, expected_scan_generation, commit_action,
         ),
         progress=lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"}),
+        after_missing_marks=_announce_missing_marks(library_state, config),
     )
     # A startup preparation still running read the library before this scan (FTC-OPS-016); joining it checks
     # again by keyed header reads and builds only the scopes still behind.

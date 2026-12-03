@@ -5918,13 +5918,13 @@ def main() -> None:
         _diag_raw = _diag_dir / f"pyspy-{_diag_os.getpid()}.txt"
         try:
             _diag_subprocess.Popen(["py-spy", "record", "--pid", str(_diag_os.getpid()), "--gil", "--threads", "--rate", "200",
-                                    "--duration", "75", "--format", "raw", "--output", str(_diag_raw), "--nonblocking"],
+                                    "--duration", "30", "--format", "raw", "--output", str(_diag_raw), "--nonblocking"],
                                    stdout=_diag_subprocess.DEVNULL, stderr=_diag_subprocess.DEVNULL)
         except Exception as _diag_error:
             _diag_log.info("DIAG pyspy unavailable %s", _diag_error)
 
         def _diag_report():
-            _diag_time.sleep(80)
+            _diag_time.sleep(36)
             try:
                 by_thread, by_stack, total = {}, {}, 0
                 for line in open(_diag_raw, encoding="utf-8", errors="replace"):

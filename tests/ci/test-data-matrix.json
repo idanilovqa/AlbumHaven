@@ -4619,6 +4619,26 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "album-details-reopens-from-its-address"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
     "case": "FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Album Details components",
     "profile": "functional-core",
     "setupScope": "isolated",

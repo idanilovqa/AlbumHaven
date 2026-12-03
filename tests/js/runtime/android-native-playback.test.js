@@ -272,11 +272,13 @@ test('a page that missed an advance shows the item Android plays', async () => {
 
 /**
  * The album's track rows and the mini player as the page renders them (refreshTrackModalPlaybackState,
- * renderPlayerTimelinePosition), with the harness's engine callbacks and player kept.
+ * renderPlayerTimelinePosition), with the harness's engine callbacks and player kept, or with the
+ * page's own player and its engine callbacks when [realPlayer].
  */
-function withRenderedPlayer(context) {
-  const kept = Object.fromEntries(['handleStreamingPlaybackFirstFrame', 'handleStreamingPlaybackPosition',
-    'handleStreamingPlaybackBoundary', 'handleStreamingPlaybackEnded', 'setCurrentPlayerTrack', 'updatePlayerUi']
+function withRenderedPlayer(context, { realPlayer = false } = {}) {
+  const kept = Object.fromEntries((realPlayer ? ['updatePlayerUi'] : ['handleStreamingPlaybackFirstFrame',
+    'handleStreamingPlaybackPosition', 'handleStreamingPlaybackBoundary', 'handleStreamingPlaybackEnded',
+    'setCurrentPlayerTrack', 'updatePlayerUi'])
     .map(name => [name, context[name]]));
   const rows = tracks.map((track) => {
     const time = { dataset: { originalDuration: '3:00' }, innerHTML: '' };
@@ -301,6 +303,7 @@ function withRenderedPlayer(context) {
     vm.runInContext(fs.readFileSync(path.join(runtimeDir, file), 'utf8'), context, { filename: file });
   }
   Object.assign(context, kept, { loadPlayingWaveformPeaks: async () => null });
+  if (realPlayer) context.loopEditSessionExpiryController = { stop: () => {} };
   context.state.player.waveform = { renderToken: 0 };
   return () => {
     context.refreshTrackModalPlaybackState();
@@ -360,6 +363,37 @@ test('a missed advance is followed from the next position, not only from a state
   context.isPlayerStartPending = trackPath => trackPath === tracks[0].path;
   bridge.event('playback.position', state(1, 'playing', 4000, 1));
   assert.equal(player.tracks.length, 1);
+});
+
+// Owner report, 2026-12-02 (stable 14): a page that opened with the morning's song restored kept
+// showing it after a new song was pressed, and its row sat at 0:00 through Android's advance. The
+// shell had stopped handing the page Android's events (DocumentListeners); given them, the page's own
+// player follows both the press and the advance.
+test('a page opened on a stale song follows a pressed song and then the advance Android makes, with time moving', async () => {
+  const { bridge, context } = createHarness();
+  withPlayer(context);
+  const rendered = withRenderedPlayer(context, { realPlayer: true });
+  // The morning's song, restored paused; Android plays nothing for this page.
+  context.state.player.current = tracks[0];
+  assert.equal(rendered().mini, tracks[0].path);
+
+  const pressed = context.playTrackFromPayload(tracks[1]);
+  await settle();
+  const revision = commands(bridge, 'playback.loadQueue')[0].payload.queueRevision;
+  await pressed;
+  bridge.event('playback.state', state(revision, 'loading', 0, 1));
+  bridge.event('playback.state', state(revision, 'playing', 100, 1));
+  bridge.event('playback.position', state(revision, 'playing', 1000, 1));
+  const started = rendered();
+  bridge.event('playback.position', state(revision, 'playing', 6000, 1));
+  assert.deepEqual(started, { row: tracks[1].path, rowTime: '0:01 / 3:00', mini: tracks[1].path, miniTime: '0:01 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '0:06 / 3:00', mini: tracks[1].path, miniTime: '0:06 / 3:00' });
+
+  bridge.event('playback.currentItem', { ...state(revision, 'playing', 0, 2), reason: 'advance' });
+  bridge.event('playback.position', state(revision, 'playing', 2000, 2));
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:02 / 3:00', mini: tracks[2].path, miniTime: '0:02 / 3:00' });
+  bridge.event('playback.position', state(revision, 'playing', 5000, 2));
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:05 / 3:00', mini: tracks[2].path, miniTime: '0:05 / 3:00' });
 });
 
 test('transport commands name the applied revision and continuity reuses the native queue', async () => {

@@ -96,6 +96,7 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       // Owner (2026-11-23): the new name shows at the Save, on the saving page, before the server answers.
       // Owner (2026-11-29): "immediately" is proven per frame, so an old name shown for one frame is caught.
       const frames = new GalleryStructureFrames(page);
+      let viewRequestBeforeAnswer = 0;
       await frames.start();
       const accepted = await tagEditorActions.applyAndReturnFinishingEdit({
         timeout: FINISHING_ANSWER_TIMEOUT_MS,
@@ -111,6 +112,7 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
           await trackModalActions.close();
           await galleryActions.waitForAlbumCardShownUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM, { year: FINISHING_YEAR });
           await galleryActions.waitForAlbumHidden(FINISHING_ALBUM);
+          viewRequestBeforeAnswer = getProductionViewObserver(page).read().requestGeneration;
           const { frames: seen } = await frames.read();
           const cardNames = frame => frame.sections.flatMap(({ blocks }) => blocks.flatMap(({ albums }) => albums.map(([name]) => name)));
           expectShownWithinBudgetAndKept(seen, frame => cardNames(frame).includes(FINISHING_RENAMED_ALBUM)
@@ -122,8 +124,9 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       const physicalTags = await readGeneratedMp3AlbumTags({ artist: FIXTURE_ARTIST, album: FINISHING_ALBUM });
       expect(physicalTags).toHaveLength(FINISHING_TRACK_COUNT);
       for (const track of physicalTags) expect(track.albumValues).toEqual([FINISHING_RENAMED_ALBUM]);
-      // The save has answered: the gallery's result names the new album.
-      await galleryActions.waitForAlbumVisibleUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM);
+      // Answered: the server names the album only once the library holds it (proven after release), so the applied view shows the card.
+      await galleryActions.waitForViewLoadAppliedAfter(viewRequestBeforeAnswer);
+      await galleryActions.waitForAlbumCardShownUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM, { year: FINISHING_YEAR });
       await galleryActions.waitForAlbumHidden(FINISHING_ALBUM);
     });
 

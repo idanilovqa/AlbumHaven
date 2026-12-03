@@ -1177,6 +1177,35 @@ export class GalleryActions {
     };
   }
 
+  // The page's own state, read through the production observer: a gallery view load requested after
+  // `requestGeneration` has answered, its reply is read, and the page has applied it (no view request, no busy
+  // runtime, no pending view transition).
+  async waitForViewLoadAppliedAfter(requestGeneration, options = {}) {
+    const timeout = Number(options.timeout || 30000);
+    const deadline = Date.now() + timeout;
+    let last = null;
+    while (Date.now() <= deadline) {
+      const observation = this.galleryPage.productionViewObserver.read();
+      if (observation.latestFullPayloadError) {
+        throw new Error(`Production view observation failed: ${observation.latestFullPayloadError}`);
+      }
+      const projection = await this.galleryPage.readAppliedGalleryProjection();
+      last = {
+        requestGeneration: observation.requestGeneration,
+        replyRead: observation.latestFullPayload !== null,
+        activeRequestCount: observation.activeRequestCount,
+        galleryBusy: observation.galleryBusy,
+        busy: projection.busy,
+        pendingViewTransition: projection.pendingViewTransition,
+      };
+      if (last.requestGeneration > requestGeneration && last.replyRead && !last.galleryBusy
+        && !last.busy && !last.pendingViewTransition) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out after ${timeout} ms waiting for a view load after request ${requestGeneration} `
+      + `to be applied. Last state: ${JSON.stringify(last)}`);
+  }
+
   async waitForAlbumVisibleUnderHeading(artistName, albumName, options = {}) {
     const timeout = Number(options.timeout || 30000);
     const deadline = options.deadline ?? Date.now() + timeout;

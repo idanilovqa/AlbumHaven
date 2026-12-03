@@ -6,6 +6,7 @@
 - On Android, a paused media card stays in the notifications and on the lock screen with a working Play button even after the app is swiped away from Recents.
 - An Android CI test that swipes the app away from Recents is now reliable (it closes the card with its Close action instead of a fling that the launcher sometimes ignored).
 - Searching or looking up covers while Edit Tags saves no longer stalls for up to a second: the server keeps its long-lived library data out of Python's full garbage-collection passes once it has warmed up.
+- On Android, after an app update the app reopens the page you had open, Album Details included, even when Samsung One UI relaunches the app a moment later from its home-screen icon: for two minutes after the updated app first shows your page, a new launch returns to that page instead of Home.
 
 ## 0.11.66 - 2026-12-02
 

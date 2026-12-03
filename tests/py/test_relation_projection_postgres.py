@@ -455,9 +455,11 @@ def test_patch_structural_relation_views_keeps_source_on_partial_artist_transfer
 @pytest.mark.parametrize(
     "relation_overrides",
     [
-        {"alias_to_canonical": {"Ovderhead": "Overhead"}},
-        {"family_to_artists": {"Progressive Metal": ["Ovderhead"]}},
-        {"folder_related": {"Ovderhead": {"Overhead"}}},
+        # Alias maps that disagree (the canonical lists no aliases). A consistent typo group is
+        # no longer refused as a whole: structural_alias_folds() recognises it (tests above).
+        pytest.param({"alias_to_canonical": {"Ovderhead": "Overhead"}}, id="inconsistent-alias-maps"),
+        pytest.param({"family_to_artists": {"Progressive Metal": ["Ovderhead"]}}, id="source-in-family"),
+        pytest.param({"folder_related": {"Ovderhead": {"Overhead"}}}, id="source-folder-related"),
     ],
 )
 def test_patch_structural_relation_views_refuses_unsafe_relation_shapes(

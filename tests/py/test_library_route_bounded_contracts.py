@@ -1260,6 +1260,57 @@ def test_problematic_files_summary_contract_builds_once_per_library_publication_
     measure_scale_pair(run=run, **_registered(interaction_id))
 
 
+class _FoldRelationDatabase:
+    """The Postgres seams an Edit Tags typo fold reads: the published relation projection,
+    sized with the library (one unrelated artist per four tracks), the orphan check and the
+    albums crediting the folded group. Only these stand in; the relation patch is real."""
+
+    def __init__(self, track_count: int):
+        from music_app.services import scan_cache_persistence as persistence
+        from music_app.services.cache import serialize_relation_views
+
+        unrelated = [f"Artist {index:05d}" for index in range(track_count // 4)]
+        views = {
+            "artists": sorted(["Overhead", *unrelated], key=str.casefold),
+            "artists_sidebar": sorted(
+                [{"artist": "Overhead", "count": 2}, *({"artist": name, "count": 1} for name in unrelated)],
+                key=lambda entry: entry["artist"].casefold(),
+            ),
+            "family_to_artists": {}, "folder_related": {}, "sidebar_families": [],
+            "alias_to_canonical": {"Ovderhead": "Overhead", "Overhead": "Overhead", **{name: name for name in unrelated}},
+            "canonical_to_aliases": {"Overhead": ["Ovderhead", "Overhead"], **{name: [name] for name in unrelated}},
+        }
+        self.snapshot = {
+            "relation_views": serialize_relation_views(views),
+            "relations_last_built": 1.0,
+            persistence.RELATION_PROJECTION_METADATA_KEY: persistence.build_ready_relation_projection_metadata(
+                "d" * 64, reason="scan", duration_ms=1.0,
+            ),
+        }
+        self.saved: list[dict[str, object]] = []
+
+    def execute(self, sql, params=None):
+        from music_app.services import relation_projection_postgres as projection
+        from music_app.services import scan_cache_persistence as persistence
+
+        if sql == persistence._load_scan_snapshot_sql():
+            return SimpleNamespace(fetchone=lambda: {"scan_cache": self.snapshot}, fetchall=lambda: [{"scan_cache": self.snapshot}])
+        if sql == persistence._save_scan_snapshot_sql():
+            self.saved.append(getattr(params["scan_cache"], "obj", params["scan_cache"]))
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [], rowcount=1, description=None)
+        if "with source_artist_names as" in sql:
+            return SimpleNamespace(fetchall=lambda: [{"artist_name": "Ovderhead"}])
+        if sql == projection.load_relation_source_rows_for_artists_sql():
+            rows = [
+                {"album_id": album_id, "owner_artist_name": "Overhead", "album_artist": "Overhead"}
+                for album_id in (1, 2, 3)
+            ]
+            return SimpleNamespace(fetchall=lambda: rows)
+        if sql == projection._patch_artist_search_projection_sql():
+            return SimpleNamespace(fetchone=lambda: {"patch_row_count": 1})
+        raise AssertionError(f"A typo fold reads nothing else: {sql[:120]}")
+
+
 def test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_production_track_count(
     library_app, tmp_path, monkeypatch,
 ):
@@ -1346,9 +1397,67 @@ def test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_pr
         assert [album.key for album in index.albums_with_any_track({moved})] == ["broadcast::tender buttons (demos)"]
         (source,) = index.albums_with_any_track({sibling})
         assert source.key == "broadcast::tender buttons" and len(source.tracks) == 11
+        _finalize_typo_fold(library_app, state, moved, counts, track_count)
         return counts
 
     measure_scale_pair(run=run, **_registered("py:services/save_tasks.py#finalize_structural_tag_edit_save_task"))
+
+
+def _finalize_typo_fold(library_app, state, path, counts, track_count):
+    """The same finalizer saving a typo artist renamed to the artist it is grouped under: the
+    real relation patch recounts that one group from the albums crediting it, whatever the
+    library's size, and schedules no relation rebuild."""
+    from music_app.services import edit_state
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.save_tasks import create_save_task, finalize_structural_tag_edit_save_task, save_task_result
+
+    database = _FoldRelationDatabase(track_count)
+    connection = CountingConnection(database, counts)
+    scheduled: list[str] = []
+    previous = {path: {**dict.__getitem__(state["file_cache"], path), "artist": "Ovderhead", "album_artist": "Ovderhead"}}
+    updated = {path: {**previous[path], "artist": "Overhead", "album_artist": "Overhead"}}
+
+    def persist_structural_tag_edit(*, previous_file_entries, updated_file_entries, **_options):
+        patched = persistence._patch_structural_relation_projection(
+            connection,
+            previous_entries=previous_file_entries,
+            updated_entries=updated_file_entries,
+            source_album_vacated=True,
+        )
+        return {
+            **patched, "inventory_mutation_revision": 2, "destination_album_id": 2,
+            "destination_album_key": "overhead::tender buttons (demos)", "destination_artist_name": "Overhead",
+        }
+
+    task_id = create_save_task("edit_tags")
+    finalize_structural_tag_edit_save_task(
+        task_id,
+        config=library_app.state.config,
+        logger=library_app.state.logger,
+        get_state=lambda: state,
+        rebuild_affected_albums_in_state=edit_state.rebuild_affected_albums_in_state,
+        persist_structural_tag_edit=persist_structural_tag_edit,
+        append_log_history=lambda _config, _entry: None,
+        log_app_event=lambda *_args, **_kwargs: None,
+        find_albums_by_track_paths=lambda _paths: [],
+        find_problematic_album_by_track_paths=lambda _paths: None,
+        updated_file_cache=updated,
+        previous_file_cache=previous,
+        changed_paths={path},
+        requested_track_paths={path},
+        separate_release_keys=set(),
+        changed_field_names={"artist", "album_artist"},
+        structural_edit_fields={"artist", "album_artist"},
+        log_entry={"action": "Edit tags"},
+        relation_projection_edit_fields={"artist", "album_artist"},
+        schedule_relation_projection_rebuild=scheduled.append,
+    )
+    result = save_task_result(task_id)
+    assert result["status"] == "completed" and not result.get("warnings"), result.get("warnings")
+    assert scheduled == [], "a typo fold never schedules the whole-library relation rebuild"
+    (saved,) = database.saved
+    assert saved[persistence.RELATION_PROJECTION_METADATA_KEY]["status"] == "ready"
+    assert result["orphaned_source_artists"] == ["Ovderhead"]
 
 
 @pytest.mark.parametrize("track_count", [60, 5012])

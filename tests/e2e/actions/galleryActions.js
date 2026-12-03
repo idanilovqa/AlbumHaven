@@ -1177,33 +1177,55 @@ export class GalleryActions {
     };
   }
 
-  // The page's own state, read through the production observer: a gallery view load requested after
-  // `requestGeneration` has answered, its reply is read, and the page has applied it (no view request, no busy
-  // runtime, no pending view transition).
-  async waitForViewLoadAppliedAfter(requestGeneration, options = {}) {
+  // Records the page's view loads (/view-data, /home-data) that start once `isTrigger` matches a response, so
+  // a step can wait for the loads a server answer starts.
+  trackViewLoadsAfterResponse(isTrigger) {
+    const page = this.galleryPage.page;
+    const tracker = { triggered: false, urls: [], inFlight: new Set() };
+    const isViewLoad = (request) => ['/view-data', '/home-data'].includes(new URL(request.url()).pathname);
+    const onResponse = (response) => { if (isTrigger(response)) tracker.triggered = true; };
+    const onRequest = (request) => {
+      if (!tracker.triggered || !isViewLoad(request)) return;
+      tracker.urls.push(new URL(request.url()).search);
+      tracker.inFlight.add(request);
+    };
+    const onDone = (request) => { tracker.inFlight.delete(request); };
+    page.on('response', onResponse);
+    page.on('request', onRequest);
+    page.on('requestfinished', onDone);
+    page.on('requestfailed', onDone);
+    tracker.stop = () => {
+      page.off('response', onResponse);
+      page.off('request', onRequest);
+      page.off('requestfinished', onDone);
+      page.off('requestfailed', onDone);
+    };
+    return tracker;
+  }
+
+  // The view loads the tracker saw have all answered, their replies are read, and the page has applied them
+  // (no busy runtime, no pending view transition).
+  async waitForTrackedViewLoadsApplied(tracker, options = {}) {
     const timeout = Number(options.timeout || 30000);
     const deadline = Date.now() + timeout;
     let last = null;
     while (Date.now() <= deadline) {
       const observation = this.galleryPage.productionViewObserver.read();
-      if (observation.latestFullPayloadError) {
-        throw new Error(`Production view observation failed: ${observation.latestFullPayloadError}`);
-      }
       const projection = await this.galleryPage.readAppliedGalleryProjection();
       last = {
-        requestGeneration: observation.requestGeneration,
-        replyRead: observation.latestFullPayload !== null,
-        activeRequestCount: observation.activeRequestCount,
+        loads: tracker.urls,
+        inFlight: tracker.inFlight.size,
+        pendingPayloadReads: observation.pendingPayloadReadCount,
         galleryBusy: observation.galleryBusy,
         busy: projection.busy,
         pendingViewTransition: projection.pendingViewTransition,
       };
-      if (last.requestGeneration > requestGeneration && last.replyRead && !last.galleryBusy
+      if (tracker.urls.length > 0 && tracker.inFlight.size === 0 && !last.galleryBusy
         && !last.busy && !last.pendingViewTransition) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    throw new Error(`Timed out after ${timeout} ms waiting for a view load after request ${requestGeneration} `
-      + `to be applied. Last state: ${JSON.stringify(last)}`);
+    throw new Error(`Timed out after ${timeout} ms waiting for the view loads after the answer to be applied. `
+      + `Last state: ${JSON.stringify(last)}`);
   }
 
   async waitForAlbumVisibleUnderHeading(artistName, albumName, options = {}) {

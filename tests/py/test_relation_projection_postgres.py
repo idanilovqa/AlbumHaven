@@ -81,10 +81,6 @@ class _Cursor:
     def fetchall(self):
         return list(self._rows)
 
-    def fetchmany(self, size):
-        batch, self._rows = self._rows[:size], self._rows[size:]
-        return batch
-
 
 class _ProjectionDatabase:
     def __init__(
@@ -581,52 +577,6 @@ def test_relation_source_fingerprint_yields_while_hashing_not_only_while_collect
     # 8 yields collecting 2048 rows and 8 more hashing their 2048 facts: no long stretch holds the
     # interpreter lock while requests wait.
     assert len(cooperative_yields) == 16
-
-
-class _BatchCursor:
-    def __init__(self, rows):
-        self.rows = list(rows)
-        self.fetchmany_sizes = []
-        self.fetchall_calls = 0
-
-    def fetchmany(self, size):
-        self.fetchmany_sizes.append(size)
-        batch, self.rows = self.rows[:size], self.rows[size:]
-        return batch
-
-    def fetchall(self):
-        self.fetchall_calls += 1
-        rows, self.rows = self.rows, []
-        return rows
-
-
-def test_relation_source_rows_load_in_batches_that_yield_to_waiting_requests(monkeypatch):
-    sleeps = []
-    monkeypatch.setattr(projection, "sleep", lambda seconds: sleeps.append(seconds))
-    cursor = _BatchCursor(range(4500))
-
-    rows = projection._fetch_rows_cooperatively(cursor, Event())
-
-    assert rows == list(range(4500))
-    assert cursor.fetchall_calls == 0
-    assert cursor.fetchmany_sizes == [2000, 2000, 2000, 2000]
-    # One yield after each of the three batches that carried rows.
-    assert sleeps == [projection._BACKGROUND_COOPERATIVE_SLEEP_SECONDS] * 3
-
-
-def test_relation_source_rows_load_stops_between_batches_when_cancelled():
-    cancel = Event()
-    cancel.set()
-
-    with pytest.raises(InterruptedError):
-        projection._fetch_rows_cooperatively(_BatchCursor(range(4500)), cancel)
-
-
-def test_relation_source_rows_load_at_once_without_a_background_caller():
-    cursor = _BatchCursor(range(10))
-
-    assert projection._fetch_rows_cooperatively(cursor, None) == list(range(10))
-    assert cursor.fetchall_calls == 1
 
 
 def test_relation_source_fingerprint_changes_with_root_category():

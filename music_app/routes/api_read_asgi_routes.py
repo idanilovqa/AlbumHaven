@@ -52,7 +52,7 @@ from music_app.services.library_browse_postgres import (
     is_library_browse_postgres_available, problematic_detail_folders,
 )
 from music_app.services.library_watch_health import LibraryWatchHealthService
-from music_app.services import problematic_index
+from music_app.services import deferred_missing_marks, problematic_index
 from music_app.services.private_track_search import build_private_track_search_contract
 from music_app.services.library_warning_dismissals import PostgresLibraryWarningDismissals, warning_token
 from music_app.routes.bounded_json import read_bounded_json_object, JSONBodyTooLarge
@@ -600,6 +600,8 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             "duration_ms": float(library_state.get("relation_projection_duration_ms") or 0.0),
         },
         "pending_cover_refresh_after_scan": bool(library_state.get("pending_cover_refresh_after_scan")),
+        # A full scan's files not found are marked missing after it reports done (deferred_missing_marks).
+        "missing_marks_in_progress": deferred_missing_marks.in_progress(),
         "last_scan_display": format_timestamp(float(library_state.get("last_scan") or 0.0)),
         "last_error": library_state.get("last_error"),
         "covers_last_error": library_state.get("covers_last_error"),

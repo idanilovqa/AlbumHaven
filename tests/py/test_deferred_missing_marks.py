@@ -86,3 +86,17 @@ def test_requests_in_flight_get_their_turn_before_each_batch(monkeypatch):
     )
 
     assert events == ["step_aside", "batch", "step_aside", "batch"]
+
+
+def test_the_status_sees_a_queued_job_until_it_has_finished(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(deferred_missing_marks, "run", lambda *_args, **_kwargs: release.wait(10))
+
+    future = deferred_missing_marks.queue({}, _job(1), connect=lambda: _Connection([]))
+    assert deferred_missing_marks.in_progress()
+    release.set()
+    future.result(10)
+    deferred_missing_marks._EXECUTOR.submit(lambda: None).result(10)  # the done callback has run
+    assert not deferred_missing_marks.in_progress()

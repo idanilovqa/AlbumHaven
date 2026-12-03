@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import logging
+import threading
 from typing import Any
 
 from music_app.services.runtime_shutdown import create_daemon_executor, runtime_shutdown_requested
@@ -27,6 +28,9 @@ _LOGGER = logging.getLogger(__name__)
 # About 0.7 s of row rewrites and index updates per batch on the synthetic-large library.
 BATCH_FILES = 1000
 _EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-missing-marks")
+# Jobs queued and not yet finished: the library is still changing after its scan reported done.
+_PENDING_JOBS = 0
+_PENDING_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -53,7 +57,28 @@ def defer(candidates: Sequence[Mapping[str, object]]) -> bool:
 def queue(config: Mapping[str, object], job: MissingMarkJob, *, connect: Callable[[], Any],
           after_batches: Callable[[MissingMarks], object] | None = None):
     """Queue the job; returns its future. ``connect`` opens a connection whose block commits on success."""
-    return _EXECUTOR.submit(run, job, connect=connect, after_batches=after_batches)
+    global _PENDING_JOBS
+    with _PENDING_LOCK:
+        _PENDING_JOBS += 1
+    try:
+        future = _EXECUTOR.submit(run, job, connect=connect, after_batches=after_batches)
+    except BaseException:
+        _finished()
+        raise
+    future.add_done_callback(lambda _future: _finished())
+    return future
+
+
+def _finished() -> None:
+    global _PENDING_JOBS
+    with _PENDING_LOCK:
+        _PENDING_JOBS -= 1
+
+
+def in_progress() -> bool:
+    """Whether a scan's missing marks are queued or running (the status reports it)."""
+    with _PENDING_LOCK:
+        return _PENDING_JOBS > 0
 
 
 def batches(job: MissingMarkJob) -> Iterable[tuple[Mapping[str, object], ...]]:

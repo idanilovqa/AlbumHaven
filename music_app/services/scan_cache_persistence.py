@@ -8256,10 +8256,15 @@ def _persist_local_cover_selection_sql(
             true
           ) || jsonb_build_object(
             'cover_mutation_revision',
+            -- The revision _load_cover_mutation_revision_sql reads: the library row's base plus its counter (0119).
             coalesce((
               select nullif(library.libraries.metadata ->> 'cover_mutation_revision', '')::bigint
               from library.libraries
               where library.libraries.id = bootstrap_context.library_id
+            ), 0) + coalesce((
+              select library.cover_mutation_revisions.cover_mutation_revision
+              from library.cover_mutation_revisions
+              where library.cover_mutation_revisions.library_id = bootstrap_context.library_id
             ), 0) + %(cover_revision_after_write_offset)s::bigint
           )
           from album_track_files, bootstrap_context

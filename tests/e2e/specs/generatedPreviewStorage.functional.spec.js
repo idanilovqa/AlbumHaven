@@ -40,14 +40,18 @@ test.use({ authenticateFreshBrowserSession: false });
 function hashTree(root) {
   if (!fs.existsSync(root)) return {};
   const result = {};
+  // Read during a move, a preview can leave after its folder was listed, and the move then removes its emptied
+  // folder: what is gone has moved, so it is not in the tree.
+  const unlessMoved = (read) => {
+    try { return read(); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
   const visit = (directory) => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    for (const entry of unlessMoved(() => fs.readdirSync(directory, { withFileTypes: true })) || []) {
       const candidate = path.join(directory, entry.name);
       if (entry.isDirectory()) visit(candidate);
       else if (entry.isFile()) {
-        result[path.relative(root, candidate).split(path.sep).join('/')] = createHash('sha256')
-          .update(fs.readFileSync(candidate))
-          .digest('hex');
+        const bytes = unlessMoved(() => fs.readFileSync(candidate));
+        if (bytes) result[path.relative(root, candidate).split(path.sep).join('/')] = createHash('sha256').update(bytes).digest('hex');
       }
     }
   };

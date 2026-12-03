@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
+import heapq
 import json
 from threading import Event, Thread
 from time import perf_counter, sleep
@@ -37,6 +38,9 @@ _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _PROJECTION_READY_MAX_ATTEMPTS = 3
 _ARTIST_SEARCH_PROJECTION_ROWS_KEY = "_artist_search_projection_rows"
 _COOPERATIVE_YIELD_INTERVAL = 256
+# sorted() is one C call that holds the interpreter lock until it returns; runs this short each hold
+# it for a few milliseconds, and heapq.merge yields between items.
+_FINGERPRINT_SORT_RUN = 2048
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
 
 
@@ -462,7 +466,13 @@ def relation_source_fingerprint(
     # the whole array held the interpreter lock for its whole length (about a second on a CI runner
     # for 53k rows), so every request in that time waited. The bytes, and so the digest, are unchanged.
     digest = sha256(b"[")
-    for fact_index, fact in enumerate(sorted(facts)):
+    unsorted = list(facts)
+    runs = []
+    for start in range(0, len(unsorted), _FINGERPRINT_SORT_RUN):
+        if cooperate is not None:
+            cooperate()
+        runs.append(sorted(unsorted[start:start + _FINGERPRINT_SORT_RUN]))
+    for fact_index, fact in enumerate(heapq.merge(*runs)):
         if cooperate is not None and fact_index % _COOPERATIVE_YIELD_INTERVAL == 0:
             cooperate()
         if fact_index:

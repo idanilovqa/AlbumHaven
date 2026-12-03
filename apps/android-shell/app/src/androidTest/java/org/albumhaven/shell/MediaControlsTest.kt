@@ -264,6 +264,38 @@ class MediaControlsTest {
         waitShownPlaying(reopened, LONG_TRACK)
     }
 
+    /**
+     * Owner report on stable build 14: paused in the app, the media card disappeared about a minute
+     * later, with the app still in Recents (not swiped away). Paused with the page's own button and
+     * left with Home, the card stays paused, with the service running, past that minute, and the
+     * card's Play resumes the song where it was paused.
+     */
+    @Test
+    fun aSongPausedInTheAppKeepsItsMediaCardPastAMinuteInTheBackgroundAndItsPlayResumes() {
+        val app = phone.launch().also { scenario = it }
+        phone.playTrack(app, LONG_TRACK)
+        waitPlaying(LONG_TRACK, heardMs = 5_000)
+        waitShownPlaying(app, LONG_TRACK)
+        phone.tap(app, "#player-play")
+        waitPaused(app, LONG_TRACK)
+        val pausedAt = phone.playback().positionMs
+        phone.unbindPlayback()
+        phone.device.pressHome()
+
+        val since = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - since < BACKGROUND_PAUSE_MS) {
+            assertEquals("the media card in the background", MediaCard(LONG_TRACK, PlaybackState.STATE_PAUSED), phone.mediaCard())
+            assertTrue("the playback service ended", phone.playbackServiceRunning())
+            Thread.sleep(1_000)
+        }
+
+        phone.mediaCardSession()!!.transportControls.play()
+        waitUntil("the media card shows the song playing again", SERVICE_WAIT_MS) {
+            phone.mediaCard() == MediaCard(LONG_TRACK, PlaybackState.STATE_PLAYING)
+        }
+        waitUntil("output past where it was paused") { phone.playback().positionMs >= pausedAt + 2_000 }
+    }
+
     private val NativePlaybackSnapshot.currentTitle get() = items.getOrNull(currentIndex ?: -1)?.title
 
     private fun waitPlaying(title: String, heardMs: Long) = waitUntil("$title playing, ${heardMs / 1000} s heard") {
@@ -335,5 +367,7 @@ class MediaControlsTest {
         const val AFTER_REMOVAL_MS = 15_000L
         const val RECENTS_WAIT_MS = 10_000L
         const val SERVICE_WAIT_MS = 30_000L
+        /** Past the "about a minute" after which the owner's paused card disappeared. */
+        const val BACKGROUND_PAUSE_MS = 90_000L
     }
 }

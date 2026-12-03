@@ -18,7 +18,9 @@ from music_app.services.artist_family_postgres import (
 from music_app.services.cache import serialize_relation_views
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.relation_projection_builder import (
+    album_credited_artists,
     build_postgres_relation_views,
+    relation_album_facts,
 )
 
 try:  # pragma: no cover - exercised when psycopg is installed locally.
@@ -355,6 +357,129 @@ def patch_structural_relation_views(
     patched["canonical_to_aliases"] = patched_canonical_to_aliases
     patched["folder_related"] = patched_folder_related
     return patched
+
+
+def _names_by_key(names: set[str]) -> dict[str, str]:
+    return {
+        str(name or "").strip().casefold(): str(name or "").strip()
+        for name in names
+        if str(name or "").strip()
+    }
+
+
+def structural_alias_folds(
+    relation_views: Mapping[str, object],
+    *,
+    source_artist_names: set[str],
+    destination_artist_names: set[str],
+) -> dict[str, str] | None:
+    """The typo aliases an edit renames to their own canonical artist, or None for any other edit.
+
+    A fold leaves the album in the same alias group: families, related artists and sidebar
+    families are kept under canonical names, so only the group's aliases and count can change.
+    """
+    alias_to_canonical = relation_views.get("alias_to_canonical")
+    canonical_to_aliases = relation_views.get("canonical_to_aliases")
+    if not isinstance(alias_to_canonical, Mapping) or not isinstance(canonical_to_aliases, Mapping):
+        return None
+    sources = _names_by_key(source_artist_names)
+    destinations = _names_by_key(destination_artist_names)
+    canonical_by_alias = {str(alias).strip(): str(canonical).strip() for alias, canonical in alias_to_canonical.items()}
+    folds: dict[str, str] = {}
+    for key, source in sources.items():
+        if key in destinations:
+            continue
+        canonical = canonical_by_alias.get(source, "")
+        if (
+            not canonical
+            or canonical.casefold() == key
+            or destinations.get(canonical.casefold()) != canonical
+            or source not in {str(alias).strip() for alias in canonical_to_aliases.get(canonical) or []}
+        ):
+            return None
+        folds[source] = canonical
+    if not folds or not set(destinations) <= set(sources) | {canonical.casefold() for canonical in folds.values()}:
+        return None
+    # A typo is never a family member under its own name; if it is, the projection says otherwise.
+    typo_keys = {source.casefold() for source in folds}
+    if (
+        _mapping_values_contain_artist(relation_views.get("family_to_artists"), typo_keys)
+        or not _affected_folder_relations_are_empty(relation_views.get("folder_related"), typo_keys)
+        or _relation_value_contains_artist(relation_views.get("sidebar_families"), typo_keys)
+    ):
+        return None
+    return folds
+
+
+def fold_structural_alias_relation_views(
+    relation_views: Mapping[str, object],
+    *,
+    folds: Mapping[str, str],
+    artist_album_counts: Mapping[str, int],
+    orphaned_source_names: set[str],
+) -> dict[str, object]:
+    """The views after [folds], with each affected group recounted from [artist_album_counts].
+
+    A typo no album, track or featured credit uses any more leaves its group, but only from a
+    group of just it and its canonical artist: in a larger group it may be what joined the others.
+    """
+    patched = dict(relation_views)
+    alias_to_canonical = dict(relation_views.get("alias_to_canonical") or {})
+    canonical_to_aliases = {
+        str(canonical): list(aliases)
+        for canonical, aliases in (relation_views.get("canonical_to_aliases") or {}).items()
+    }
+    orphaned_keys = {str(name).strip().casefold() for name in orphaned_source_names}
+    counts: dict[str, int] = {}
+    for canonical in sorted(set(folds.values())):
+        group = [str(alias).strip() for alias in canonical_to_aliases.get(canonical) or []]
+        leaving = {source for source, target in folds.items() if target == canonical and source.casefold() in orphaned_keys}
+        if leaving and set(group) - leaving - {canonical}:
+            raise TargetedRelationPatchUnsupported("A typo leaving its group may join other aliases.")
+        remaining = [alias for alias in group if alias not in leaving]
+        count = sum(int(artist_album_counts.get(alias, 0)) for alias in remaining)
+        if count <= 0 or canonical not in remaining:
+            raise TargetedRelationPatchUnsupported("The folded group has no albums left.")
+        for alias in leaving:
+            alias_to_canonical.pop(alias, None)
+        canonical_to_aliases[canonical] = sorted(remaining, key=str.casefold)
+        counts[canonical] = count
+    sidebar = []
+    for entry in relation_views.get("artists_sidebar") or []:
+        if not isinstance(entry, Mapping):
+            raise TargetedRelationPatchUnsupported("Artist sidebar entries are incomplete.")
+        artist = str(entry.get("artist") or "").strip()
+        sidebar.append({"artist": artist, "count": counts.pop(artist, int(entry.get("count") or 0))})
+    if counts:
+        raise TargetedRelationPatchUnsupported("A folded canonical artist has no sidebar entry.")
+    patched["artists_sidebar"] = sidebar
+    patched["alias_to_canonical"] = alias_to_canonical
+    patched["canonical_to_aliases"] = canonical_to_aliases
+    return patched
+
+
+def relation_artist_album_counts(rows: list[object], artist_names: set[str]) -> dict[str, int]:
+    """Albums crediting each named artist, counted as the full build counts them."""
+    # lower(), not casefold(): the keys are matched by Postgres lower() too.
+    keys = {str(name or "").strip().lower() for name in artist_names if str(name or "").strip()}
+    counts: dict[str, int] = {}
+    for album in relation_album_facts(rows):
+        for artist in album_credited_artists(album):
+            if artist.lower() in keys:
+                counts[artist] = counts.get(artist, 0) + 1
+    return counts
+
+
+def load_relation_artist_album_counts(connection: Any, artist_names: set[str]) -> dict[str, int]:
+    """Reads only the albums that credit [artist_names] (by owner, album artist or featured)."""
+    keys = sorted({str(name or "").strip().lower() for name in artist_names if str(name or "").strip()})
+    if not keys:
+        return {}
+    rows = connection.execute(
+        load_relation_source_rows_for_artists_sql(),
+        {"artist_keys": keys},
+    ).fetchall()
+    return relation_artist_album_counts(list(rows), set(keys))
 
 
 def relation_projection_stale_reason(scan_cache: object) -> str:
@@ -1320,6 +1445,47 @@ def load_relation_alias_source_rows_sql() -> str:
         from album_facts
         join live_files on live_files.album_id = album_facts.album_id;
     """
+
+
+_RELATION_SOURCE_TARGET_CTES = """
+        target_artist_ids as (
+          select library.local_artists.id
+          from bootstrap_context
+          cross join unnest(%(artist_keys)s::text[]) as target(artist_key)
+          join library.local_artists
+            on library.local_artists.library_id = bootstrap_context.library_id
+           and lower(btrim(coalesce(library.local_artists.name, ''))) = target.artist_key
+        ),
+        target_albums as (
+          select library.local_albums.id as album_id
+          from library.local_albums
+          where library.local_albums.artist_id in (select id from target_artist_ids)
+          union
+          select library.local_albums.id
+          from bootstrap_context
+          cross join unnest(%(artist_keys)s::text[]) as target(artist_key)
+          join library.local_albums
+            on library.local_albums.library_id = bootstrap_context.library_id
+           and lower(btrim(coalesce(library.local_albums.metadata ->> 'album_artist', ''))) = target.artist_key
+          union
+          select library.local_album_featured_artists.album_id
+          from library.local_album_featured_artists
+          where library.local_album_featured_artists.artist_id in (select id from target_artist_ids)
+        ),"""
+_RELATION_SOURCE_LIVE_FILES_FILTER = "          where library.local_tracks.album_id is not null\n"
+
+
+def load_relation_source_rows_for_artists_sql() -> str:
+    """The full build's source rows, for only the albums crediting %(artist_keys)s (lower-cased)."""
+    sql = load_relation_source_rows_sql()
+    head, tail = sql.split("        live_files as not materialized (", 1)
+    tail = tail.replace(
+        _RELATION_SOURCE_LIVE_FILES_FILTER,
+        _RELATION_SOURCE_LIVE_FILES_FILTER
+        + "            and library.local_tracks.album_id in (select album_id from target_albums)\n",
+        1,
+    )
+    return head + _RELATION_SOURCE_TARGET_CTES.lstrip("\n") + "\n        live_files as not materialized (" + tail
 
 
 def load_relation_source_rows_sql() -> str:

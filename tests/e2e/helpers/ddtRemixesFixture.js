@@ -29,8 +29,10 @@ export const REMIXES_SPLIT_FILENAMES = Object.freeze(REMIXES_FILENAMES.slice(0, 
 const ALLOWED_PROFILES = ['synthetic-large-library'];
 const REQUEST_TIMEOUT_MS = 120000;
 
+// A payload names a track by its reference and gives the file's name beside it (`file_name`, from the track
+// reference boundary); a payload that still carries a path gives the name as its last part.
 export function trackFilename(track) {
-  return String(track?.filename || String(track?.path || '').split(/[\\/]/u).pop() || '').trim();
+  return String(track?.file_name || track?.filename || String(track?.path || '').split(/[\\/]/u).pop() || '').trim();
 }
 
 function remixesDirectory() {

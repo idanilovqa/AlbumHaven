@@ -1,6 +1,7 @@
-"""Warm request pools on a throwaway database (11-25): each request-path pool keeps its minimum open past the
-idle timeout, and the start-up warm-up runs every workload's first-request reads on each kept connection,
-read-only and without a failure, before the first request borrows one."""
+"""Warm request pools on a throwaway database (11-25): each request-path pool, and each pool a user's save
+leases from (FTC-TAGS-032P), keeps its minimum open past the idle timeout, and the start-up warm-up runs every
+workload's first-request reads on each kept connection, read-only and without a failure, before the first
+request borrows one."""
 import collections
 import contextlib
 import logging
@@ -17,7 +18,11 @@ from tests.py.test_isolated_postgres_live import (
     _finish_live_startup,
 )
 
-_WARM_WORKLOADS = ("browse", "default", "cover-references", "cover_inventory")
+# Pool key suffix (workload, then a nested lease's depth) -> connections it keeps.
+_WARM_POOLS = {
+    ("browse",): 2, ("default",): 2, ("cover-references",): 2, ("cover_inventory",): 2, ("track-references",): 2,
+    ("session",): 1, ("save",): 1, ("save", 1): 1, ("browse", 1): 1,
+}
 
 
 def _entry(music_dir, relative, number):
@@ -104,8 +109,8 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
 
     with _statements_by_connection() as executed:
         postgres_connections.prewarm_connection_pool(runtime_url, warmers=first_request_warmers(config))
-        pools = {workload: postgres_connections._pools[(runtime_url, workload)] for workload in _WARM_WORKLOADS}
-        kept = {workload: list(pool._pool) for workload, pool in pools.items()}
+        pools = {key: postgres_connections._pools[(runtime_url, *key)] for key in _WARM_POOLS}
+        kept = {key: list(pool._pool) for key, pool in pools.items()}
 
     assert not [record.getMessage() for record in caplog.records], "every warm-up read succeeds read-only"
     listed = {
@@ -113,20 +118,23 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
         "default": _get_for_album_context_sql(),
         "cover-references": "select library_id, private_path, kind, reference from library.cover_references",
         "cover_inventory": "from library.local_cover_inventory_contexts",
+        "track-references": "from library.track_references",
+        # A save's track and file reads; its session lease's connection is never reused, so never warmed.
+        "save": "with edited_files as materialized",
     }
-    for workload, connections in kept.items():
-        assert len(connections) >= postgres_connections.POOL_MIN_CONNECTIONS
-        runs = [executed[id(connection)] for connection in connections]
-        for statements in runs:
-            assert any(listed[workload] in statement for statement in statements), (workload, statements)
+    for key, connections in kept.items():
+        if key[0] == "session":
+            continue  # Checked below: it replaces the connection the warm-up returned in the background.
+        assert len(connections) >= _WARM_POOLS[key], key
+        for connection in connections:
+            statements = executed[id(connection)]
+            assert any(listed[key[0]] in statement for statement in statements), (key, statements)
 
     # The first request borrows a connection that already ran its reads.
     with postgres_connections.pooled_connection(runtime_url, workload="browse") as first_request:
-        assert id(first_request) in {id(connection) for connection in kept["browse"]}
+        assert id(first_request) in {id(connection) for connection in kept[("browse",)]}
 
-    # Idle past several idle periods: every request pool still holds its minimum, and nothing more.
+    # Idle past several idle periods: every warm pool still holds its minimum, and nothing more.
     time.sleep(1.5)
-    assert {workload: pool.get_stats()["pool_size"] for workload, pool in pools.items()} == dict.fromkeys(
-        _WARM_WORKLOADS, postgres_connections.POOL_MIN_CONNECTIONS
-    )
-    assert _app_backends(setup_url, runtime_url) == len(_WARM_WORKLOADS) * postgres_connections.POOL_MIN_CONNECTIONS
+    assert {key: pool.get_stats()["pool_size"] for key, pool in pools.items()} == _WARM_POOLS
+    assert _app_backends(setup_url, runtime_url) == sum(_WARM_POOLS.values())

@@ -85,13 +85,12 @@ class WriteFootprintProbe:
     """Owns the probe triggers in one isolated database for one contract run."""
 
     def __init__(self, setup_url: str, runtime_url: str):
-        resolved = isolatedPostgres.resolve_isolated_database_urls(
+        self.setup_url, _runtime_url = isolatedPostgres.resolve_isolated_database_urls(
             {
                 isolatedPostgres.SETUP_DATABASE_ENV: setup_url,
                 isolatedPostgres.RUNTIME_DATABASE_ENV: runtime_url,
             }
         )
-        self.setup_url, self.runtime_url = resolved
         self.database_name = isolatedPostgres._database_name(setup_url)
         self.roles = {isolatedPostgres._database_role(setup_url), isolatedPostgres._database_role(runtime_url)}
         self.nonce = uuid.uuid4().hex

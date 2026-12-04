@@ -52,10 +52,9 @@ class Contract:
 class FootprintLibrary:
     """A migrated isolated library: owned albums plus a growing set of unrelated ones."""
 
-    def __init__(self, setup_url: str, runtime_url: str, music_root: Path):
+    def __init__(self, runtime_url: str, music_root: Path):
         from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
-        self.setup_url, self.runtime_url = setup_url, runtime_url
         self.root = {"id": _ROOT_ID, "path": str(music_root), "layout_mode": "artist", "category": "main_library_roots"}
         self.config = {
             "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "MUSIC_DIR": str(music_root), "APP_NAME": "Album Haven",
@@ -177,13 +176,10 @@ def _cover_selection_save(library: FootprintLibrary) -> object:
     )
 
 
-
-
 CONTRACTS = {
     "save_snapshot": Contract(
         "scan publication save_snapshot",
-        ("py:services/state.py#refresh_library_for_state", "py:services/state.py#_hydrate_library_state_worker",
-         "py:services/state.py#refresh_relation_views_for_state"),
+        ("py:services/state.py#_hydrate_library_state_worker", "py:services/state.py#refresh_relation_views_for_state"),
         "Snapshot Album", _save_snapshot,
     ),
     "edit_tags_save": Contract(
@@ -242,9 +238,9 @@ def write_footprints(tmp_path_factory):
         connection.commit()
     isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
     probe = WriteFootprintProbe(setup_url, runtime_url)
-    library = FootprintLibrary(setup_url, runtime_url, tmp_path_factory.mktemp("footprint") / "Music")
+    library = FootprintLibrary(runtime_url, tmp_path_factory.mktemp("footprint") / "Music")
     patches = pytest.MonkeyPatch()
-    results: dict[str, dict[str, WriteFootprint] | BaseException] = {key: {} for key in CONTRACTS}
+    results: dict[str, dict[int, WriteFootprint] | BaseException] = {key: {} for key in CONTRACTS}
     try:
         PostgresLibraryRootSettingsStore(library.config).save_settings(
             {"main_library_roots": [library.root], "hoarding_library_roots": [], "new_arrivals_roots": []}

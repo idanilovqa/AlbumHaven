@@ -323,13 +323,12 @@ def write_footprint_violations(
     large: int,
     small_footprint: WriteFootprint,
     large_footprint: WriteFootprint,
-    grace: Mapping[str, int] = WRITE_FOOTPRINT_GRACE,
 ) -> list[str]:
     """Row width and WAL bytes must stay flat between the two library sizes."""
     if not (0 < small < large):
         raise ValueError(f"{contract}: write footprint needs 0 < small < large")
     violations = []
-    for metric, allowed in grace.items():
+    for metric, allowed in WRITE_FOOTPRINT_GRACE.items():
         before, after = getattr(small_footprint, metric), getattr(large_footprint, metric)
         if after - before > allowed:
             where = f" (widest row in {large_footprint.widest_table})" if metric == "max_row_bytes" else ""

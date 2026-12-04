@@ -12,6 +12,9 @@ export class UtilityRulesActions {
       if (state.utility?.rulesLoading) return false;
       const ruleCount = document.querySelectorAll(selectors.listItemSelector).length;
       if (ruleCount === 0) {
+        // "Loading rules..." uses the same empty-state markup and paints before the read starts; only a
+        // settled read makes an empty list an answer (FTC-UTIL-RULES-002/002P took the loading frame as ready).
+        if (!state.utility.rulesLoaded && !state.utility.rulesLoadFailed) return false;
         return Boolean(document.querySelector(selectors.listEmptyStateSelector))
           && Boolean(document.querySelector(selectors.detailEmptyStateSelector));
       }

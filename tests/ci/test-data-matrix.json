@@ -8967,6 +8967,51 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/triggerAnchorSurface.spec.js",
+    "case": "a mobile row menu joins its trigger without a seam at native scale 1.25",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a mobile row menu joins its trigger without a seam at native scale 1.25"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/triggerAnchorSurface.spec.js",
+    "case": "a mobile row menu joins its trigger without a seam at native scale 1.75",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a mobile row menu joins its trigger without a seam at native scale 1.75"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/triggerAnchorSurface.spec.js",
+    "case": "a mobile row menu joins its trigger without a seam at native scale 2.625",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a mobile row menu joins its trigger without a seam at native scale 2.625"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/triggerAnchorSurface.spec.js",
     "case": "Artist Info open anchor uses its panel surface without a bottom divider",
     "profile": null,
     "setupScope": "suite",

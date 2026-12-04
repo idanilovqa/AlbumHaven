@@ -6752,6 +6752,7 @@ def test_postgres_direct_search_queues_visible_covers_before_family_and_non_albu
         "_load_relation_alias_maps",
         lambda **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
     )
+    monkeypatch.setattr(repository, "_load_search_alias_maps", lambda _query, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(repository, "_load_exact_artist_match", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(
         repository,
@@ -9603,6 +9604,7 @@ def test_postgres_search_owned_snapshot_rolls_back_and_closes_on_loader_failure(
         "_load_relation_alias_maps",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("alias loader failed")),
     )
+    monkeypatch.setattr(repository, "_load_search_alias_maps", lambda _query, **_kwargs: (_ for _ in ()).throw(RuntimeError("alias loader failed")))
 
     with pytest.raises(RuntimeError, match="alias loader failed"):
         repository.build_search_payload(query_params={"q": "joseph"})
@@ -18538,6 +18540,10 @@ def test_postgres_search_batch_loads_private_album_rating_overlays(monkeypatch):
     repository = browse_module.PostgresLibraryBrowseRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
         connect=lambda _database_url: SearchConnection(),
+    )
+    monkeypatch.setattr(
+        repository, "_load_search_alias_maps",
+        lambda _query, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
     )
     monkeypatch.setattr(
         repository._inventory_repository,

@@ -17,7 +17,7 @@ import re
 from threading import Event, Lock, Timer
 from time import perf_counter, thread_time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, TypeVar
 
 from config import PERSISTENCE_BACKEND_POSTGRES
 from music_app.routes.api_rules_helpers import (
@@ -1022,7 +1022,8 @@ class PostgresLibraryBrowseRepository:
             return None
         if loose_track_store.waiting_marks(connection, at_most=1):
             return None
-        relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+        # Keyed: the alias names the query can match, then the candidates' own artists.
+        relation_alias_maps = self._load_search_alias_maps(query, connection=connection)
         alias_to_canonical = relation_alias_maps["alias_to_canonical"]
         canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
         alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
@@ -1043,6 +1044,7 @@ class PostgresLibraryBrowseRepository:
             limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
         )
         if candidates:
+            _include_loose_candidate_artists(relation_alias_maps, candidates)
             _entries, library_entries = _non_album_entries_from_inventory_candidates(
                 candidates,
                 visible_library_categories=[],
@@ -1856,14 +1858,23 @@ class PostgresLibraryBrowseRepository:
             selected_subphase_ms["selected_support_state"] = (
                 perf_counter() - support_state_started_at
             ) * 1000
-        alias_to_canonical = dict(relation_alias_maps.get("alias_to_canonical") or {})
-        canonical_to_aliases = dict(relation_alias_maps.get("canonical_to_aliases") or {})
+        # A search's keyed alias maps grow as this payload loads rows, so they are used as they are, never copied.
+        keyed_aliases = callable(relation_alias_maps.get("include_names"))
+        alias_to_canonical = (
+            relation_alias_maps["alias_to_canonical"] if keyed_aliases
+            else dict(relation_alias_maps.get("alias_to_canonical") or {})
+        )
+        canonical_to_aliases = (
+            relation_alias_maps["canonical_to_aliases"] if keyed_aliases
+            else dict(relation_alias_maps.get("canonical_to_aliases") or {})
+        )
         cached_primary_aliases = relation_alias_maps.get(
             "primary_alias_to_canonical"
         )
         selected_artist_alias_to_canonical = (
             dict(cached_primary_aliases)
             if isinstance(cached_primary_aliases, Mapping)
+            else _RootBrowseAliasView(alias_to_canonical) if keyed_aliases
             else _root_browse_alias_to_canonical(alias_to_canonical)
         )
         selected_artist = _canonical_artist_name(
@@ -1886,14 +1897,14 @@ class PostgresLibraryBrowseRepository:
             not selected_artist_name_matches_query
             or _search_missing_album_rows is None
         ):
-            loaded_search_rows = self._load_search_rows(
+            loaded_search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                 query,
                 view_state,
                 alias_to_canonical=alias_to_canonical,
                 canonical_to_aliases=canonical_to_aliases,
                 include_missing=True,
                 connection=_connection,
-            )
+            ))
             if _search_missing_album_rows is None:
                 _search_missing_album_rows = list(
                     getattr(loaded_search_rows, "missing_album_rows", [])
@@ -1912,6 +1923,7 @@ class PostgresLibraryBrowseRepository:
             alias_to_canonical=alias_to_canonical,
             canonical_to_aliases=canonical_to_aliases,
             connection=_connection,
+            include_alias_names=relation_alias_maps.get("include_names"),
         )
         from music_app.services.relation_projection_postgres import UNPUBLISHED_PROJECTION_REASONS
 
@@ -1964,19 +1976,19 @@ class PostgresLibraryBrowseRepository:
                     }
                 ]
                 if query_search_rows is not None and not related_artist_name_query
-                else self._load_selected_artist_preview_rows(
+                else _with_alias_names(relation_alias_maps, self._load_selected_artist_preview_rows(
                     selected_artist_scope,
                     view_state,
                     album_limit=None,
                     connection=_connection,
-                )
+                ))
             )
         else:
-            rows = self._load_selected_artist_rows(
+            rows = _with_alias_names(relation_alias_maps, self._load_selected_artist_rows(
                 selected_artist_scope,
                 view_state,
                 connection=_connection,
-            )
+            ))
         rows = _canonicalize_artist_rows(
             rows,
             selected_artist_alias_to_canonical,
@@ -2006,10 +2018,10 @@ class PostgresLibraryBrowseRepository:
                 (
                     _search_missing_album_rows
                     if _search_missing_album_rows is not None
-                    else self._load_missing_album_rows(
+                    else _with_alias_names(relation_alias_maps, self._load_missing_album_rows(
                         artist_names=selected_artist_scope,
                         connection=_connection,
-                    )
+                    ))
                 ),
                 view_state=view_state,
                 query=(
@@ -2066,7 +2078,7 @@ class PostgresLibraryBrowseRepository:
         if selected_subphase_ms is not None:
             family_preview_started_at = perf_counter()
         family_preview_rows = (
-            self._load_artist_preview_rows(
+            _with_alias_names(relation_alias_maps, self._load_artist_preview_rows(
                 [
                     artist
                     for artist in _expanded_artist_name_list(
@@ -2081,7 +2093,7 @@ class PostgresLibraryBrowseRepository:
                 view_state,
                 connection=_connection,
                 family_only=True,
-            )
+            ))
             if family_artists
             else []
         )
@@ -2209,14 +2221,14 @@ class PostgresLibraryBrowseRepository:
                 search_sidebar_artist_groups = list(_search_sidebar_artist_groups)
             else:
                 if loaded_search_rows is None:
-                    loaded_search_rows = self._load_search_rows(
+                    loaded_search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                         query,
                         view_state,
                         alias_to_canonical=alias_to_canonical,
                         canonical_to_aliases=canonical_to_aliases,
                         include_missing=True,
                         connection=_connection,
-                    )
+                    ))
                 canonical_query_rows = _canonicalize_artist_rows(loaded_search_rows, alias_to_canonical)
                 query_missing_album_rows = list(getattr(loaded_search_rows, "missing_album_rows", []))
                 search_sidebar_artist_groups = _search_tree_artist_groups(
@@ -2728,7 +2740,8 @@ class PostgresLibraryBrowseRepository:
         omit_sidebar = _request_flag(params.get("omit_sidebar"))
 
         aliases_started_at = started_at
-        relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+        # By key: the names the query can match now, the names its rows show as they load (owner, 12-04).
+        relation_alias_maps = self._load_search_alias_maps(query, connection=connection)
         alias_to_canonical = relation_alias_maps["alias_to_canonical"]
         canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
         search_rows: _SearchPreviewRows | None = None
@@ -2787,14 +2800,14 @@ class PostgresLibraryBrowseRepository:
                 )
             if exact_artist_match and _multi_values(params, "category"):
                 search_rows_started_at = perf_counter()
-                search_rows = self._load_search_rows(
+                search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                     query,
                     view_state,
                     alias_to_canonical=alias_to_canonical,
                     canonical_to_aliases=canonical_to_aliases,
                     include_missing=True,
                     connection=connection,
-                )
+                ))
                 search_rows_elapsed_ms = (
                     perf_counter() - search_rows_started_at
                 ) * 1000
@@ -2827,16 +2840,16 @@ class PostgresLibraryBrowseRepository:
                 if search_rows is None:
                     search_rows_started_at = perf_counter()
                     search_rows = (
-                        self._load_search_rows(
+                        _with_alias_names(relation_alias_maps, self._load_search_rows(
                             query,
                             view_state,
                             alias_to_canonical=alias_to_canonical,
                             canonical_to_aliases=canonical_to_aliases,
                             include_missing=True,
                             connection=connection,
-                        )
+                        ))
                         if any(character.isalnum() for character in query)
-                        else self._load_artist_preview_rows(
+                        else _with_alias_names(relation_alias_maps, self._load_artist_preview_rows(
                             _expanded_artist_name_list(
                                 exact_artist_scope,
                                 alias_to_canonical,
@@ -2844,7 +2857,7 @@ class PostgresLibraryBrowseRepository:
                             ),
                             view_state,
                             connection=connection,
-                        )
+                        ))
                     )
                     sidebar_search_rows_ms = (
                         perf_counter() - search_rows_started_at
@@ -2970,14 +2983,14 @@ class PostgresLibraryBrowseRepository:
         ) * 1000
         if search_rows is None:
             search_rows_started_at = perf_counter()
-            search_rows = self._load_search_rows(
+            search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                 query,
                 view_state,
                 alias_to_canonical=alias_to_canonical,
                 canonical_to_aliases=canonical_to_aliases,
                 include_missing=True,
                 connection=connection,
-            )
+            ))
             phase_ms["search_rows"] = (
                 phase_ms.get("search_rows", 0.0)
                 + (perf_counter() - search_rows_started_at) * 1000
@@ -3037,6 +3050,7 @@ class PostgresLibraryBrowseRepository:
             alias_to_canonical=alias_to_canonical,
             canonical_to_aliases=canonical_to_aliases,
             connection=connection,
+            include_alias_names=relation_alias_maps.get("include_names"),
         ) if selected_artist else {
             "family_artists": [],
             "alias_to_canonical": {},
@@ -3049,7 +3063,7 @@ class PostgresLibraryBrowseRepository:
         family_artists = list(family_context["family_artists"])
         missing_family_artists = family_artists
         family_preview_rows = (
-            self._load_artist_preview_rows(
+            _with_alias_names(relation_alias_maps, self._load_artist_preview_rows(
                 _expanded_artist_name_list(
                     missing_family_artists,
                     alias_to_canonical,
@@ -3058,7 +3072,7 @@ class PostgresLibraryBrowseRepository:
                 view_state,
                 connection=connection,
                 family_only=True,
-            )
+            ))
             if selected_artist and missing_family_artists
             else []
         )
@@ -4546,6 +4560,45 @@ class PostgresLibraryBrowseRepository:
             for name in artist_names
         }
 
+    def _load_search_alias_maps(self, query: str, *, connection: Any) -> dict[str, object]:
+        """The alias maps of a search, read by key: the names its query can match now, and the names its rows,
+        family and chips show as it loads them (``include_names``). Only a projection that is not current yet
+        (a library still on its legacy copy, or one not proven compatible) serves the whole maps, as before."""
+        from music_app.services.relation_projection_postgres import relation_projection_stale_reason
+        from music_app.services.search_alias_maps import KeyedAliasMaps
+
+        cursor = connection.execute(_relation_alias_maps_sql(include_sections=False))
+        if callable(getattr(cursor, "fetchone", None)):
+            status = _row_mapping(cursor.fetchone())
+        else:
+            status = _row_mapping(next(iter(getattr(cursor, "fetchall", list)() or []), None))
+        if status.get("projection_current") is not True:
+            return self._load_relation_alias_maps(connection=connection)
+        maps = KeyedAliasMaps(connection)
+        if query:
+            maps.include_query(query)
+        relation_views = {
+            "alias_to_canonical": maps.alias_to_canonical,
+            "canonical_to_aliases": maps.canonical_to_aliases,
+            "artists": [],
+            "artists_sidebar": [],
+            "family_to_artists": {},
+            "folder_related": {},
+            "sidebar_families": [],
+        }
+        return {
+            "alias_to_canonical": maps.alias_to_canonical,
+            "canonical_to_aliases": maps.canonical_to_aliases,
+            "projection_stale_reason": relation_projection_stale_reason({
+                "relation_views": relation_views,
+                "relation_projection": _row_json_mapping(status.get("relation_projection")),
+            }),
+            "projection_structure_complete": True,
+            "projection_snapshot_missing": status.get("projection_snapshot_missing") is True,
+            "include_names": maps.include_names,
+            "keyed_alias_maps": maps,
+        }
+
     def _load_relation_alias_maps(self, *, connection: Any | None = None) -> dict[str, object]:
         if connection is not None:
             return self._read_relation_alias_maps(connection)
@@ -5421,6 +5474,19 @@ def non_album_search_text(candidates: Iterable[Mapping[str, object]]) -> tuple[s
 def _like_contains(text: str) -> str:
     """A LIKE pattern that matches ``text`` anywhere, literally (the default escape is a backslash)."""
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _include_loose_candidate_artists(
+    relation_alias_maps: Mapping[str, object], candidates: Iterable[object],
+) -> None:
+    """Keyed alias maps read the artists loose-track candidates show before they are grouped."""
+    from music_app.services.search_alias_maps import include_alias_names
+
+    if callable(relation_alias_maps.get("include_names")):
+        include_alias_names(relation_alias_maps, {
+            str(entry.get("album_artist") or entry.get("artist") or "").strip()
+            for entry in map(_non_album_entry_from_inventory_candidate, map(_row_mapping, candidates))
+        } - {""})
 
 
 def _non_album_entries_from_inventory_candidates(
@@ -8487,6 +8553,8 @@ def _problematic_summary_search_text(album: Mapping[str, object]) -> str:
 _PROBLEMATIC_INDEX_CURSOR_GENERATION = -1
 
 
+_T = TypeVar("_T")
+
 _LOCAL_LIBRARY_ID_SQL = """
     select libraries.id
     from app.bootstrap_owners owners
@@ -9051,6 +9119,32 @@ def _servable_root_alias_to_canonical(
     return _root_browse_alias_to_canonical(relation_alias_maps["alias_to_canonical"])
 
 
+class _RootBrowseAliasView(Mapping):
+    """``_root_browse_alias_to_canonical`` of keyed alias maps, kept live as they grow."""
+
+    def __init__(self, alias_to_canonical: Mapping[str, object]) -> None:
+        self._source = alias_to_canonical
+
+    def __getitem__(self, alias: str) -> object:
+        from music_app.services.selected_artist_membership import collaboration_alias_of
+
+        canonical = self._source[alias]
+        if not str(alias or "").strip() or collaboration_alias_of(alias, canonical):
+            raise KeyError(alias)
+        return canonical
+
+    def __iter__(self):
+        from music_app.services.selected_artist_membership import collaboration_alias_of
+
+        return (
+            alias for alias, canonical in list(self._source.items())
+            if str(alias or "").strip() and not collaboration_alias_of(alias, canonical)
+        )
+
+    def __len__(self) -> int:
+        return sum(1 for _alias in self)
+
+
 def _root_browse_alias_to_canonical(
     alias_to_canonical: Mapping[str, object],
 ) -> dict[str, object]:
@@ -9188,6 +9282,17 @@ def _artist_identity_to_canonical(
             if identity_key:
                 identity_to_canonical.setdefault(identity_key, canonical_name)
     return identity_to_canonical
+
+
+def _with_alias_names(relation_alias_maps: Mapping[str, object] | None, rows: _T) -> _T:
+    """``rows``, after keyed alias maps have read the names they show (whole maps already hold them)."""
+    from music_app.services.search_alias_maps import include_alias_names, row_artist_names
+
+    if callable((relation_alias_maps or {}).get("include_names")):
+        include_alias_names(relation_alias_maps, row_artist_names(
+            _row_mapping(row) for row in [*(rows or []), *getattr(rows, "missing_album_rows", [])]
+        ))
+    return rows
 
 
 def _canonicalize_artist_rows(
@@ -9405,6 +9510,7 @@ def _selected_artist_family_context_from_state(
     alias_to_canonical: Mapping[str, object] | None = None,
     canonical_to_aliases: Mapping[str, object] | None = None,
     connection: Any | None = None,
+    include_alias_names: Callable[[Iterable[object]], None] | None = None,
 ) -> dict[str, object]:
     artist = str(selected_artist or "").strip()
     if not artist:
@@ -9455,6 +9561,9 @@ def _selected_artist_family_context_from_state(
         else postgres_canonical_to_aliases
     )
     postgres_family_artists = list(postgres_family_projection.get("family_artists") or [])
+    if include_alias_names is not None:
+        # Keyed alias maps read the family's names before anything groups them.
+        include_alias_names([artist, projection_artist, *postgres_family_artists])
     postgres_projection_loaded = bool(postgres_family_projection.get("loaded"))
     family_artists = (
         _membership_selected_artist_family_artists(
@@ -13474,7 +13583,9 @@ def _relation_alias_maps_cache_identity_sql() -> str:
     """
 
 
-def _relation_alias_maps_sql() -> str:
+def _relation_alias_maps_sql(*, include_sections: bool = True) -> str:
+    from music_app.services.relation_projection_builder import CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY
+
     # Only the two alias sections, read straight from their projection entries: building all seven
     # sections with library.local_relation_views cost 640 ms per cache miss on a 6k-artist library.
     # The case analysis is local_relation_views' own: a current projection serves its entries, a
@@ -13490,8 +13601,10 @@ def _relation_alias_maps_sql() -> str:
         when relation_snapshot.projection_started then '{{}}'::jsonb
         else coalesce(relation_snapshot.metadata #> '{{scan_cache,relation_views,{section}}}', '{{}}'::jsonb)
       end as {section}"""
-        for section in sections
+        for section in (sections if include_sections else ())
     )
+    if section_sql:
+        section_sql += ","
     legacy_structure_sql = "\n        and ".join(
         f"jsonb_typeof(relation_snapshot.metadata #> '{{scan_cache,relation_views,{section}}}') = '{kind}'"
         for section, kind in (
@@ -13520,8 +13633,8 @@ def _relation_alias_maps_sql() -> str:
               select 1 from library.local_relation_projection_state state
               join library.local_relation_compatibility_state compatibility using (library_id)
               where state.library_id = library.libraries.id
-                and compatibility.current_semantics = 'current-v11-explicit-collaboration'
-                and compatibility.legacy_semantics = 'legacy-v11-broad-aliases'
+                and compatibility.current_semantics = '{CURRENT_ALIAS_POLICY}'
+                and compatibility.legacy_semantics = '{LEGACY_ALIAS_POLICY}'
                 and compatibility.source_fingerprint = state.source_fingerprint
                 and compatibility.last_publication_xid = state.last_publication_xid
             ) as projection_current,
@@ -13540,7 +13653,8 @@ def _relation_alias_maps_sql() -> str:
       )::text || coalesce((select state.last_publication_xid::text
         from library.local_relation_projection_state state
         where state.library_id = relation_snapshot.id), '')) as relation_alias_fingerprint,
-{section_sql},
+      relation_snapshot.projection_current,
+{section_sql}
       coalesce(
         relation_snapshot.metadata #> '{{scan_cache,relation_projection}}',
         '{{}}'::jsonb

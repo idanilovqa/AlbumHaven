@@ -19911,6 +19911,8 @@ def test_live_watcher_event_without_relation_changes_keeps_published_families(
     def assert_families_kept():
         current = _published_relation_projection(fixture)
         assert not projections.relation_projection_stale_reason(current)
+        # The commit published its own album: nothing waits in the journal for a later drain.
+        assert not current['normalized_relation_dirty']
         assert current['relation_views'] == before['relation_views']
         assert current['relation_projection'] == before['relation_projection']
         assert current['relations_last_built'] == before['relations_last_built']

@@ -142,7 +142,7 @@ def finalize_post_scan_actions(
     previous_album_keys: set[str],
     start_manual_cover_refresh: Callable[..., dict[str, object]],
     start_background_cover_refresh: Callable[..., None],
-    start_added_album_cover_lookup: Callable[[list[object]], None] | None = None,
+    finish_scan_cover_lookup: Callable[[list[object]], None] | None = None,
 ) -> None:
     pending_cover_refresh = bool(library_state.get("pending_cover_refresh_after_scan"))
     pending_cover_force_search = bool(library_state.get("pending_cover_refresh_force_search"))
@@ -161,12 +161,13 @@ def finalize_post_scan_actions(
         return
 
     # The albums this scan added join the cover lookup the scan started with (on a first scan that is every
-    # album), which searches them now instead of at the next scan (owner, 2026-12-04).
+    # album), which searches them now instead of at the next scan (owner, 2026-12-04); handing them over ends
+    # the scan's part, so the lookup carries on as the cover phase without a gap.
     added_albums = [
         album for album in library_state.get("albums") or []
         if str(getattr(album, "key", "") or "") and str(album.key) not in previous_album_keys
     ]
-    if added_albums and start_added_album_cover_lookup is not None:
+    if added_albums:
         log_app_event(
             config,
             logger,
@@ -174,7 +175,8 @@ def finalize_post_scan_actions(
             level="info",
             added_album_count=len(added_albums),
         )
-        start_added_album_cover_lookup(added_albums)
+    if finish_scan_cover_lookup is not None:
+        finish_scan_cover_lookup(added_albums)
 
 
 # A full scan of a slow library can take hours; any watcher or tag-edit
@@ -301,7 +303,7 @@ def refresh_library_state(
     finish_quick_scan: Callable[..., None] | None = None,
     start_manual_cover_refresh: Callable[..., dict[str, object]],
     start_background_cover_refresh: Callable[..., None],
-    start_added_album_cover_lookup: Callable[[list[object]], None] | None = None,
+    finish_scan_cover_lookup: Callable[[list[object]], None] | None = None,
     queue_problematic_albums_prewarm: Callable[[], None] | None = None,
     queue_utility_rules_prewarm: Callable[[], None] | None = None,
     queue_mbid_assertion_follow_up: Callable[..., object] | None = None,
@@ -875,7 +877,7 @@ def refresh_library_state(
                 previous_album_keys=previous_album_keys,
                 start_manual_cover_refresh=start_manual_cover_refresh,
                 start_background_cover_refresh=start_background_cover_refresh,
-                start_added_album_cover_lookup=start_added_album_cover_lookup,
+                finish_scan_cover_lookup=finish_scan_cover_lookup,
             )
             if queue_mbid_assertion_follow_up is not None:
                 try:

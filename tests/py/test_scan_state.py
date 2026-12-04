@@ -236,7 +236,7 @@ def test_finalize_post_scan_actions_looks_up_covers_for_the_added_albums_only(mo
         previous_album_keys={"album-1"},
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
         start_background_cover_refresh=lambda **_: background_calls.append(True),
-        start_added_album_cover_lookup=lambda albums: looked_up.append(list(albums)),
+        finish_scan_cover_lookup=lambda albums: looked_up.append(list(albums)),
     )
 
     assert looked_up == [[added]], "only the added album is looked up"
@@ -283,7 +283,7 @@ def _finish_scan(library_state, previous_album_keys, monkeypatch):
         previous_album_keys=previous_album_keys,
         start_manual_cover_refresh=lambda *, force_search=False: pytest.fail("no manual refresh"),
         start_background_cover_refresh=lambda **_: pytest.fail("no library-wide cover crawl"),
-        start_added_album_cover_lookup=lambda albums: added.append([album.key for album in albums]),
+        finish_scan_cover_lookup=lambda albums: added.append([album.key for album in albums]),
     )
     return added
 
@@ -1359,7 +1359,7 @@ def test_refresh_library_state_runs_mbid_follow_up_after_successful_publish(
         refresh_relation_views=refresh_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
         start_background_cover_refresh=lambda **_: order.append("cover lookup with the scan"),
-        start_added_album_cover_lookup=lambda albums: order.append("covers"),
+        finish_scan_cover_lookup=lambda albums: order.append("covers"),
         queue_mbid_assertion_follow_up=queue_mbid_follow_up,
     )
 
@@ -2847,13 +2847,13 @@ def test_scan_watcher_health_failure_remains_best_effort(
         refresh_relation_views=lambda **_kwargs: None,
         start_manual_cover_refresh=lambda **_kwargs: followups.append("manual"),
         start_background_cover_refresh=start_background_cover_refresh,
-        start_added_album_cover_lookup=lambda _albums: followups.append("added covers"),
+        finish_scan_cover_lookup=lambda _albums: followups.append("added covers"),
         queue_mbid_assertion_follow_up=lambda *_args, **_kwargs: followups.append("mbid"),
         recover_library_watch_health=fail_health,
     )
     # The cover lookup starts with the scan (owner, 2026-12-02); a scan that adds no album starts no other cover
-    # work after its save.
-    assert followups == ["background-with-scan", "health", "mbid"]
+    # work after its save: its end only hands the lookup no added albums (owner, 2026-12-04).
+    assert followups == ["background-with-scan", "health", "added covers", "mbid"]
     assert library_state["scan_outcome"] == "completed"
     assert library_state["scan_in_progress"] is False
     assert library_state["post_scan_cover_refresh_pending"] is False

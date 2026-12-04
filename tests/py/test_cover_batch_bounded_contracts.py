@@ -379,7 +379,7 @@ def test_scan_cover_lookup_contract_reads_only_the_albums_the_index_names_at_pro
         # A user-started rescan starts its lookup with it; the scan then ends and closes it.
         state_service._start_scan_cover_lookup(library_state, config, logger, 7)
         library_state["scan_in_progress"] = False
-        state_service._close_scan_cover_lookup(library_state)
+        state_service.close_scan_cover_lookup(library_state)
         assert len(executor.submitted) == 1
         executor.run_all()
         assert len(searches) == 2, "each album with poor art is searched once"
@@ -530,7 +530,7 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
         })
 
         def finish_scan(previous_album_keys):
-            # The scan started its one cover lookup (owner, 2026-12-04); its added albums join it as it ends.
+            # The scan started its one cover lookup (owner, 2026-12-04); its end hands the added albums to it.
             state_service._start_scan_cover_lookup(library_state, config, logger, None)
             library_state["scan_in_progress"] = False
             scan_state.finalize_post_scan_actions(
@@ -540,11 +540,8 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
                 previous_album_keys=previous_album_keys,
                 start_manual_cover_refresh=no_manual_refresh,
                 start_background_cover_refresh=lambda: pytest.fail("no library-wide cover crawl"),
-                start_added_album_cover_lookup=lambda albums: (
-                    state_service.queue_scan_cover_lookup_for_added_albums(library_state, albums)
-                ),
+                finish_scan_cover_lookup=lambda albums: state_service.close_scan_cover_lookup(library_state, albums),
             )
-            state_service._close_scan_cover_lookup(library_state)
 
         existing_keys = {album.key for album in existing_albums}
         if trigger.startswith("watcher-during-scan"):

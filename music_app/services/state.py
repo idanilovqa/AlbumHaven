@@ -260,6 +260,8 @@ class _ScanCoverLookup:
     planned: set[str] = field(default_factory=set)
     queued: dict[str, set[str]] = field(default_factory=dict)
     closed: bool = False
+    # The cover run's generation while the lookup, out of albums, waits for its scan without showing as cover work.
+    parked: int | None = None
 
 
 _SCAN_COVER_LOOKUP_KEY = "_scan_cover_lookup"
@@ -287,29 +289,26 @@ def _start_scan_cover_lookup(
     )
 
 
-def queue_scan_cover_lookup_for_added_albums(library_state: dict[str, object], albums: list[object]) -> None:
-    """The albums a scan added join the cover lookup that scan started with. One the watcher already queued gets the
-    watcher's lookup instead, so it is searched once."""
+def close_scan_cover_lookup(library_state: dict[str, object], added_albums: list[object] = ()) -> None:
+    """The scan has ended (completed, failed or cancelled): the albums it added join the lookup it started with, which
+    takes no more and finishes. One the watcher already queued gets the watcher's lookup instead, so it is searched
+    once. A lookup waiting for its scan shows as the cover run again from here, without a gap."""
     with _CACHE_LOCK:
         lookup = library_state.get(_SCAN_COVER_LOOKUP_KEY)
         if not isinstance(lookup, _ScanCoverLookup) or lookup.closed:
             return
         # The tracks the watcher queued for its own lookup, waiting or in flight.
         watcher_queued = set(library_state.get("_watcher_cover_refresh_token_by_track_path") or ())
-        for album in albums:
+        for album in added_albums:
             paths = {str(track.path) for track in getattr(album, "tracks", None) or []}
             if paths and paths.isdisjoint(watcher_queued):
                 lookup.queued.setdefault(str(album.key), paths)
+        lookup.closed = True
+        if lookup.parked is not None and int(library_state.get("cover_generation") or 0) == lookup.parked and int(
+            library_state.get("scan_generation") or 0
+        ) == lookup.scan_generation:
+            library_state["covers_in_progress"] = True
         _SCAN_COVER_LOOKUP_CHANGED.notify_all()
-
-
-def _close_scan_cover_lookup(library_state: dict[str, object]) -> None:
-    """The scan has ended (completed, failed or cancelled): its lookup takes no more albums and finishes."""
-    with _CACHE_LOCK:
-        lookup = library_state.get(_SCAN_COVER_LOOKUP_KEY)
-        if isinstance(lookup, _ScanCoverLookup):
-            lookup.closed = True
-            _SCAN_COVER_LOOKUP_CHANGED.notify_all()
 
 
 def _submit_watcher_cover_refresh(
@@ -463,8 +462,8 @@ def _refresh_covers_for_track_paths(
 def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, object], logger: object) -> None:
     """A scan's cover lookup, run as the background cover run its scan started (shown, cancellable and stopped by a
     newer scan like one). It searches the albums of the 0311 index whose art is missing, or also poor on a
-    user-started rescan, a page at a time; then the albums the scan queues for it while it runs; and, once the scan
-    has closed it, the index again for the albums the scan changed. Each page reads only its own albums' rows, never
+    user-started rescan, a page at a time; waits for its scan to end; then searches the albums the scan added and
+    the index again for the albums the scan changed. Each page reads only its own albums' rows, never
     the whole library, and an album is planned once per scan, whichever way it came."""
     with _CACHE_LOCK:
         # This run serves the scan that is current now; only a later scan's start asks for another.
@@ -513,16 +512,19 @@ def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, o
 
     try:
         search_index()
-        while current():
-            with _SCAN_COVER_LOOKUP_CHANGED:
-                while current() and not lookup.queued and not lookup.closed:
+        with _SCAN_COVER_LOOKUP_CHANGED:
+            if current() and not lookup.closed:
+                # Out of albums until its scan ends: the scan's own phases show meanwhile, not cover work.
+                lookup.parked = cover_generation
+                library_state["covers_in_progress"] = False
+                library_state["covers_current_folder"] = ""
+                while current() and not lookup.closed:
                     _SCAN_COVER_LOOKUP_CHANGED.wait(_SCAN_COVER_LOOKUP_WAIT_SECONDS)
-                queued, closed = list(lookup.queued.items()), lookup.closed
-                lookup.queued.clear()
-            for start in range(0, len(queued), _SCAN_COVER_LOOKUP_PAGE_ALBUMS):
-                search(queued[start:start + _SCAN_COVER_LOOKUP_PAGE_ALBUMS])
-            if closed and not queued:
-                break
+                lookup.parked = None
+            queued = list(lookup.queued.items())
+            lookup.queued.clear()
+        for start in range(0, len(queued), _SCAN_COVER_LOOKUP_PAGE_ALBUMS):
+            search(queued[start:start + _SCAN_COVER_LOOKUP_PAGE_ALBUMS])
         if reread_when_closed:
             search_index()
     finally:
@@ -1842,9 +1844,7 @@ def refresh_library_for_state(
             start_background_cover_refresh=lambda scan_generation=None: _start_scan_cover_lookup(
                 library_state, config, logger, scan_generation,
             ),
-            start_added_album_cover_lookup=lambda albums: queue_scan_cover_lookup_for_added_albums(
-                library_state, albums,
-            ),
+            finish_scan_cover_lookup=lambda albums: close_scan_cover_lookup(library_state, albums),
             queue_problematic_albums_prewarm=lambda: _queue_problematic_albums_prewarm_for_state(
                 library_state,
                 config,
@@ -2015,7 +2015,7 @@ def _refresh_library_worker(
     finally:
         # Completed, failed or cancelled: the scan's cover lookup finishes what it has, and roots saved
         # during that scan still get theirs.
-        _close_scan_cover_lookup(library_state)
+        close_scan_cover_lookup(library_state)
         _start_queued_root_change_scan(library_state, config, logger)
         # Albums the watcher added during the scan get their own cover lookup now (case 65).
         _submit_watcher_cover_refresh(library_state, config, logger)

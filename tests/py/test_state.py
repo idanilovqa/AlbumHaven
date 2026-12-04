@@ -1867,7 +1867,7 @@ def test_refresh_library_for_state_queues_a_scans_added_albums_into_its_own_cove
 
     def fake_refresh_library_state(_library_state, **kwargs):
         kwargs["start_background_cover_refresh"](scan_generation=None)
-        kwargs["start_added_album_cover_lookup"]([album])
+        kwargs["finish_scan_cover_lookup"]([album])
 
     monkeypatch.setattr(state_module, "refresh_library_state", fake_refresh_library_state)
     monkeypatch.setattr(state_module, "start_background_cover_refresh_request", lambda **kwargs: started.append(kwargs))
@@ -1881,7 +1881,7 @@ def test_refresh_library_for_state_queues_a_scans_added_albums_into_its_own_cove
     assert len(started) == 1, "one cover lookup for the scan"
     lookup = library_state[state_module._SCAN_COVER_LOOKUP_KEY]
     assert lookup.queued == {"artist::added": {str(Path("/music/Added/01.flac")), str(Path("/music/Added/02.flac"))}}
-    assert lookup.closed is False, "the scan closes its lookup when it ends"
+    assert lookup.closed is True, "handing them over ends the scan's part"
 
 
 def test_a_cover_run_asked_for_during_a_scan_replaces_that_scans_lookup_when_the_scan_ends(
@@ -2037,7 +2037,7 @@ def test_refresh_library_for_state_runs_without_flask_context(config, logger, li
     state_module.refresh_library_for_state(library_state, config, logger, force=True)
     config["BULK_COVER_NEGATIVE_CACHE_TTL_SECONDS"] = 0
     config["BULK_COVER_JOB_WORKERS"] = 4
-    state_module._close_scan_cover_lookup(library_state)  # the scan worker closes it as the scan ends
+    state_module.close_scan_cover_lookup(library_state)  # the scan closes it as it ends
     background_cover_calls[0]["refresh_cover_artwork"]()
 
     assert refresh_kwargs[0][0] is library_state
@@ -6407,9 +6407,8 @@ def test_scan_cover_lookup_plans_each_album_once_from_its_own_files_including_wh
         worker.join(0.05)
     assert worker.is_alive() and len(plans) == 2, "a and b are searched while the scan runs"
     index.albums.update(_album_paths("c"))  # the scan republishes c without its cover file
-    # The scan ends: its added album d joins its lookup (a, already planned, is not planned again), then it closes.
-    state_module.queue_scan_cover_lookup_for_added_albums(library_state, [_album("d"), _album("a")])
-    state_module._close_scan_cover_lookup(library_state)
+    # The scan ends: it hands its added album d to its lookup (a, already planned, is not planned again).
+    state_module.close_scan_cover_lookup(library_state, [_album("d"), _album("a")])
     worker.join(5)
     assert not worker.is_alive()
 
@@ -6429,47 +6428,48 @@ def test_scan_cover_lookup_leaves_albums_the_watcher_queued_to_the_watcher(confi
     index = _ScanCoverIndex(_album_paths("a", "w"))
     run, plans, _refreshes = _start_scan_cover_lookup_case(monkeypatch, config, logger, library_state, index)
     library_state["_watcher_cover_refresh_token_by_track_path"] = {"w/01.flac": 1, "v/01.flac": 1}
-    state_module.queue_scan_cover_lookup_for_added_albums(library_state, [_album("v"), _album("e")])
-    state_module._close_scan_cover_lookup(library_state)
+    state_module.close_scan_cover_lookup(library_state, [_album("v"), _album("e")])
     run()
 
     assert plans == [_album_paths("a")["a"], _album_paths("e")["e"]], "the watcher's own lookup searches w and v"
 
 
-def test_scan_cover_lookup_stays_open_for_the_albums_its_scan_adds_until_the_scan_closes_it(
+def test_scan_cover_lookup_waits_for_its_scan_without_showing_as_cover_work_then_searches_what_it_added(
     config, logger, library_state, monkeypatch,
 ):
+    """While the scan runs and the lookup has nothing to search, the Scan Page shows the scan's own phases, not cover
+    work (FTC-OPS-003C). The scan's end hands over its added albums and the lookup shows as the cover run again from
+    that moment, then searches them."""
     from music_app.services.cover_refresh_runtime import build_cover_progress_status
 
     index = _ScanCoverIndex({})
     run, plans, _refreshes = _start_scan_cover_lookup_case(monkeypatch, config, logger, library_state, index)
-    planned = threading.Event()
-    select = state_module.select_background_cover_refresh_jobs
-    monkeypatch.setattr(
-        state_module, "select_background_cover_refresh_jobs", lambda **kwargs: (select(**kwargs), planned.set())[0],
-    )
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
-    worker.join(0.3)
-    assert worker.is_alive(), "out of albums, the lookup waits for the ones its scan adds"
-    status = build_cover_progress_status(library_state)
-    assert status["covers_in_progress"] and status["covers_cancelable"], "shown as the cancellable cover run"
+    deadline = time.monotonic() + 5
+    while library_state["covers_in_progress"] and time.monotonic() < deadline:
+        worker.join(0.05)
+    assert worker.is_alive(), "out of albums, the lookup waits for its scan to end"
+    assert build_cover_progress_status(library_state)["covers_in_progress"] is False, "no cover work shown meanwhile"
 
-    state_module.queue_scan_cover_lookup_for_added_albums(library_state, [_album("d")])
-    assert planned.wait(5), "an album the scan adds is searched in that scan"
-    assert worker.is_alive(), "and the lookup stays open until the scan closes it"
-    state_module._close_scan_cover_lookup(library_state)
+    resumed = []
+    select = state_module.select_background_cover_refresh_jobs
+    monkeypatch.setattr(state_module, "select_background_cover_refresh_jobs", lambda **kwargs: (
+        resumed.append(library_state["covers_in_progress"]), select(**kwargs),
+    )[1])
+    state_module.close_scan_cover_lookup(library_state, [_album("d")])
+    assert library_state["covers_in_progress"] is True, "shown as the cover run again as the scan hands over"
     worker.join(5)
 
     assert not worker.is_alive()
-    assert plans == [_album_paths("d")["d"]]
+    assert plans == [_album_paths("d")["d"]] and resumed == [True]
     assert build_cover_progress_status(library_state)["covers_in_progress"] is False
 
 
-@pytest.mark.parametrize("stop", ["cancel-cover-scan", "newer-scan"])
-def test_a_waiting_scan_cover_lookup_ends_on_cancel_or_a_newer_scan(config, logger, library_state, monkeypatch, stop):
-    from music_app.services.cover_refresh_runtime import cancel_cover_refresh
-
+@pytest.mark.parametrize("stop", ["cancel-scan", "newer-scan"])
+def test_a_waiting_scan_cover_lookup_ends_with_its_scan_cancelled_or_superseded(
+    config, logger, library_state, monkeypatch, stop,
+):
     index = _ScanCoverIndex({})
     run, plans, _refreshes = _start_scan_cover_lookup_case(monkeypatch, config, logger, library_state, index)
     worker = threading.Thread(target=run, daemon=True)
@@ -6478,11 +6478,11 @@ def test_a_waiting_scan_cover_lookup_ends_on_cancel_or_a_newer_scan(config, logg
     if stop == "newer-scan":
         library_state["scan_generation"] = 3
     else:
-        cancel_cover_refresh(lambda: library_state)
+        assert state_module.cancel_background_refresh_for_state(library_state)
     worker.join(5)
 
     assert not worker.is_alive(), "the lookup does not wait for a scan it no longer serves"
-    state_module.queue_scan_cover_lookup_for_added_albums(library_state, [_album("d")])
+    state_module.close_scan_cover_lookup(library_state, [_album("d")])
     assert plans == []
     assert library_state["covers_in_progress"] is False and library_state["covers_outcome"] == "cancelled"
 

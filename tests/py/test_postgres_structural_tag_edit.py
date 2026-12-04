@@ -351,7 +351,6 @@ def test_identity_edit_with_publication_never_round_trips_global_relations(
     monkeypatch.setattr(persistence, "_load_scan_snapshot_sql", unexpected_global_work)
     monkeypatch.setattr(persistence, "_save_scan_snapshot_sql", unexpected_global_work)
     monkeypatch.setattr(persistence, "load_relation_source_rows_sql", unexpected_global_work)
-    monkeypatch.setattr(persistence, "_commit_structural_relation_projection", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_family_projection_in_transaction", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_search_projection_in_transaction", unexpected_global_work)
     # The scoped publication runs this text through load_scoped_relation_source_rows; the full loader is forbidden.
@@ -888,6 +887,15 @@ def test_postgres_album_restore_preserves_attached_blank_track_identity(monkeypa
     executed_sql = [_normalized_sql(sql) for sql, _params in connection.executed]
     assert any("insert into library.local_albums" in sql for sql in executed_sql)
     _assert_album_restore_updates_existing_track_identity_in_place(connection)
+
+
+def _publish_full_relation_baseline(connection, config):
+    """Commit the fixture rows, then publish them whole as start-up does before
+    serving (``initialize_scoped_relation_projection``, the explicit full publication)."""
+    from music_app.services.scoped_relation_projection import initialize_scoped_relation_projection
+
+    connection.commit()
+    initialize_scoped_relation_projection(config)
 
 
 class _CommitSuppressingConnection:
@@ -1463,8 +1471,7 @@ def test_live_postgres_structural_split_persists_projected_owner_without_rewriti
                  'source','scan_cache','stale',false,'file_entry',%s::jsonb)))""",
             (unrelated_track_id, root_id, unrelated_entry["path"], json.dumps(unrelated_entry)),
         )
-        persistence._commit_structural_relation_projection(proxy, config, reason="test_fixture")
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
         gallery_projection_postgres.initialize_gallery_membership(config)
 
         def unrelated_projection_rows():
@@ -1503,7 +1510,7 @@ def test_live_postgres_structural_split_persists_projected_owner_without_rewriti
 
         for name in (
             "_load_scan_snapshot_sql", "_save_scan_snapshot_sql", "load_relation_source_rows_sql",
-            "_commit_structural_relation_projection", "replace_artist_family_projection_in_transaction",
+            "replace_artist_family_projection_in_transaction",
             "replace_artist_search_projection_in_transaction",
         ):
             monkeypatch.setattr(persistence, name, unexpected_global_work)
@@ -2416,8 +2423,7 @@ def test_live_postgres_detached_tag_edit_preserves_blank_album_and_ready_gallery
               'source','runtime_scan_cache','stale',false,'file_entry',%s::jsonb)))""",
             (track_id, path, root_id, json.dumps(entry)))
         proxy = _CommitSuppressingConnection(connection)
-        persistence._commit_structural_relation_projection(proxy, config, reason="test_fixture")
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
         gallery.initialize_gallery_membership(config)
         before = connection.execute("select scope_key,revision,album_count,occurrence_count from library.gallery_membership_headers order by scope_key").fetchall()
         adapter = persistence.PostgresScanCacheAdapter(config, connect=lambda _url: proxy)

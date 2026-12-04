@@ -5,9 +5,11 @@ from uuid import uuid4
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (fixture)
 from tests.py.test_postgres_structural_tag_edit import (
     _CommitSuppressingConnection,
     _isolated_runtime_database_url_or_skip,
+    _publish_full_relation_baseline,
 )
 
 
@@ -17,7 +19,6 @@ def test_old_writer_detached_edit_replays_without_rebuilding_album_membership(mo
     from music_app.services import gallery_projection_postgres as gallery
     from music_app.services import library_browse_postgres as browse
     from music_app.services import relation_projection_postgres as relations
-    from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
     database_url = _isolated_runtime_database_url_or_skip()
@@ -51,9 +52,7 @@ def test_old_writer_detached_edit_replays_without_rebuilding_album_membership(mo
                 values(%s,%s,%s,%s)""", (track_id, root_id, f'C:/detached-replay/{token}/{index}.flac', f'{index}.flac'))
             if owner is None:
                 detached_id = track_id
-        persistence._commit_structural_relation_projection(
-            _CommitSuppressingConnection(connection), config, reason='test_fixture')
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
         gallery.initialize_gallery_membership(config)
 
         def headers():
@@ -123,17 +122,7 @@ def test_old_writer_detached_edit_replays_without_rebuilding_album_membership(mo
         assert connection.execute('select title from library.local_tracks where id=%s', (detached_id,)).fetchone()[0] == 'Changed detached title'
         assert connection.execute('select artist_id from library.local_tracks where id=%s', (detached_id,)).fetchone()[0] == next_artist_id
         assert scoped.tag_edit_baseline_ready(config)
-        # A deliberate full writer must publish the gallery atomically, not
-        # clear its source journal and leave an older gallery behind.
         monkeypatch.undo()
-        connection.execute('update library.local_albums set title=%s where id=%s',
-                           ('Full publication title', album_id))
-        persistence._commit_structural_relation_projection(
-            _CommitSuppressingConnection(connection), config, reason='test_full_publication')
-        current_generation = connection.execute('select generation from library.gallery_projection_state where library_id=%s', (library_id,)).fetchone()[0]
-        assert all(header[1] == current_generation for header in headers())
-        assert any(row[3]['album_title'] == 'Full publication title' for row in membership())
-        assert not connection.execute('select 1 from library.local_relation_dirty_albums where library_id=%s', (library_id,)).fetchone()
         # Ownership alone must not exempt a later, different relations write in
         # the same transaction as the normalized publication. (0312: a stored
         # relation_views copy is no longer relation evidence.)
@@ -161,33 +150,12 @@ def test_old_writer_detached_edit_replays_without_rebuilding_album_membership(mo
                         (['scan_cache', 'relation_projection', fingerprint_field], library_id))
                     assert connection.execute('select 1 from library.local_relation_dirty_albums where library_id=%s and album_id=-1', (library_id,)).fetchone()
                     raise RuntimeError('rollback fingerprint probe')
-        connection.commit()
-        publication_xid = connection.execute('select last_publication_xid::text from library.local_relation_projection_state where library_id=%s', (library_id,)).fetchone()[0]
-        committed_membership = membership()
-        connection.execute('update library.local_albums set title=%s where id=%s',
-                           ('Pending full publication', album_id))
-        pending_journal = connection.execute('select album_id,first_gallery_generation from library.local_relation_dirty_albums where library_id=%s order by album_id', (library_id,)).fetchall()
-
-        class FailedGalleryPublication(_CommitSuppressingConnection):
-            def execute(self, statement, *args, **kwargs):
-                if 'select library.patch_gallery_membership(' in statement:
-                    raise RuntimeError('Injected gallery publication failure')
-                return super().execute(statement, *args, **kwargs)
-
-        with pytest.raises(RuntimeError, match='Injected gallery publication failure'):
-            with connection.transaction():
-                persistence._commit_structural_relation_projection(
-                    FailedGalleryPublication(connection), config, reason='test_full_failure')
-        assert membership() == committed_membership
-        assert connection.execute('select album_id,first_gallery_generation from library.local_relation_dirty_albums where library_id=%s order by album_id', (library_id,)).fetchall() == pending_journal
-        assert connection.execute('select last_publication_xid::text from library.local_relation_projection_state where library_id=%s', (library_id,)).fetchone()[0] == publication_xid
 
 
 def test_tag_edit_publishes_with_another_albums_pending_change_and_refuses_its_own():
     # INT-018: a pending change to another album must not block a tag edit.
     import psycopg
     from music_app.services import gallery_projection_postgres as gallery
-    from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
     database_url = _isolated_runtime_database_url_or_skip()
@@ -217,9 +185,7 @@ def test_tag_edit_publishes_with_another_albums_pending_change_and_refuses_its_o
             paths[name] = f'C:/pending-edit/{token}/{name}.flac'
             connection.execute("""insert into library.local_track_files(track_id,library_root_id,private_path,relative_path)
                 values(%s,%s,%s,%s)""", (track_id, root_id, paths[name], f'{name}.flac'))
-        persistence._commit_structural_relation_projection(
-            _CommitSuppressingConnection(connection), config, reason='test_fixture')
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
         gallery.initialize_gallery_membership(config)
         assert scoped.tag_edit_baseline_ready(config, track_paths=[paths['edited']])
 
@@ -245,3 +211,102 @@ def test_tag_edit_publishes_with_another_albums_pending_change_and_refuses_its_o
             'select payload from library.gallery_membership_entries where library_id=%s', (library_id,)).fetchall()}
         assert {'Edited retitle', 'Pending retitle'} <= titles
         assert scoped.tag_edit_baseline_ready(config, track_paths=[paths['pending']])
+
+
+class _FailingGalleryPublication:
+    """A connection whose gallery membership publication fails."""
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+    def __enter__(self):
+        self._connection.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        return self._connection.__exit__(*exc_info)
+
+    def execute(self, statement, *args, **kwargs):
+        if 'library.patch_gallery_membership(' in str(statement):
+            raise RuntimeError('Injected gallery publication failure')
+        return self._connection.execute(statement, *args, **kwargs)
+
+
+@pytest.mark.parametrize('outcome', ['published', 'gallery_failure'])
+@pytest.mark.parametrize('writer', ['full_scan_save', 'startup_reconciliation'])
+def test_full_relation_writer_publishes_the_gallery_atomically(watcher_repair_inventory, writer, outcome):
+    """Both production full writers, the full-scan save and start-up reconciliation of a library whose
+    published relation readiness is gone, publish the gallery in the transaction that replaces the
+    relations and clears the journal: a failed gallery publication rolls all of it back."""
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.scoped_relation_projection import initialize_scoped_relation_projection
+
+    fixture = watcher_repair_inventory
+    connect = isolatedPostgres._connect
+    entry = fixture.entry('Owner/Album/01.flac', album='Before Album')
+    changed = {**entry, 'album': 'After Album'}
+    fixture.seed(entry)
+    initialize_scoped_relation_projection(fixture.config, connect=connect)
+    gallery.initialize_gallery_membership(fixture.config, connect=connect)
+    root_ids = {root['id'] for root in fixture.roots}
+
+    def save(connector, *, rebuild):
+        return persistence.PostgresScanCacheAdapter(fixture.config, connect=connector).save_snapshot(
+            {changed['path']: changed}, 'watcher-repair', 2.0,
+            rebuild_relation_projection=rebuild, observed_library_root_ids=root_ids)
+
+    if writer == 'full_scan_save':
+        def run(connector):
+            return save(connector, rebuild=True)
+    else:
+        # A save that leaves relations unpublished, then readiness gone: start-up alone rebuilds.
+        save(connect, rebuild=False)
+        with connect(fixture.setup_url) as connection:
+            connection.execute("update library.libraries set metadata = metadata #- '{scan_cache,relation_projection}' "
+                               "where name='Local Library' and library_kind='local'")
+
+        def run(connector):
+            return relations.ensure_relation_projection_ready(
+                fixture.config, connect=connector, rebuild_unpublished=True)
+
+    def published_state():
+        with connect(fixture.setup_url) as connection:
+            library_id = connection.execute("select id from library.libraries "
+                                            "where name='Local Library' and library_kind='local'").fetchone()['id']
+
+            def rows(sql):
+                return connection.execute(sql, (library_id,)).fetchall()
+
+            return {
+                'gallery_titles': sorted({row['payload']['album_title'] for row in rows(
+                    'select payload from library.gallery_membership_entries where library_id=%s')}),
+                'stale_gallery_headers': len(rows("""select 1 from library.gallery_membership_headers headers
+                    join library.gallery_projection_state state using (library_id)
+                    where headers.library_id=%s and headers.source_generation<>state.generation""")),
+                'journal': [row['album_id'] for row in rows(
+                    'select album_id from library.local_relation_dirty_albums where library_id=%s order by album_id')],
+                'publication_xid': rows('select last_publication_xid::text as xid '
+                                        'from library.local_relation_projection_state where library_id=%s')[0]['xid'],
+                'album_titles': sorted(row['title'] for row in rows(
+                    'select title from library.local_albums where library_id=%s')),
+            }
+
+    before = published_state()
+    assert before['gallery_titles'] == ['Before Album']
+    if outcome == 'gallery_failure':
+        with pytest.raises(RuntimeError, match='Injected gallery publication failure'):
+            run(lambda url: _FailingGalleryPublication(connect(url)))
+        assert published_state() == before
+        return
+    run(connect)
+    after = published_state()
+    assert after['gallery_titles'] == ['After Album']
+    assert after['album_titles'] == ['After Album']
+    assert after['stale_gallery_headers'] == 0
+    assert after['journal'] == []
+    assert after['publication_xid'] != before['publication_xid']

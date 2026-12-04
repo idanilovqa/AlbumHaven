@@ -1,6 +1,7 @@
 package org.albumhaven.shell
 
 import android.content.Context
+import android.net.Uri
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.albumhaven.shell.RealServerPhone.Companion.ARTIST
@@ -11,6 +12,7 @@ import org.albumhaven.shell.playback.NativePlaybackState
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -34,6 +36,9 @@ class PlayerFollowsPhoneTest {
         scenario?.close()
         phone.finishShownScreen()
         phone.context.getSharedPreferences("playback_restore", Context.MODE_PRIVATE).edit().clear().commit()
+        // The page an update kept, and when the updated app showed it.
+        phone.context.getSharedPreferences("shell", Context.MODE_PRIVATE).edit()
+            .remove("update_page").remove("update_page_shown_at").commit()
         phone.close()
     }
 
@@ -69,6 +74,50 @@ class PlayerFollowsPhoneTest {
 
         waitAdvanced()
         waitFollowing(relaunched, LONG_TRACK)
+    }
+
+    /**
+     * FTC-SHELL-027: after an in-app update (owner reports, 2026-12-04, phone log 02:17:20 to 02:17:22),
+     * the updated app reopens itself on the page Update was pressed on, and 1.6 s later One UI starts
+     * it again from its launcher entry, clearing the task. That second screen, the one that stays, shows
+     * the same Album Details, not Home, and a song pressed in it shows in the bar and its row with their
+     * time moving. The package itself is not replaced here (scripts/ci/android-update-e2e.py does that):
+     * the shell keeps the page as Update does, and the old screen ends as Android ends the old app.
+     */
+    @Test
+    fun ftcShell027AfterAnUpdateAndOneUisRelaunchTheKeptAlbumDetailsStaysAndTheBarAndRowFollow() {
+        val before = phone.launchFromLauncher()
+        phone.openAlbum(before, SHORT_TRACK)
+        val kept = checkNotNull(phone.address(before))
+        assertNotNull("Album Details at phone width keeps its album in the address: $kept", albumIn(kept))
+        // What Update keeps before Android replaces the package (ShellActivity.prepareForPackageReplacement).
+        ShellPreferences(phone.context).keepUpdatePage(kept)
+        phone.finishShownScreen()
+
+        val reopened = phone.startAsUpdateFollowUp()
+        waitShowingAlbum(reopened, kept, "the app its update follow-up reopened")
+        Thread.sleep(ONE_UI_RELAUNCH_MS)
+        val relaunched = phone.relaunchClearingTask()
+        waitShowingAlbum(relaunched, kept, "the screen One UI's relaunch left")
+        // Still that page once the replaced screen is gone and the new one has settled.
+        Thread.sleep(SETTLE_MS)
+        waitShowingAlbum(relaunched, kept, "the settled screen", timeoutMs = 1_000)
+
+        phone.tap(relaunched, phone.playButton(SHORT_TRACK))
+        waitFollowing(relaunched, SHORT_TRACK)
+    }
+
+    /** [screen] shows the album [kept] names: its address and its open details with the fixture's rows. */
+    private fun waitShowingAlbum(screen: Screen, kept: String, what: String, timeoutMs: Long = FOLLOW_WAIT_MS) {
+        val album = albumIn(kept)
+        phone.waitShowing(screen, "$what shows Album Details $album", timeoutMs) {
+            phone.address(screen)?.let(::albumIn) == album &&
+                phone.visible(screen, phone.playButton(SHORT_TRACK)) && phone.visible(screen, phone.playButton(LONG_TRACK))
+        }
+    }
+
+    private fun albumIn(url: String): String? = Uri.parse(url).let { uri ->
+        uri.getQueryParameter("mobile_album")?.takeIf { uri.getQueryParameter("mobile_page") == "album" }
     }
 
     private fun waitAdvanced() =
@@ -137,6 +186,10 @@ class PlayerFollowsPhoneTest {
 
     private companion object {
         const val MOVED_SECONDS = 2
+
+        /** One UI's relaunch came 1.6 s after the updated app's own start (02:17:20.762 to 02:17:22.364). */
+        const val ONE_UI_RELAUNCH_MS = 1_600L
+        const val SETTLE_MS = 3_000L
         const val FOLLOW_WAIT_MS = 30_000L
 
         /** A press shows in the bar as soon as the phone sounds it. */

@@ -111,6 +111,17 @@ class RealServerPhone : AutoCloseable {
         return shownScreen().also(::signIn)
     }
 
+    /**
+     * Starts the app as its update follow-up does once Android replaced the package (UpdatedFollowUp):
+     * a NEW_TASK start of the screen, not the launcher entry. Returns the screen it shows.
+     */
+    fun startAsUpdateFollowUp(): Screen {
+        val component = "${context.packageName}/${ShellActivity::class.java.name}"
+        val answer = shell("am start -W -f 0x10000000 -n $component")
+        assertTrue("am start opened $component: $answer", "Error" !in answer)
+        return shownScreen()
+    }
+
     private fun startFromLauncher(flags: String?) {
         val component = "${context.packageName}/${ShellActivity::class.java.name}"
         val answer = shell("am start -W ${flags?.let { "-f $it " }.orEmpty()}-a android.intent.action.MAIN " +
@@ -200,11 +211,17 @@ class RealServerPhone : AutoCloseable {
 
     /** Opens the fixture album through the library and taps the Play button of [title]'s row. */
     fun playTrack(screen: Screen, title: String) {
+        openAlbum(screen, title)
+        tap(screen, playButton(title))
+    }
+
+    /** Opens the fixture album's details through the library, until [title]'s row shows. */
+    fun openAlbum(screen: Screen, title: String) {
         screen.onActivity { webView(it).loadUrl("$origin/?artist=${Uri.encode(ARTIST)}") }
         // The fixture artist has this one album.
         val album = "[data-open-tracklist]"
         waitShowing(screen, "the fixture album in the library") { visible(screen, album) }
-        val play = "#track-modal .album-track-table__play[data-track-title=${JSONObject.quote(title)}]"
+        val play = playButton(title)
         // A tap during a window's launch transition reaches no page, so an unopened album is tapped again.
         var tapped = 0L
         waitShowing(screen, "$title in the album") {
@@ -215,7 +232,16 @@ class RealServerPhone : AutoCloseable {
                 }
             }
         }
-        tap(screen, play)
+    }
+
+    /** The Play button of [title]'s row in the open album. */
+    fun playButton(title: String) = "#track-modal .album-track-table__play[data-track-title=${JSONObject.quote(title)}]"
+
+    /** The page's full address, as the shell keeps it. */
+    fun address(screen: Screen): String? {
+        var url: String? = null
+        screen.onActivity { url = webView(it).url }
+        return url
     }
 
     /** The phone's own player, as the page shows it. */

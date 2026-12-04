@@ -429,6 +429,7 @@ class VirtualArtistGrid {
     this._measureRaf = null;
     this._scrollRestoreRaf = null;
     this._stabilizeRaf = null;
+    this._primeVisibleCoversRaf = 0;
     this._albumDetailPrewarmRaf = 0;
     this._albumDetailPrewarmTimeout = 0;
     this._albumDetailPrewarmGeneration = 0;
@@ -594,6 +595,10 @@ class VirtualArtistGrid {
     if (this._measureRaf) {
       cancelBrowserAnimationFrame(this._measureRaf);
       this._measureRaf = null;
+    }
+    if (this._primeVisibleCoversRaf) {
+      cancelBrowserAnimationFrame(this._primeVisibleCoversRaf);
+      this._primeVisibleCoversRaf = 0;
     }
     this.cancelVisibleAlbumDetailPrewarm();
     if (this._measureTimeout) {
@@ -1043,7 +1048,7 @@ class VirtualArtistGrid {
         scrollLeft: preservedAbsoluteScroll.scrollLeft,
         scrollTop: preservedAbsoluteScroll.scrollTop,
       };
-      this.primeVisibleCoverImages();
+      this.schedulePrimeVisibleCoverImages();
     };
     restoreScroll();
     this._scrollRestoreRaf = scheduleBrowserAnimationFrame(() => {
@@ -1302,7 +1307,7 @@ class VirtualArtistGrid {
         if (renderGeneration !== this._renderGeneration) return;
         this.applyScrollAnchorVisualPhase(0);
         this.scrollEl.scrollTop = 0;
-        this.primeVisibleCoverImages();
+        this.schedulePrimeVisibleCoverImages();
       };
       resetScroll();
       scheduleSettledScrollRestore(resetScroll);
@@ -1331,7 +1336,7 @@ class VirtualArtistGrid {
             scrollTop: Number(this.scrollEl.scrollTop || 0),
           };
         }
-        this.primeVisibleCoverImages();
+        this.schedulePrimeVisibleCoverImages();
       };
       restoreScroll();
       scheduleSettledScrollRestore(restoreScroll);
@@ -2127,7 +2132,7 @@ class VirtualArtistGrid {
       galleryCoverLoadScheduler.pruneObsoleteConsumerTasks(this._coverLoadGeneration);
     }
     this.scheduleSelectedFamilyCoverPrefetch();
-    this.primeVisibleCoverImages();
+    this.schedulePrimeVisibleCoverImages();
     this.scheduleMeasureRows(force);
     const completedRender = {
       bottomSpacerHeight: bottomHeight,
@@ -2158,6 +2163,21 @@ class VirtualArtistGrid {
     this.diagnostics.latestRender = completedRender;
     this.recordDiagnosticEvent('render-completed', completedRender);
     this.scheduleVisibleAlbumDetailPrewarm(rangeKey, viewportTop);
+  }
+
+  // Finding the covers on screen reads layout. Inside a frame that read is the frame's own layout;
+  // outside one, as during start-up, it would force an extra layout of the whole page right after
+  // a render or scroll write, so it waits for the next frame instead.
+  schedulePrimeVisibleCoverImages() {
+    if (typeof isInBrowserAnimationFrame === 'function' && isInBrowserAnimationFrame()) {
+      this.primeVisibleCoverImages();
+      return;
+    }
+    if (this._primeVisibleCoversRaf) return;
+    this._primeVisibleCoversRaf = scheduleBrowserAnimationFrame(() => {
+      this._primeVisibleCoversRaf = 0;
+      this.primeVisibleCoverImages();
+    });
   }
 
   primeVisibleCoverImages() {
@@ -2646,7 +2666,7 @@ class VirtualArtistGrid {
         scrollLeft: Number(this.scrollEl?.scrollLeft || 0),
         scrollTop: Number(this.scrollEl?.scrollTop || 0),
       };
-      this.primeVisibleCoverImages();
+      this.schedulePrimeVisibleCoverImages();
     };
     stabilize();
     const stabilizedScroll = this._pendingStabilizationScroll;
@@ -2656,7 +2676,7 @@ class VirtualArtistGrid {
       if (this._pendingStabilizationScroll !== stabilizedScroll) return;
       this.scrollEl.scrollLeft = stabilizedScroll.scrollLeft;
       this.scrollEl.scrollTop = stabilizedScroll.scrollTop;
-      this.primeVisibleCoverImages();
+      this.schedulePrimeVisibleCoverImages();
     });
   }
 

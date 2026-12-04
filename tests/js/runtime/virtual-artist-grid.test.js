@@ -3230,7 +3230,7 @@ test('cover suspension remains until pending grid settlement finishes', () => {
   };
   virtualGrid.render = () => {};
   let primeCount = 0;
-  virtualGrid.primeVisibleCoverImages = () => {
+  virtualGrid.schedulePrimeVisibleCoverImages = () => {
     primeCount += 1;
   };
   const firstGroups = [{ artist: 'First', artist_display: 'First', albums: [] }];
@@ -4646,6 +4646,7 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
     patchCount += 1;
   };
   virtualGrid.scheduleMeasureRows = () => {};
+  virtualGrid.schedulePrimeVisibleCoverImages = () => {};
   virtualGrid.scheduleVisibleAlbumDetailPrewarm = () => {};
   virtualGrid.sections = [];
   virtualGrid.totalHeight = 0;
@@ -6907,6 +6908,9 @@ function loadCountedGallery(artistCount) {
     return nextFrame;
   };
   context.cancelBrowserAnimationFrame = frameId => frames.delete(frameId);
+  // Like the real scheduler, a running frame callback reports that it is inside a frame.
+  let inFrame = false;
+  context.isInBrowserAnimationFrame = () => inFrame;
   context.scheduleBrowserTimeout = () => {
     counter.count('timers');
     return 0;
@@ -6921,7 +6925,12 @@ function loadCountedGallery(artistCount) {
     const callback = frames.get(frameId);
     assert.equal(typeof callback, 'function', `frame ${frameId} is pending`);
     frames.delete(frameId);
-    callback();
+    inFrame = true;
+    try {
+      callback();
+    } finally {
+      inFrame = false;
+    }
   };
   const runNextFrame = () => runFrame(Math.min(...frames.keys()));
   // Regrouping replaces the sections, so count the replacement's reads too.

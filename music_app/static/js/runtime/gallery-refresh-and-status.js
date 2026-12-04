@@ -1245,8 +1245,12 @@ async function fetchAndRender(url, push = true, options = {}) {
   let apiUrl = url.startsWith('/view-data') || url.startsWith('/home-data')
     ? url
     : buildApiUrl(parseBrowserUrlState(url));
-  const galleryScrollTop = Number(document.getElementById('albums-scroll')?.scrollTop || 0);
-  const rootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions)
+  // Reading scrollTop forces a layout, so only a root window refresh, which needs it, reads it.
+  const refreshesRootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions);
+  const galleryScrollTop = refreshesRootWindow
+    ? Number(document.getElementById('albums-scroll')?.scrollTop || 0)
+    : 0;
+  const rootWindow = refreshesRootWindow
     ? rootGalleryViewportArtists(
       state.view.artist_groups,
       typeof virtualGrid === 'undefined' ? null : virtualGrid?.captureScrollAnchor?.(),

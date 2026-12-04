@@ -68,8 +68,12 @@ function observeArtistFamilyPanelBounds({ panel, player } = {}) {
     const bottom = overlapsPanel ? Math.max(0, viewportHeight - Number(playerBounds.top || 0)) : 0;
     panel.style.bottom = `${Math.round(bottom)}px`;
   };
-  update();
-  if (typeof ResizeObserver !== 'function') return { disconnect() {}, refresh: update };
+  if (typeof ResizeObserver !== 'function') {
+    update();
+    return { disconnect() {}, refresh: update };
+  }
+  // observe() delivers a first measurement after the next layout and before paint, so start-up
+  // does not force a layout of the whole page here.
   const observer = new ResizeObserver(update);
   observer.observe(player);
   return { disconnect: () => observer.disconnect(), refresh: update };

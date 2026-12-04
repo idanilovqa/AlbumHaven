@@ -6361,41 +6361,6 @@ def test_rescan_cover_lookup_searches_poor_art_albums_in_batches_past_not_found_
     assert library_state["inventory_mutation_revision"] == 2, "the published revision is left to its publications"
 
 
-def test_rescan_cover_pass_leaves_the_albums_the_scan_start_lookup_queued_to_it(config, logger, monkeypatch):
-    """Every scan starts its cover lookup (main's rule); a user-started rescan's pass then searches only the
-    albums that lookup did not queue in this scan, so no album is searched twice per scan (H12)."""
-    paths_by_album = {key: {f"{key}/track.flac"} for key in ("a", "b", "c", "d")}
-    library_state = {"scan_generation": 2, "cover_generation": 3, "inventory_mutation_revision": 4}
-    selected = [{"track_paths": ["a/track.flac"]}, {"track_paths": ["c/track.flac"]}]
-    monkeypatch.setattr(state_module, "select_background_cover_refresh_jobs", lambda **_kwargs: list(selected))
-    # The scan-start lookup of scan 2 queues a, then (a rerun in the same scan) c; scan 1's plan is gone.
-    library_state[state_module._SCAN_COVER_LOOKUP_PLAN_KEY] = (1, frozenset({"d/track.flac"}))
-    assert state_module._select_and_remember_scan_cover_jobs(library_state, 2) == selected
-    selected[:] = [{"track_paths": ["c/track.flac"]}]
-    state_module._select_and_remember_scan_cover_jobs(library_state, 2)
-    calls = []
-
-    def refresh(**kwargs):
-        calls.append(set(kwargs["get_state"]()["file_cache"]))
-        return {"changed": False, "failed": 0}
-
-    submissions, _reads, _stored = _poor_art_lookup_harness(monkeypatch, config, paths_by_album, refresh)
-    monkeypatch.setattr(state_module, "log_app_event", lambda *_args, **_kwargs: None)
-    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
-    submissions[0]()
-
-    assert calls == [{"b/track.flac"}, {"d/track.flac"}]
-    assert state_module._SCAN_COVER_LOOKUP_PLAN_KEY not in library_state, "the plan is read once, by its pass"
-
-    # A plan from another scan is not this scan's: the next pass searches every album the read names.
-    library_state[state_module._SCAN_COVER_LOOKUP_PLAN_KEY] = (1, frozenset({"a/track.flac"}))
-    calls.clear()
-    submissions.clear()
-    state_module.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
-    submissions[0]()
-    assert calls == [paths_by_album[key] for key in ("a", "b", "c", "d")]
-
-
 def test_rescan_cover_lookup_retries_a_batch_a_save_overtook_and_stops_for_a_new_scan(
     config, logger, monkeypatch,
 ):

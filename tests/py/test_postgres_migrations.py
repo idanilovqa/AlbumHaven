@@ -469,7 +469,6 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
     assert migration_names[-80:] == [
-        "0046_add_local_auth_lifecycle.sql",
         "0047_add_auth_preauth_tokens.sql",
         "0048_add_password_reset_transactions.sql",
         "0049_enforce_single_use_password_reset_exchange.sql",
@@ -549,6 +548,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0293_create_cover_provider_cache.sql",
         "0299_create_android_attestation_revocations.sql",
         "0308_create_mp3_stream_maps.sql",
+        "0340_add_cover_provider_cache_expiry.sql",
     ]
 
 

@@ -474,3 +474,14 @@ for, so the first play after a restart reads one row instead of the whole file. 
 filled at startup. A browse-only app reads rows but never writes them. Rows are derived from
 the files and hold no user choice. For rollback, roll back the application first; the table
 can stay unused.
+
+Migration `0340_add_cover_provider_cache_expiry.sql` adds `expires_at` to
+`library.cover_provider_cache_entries` (migration `0293`) and a partial index over the rows
+that have one. Cover Art Archive results expire 6 hours after they were fetched and "not
+found" answers after 30 days, the longest any reader trusts them; found covers and
+MusicBrainz release lists keep null. The migration backfills existing rows from the time in
+each payload, walking the primary key in batches and writing only rows that can expire. The
+application sets the column on every write, skips expired rows on reads, and a writable app
+deletes expired rows hourly, at most 500 per transaction, through the partial index. A
+browse-only app never deletes them. For rollback, roll back the application first; the column
+and index can stay unused.

@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from music_app.services.compressed_static_files import CompressedStaticFiles
+from starlette.responses import PlainTextResponse
+
+from music_app.services.compressed_static_files import CompressedStaticFiles, StaticAssetFastPath
 from tests.py.asgi_testing import run_asgi_request
 
 SCRIPT = ("const value = 'album haven';\n" * 200).encode("utf-8")
@@ -115,3 +117,58 @@ def test_app_serves_versioned_runtime_bundle_gzip_encoded_and_immutable(asgi_app
     assert headers["content-encoding"] == "gzip"
     assert headers["cache-control"] == "public, max-age=31536000, immutable"
     assert gzip.decompress(body) == bundle.read_bytes()
+
+
+def test_the_first_static_request_never_loads_the_media_type_table_on_the_event_loop(static_root, monkeypatch):
+    """On Windows the first media-type lookup reads the registry (about 300 ms). The app loads the table
+    when it builds its static files, before it serves, so the first request does not stall the loop."""
+    import mimetypes
+    import time
+
+    load = mimetypes.init
+
+    def slow_registry_read(*args, **kwargs):
+        time.sleep(0.4)  # longer than the request's event-loop stall limit
+        load(*args, **kwargs)
+
+    monkeypatch.setattr(mimetypes, "_db", None)
+    monkeypatch.setattr(mimetypes, "inited", False)
+    monkeypatch.setattr(mimetypes, "init", slow_registry_read)
+    static_files = CompressedStaticFiles(directory=str(static_root))
+    assert mimetypes._db is not None, "the table loads when the app builds its static files"
+
+    status, headers, body = run_asgi_request(static_files, "GET", "/app.js", headers={"accept-encoding": "gzip"})
+
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert gzip.decompress(body) == SCRIPT
+
+
+def test_static_reads_skip_the_application_middleware_and_keep_the_asset_cache_policy(static_root):
+    inner_paths: list[str] = []
+
+    async def application(scope, receive, send):
+        inner_paths.append(scope["path"])
+        await PlainTextResponse("application")(scope, receive, send)
+
+    app = StaticAssetFastPath(
+        application,
+        static_app=CompressedStaticFiles(directory=str(static_root)),
+        runtime_asset_version=lambda: "v1",
+    )
+
+    status, headers, body = run_asgi_request(app, "GET", "/static/app.js", query={"v": "v1"})
+    assert (status, body) == (200, SCRIPT)
+    assert headers["cache-control"] == "public, max-age=31536000, immutable"
+    stale_status, stale_headers, _body = run_asgi_request(app, "GET", "/static/app.js", query={"v": "old"})
+    assert (stale_status, stale_headers["cache-control"]) == (200, "no-store, max-age=0")
+    image_status, image_headers, _body = run_asgi_request(app, "GET", "/static/cover.png")
+    assert image_status == 200 and "cache-control" not in image_headers
+    missing_status, missing_headers, missing_body = run_asgi_request(app, "GET", "/static/js/missing.js")
+    assert (missing_status, missing_headers["cache-control"]) == (404, "no-store, max-age=0")
+    assert missing_body == b'{"detail":"Not Found"}'
+    assert inner_paths == []
+
+    assert run_asgi_request(app, "POST", "/static/app.js")[2] == b"application"
+    assert run_asgi_request(app, "GET", "/status")[2] == b"application"
+    assert inner_paths == ["/static/app.js", "/status"]

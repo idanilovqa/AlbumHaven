@@ -95,9 +95,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
+    // Owner-approved (2026-12-01, "slightly increase"): cold first artwork measured 673-1168 ms on
+    // hosted focused runs of ff234082f; 1000 ms target, 400 ms grace, 1400 ms ceiling.
     'gallery-artwork-diversity.firstVisibleDecodedMs': {
-      local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
     },
     'gallery-artwork-diversity.windowRecoveryMs': {
       local: [800, 400, 1200],
@@ -108,12 +110,12 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       ci: [1000, 200, 1200],
     },
     'utility-problematic-files-isolated-postgres.problematicReadyMs': {
-      local: [1000, 200, 1200],
-      ci: [1000, 200, 1200],
+      local: [500, 200, 700],
+      ci: [500, 200, 700],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedEnterMs': {
-      local: [1000, 200, 1200],
-      ci: [1000, 200, 1200],
+      local: [175, 200, 375],
+      ci: [175, 200, 375],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedExitMs': {
       local: [1000, 200, 1200],
@@ -215,6 +217,30 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
+    'loose-tracks-open.libraryWideOpenMs': {
+      local: [1600, 400, 2000],
+      ci: [1600, 400, 2000],
+    },
+    'loose-tracks-open.libraryWideReopenMs': {
+      local: [450, 200, 650],
+      ci: [450, 200, 650],
+    },
+    'loose-tracks-open.artistOpenMs': {
+      local: [350, 200, 550],
+      ci: [350, 200, 550],
+    },
+    'loose-tracks-open.artistPhoneOpenMs': {
+      local: [300, 200, 500],
+      ci: [300, 200, 500],
+    },
+    'search-during-scan.idleSearchMs': {
+      local: [550, 200, 750],
+      ci: [550, 200, 750],
+    },
+    'search-during-scan.scanSearchMs': {
+      local: [550, 200, 750],
+      ci: [550, 200, 750],
+    },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],
       ci: [6000, 400, 6400],
@@ -226,6 +252,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     'scan-add-album.uiUpdatedMs': {
       local: [40000, 400, 40400],
       ci: [40000, 400, 40400],
+    },
+    // Owner-approved 2026-11-29: the cold first start after a deploy (FTC-GALLERY-STARTUP-008P).
+    'cold-start.firstPageReadyMs': {
+      local: [3000, 400, 3400],
+      ci: [3000, 400, 3400],
     },
   };
 
@@ -300,4 +331,23 @@ test('CI differs from local only for owner-approved environment-specific metrics
     'app-open-all-artists.visibleUiReadyMs',
     'playback-start.maximumStartMs',
   ].sort());
+});
+
+// Rule 69: a target below 1000 ms gets 200 ms grace, so its hard ceiling is the target plus 200 ms.
+test('sub-second Edit Tags and search jump-scroll budgets use the 200 ms grace band in both contracts', () => {
+  const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'performance-times.json'), 'utf8'));
+  for (const [metricId, targetMs] of [
+    ['edit-tags-split-merge.tagEditorOpenMs', 640],
+    ['edit-tags-split-merge.albumSearchVisibleMs', 360],
+    ['edit-tags-api-consecutive.statusProbeMs', 280],
+    ['search-all-artists-local-managed-chrome.jumpScrollSettledMs', 550],
+  ]) {
+    for (const contractName of ['local', 'ci']) {
+      assert.deepEqual(
+        contract[metricId][contractName],
+        { targetMs, graceMs: 200, hardCeilingMs: targetMs + 200 },
+        `${metricId}.${contractName}`,
+      );
+    }
+  }
 });

@@ -12,6 +12,7 @@ Ratings (album and disc) and the album's MusicBrainz artist identity are never
 dropped: when every moved track went to one successor row, each is carried
 there unless the successor already holds its own, and the row is retired only
 when the successor holds an equal one for every one. Otherwise the row is kept.
+Additional artwork keeps its album row and is never reassigned by inference.
 """
 
 from __future__ import annotations
@@ -19,13 +20,20 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-# Tables whose foreign key to library.local_albums holds only scan-derived
-# rows; deleting the album may cascade them.
-SCAN_OWNED_ALBUM_CHILD_TABLES = frozenset(
+# Tables whose foreign key to library.local_albums holds rows that live and
+# die with the album row: scan-derived rows, and Cover Look Up's pasted images
+# (owner, 2026-11-29: an empty album's retirement deletes them, as 0309's
+# cascade does), and the order of the album's cover saves (0322): it only ranks
+# saves of this row's cover, and the choice itself is the cover_selection guard
+# below, so a row that holds a user's cover is never retired. Deleting the album
+# cascades them.
+ALBUM_OWNED_CHILD_TABLES = frozenset(
     {
         "library.local_tracks",
         "library.local_album_featured_artists",
         "library.local_album_cover_candidate_snapshots",
+        "library.cover_lookup_pasted_images",
+        "library.album_cover_save_orders",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;
@@ -33,6 +41,7 @@ SCAN_OWNED_ALBUM_CHILD_TABLES = frozenset(
 GUARDED_ALBUM_CHILD_TABLES = frozenset(
     {
         "app.album_ratings",
+        "library.local_album_additional_artworks",
         "app.album_disc_ratings",
         "library.local_album_artist_identities",
         "library.local_mbid_assertions",
@@ -49,6 +58,9 @@ RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
     # Ambiguous legacy `user` origins count as a cover choice too.
     ("cover_selection", """coalesce(album.metadata ->> 'cover_selection_origin', '') <> 'user'
       and coalesce(album.metadata ->> 'cover_selection_provenance', '') <> 'explicit'"""),
+    ("additional_artwork", """not exists (
+      select 1 from library.local_album_additional_artworks as artwork
+      where artwork.album_id = album.id)"""),
     # `missing` is the automatic no-evidence classification.
     ("mbid_decision", """album.mbid is null
       and album.evidence_source is null

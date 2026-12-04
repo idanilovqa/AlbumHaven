@@ -281,7 +281,7 @@ function withRenderedPlayer(context, { realPlayer = false } = {}) {
     'setCurrentPlayerTrack', 'updatePlayerUi'])
     .map(name => [name, context[name]]));
   const rows = tracks.map((track) => {
-    const time = { dataset: { originalDuration: '3:00' }, innerHTML: '' };
+    const time = { dataset: { originalDuration: '3:00' }, textContent: '' };
     const classes = new Set();
     return {
       path: track.path,
@@ -293,13 +293,15 @@ function withRenderedPlayer(context, { realPlayer = false } = {}) {
       querySelector: selector => (selector === '[data-track-duration-path]' ? time : null),
     };
   });
+  // The rows update through the shared AlbumTrackTable playback sync, which reads them from the page.
+  const page = { hidden: false, querySelectorAll: () => rows };
   context.document = {
-    getElementById: id => (id === 'track-modal' ? { hidden: false } : null),
-    querySelectorAll: selector => (selector === '#track-modal [data-track-row-path]' ? rows : []),
+    getElementById: id => (id === 'track-modal' ? page : null),
+    querySelectorAll: () => [],
     documentElement: { getAttribute: () => null },
   };
   context.escapeHtml = value => String(value);
-  for (const file of ['player-and-waveform.js', 'player-loop-playback.js', 'tag-editor-and-optimistic-updates.js']) {
+  for (const file of ['album-track-table.js', 'player-and-waveform.js', 'player-loop-playback.js', 'tag-editor-and-optimistic-updates.js']) {
     vm.runInContext(fs.readFileSync(path.join(runtimeDir, file), 'utf8'), context, { filename: file });
   }
   Object.assign(context, kept, { loadPlayingWaveformPeaks: async () => null });
@@ -312,7 +314,7 @@ function withRenderedPlayer(context, { realPlayer = false } = {}) {
     const status = context.resolvePlayerUiStatus(playback);
     context.renderPlayerTimelinePosition(mini, playback, status);
     const row = rows.find(candidate => candidate.classes.has('is-current'));
-    return { row: row?.path, rowTime: row?.time.innerHTML, mini: status.displayTrack?.path, miniTime: mini.time.textContent };
+    return { row: row?.path, rowTime: row?.time.textContent, mini: status.displayTrack?.path, miniTime: mini.time.textContent };
   };
 }
 

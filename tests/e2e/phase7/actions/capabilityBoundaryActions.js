@@ -8,11 +8,53 @@ import { CoverLookup } from '../../poms/coverLookup.js';
 import { CoverLookupActions } from '../../actions/coverLookupActions.js';
 import { UtilityProblematicFilesTab } from '../../poms/utilityProblematicFilesTab.js';
 import { UtilityProblematicFilesActions } from '../../actions/utilityProblematicFilesActions.js';
+import { MobileLayoutPage } from '../../poms/mobileLayoutPage.js';
 import { openCapabilityFixtureAlbum } from './capabilityEditorActions.js';
 
 async function expectControl(control, allowed) {
   if (allowed) await expect(control).toBeVisible();
   else await expect(control).toBeHidden();
+}
+
+// A phone browses from its Home page through the Artists drawer, and an album is a page it leaves with Back.
+export async function openBoundaryAlbum(page, galleryActions, profile) {
+  if (profile.phone) await new MobileLayoutPage(page).browseArtist('Settings Navigation Fixture');
+  await openCapabilityFixtureAlbum(galleryActions);
+}
+
+export async function closeBoundaryAlbum(trackModalActions, profile) {
+  if (profile.phone) await trackModalActions.backFromMobilePage();
+  else await trackModalActions.close();
+}
+
+// Settings sections: the dialog's tabs, or on a phone its sections drawer; the selected tab is the same state.
+export function settingsSections(page, profile, ui) {
+  if (!profile.phone) {
+    return {
+      async expectOffered(expected) {
+        for (const [key, allowed] of expected) await expectControl(ui.tab(key), allowed);
+      },
+      select: (key) => ui.tab(key).click(),
+      close: () => ui.settings.closeSettings(),
+    };
+  }
+  const phone = new MobileLayoutPage(page);
+  return {
+    async expectOffered(expected) {
+      await phone.settingsSectionsButton.click();
+      await expect(phone.settingsDrawer).toBeVisible();
+      for (const [key, allowed] of expected) {
+        await expectControl(phone.settingsDrawer.locator(`[data-mobile-settings-choice="${key}"]`), allowed);
+      }
+      await phone.settingsDrawer.locator('[data-close-mobile-settings]').click();
+      await expect(phone.settingsDrawer).toBeHidden();
+    },
+    select: (key) => phone.selectUtility(key),
+    async close() {
+      await phone.backButton.click();
+      await expect(phone.utilitiesPage).toBeHidden();
+    },
+  };
 }
 
 export async function assertCapabilityBoundary(page, profile, testInfo) {
@@ -36,7 +78,7 @@ export async function assertCapabilityBoundary(page, profile, testInfo) {
   const tracks = new TrackModalActions(album);
   const covers = new CoverLookupActions(new CoverLookup(page, testInfo));
   await page.goto('/');
-  await openCapabilityFixtureAlbum(gallery);
+  await openBoundaryAlbum(page, gallery, profile);
   await expect(album.title).toContainText('Uninterrupted Session');
   await expect(album.trackRows).toHaveCount(1);
   await expect(album.detailedCoverImage).toBeVisible();
@@ -57,11 +99,14 @@ export async function assertCapabilityBoundary(page, profile, testInfo) {
     await expectControl(covers.coverLookup.manualExtractButton, !profile.providerOnly);
     await expectControl(covers.coverLookup.activeLocalCoverCard, !profile.providerOnly);
     await expectControl(ui.coverDelete.first(), allowed.has('delete'));
-    await covers.closeModal();
+    if (profile.phone) await covers.backFromMobilePage();
+    else await covers.closeModal();
   }
-  await tracks.close();
+  await closeBoundaryAlbum(tracks, profile);
   const card = galleryPage.albumCard.cardByIdentity('Settings Navigation Fixture', 'Boundary Arrival', '2026');
   await expect(card).toBeVisible();
+  // Two pressings share the title (INT-007): Problematic Files below selects this one by its key.
+  const boundaryKey = await galleryPage.albumCard.readRequestKeyByIdentity('Settings Navigation Fixture', 'Boundary Arrival', '2026');
   await card.click({ button: 'right' });
   if (profile.name === 'mobile') {
     await expect(ui.galleryContextMenu).toBeHidden();
@@ -78,44 +123,51 @@ export async function assertCapabilityBoundary(page, profile, testInfo) {
   await expect(album.title).toContainText('Missing Boundary Session');
   await expect(album.missingAlert).toBeVisible();
   await expectControl(album.removeMissingAlbumButton, allowed.has('delete'));
-  await tracks.close();
+  await closeBoundaryAlbum(tracks, profile);
   await ui.menu.settingsButton.click();
   await expect(ui.menu.accountMenu).toBeVisible();
   await expectControl(ui.menu.adminPanelMenuItem, allowed.has('admin'));
   await ui.menu.settingsMenuItem.click();
   await expect(ui.settingsDialog).toBeVisible();
-  await expect(ui.tab('appearance')).toBeVisible();
-  for (const key of ['problematic-files', 'rules', 'log-history']) {
-    await expectControl(ui.tab(key), allowed.has('repair'));
-  }
-  await expectControl(ui.tab('loops'), allowed.has('practice'));
-  await expectControl(ui.tab('integrations'), allowed.has('integrations'));
-  await ui.tab('appearance').click();
+  const sections = settingsSections(page, profile, ui);
+  await sections.expectOffered([
+    ['appearance', true],
+    ...['problematic-files', 'rules', 'log-history'].map((key) => [key, allowed.has('repair')]),
+    ['loops', allowed.has('practice')],
+    ['integrations', allowed.has('integrations')],
+  ]);
+  await sections.select('appearance');
   await expect(ui.tab('appearance')).toHaveAttribute('aria-selected', 'true');
   await expect(ui.notice).toBeHidden();
   if (allowed.has('repair')) {
-    await ui.tab('problematic-files').click();
+    await sections.select('problematic-files');
     await expect(ui.tab('problematic-files')).toHaveAttribute('aria-selected', 'true');
     const problems = new UtilityProblematicFilesTab(page, testInfo);
-    await new UtilityProblematicFilesActions(problems).selectAlbumByTitle('Boundary Arrival');
+    const problemActions = new UtilityProblematicFilesActions(problems);
+    await problemActions.selectListItemByKey(boundaryKey);
     await expect(problems.detailTitle).toContainText('Boundary Arrival');
+    // Owner (2026-11-25): folders reach only path readers; an enrolled member has no library.paths.read.
+    const folders = await problemActions.readSelectedDetailFolders();
+    expect(folders.payload.allowed['library.paths.read'], `${profile.name} reads no paths`).not.toBe(true);
+    expect(folders.payload.hasAlbumFolders || folders.payload.hasDuplicateFolders, `${profile.name} receives no folder`).toBe(false);
+    await expect(problems.detailFolderRows).toHaveCount(0);
     await expect(problems.detectedProblemsHeading).toBeVisible();
     await expect(problems.albumProblemPills.first()).toBeVisible();
     await expect(problems.excludeProblemButton).toBeVisible();
     await expectControl(problems.detailEditTagsButton, allowed.has('edit'));
     await expectControl(problems.detailOpenInExplorerButton, allowed.has('folder'));
     for (const key of ['rules', 'log-history']) {
-      await ui.tab(key).click();
+      await sections.select(key);
       await expect(ui.tab(key)).toHaveAttribute('aria-selected', 'true');
       await expect(ui.notice).toBeHidden();
     }
   }
   if (allowed.has('practice')) {
-    await ui.tab('loops').click();
+    await sections.select('loops');
     await expect(ui.tab('loops')).toHaveAttribute('aria-selected', 'true');
     await expect(ui.notice).toBeHidden();
   }
-  await ui.settings.closeSettings();
+  await sections.close();
   if (allowed.has('admin')) {
     await page.goto('/admin/members');
     await expect(ui.usersHeading).toBeVisible();

@@ -5,8 +5,6 @@ import { MobilePolishPage } from './mobilePolishPage.js';
 export class MobileHeaderPage extends MobilePolishPage {
   constructor(page) {
     super(page);
-    this.galleryTitle = this.mainGalleryBar.locator('.gallery-bar__title');
-    this.gallerySummary = this.mainGalleryBar.locator('[data-gallery-context-summary]');
     this.galleryActions = this.mainGalleryBar.locator(':scope > .gallery-bar__actions');
   }
 
@@ -40,32 +38,19 @@ export class MobileHeaderPage extends MobilePolishPage {
     await this.expectBorderlessNavigation();
   }
 
+  /** Returns where the buttons and name went (see expectArtistHeaderControlsPlacement). */
   async expectCompactGalleryRows() {
-    await expect(this.galleryActions).toBeVisible();
-    await expect(this.gallerySummary).toBeVisible();
-    const title = await this.galleryTitle.boundingBox();
-    const summary = await this.gallerySummary.boundingBox();
+    const placement = await this.expectArtistHeaderControlsPlacement();
     const actions = await this.galleryActions.boundingBox();
     const bar = await this.mainGalleryBar.boundingBox();
     const main = await this.mainSurface.boundingBox();
-    expect(actions.y - title.y - title.height).toBeGreaterThanOrEqual(0);
-    const name = await this.galleryContextName.boundingBox();
-    expect(summary.x).toBeCloseTo(name.x, 0);
-    if (this.page.viewportSize().width <= 350) {
-      // The owner requested a separate action row on very narrow phones.
-      expect(summary.y - title.y - title.height).toBeGreaterThanOrEqual(0);
-      expect(summary.y - title.y - title.height).toBeLessThanOrEqual(4);
-      expect(actions.y - summary.y - summary.height).toBeGreaterThanOrEqual(0);
-      expect(actions.y - summary.y - summary.height).toBeLessThanOrEqual(4);
-    } else {
-      expect(actions.y - title.y - title.height).toBeLessThanOrEqual(4);
-      expect(summary.y - title.y - title.height).toBeLessThanOrEqual(4);
-      expect(summary.y).toBeCloseTo(actions.y, 0);
-      expect(summary.x + summary.width).toBeLessThanOrEqual(actions.x);
-    }
-    expect(actions.x + actions.width).toBeCloseTo(bar.x + bar.width, 0);
     expect(bar.y - main.y).toBeLessThanOrEqual(10);
-    expect(bar.y + bar.height - actions.y - actions.height).toBeLessThanOrEqual(8);
+    // The header ends with its count line; the buttons sit on the title line or on that count line.
+    const artistCountLine = this.mainGalleryBar.locator('[data-gallery-context-mobile-summary]');
+    const countLine = await artistCountLine.isVisible()
+      ? artistCountLine : this.mainGalleryBar.locator('[data-gallery-context-summary]');
+    const count = await countLine.boundingBox();
+    expect(bar.y + bar.height - Math.max(count.y + count.height, actions.y + actions.height)).toBeLessThanOrEqual(8);
     expect(bar.x + bar.width).toBeLessThanOrEqual(this.page.viewportSize().width);
     await this.expectBorderlessNavigation();
     // Opening the view selector must not enlarge the compact header's row.
@@ -73,5 +58,6 @@ export class MobileHeaderPage extends MobilePolishPage {
     await expect(this.viewCluster).toHaveClass(/is-open/);
     expect((await this.mainGalleryBar.boundingBox()).height).toBeCloseTo(bar.height, 0);
     await this.page.keyboard.press('Escape');
+    return placement;
   }
 }

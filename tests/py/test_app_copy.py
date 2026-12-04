@@ -111,7 +111,7 @@ def test_only_a_page_that_fits_a_copy_is_marked(asgi_app, monkeypatch, view):
 
 def test_an_address_naming_a_path_is_never_a_copy(asgi_app):
     _status, headers, _body = run_asgi_request(
-        asgi_app, "GET", "/", headers=COPY_REQUEST, query={"surface": "albums", "note": "Q:\\Made Up\\x"},
+        asgi_app, "GET", "/albums", headers=COPY_REQUEST, query={"note": "Q:\\Made Up\\x"},
     )
 
     assert "x-album-haven-app-copy" not in headers

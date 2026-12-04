@@ -9,6 +9,7 @@ export class UtilityIntegrationsTab extends BasePage {
     this.sidebar = new UtilitySidebarSection(page, testInfo);
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.listItems = page.locator(this.listItemSelector);
+    this.detailTitle = page.locator(this.detailTitleSelector).first();
     this.activeListItem = page.locator('[data-utility-integration-key][aria-current="true"]');
     this.scrobbling = page.locator('[data-utility-integration-key="lastfm"]');
     this.connectedStatus = page.locator('.settings-connected-status');
@@ -34,6 +35,11 @@ export class UtilityIntegrationsTab extends BasePage {
 
   get listItemSelector() {
     return '[data-utility-integration-key]';
+  }
+
+  // Each Integrations tab opens with its section heading (owner, 11-29: the first line is the section name).
+  get detailTitleSelector() {
+    return '#utility-problematic-detail .utility-section-heading .utility-detail-section-title';
   }
 
   async readPersistedLastfmTimeZone() {

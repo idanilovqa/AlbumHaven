@@ -5,6 +5,21 @@ from collections import defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping, Iterable
 
+from music_app.services import foreground_requests
+from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
+
+# Older scans stored this label for any folder of two album names. The strict multi-album folder rule owns the
+# reason now (multi_album_folders; owner, fix A, 2026-11-25): a stored copy of it is read as no label, and the
+# stored scan entries are never rewritten.
+OBSOLETE_MIXED_FOLDER_LABEL = "Mixed album metadata in one folder"
+
+
+def current_membership_label(label: object) -> str | None:
+    """A stored membership label as the current rule reads it: the obsolete mixed-folder label is none."""
+    text = str(label or "").strip()
+    return text if text and text != OBSOLETE_MIXED_FOLDER_LABEL else None
+
+
 DISC_FOLDER = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?![A-Za-z0-9])", re.I)
 
 
@@ -24,15 +39,19 @@ def physical_album_folder(path: object) -> str:
     return str(parent).casefold() if kind is PureWindowsPath else str(parent)
 
 
-def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[str, str]:
+def rejected_local_album_paths(
+    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False,
+) -> dict[str, str]:
     """Exclude redundant subset copies while preserving distinct tagged releases."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
 
     physical_sources: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
-    physical_folders: dict[tuple[str, str, str], list[Mapping[str, object]]] = defaultdict(list)
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
-    for entry in entries:
+    untagged: dict[str, str] = {}
+    for count, entry in enumerate(entries, start=1):
+        if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
+            foreground_requests.pause_every(count)
         if (
             normalize_exception_value(entry.get("exception_type"))
             in NON_ALBUM_EXCEPTION_VALUES.values()
@@ -40,6 +59,11 @@ def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[
         ):
             continue
         path = str(entry.get("path") or "")
+        missing_tags = missing_album_identity_tags(entry)
+        if missing_tags:
+            if path:
+                untagged[path] = missing_tags
+            continue
         if path:
             normalized_path = path.strip()
             folder_identity = None
@@ -66,8 +90,6 @@ def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[
                 if folder_identity is not None:
                     physical_roots_by_folder[folder_identity] = physical_root
             physical_sources[(str(entry.get("library_root_id") or ""), physical_root)].append(entry)
-            if folder_identity is not None:
-                physical_folders[folder_identity].append(entry)
     rejected: dict[str, str] = {}
     sources: dict[tuple[str, str, str, str], list[list[Mapping[str, object]]]] = defaultdict(list)
 
@@ -90,17 +112,36 @@ def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[
             })
             for group in source_groups
         ]
+        # A proven copy stays a duplicate wherever it sits: a folder of copied songs holds several
+        # album names, and that never turns a copy into a mixed-folder problem (owner, 2026-11-24).
         for files, signatures in copies:
             if signatures and any(signatures < other for _files, other in copies):
                 rejected.update((str(entry["path"]), "Duplicate track outside album folder") for entry in files)
-    for files in physical_folders.values():
-        album_names = {_text(entry.get("album")) for entry in files} - {""}
-        if len(album_names) > 1 and any(str(entry["path"]) in rejected for entry in files):
-            for entry in files:
-                path = str(entry["path"])
-                if path in rejected:
-                    rejected[path] = "Mixed album metadata in one folder"
+    rejected.update(untagged)
     return rejected
+
+
+_PLACEHOLDER_ARTISTS = frozenset({"", "unknown artist"})
+_PLACEHOLDER_ALBUMS = frozenset({"", "unknown album"})
+
+
+def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
+    """Name the absent tags that keep a file out of every album.
+
+    Blank or placeholder artist and album values mean the tags are absent, so
+    the file is a loose track, never an "Unknown Artist" or "Unknown Album".
+    """
+    artist_missing = all(
+        _text(entry.get(field)) in _PLACEHOLDER_ARTISTS for field in ("album_artist", "artist")
+    )
+    album_missing = _text(entry.get("album")) in _PLACEHOLDER_ALBUMS
+    if artist_missing and album_missing:
+        return "Missing artist and album"
+    if artist_missing:
+        return "Missing artist"
+    if album_missing:
+        return "Missing album"
+    return None
 
 
 def _text(value: object) -> str:
@@ -128,7 +169,7 @@ def physical_album_root_sql(path_expression: str) -> str:
       then regexp_replace({parent}, '/[^/]*$', '') else {parent} end"""
 
 
-def local_album_membership_ctes_sql(*, scope_album_key: bool = False) -> str:
+def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file_ids: bool = False) -> str:
     """Classify existing inventory without changing tags or deleting files."""
     if not scope_album_key:
         # Scan publication owns full physical classification. Browse reads its
@@ -144,12 +185,16 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False) -> str:
             from library.local_track_files
             where scan_cache_stale is false
               and nullif(metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
+              -- current_membership_label: the obsolete stored mixed-folder label is no label.
+              and metadata #>> '{scan_cache,file_entry,local_album_membership_problem}'
+                <> 'Mixed album metadata in one folder'
             offset 0
           ) files
+          __FILE_SCOPE__
           join library.library_roots roots on roots.id = files.library_root_id and roots.is_active is true
           join bootstrap_context on bootstrap_context.library_id = roots.library_id
         )
-        """
+        """.replace("__FILE_SCOPE__", "join physical_scope_file_ids on physical_scope_file_ids.id = files.id" if scope_file_ids else "")
     seeds = ""
     scope_join = ""
     if scope_album_key:
@@ -230,30 +275,26 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False) -> str:
           left join local_membership_track_overrides membership_track_override
             on membership_track_override.library_id = tracks.library_id and membership_track_override.track_id = tracks.id
            and membership_path_override.id is null
+          cross join lateral (select __PENDING_OVERRIDE__ as override_payload) membership_pending_override
           where files.scan_cache_stale is false
             and coalesce(files.scan_file_album, tracks.metadata ->> 'album', albums.title, '')
               !~* '^[![:space:]\[\(-]*non[[:space:]_-]*album([[:space:]]|$)'
             and lower(btrim(coalesce(case
+              -- An override a held publication kept back already counts (rule_state_postgres's intents).
+              when membership_pending_override.override_payload is not null
+                then membership_pending_override.override_payload ->> 'exception_type'
               when membership_path_override.override_payload ? 'exception_type' then membership_path_override.override_payload ->> 'exception_type'
               when jsonb_typeof(membership_path_override.override_payload) = 'string' then membership_path_override.override_payload #>> '{}'
               when membership_track_override.override_payload ? 'exception_type' then membership_track_override.override_payload ->> 'exception_type'
               when jsonb_typeof(membership_track_override.override_payload) = 'string' then membership_track_override.override_payload #>> '{}'
               else files.metadata #>> '{scan_cache,file_entry,exception_type}' end, ''))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
         ),
-        local_membership_mixed_roots as materialized (
-          select library_id, library_root_id, physical_folder
-          from local_membership_files
-          group by library_id, library_root_id, physical_folder
-          having count(distinct nullif(album_name, '')) > 1
-        ),
+        -- A folder of copied songs holds several album names; its copies are still compared (owner, 2026-11-24).
         local_membership_sources as materialized (
           select files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year,
             coalesce(array_agg(distinct files.track_signature) filter (where files.track_signature is not null), array[]::text[]) as signatures
           from local_membership_files files
-          where not exists (select 1 from local_membership_mixed_roots mixed
-            where mixed.library_id = files.library_id and mixed.library_root_id = files.library_root_id
-              and mixed.physical_folder = files.physical_folder)
           group by files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year
         ),
@@ -270,13 +311,10 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False) -> str:
         ),
         local_album_membership as materialized (
           select files.file_id, files.track_id, files.private_path,
-            case when mixed.library_id is not null then 'Mixed album metadata in one folder'
-              when source.library_id is not null
-              then 'Duplicate track outside album folder' else null end as problem
+            -- As rejected_local_album_paths: a file is labelled only when the rule rejects it. Whether its folder
+            -- holds several albums is the album's verdict (multi_album_folders), never a file label (6a047a0af).
+            case when source.library_id is not null then 'Duplicate track outside album folder' else null end as problem
           from local_membership_files files
-          left join local_membership_mixed_roots mixed
-            on mixed.library_id = files.library_id and mixed.library_root_id = files.library_root_id
-           and mixed.physical_folder = files.physical_folder
           left join local_membership_orphan_sources source
             on source.library_id = files.library_id and source.library_root_id = files.library_root_id
            and source.physical_root = files.physical_root and source.album_name = files.album_name
@@ -284,4 +322,6 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False) -> str:
         )
     """.replace("__PHYSICAL_ROOT__", physical_album_root_sql("files.private_path")).replace(
         "__PHYSICAL_FOLDER__", physical_album_folder_sql("files.private_path")
-    ).replace("__SCOPE_SEEDS__", seeds).replace("__SCOPE_JOIN__", scope_join)
+    ).replace("__SCOPE_SEEDS__", seeds).replace("__SCOPE_JOIN__", scope_join).replace(
+        "__PENDING_OVERRIDE__", pending_exception_override_payload_sql("tracks.library_id", "files.private_path")
+    )

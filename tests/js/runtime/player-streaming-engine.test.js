@@ -7014,7 +7014,7 @@ test('the socket names its client, hands a handover to the player and answers on
   const harness = createEngineHarness({
     getPlaybackOwnershipTabId: () => '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70',
     answerPlaybackHandover: async (requestId) => { asked.push(requestId); },
-    settlePlaybackHandover: async () => { settled.push(true); },
+    settlePlaybackHandover: async (takenOver) => { settled.push(takenOver); },
   });
   const track = makeTrack();
   await harness.api.start(track, { startSeconds: 87 });
@@ -7027,10 +7027,13 @@ test('the socket names its client, hands a handover to the player and answers on
   assert.equal(socket.sent.at(-1).type, 'handover-wanted');
   assert.equal(socket.sent.at(-1).requestId, 'request-1');
   socket.receive({ type: 'handover-stop', requestId: 'request-1' });
-  socket.receive({ type: 'handover-done', requestId: 'request-1' });
+  socket.receive({ type: 'handover-done', requestId: 'request-1', takenOver: true });
   await harness.settle();
   assert.deepEqual(asked, ['request-1']);
-  assert.deepEqual(settled, [true]);
+  assert.deepEqual(settled, [true], 'it passes on whether the press took playback over');
+  socket.receive({ type: 'handover-done', requestId: 'request-1', takenOver: false });
+  await harness.settle();
+  assert.deepEqual(settled, [true, false]);
 
   const sounding = harness.context.getSoundingStreamingPlayback();
   assert.equal(sounding.track.path, track.path);

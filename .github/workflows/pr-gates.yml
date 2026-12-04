@@ -15,6 +15,8 @@ permissions:
 
 env:
   ALBUM_HAVEN_EXPECTED_FFMPEG_VERSION: 7.1-essentials_build-www.gyan.dev
+  # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
+  ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
 concurrency:
   group: pr-gates-${{ github.event.pull_request.number || github.ref }}
@@ -446,6 +448,16 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: npm run test:component
 
+      # Screenshot failures keep their expected, actual and diff images for owner review.
+      - name: Upload component test failure results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-test-results-${{ github.run_attempt }}
+          path: test-results/playwright-artifacts/components
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Upload component foundation version manifest
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -564,7 +576,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        # Five shards: four ran 27 minutes each, with about 4 minutes of setup (PR Gates 46973386404), near the
+        # 30-minute step; five leave each about 19 minutes of tests.
+        shard: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -946,6 +960,108 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
+  e2e_mobile:
+    name: "E2E: Phone Layout and Feedback"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Set up pinned Chrome
+        id: setup_mobile_chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "151.0.7922.138"
+
+      - name: Provision isolated PostgreSQL
+        run: |
+          .\scripts\ci\bootstrap-windows-postgres.ps1 `
+            -Mode Provision `
+            -ExpectedMajorVersion 17 `
+            -Pgbin $env:PGBIN `
+            -HostName 127.0.0.1 `
+            -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -StatePath "${{ runner.temp }}\album-haven-mobile.state.json" `
+            -AppPrivilegeMode Inherited `
+            -SkipFixtureLoad
+
+      - name: Run phone layout suite
+        id: mobile_layout
+        env:
+          PLAYWRIGHT_BROWSER: chrome
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          npm run test:e2e:mobile:layout
+
+      # Runs after a layout failure too, so one run reports both phone suites.
+      - name: Run phone feedback suite
+        if: ${{ !cancelled() && (steps.mobile_layout.outcome == 'success' || steps.mobile_layout.outcome == 'failure') }}
+        env:
+          PLAYWRIGHT_BROWSER: chrome
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_mobile_chrome.outputs.chrome-path }}
+        run: |
+          $env:PGPASSWORD = $null
+          $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
+          npm run test:e2e:mobile:feedback
+
+      - name: Teardown isolated PostgreSQL
+        if: ${{ always() }}
+        run: |
+          $statePath = "${{ runner.temp }}\album-haven-mobile.state.json"
+          if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+            .\scripts\ci\bootstrap-windows-postgres.ps1 `
+              -Mode Teardown `
+              -ExpectedMajorVersion 17 `
+              -Pgbin $env:PGBIN `
+              -HostName 127.0.0.1 `
+              -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}" `
+              -StatePath $statePath
+          }
+
+      - name: Upload phone suite diagnostics
+        if: ${{ failure() && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-e2e-debug-${{ github.run_attempt }}
+          path: |
+            test-results/mobile-layout
+            test-results/mobile-feedback
+            test-results/mobile-layout-results.json
+            test-results/mobile-feedback-results.json
+          if-no-files-found: warn
+          retention-days: 7
+
   e2e_functional:
     name: "E2E: ${{ matrix.shard }}"
     needs:
@@ -958,7 +1074,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 9
       matrix:
         shard: ${{ fromJSON(needs.review_scope.outputs.functional_shards_json) }}
     steps:
@@ -1015,9 +1131,9 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
-      # A fresh runner's first CJK text makes Chrome load large system fonts from cold caches;
+      # A fresh runner's first CJK text or first gallery layout makes Chrome load system fonts from cold caches;
       # that one-time load is paid here, not inside a timed case (scripts/ci/warm-system-fonts.cjs).
-      - name: Warm the system CJK fonts before the timed cases
+      - name: Warm the system fonts before the timed cases
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_functional_chrome.outputs.chrome-path }}
         run: node scripts/ci/warm-system-fonts.cjs
@@ -1179,7 +1295,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: idanilovqa/album-haven-test-data
-          ref: b7ffc6b586fd5b25a049617c5e95fbdcccfddc11
+          ref: 38aa02ef034c6235362950946fdf15a4a9a65dc4
           path: album-haven-test-data
           token: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
           persist-credentials: false
@@ -1218,7 +1334,7 @@ jobs:
               shard = "${{ matrix.shard }}"
               fixtureProfile = "${{ steps.shard.outputs.fixture_profile }}"
               fixtureMode = "${{ steps.shard.outputs.fixture_mode }}"
-              blocking = $false
+              blocking = $true
               runAttempt = "${{ github.run_attempt }}"
               conclusion = "initialized"
             } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $targetRoot "ci-job.json") -Encoding utf8
@@ -1249,9 +1365,9 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
-      # A fresh runner's first CJK text makes Chrome load large system fonts from cold caches;
+      # A fresh runner's first CJK text or first gallery layout makes Chrome load system fonts from cold caches;
       # that one-time load is paid here, not inside a timed case (scripts/ci/warm-system-fonts.cjs).
-      - name: Warm the system CJK fonts before the timed cases
+      - name: Warm the system fonts before the timed cases
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_performance_chrome.outputs.chrome-path }}
         run: node scripts/ci/warm-system-fonts.cjs
@@ -1300,14 +1416,14 @@ jobs:
               throw "Unable to verify the pinned artwork-diversity generator checkout: $($generatorHeadOutput -join [Environment]::NewLine)"
             }
             $generatorHead = ([string]($generatorHeadOutput -join '')).Trim().ToLowerInvariant()
-            if ($generatorHead -ne "b7ffc6b586fd5b25a049617c5e95fbdcccfddc11") {
+            if ($generatorHead -ne "38aa02ef034c6235362950946fdf15a4a9a65dc4") {
               throw "Artwork-diversity generator checkout HEAD mismatch: $generatorHead"
             }
             $runnerArguments += @{
               GeneratorCheckout = $generatorCheckout
               ExpectedFixtureRelease = "fixtures-v1.0.30"
               BaseManifestSha256 = "0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752"
-              GeneratorCommit = "b7ffc6b586fd5b25a049617c5e95fbdcccfddc11"
+              GeneratorCommit = "38aa02ef034c6235362950946fdf15a4a9a65dc4"
               VariantCount = 512
               SourceMaxEdge = 960
             }
@@ -1773,6 +1889,60 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload performance foundation 18 foundation-versions-performance-${{ steps.shard.outputs.target18 }}
+        if: ${{ always() && steps.shard.outputs.target18 != 'none' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundation-versions-performance-${{ steps.shard.outputs.target18 }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\album-haven-performance-foundations\foundation-version-manifest-performance-${{ steps.shard.outputs.target18 }}.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload performance result 18 performance-result-${{ steps.shard.outputs.target18 }}
+        if: ${{ always() && steps.shard.outputs.target18 != 'none' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-result-${{ steps.shard.outputs.target18 }}-${{ github.run_attempt }}
+          path: album-haven-app/test-results/playwright-performance-targets/${{ steps.shard.outputs.target18 }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload performance diagnostics 18 performance-diagnostics-${{ steps.shard.outputs.target18 }}
+        if: ${{ failure() && !cancelled() && steps.shard.outputs.target18 != 'none' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-diagnostics-${{ steps.shard.outputs.target18 }}-${{ github.run_attempt }}
+          path: |
+            album-haven-app/test-results/playwright-performance-targets/${{ steps.shard.outputs.target18 }}
+            album-haven-app/test-results/playwright-artifacts
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload performance foundation 19 foundation-versions-performance-${{ steps.shard.outputs.target19 }}
+        if: ${{ always() && steps.shard.outputs.target19 != 'none' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundation-versions-performance-${{ steps.shard.outputs.target19 }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\album-haven-performance-foundations\foundation-version-manifest-performance-${{ steps.shard.outputs.target19 }}.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload performance result 19 performance-result-${{ steps.shard.outputs.target19 }}
+        if: ${{ always() && steps.shard.outputs.target19 != 'none' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-result-${{ steps.shard.outputs.target19 }}-${{ github.run_attempt }}
+          path: album-haven-app/test-results/playwright-performance-targets/${{ steps.shard.outputs.target19 }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload performance diagnostics 19 performance-diagnostics-${{ steps.shard.outputs.target19 }}
+        if: ${{ failure() && !cancelled() && steps.shard.outputs.target19 != 'none' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-diagnostics-${{ steps.shard.outputs.target19 }}-${{ github.run_attempt }}
+          path: |
+            album-haven-app/test-results/playwright-performance-targets/${{ steps.shard.outputs.target19 }}
+            album-haven-app/test-results/playwright-artifacts
+          if-no-files-found: error
+          retention-days: 7
+
   review_scope:
     name: PR Review Scope
     runs-on: ubuntu-latest
@@ -1802,6 +1972,7 @@ jobs:
       run_performance: ${{ steps.classify.outputs.run_performance }}
       run_phase7_auth: ${{ steps.classify.outputs.run_phase7_auth }}
       run_phase7_admin: ${{ steps.classify.outputs.run_phase7_admin }}
+      run_mobile_e2e: ${{ steps.classify.outputs.run_mobile_e2e }}
       run_android: ${{ steps.classify.outputs.run_android }}
       selected_families_json: ${{ steps.classify.outputs.selected_families_json }}
     steps:
@@ -2466,6 +2637,7 @@ jobs:
       - e2e_production_parity
       - e2e_phase7_auth
       - e2e_phase7_admin
+      - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
     if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'focused-e2e' }}
@@ -2494,6 +2666,7 @@ jobs:
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
@@ -2512,6 +2685,7 @@ jobs:
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
             }
@@ -2531,6 +2705,7 @@ jobs:
       - e2e_production_parity
       - e2e_phase7_auth
       - e2e_phase7_admin
+      - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
       - test_android
@@ -2556,6 +2731,7 @@ jobs:
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
@@ -2580,7 +2756,7 @@ jobs:
           if [ "$RUN_ANDROID" = true ]; then android_expected=success; else android_expected=skipped; fi
           test "$ANDROID_RESULT" = "$android_expected"
           test "$ANDROID_INSTRUMENTATION_RESULT" = "$android_expected"
-          for result in "$WINDOWS_RESULT" "$PYTHON_RESULT" "$PHASE7_AUTH_RESULT" "$PHASE7_ADMIN_RESULT" "$FUNCTIONAL_RESULT" "$PERFORMANCE_RESULT" "$PR_AGENT_RESULT" "$CODEX_RESULT"; do
+          for result in "$WINDOWS_RESULT" "$PYTHON_RESULT" "$PHASE7_AUTH_RESULT" "$PHASE7_ADMIN_RESULT" "$MOBILE_RESULT" "$FUNCTIONAL_RESULT" "$PERFORMANCE_RESULT" "$PR_AGENT_RESULT" "$CODEX_RESULT"; do
             test "$result" = skipped
           done
           {
@@ -2638,6 +2814,7 @@ jobs:
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7_auth.result }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7_admin.result }}
+          MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
@@ -2665,6 +2842,7 @@ jobs:
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = $env:PHASE7_ADMIN_RESULT
+              e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
               test_android = $env:ANDROID_RESULT

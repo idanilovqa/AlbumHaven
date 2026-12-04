@@ -308,19 +308,27 @@ def _start_library_watch_supervisor(
     targeted_reconciler,
     catch_up_library_roots,
     persist_library_watch_problem,
-    repository,
-    catch_up_class,
-    supervisor_class,
-    request_class,
-    problem_class,
-    start_background_refresh,
-    get_roots,
 ):
     """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04)."""
+    from music_app.services.library_change_catch_up import LibraryChangeCatchUp
+    from music_app.services.library_event_coordinator import (
+        CoordinatorProblem,
+        TargetedReconciliationRequest,
+    )
+    from music_app.services.library_roots import get_library_roots
+    from music_app.services.library_watch_recovery_postgres import (
+        LibraryWatchRecoveryRepository,
+    )
+    from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
+    from music_app.services.state import start_background_refresh_for_state
+
+    repository = LibraryWatchRecoveryRepository(runtime.config)
 
     def reconcile(root_id, paths, deleted_subtrees) -> None:
         result = targeted_reconciler.reconcile(
-            request_class(root_id=root_id, paths=paths, deleted_subtrees=deleted_subtrees),
+            TargetedReconciliationRequest(
+                root_id=root_id, paths=paths, deleted_subtrees=deleted_subtrees,
+            ),
             root_healthy=runtime.library_watch_health_service
             .root_allows_destructive_reconciliation(root_id),
         )
@@ -328,7 +336,7 @@ def _start_library_watch_supervisor(
             raise RuntimeError(f"Library change catch-up could not reconcile root {root_id}.")
 
     def start_quick_scan() -> bool:
-        return start_background_refresh(
+        return start_background_refresh_for_state(
             runtime.library_state,
             runtime.config,
             runtime.logger,
@@ -337,9 +345,9 @@ def _start_library_watch_supervisor(
         )
 
     def report_missed_changes() -> None:
-        for root in get_roots(runtime.config):
+        for root in get_library_roots(runtime.config):
             persist_library_watch_problem(
-                problem_class("reconciliation_failed", str(root.get("id") or ""))
+                CoordinatorProblem("reconciliation_failed", str(root.get("id") or ""))
             )
 
     def automatic_recovery() -> bool:
@@ -350,8 +358,8 @@ def _start_library_watch_supervisor(
             return True
 
     supervision_started_at = time.monotonic()
-    catch_up = catch_up_class(
-        roots_provider=lambda: get_roots(runtime.config),
+    catch_up = LibraryChangeCatchUp(
+        roots_provider=lambda: get_library_roots(runtime.config),
         load_checkpoints=repository.load_checkpoints,
         save_checkpoint=repository.save_checkpoint,
         reconcile=reconcile,
@@ -360,7 +368,7 @@ def _start_library_watch_supervisor(
         start_quick_scan=start_quick_scan,
         logger=runtime.logger,
     )
-    supervisor = supervisor_class(
+    supervisor = LibraryWatchSupervisor(
         watch_service=runtime.library_watch_service,
         catch_up=lambda include_journal_less_roots: catch_up.run(
             include_journal_less_roots=include_journal_less_roots
@@ -642,11 +650,6 @@ def create_asgi_app():
         WatchdogLibraryEventSource,
     )
     from music_app.services.library_roots import get_library_roots
-    from music_app.services.library_change_catch_up import LibraryChangeCatchUp
-    from music_app.services.library_watch_recovery_postgres import (
-        LibraryWatchRecoveryRepository,
-    )
-    from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
     from music_app.services.library_reachability import folder_is_readable
     from music_app.services.library_event_coordinator import (
         CoordinatorProblem,
@@ -1302,13 +1305,6 @@ def create_asgi_app():
                 targeted_reconciler=targeted_reconciler,
                 catch_up_library_roots=catch_up_library_roots,
                 persist_library_watch_problem=persist_library_watch_problem,
-                repository=LibraryWatchRecoveryRepository(runtime.config),
-                catch_up_class=LibraryChangeCatchUp,
-                supervisor_class=LibraryWatchSupervisor,
-                request_class=TargetedReconciliationRequest,
-                problem_class=CoordinatorProblem,
-                start_background_refresh=start_background_refresh_for_state,
-                get_roots=get_library_roots,
             )
         _startup_timing(runtime.logger, "ready")
         try:

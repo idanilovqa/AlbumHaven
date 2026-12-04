@@ -5,7 +5,11 @@ import {
   measureInteractionToPaint,
   performanceTimingBudget,
 } from '../helpers/index.js';
-import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
+import {
+  requirePostgresRuntimeEnv,
+  waitForPostgresBrowseWarmRoot,
+  waitForStartupWarmupComplete,
+} from '../helpers/realAppBenchmarkHelpers.js';
 
 // The released «Ремиксы» MP3s are real files, so the album stays in the library through a full rescan. That
 // rescan marks the fixture's logical-only files missing for several minutes; the shard restores the database
@@ -46,6 +50,9 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
     await stepLogger.step('Warm the real app root', async () => {
       await galleryActions.goto('/');
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
+      // The idle baseline is a search with nothing else running: on a slower runner it otherwise lands inside
+      // the server's startup warmup (relations, gallery projection, cover cache import) and competes with it.
+      await waitForStartupWarmupComplete(galleryActions.galleryPage);
     });
 
     await stepLogger.step('Search with no scan running to the first expected result', async () => {

@@ -547,7 +547,8 @@ def ensure_relation_projection_ready(
     yield_to_requests: bool = False,
 ) -> dict[str, object]:
     """``rebuild_unpublished`` is the start-up owner's: it alone rebuilds an initialized library whose
-    published readiness is gone or from an older builder (``progress`` reports that one-time build).
+    published readiness is gone, from an older builder, or an old full writer's (``progress`` reports that
+    one-time build).
     ``yield_to_requests``: a background caller (start-up) reads the stored projection only between requests."""
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:

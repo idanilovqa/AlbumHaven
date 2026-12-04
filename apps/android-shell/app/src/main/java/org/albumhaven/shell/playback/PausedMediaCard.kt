@@ -76,5 +76,5 @@ class PausedCardRefresh(
 /** Below One UI's paused-card removal; measured on the owner's phone (see the pull request). */
 const val PAUSED_CARD_REFRESH_MS = 40_000L
 
-/** Eight hours of one pause; after that the card is left to the system. */
-const val PAUSED_CARD_REFRESH_LIMIT_MS = 8 * 60 * 60 * 1000L
+/** Six hours of one pause (owner, 2026-12-04); after that One UI removes the card as it does for any app. */
+const val PAUSED_CARD_REFRESH_LIMIT_MS = 6 * 60 * 60 * 1000L

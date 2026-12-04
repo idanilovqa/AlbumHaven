@@ -145,7 +145,11 @@ class LibraryChangeCatchUp:
             self._reconcile_whole_roots(frozenset(report.whole_root_ids))
         for volume, cursor in pending_saves.items():
             self._save_checkpoint(volume, cursor)
-        self._logger.info(
+        did_work = bool(
+            report.reconciled_folders or report.first_reads or report.quick_scan_needed
+            or report.whole_root_ids
+        )
+        (self._logger.info if did_work else self._logger.debug)(
             "Library change catch-up finished folders=%s first_reads=%s quick_scan=%s "
             "whole_roots=%s journal_less=%s",
             report.reconciled_folders, report.first_reads, report.quick_scan_reasons,

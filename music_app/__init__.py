@@ -328,8 +328,6 @@ def _start_library_watch_supervisor(
             raise RuntimeError(f"Library change catch-up could not reconcile root {root_id}.")
 
     def start_quick_scan() -> bool:
-        if runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is True:
-            return False
         return start_background_refresh(
             runtime.library_state,
             runtime.config,
@@ -1295,7 +1293,10 @@ def create_asgi_app():
         except BaseException:
             await shutdown_resources()
             raise
-        if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+        if (
+            str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+            and runtime.config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
+        ):
             _app.state.library_watch_supervisor = _start_library_watch_supervisor(
                 runtime,
                 targeted_reconciler=targeted_reconciler,

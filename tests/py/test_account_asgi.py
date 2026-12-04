@@ -291,6 +291,7 @@ def test_server_settings_offers_the_library_watcher_recovery_switch_to_the_owner
 
     app, _service = _app(is_bootstrap_owner=True)
     app.include_router(admin_router)
+    app.state.config = {"ALBUM_HAVEN_DEPLOYMENT_MODE": "self_hosted"}
 
     status, _headers, body = _request(app, "GET", "/admin/server", session=_session())
 

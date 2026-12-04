@@ -1,7 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import {
   readGeneratedMp3AlbumTags,
-  temporarilyMakeGeneratedMp3ReadOnly,
+  temporarilyMakeGeneratedMp3Unwritable,
   temporarilyMakeGeneratedMp3Unavailable,
 } from '../helpers/physicalTagHelpers.js';
 import {
@@ -245,12 +245,13 @@ test('FTC-TAGS-023 failed tag saves preserve the source modal for a successful r
 
   await stepLogger.step('Preserve the hydrated source modal after a failed file write', async () => {
     // Owner-approved (2026-11-29): edits always save once their files are written, so the save fails at its
-    // file write (a read-only MP3 that stays in the library for the retry), before anything is kept.
+    // file write (an MP3 the file system refuses to write, which stays in the library for the retry), before
+    // anything is kept.
     await trackModalActions.openTagEditor();
     await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
     await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
     await tagEditorActions.setAlbumName(destinationAlbum);
-    const unwritableTrack = temporarilyMakeGeneratedMp3ReadOnly({
+    const unwritableTrack = temporarilyMakeGeneratedMp3Unwritable({
       artist: RARITY_ARTIST,
       album: RARITY_ALBUM,
       filename: RARITY_TRACK_FILENAME,

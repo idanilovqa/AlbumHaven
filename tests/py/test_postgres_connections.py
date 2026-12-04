@@ -651,6 +651,32 @@ def test_only_one_connection_warms_at_a_time_across_pools(driver, monkeypatch):
     assert overlaps and max(overlaps) == 1
 
 
+def test_the_startup_warm_up_waits_for_a_pool_connection_still_opening_and_warms_it_before_returning(
+    driver, monkeypatch
+):
+    # 12-04 (CI): a pool's first lease opens one connection and the warm minimum two more; the third connected
+    # slowly, the warm-up ran out of borrows on the two warm ones and returned with it cold.
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setattr(postgres_connections, "_warm_pool_later", lambda *_args: None)  # no background warm-up
+    connect = driver.connect
+
+    def slow_third_connection(*args, **kwargs):
+        if driver.attempts == 2:
+            time.sleep(1.0)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "connect", slow_third_connection)
+
+    postgres_connections.prewarm_connection_pool(
+        _URL, warmers={"browse": lambda connect: connect(_URL).execute("select warm")}
+    )
+
+    browse = postgres_connections._pools[(_URL, "browse")]
+    idle = list(browse._pool)
+    assert len(idle) == browse.get_stats()["pool_size"] == 3
+    assert all(getattr(connection, "_album_haven_warmed", False) for connection in idle)
+
+
 def test_a_request_counts_as_in_flight_from_arrival_until_its_response_starts():
     import asyncio
 

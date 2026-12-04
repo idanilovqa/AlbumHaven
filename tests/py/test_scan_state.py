@@ -115,7 +115,6 @@ def runtime_config(tmp_path, monkeypatch):
     config.update({
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "TESTING": True,
         "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
         "PERSISTENCE_BACKENDS": {

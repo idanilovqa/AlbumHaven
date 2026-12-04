@@ -8,22 +8,18 @@ def configure_test_app_paths(tmp_path: Path, monkeypatch) -> dict[str, Path]:
     data_dir = (tmp_path / "appdata").resolve()
     for path in (music_dir, data_dir):
         path.mkdir(parents=True, exist_ok=True)
-    cover_cache_path = (data_dir / "cover_search_cache.json").resolve()
 
     monkeypatch.setenv("MUSIC_DIR", str(music_dir))
     monkeypatch.setenv("MUSIC_APP_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("MUSIC_COVER_CACHE_PATH", str(cover_cache_path))
     import config
 
     monkeypatch.setattr(config.Config, "MUSIC_DIR", music_dir)
     monkeypatch.setattr(config.Config, "DATA_DIR", data_dir)
-    monkeypatch.setattr(config.Config, "COVER_CACHE_PATH", cover_cache_path)
     monkeypatch.setattr(config.Config, "TESTING", True, raising=False)
 
     return {
         "music_dir": music_dir,
         "data_dir": data_dir,
-        "cover_cache_path": cover_cache_path,
     }
 
 

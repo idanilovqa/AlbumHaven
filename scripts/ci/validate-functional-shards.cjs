@@ -23,7 +23,6 @@ const EXPECTED_SHARDS = Object.freeze([
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
-  'MUSIC_COVER_CACHE_PATH',
   'PLAYWRIGHT_REAL_APP_URL',
 ]);
 

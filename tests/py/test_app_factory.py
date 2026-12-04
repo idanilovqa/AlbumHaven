@@ -1014,11 +1014,6 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
     monkeypatch.setattr(music_app._LibraryWarmupHandle, "request_stop", request_stop)
-    from music_app.services import cover_provider_cache
-    monkeypatch.setattr(
-        cover_provider_cache, "import_cover_search_cache_file",
-        lambda _config, **_kwargs: calls.append("cover-cache-import"),
-    )
 
     # This case owns relation-worker cancellation; unrelated cover I/O must
     # not contact the deliberately nonexistent database or delay teardown.
@@ -1107,11 +1102,11 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
-    from music_app.services import cover_provider_cache
+    from music_app.services import gc_policy
     warmup_finished = threading.Event()
     monkeypatch.setattr(
-        cover_provider_cache, "import_cover_search_cache_file",
-        lambda _config, **_kwargs: calls.append("cover-cache-import") or warmup_finished.set(),
+        gc_policy, "freeze_startup_objects",
+        lambda: calls.append("freeze") or warmup_finished.set(),
     )
     # Shutdown stops the warm-up thread wherever it is; this case owns the full warm-up
     # sequence, so shutdown waits for it instead of racing it.
@@ -1130,8 +1125,7 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
         {"type": "lifespan.startup.complete"},
         {"type": "lifespan.shutdown.complete"},
     ]
-    # The one-time cover cache backfill runs after relation readiness, never before it.
-    assert calls == [("prewarm", database_url), "relations", "cover-cache-import"]
+    assert calls == [("prewarm", database_url), "relations", "freeze"]
     assert "Postgres connection pool prewarm failed." in caplog.text
 
 
@@ -1816,8 +1810,9 @@ def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(m
     def ensure_relations(_runtime, cancel_requested=None):
         seen_during.append(("relations", runtime.library_state.get("startup_warmup_complete")))
 
-    def import_cover_cache(_config, stop_requested=None):
-        seen_during.append(("cover-cache", runtime.library_state.get("startup_warmup_complete")))
+    def freeze_startup_objects():
+        seen_during.append(("freeze", runtime.library_state.get("startup_warmup_complete")))
+        return 0
 
     handle = _start_library_warmup(
         runtime,
@@ -1825,10 +1820,10 @@ def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(m
         ensure_relations,
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scan must not start")),
         lambda _database_url: None,
-        import_cover_cache=import_cover_cache,
+        freeze_startup_objects=freeze_startup_objects,
     )
     handle._worker.join(timeout=5)
 
     assert not handle._worker.is_alive()
-    assert seen_during == [("relations", None), ("cover-cache", None)]
+    assert seen_during == [("relations", None), ("freeze", None)]
     assert runtime.library_state["startup_warmup_complete"] is True

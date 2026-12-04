@@ -386,15 +386,12 @@ def test_reset_sql_clears_product_tables_and_not_migration_history():
 def test_runtime_path_guard_rejects_paths_outside_temp_root(tmp_path):
     module = _load_module()
     music_dir = (tmp_path / "music").resolve()
-    data_dir = (tmp_path / "data").resolve()
     music_dir.mkdir()
-    data_dir.mkdir()
     with pytest.raises(RuntimeError, match="DATA_DIR"):
         module.assert_scan_performance_runtime_paths(
             {
                 "MUSIC_DIR": music_dir,
                 "DATA_DIR": tmp_path.parent / "outside",
-                "COVER_CACHE_PATH": data_dir / "covers.json",
             },
             music_dir,
         )
@@ -431,7 +428,6 @@ def test_configure_environment_uses_explicit_runner_owned_temp_root(tmp_path, mo
     environment_keys = (
         'MUSIC_DIR',
         'MUSIC_APP_DATA_DIR',
-        'MUSIC_COVER_CACHE_PATH',
         'MUSIC_CACHE_MAX_AGE_SECONDS',
         'MUSICBRAINZ_ENABLED',
         'SPOTIFY_CLIENT_ID',

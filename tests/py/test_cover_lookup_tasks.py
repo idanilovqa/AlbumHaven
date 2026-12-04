@@ -59,7 +59,6 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "TESTING": True,
         "PERSISTENCE_BACKENDS": {"cover_lookup_tasks": "postgres"},
     }

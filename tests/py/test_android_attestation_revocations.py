@@ -1,14 +1,14 @@
-"""Revocation rows: the one-time startup import and the attest contract. Database writes against a real
-Postgres are tested in test_android_artifacts.py."""
+"""Revocation rows: the attest contract, which reads them from Postgres and never opens the status list
+file. Database writes against a real Postgres are tested in test_android_artifacts.py."""
 
 import base64
 import json
 import secrets
-import threading
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from cryptography.hazmat.primitives import serialization
 
 from music_app.services import android_key_attestation
@@ -16,8 +16,8 @@ from music_app.services.android_artifact_access import (
     ATTESTATION_STATUS_ENV,
     SIGNING_CERTIFICATES_ENV,
     AndroidArtifactAccess,
+    ArtifactAccessError,
 )
-from music_app.services.android_attestation_revocations import BATCH_SIZE, import_status_list_on_startup
 from tests.py.android_attestation_testing import NOW, SIGNER, AttestationPki, certificate
 from tests.py.bounded_interactions import CountingConnection, OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
@@ -35,7 +35,7 @@ class _Result:
 
 
 class _Database:
-    """Answers the statements the attestation and import code send; records every one."""
+    """Answers the statements the attestation code sends; records every one."""
 
     def __init__(self, revoked=(), loaded=True):
         self.revoked, self.loaded, self.statements = set(revoked), loaded, []
@@ -53,73 +53,26 @@ class _Database:
         self.statements.append(" ".join(query.split()))
         if "exists(select 1 from app.android_attestation_revocation_sources" in query:
             return _Result({"loaded": self.loaded, "revoked": [s for s in params[0] if s in self.revoked]})
-        if query.startswith("select 1 from app.android_attestation_revocation_sources"):
-            return _Result({"loaded": 1} if self.loaded else None)
         if "delete from app.android_artifact_challenges" in query and "returning" in query:
             return _Result({"account_id": 1, "session_id": 1, "channel": "sandbox", "purpose": "attest",
                             "expires_at": NOW + timedelta(minutes=1)})
         if "insert into app.android_device_keys" in query:
             return _Result({"id": uuid4()})
-        if "insert into app.android_attestation_revocations" in query:
-            self.revoked.update(params[1])
-        if "insert into app.android_attestation_revocation_sources" in query:
-            self.loaded = True
         return _Result()
 
 
-def _status_file(tmp_path, count):
-    path = tmp_path / "status.json"
-    path.write_text(json.dumps({"entries": {format(serial, "X"): {"reason": "KEY_COMPROMISE"}
-                                            for serial in range(0x1000, 0x1000 + count)}}), encoding="utf-8")
-    return str(path)
-
-
-def test_startup_imports_a_never_loaded_list_in_batches_and_marks_it_loaded(tmp_path):
-    database = _Database(loaded=False)
-    environ = {ATTESTATION_STATUS_ENV: _status_file(tmp_path, BATCH_SIZE + 1)}
-    assert import_status_list_on_startup(CONFIG, environ=environ, connect=database.connect) == "imported"
-    assert len(database.revoked) == BATCH_SIZE + 1 and database.loaded
-    assert sum("insert into app.android_attestation_revocations" in s for s in database.statements) == 2
-
-
-def test_startup_with_a_loaded_list_reads_one_row_and_never_the_file(tmp_path, monkeypatch):
-    database, counts = _Database(loaded=True), OperationCounts()
-    environ = {ATTESTATION_STATUS_ENV: _status_file(tmp_path, 3)}
-    with count_filesystem_and_media(monkeypatch, counts):
-        status = import_status_list_on_startup(CONFIG, environ=environ, connect=database.connect)
-    assert (status, counts.open_calls, len(database.statements)) == ("done", 0, 1)
-
-
-def test_startup_leaves_an_unreadable_list_unloaded(tmp_path):
-    database = _Database(loaded=False)
-    environ = {ATTESTATION_STATUS_ENV: str(tmp_path / "absent.json")}
-    assert import_status_list_on_startup(CONFIG, environ=environ, connect=database.connect) == "failed"
-    assert not database.loaded and not database.revoked
-
-
-def test_a_stopped_startup_import_is_not_marked_loaded(tmp_path):
-    database, stop = _Database(loaded=False), threading.Event()
-    stop.set()
-    environ = {ATTESTATION_STATUS_ENV: _status_file(tmp_path, 3)}
-    assert import_status_list_on_startup(CONFIG, environ=environ, connect=database.connect,
-                                         stop_requested=stop) == "stopped"
-    assert not database.loaded
-
-
-def test_startup_skips_a_server_without_a_status_list():
-    def no_database(_url):
-        raise AssertionError("no status list means no database work")
-
-    assert import_status_list_on_startup(CONFIG, environ={}, connect=no_database) == "skipped"
-
-
-def test_attest_contract_reads_roots_once_and_revocations_with_one_keyed_select(tmp_path, monkeypatch, request):
-    pki = AttestationPki()
+def _roots(tmp_path, monkeypatch, request, pki):
     root = certificate("Test attestation root", pki.root_key, "Test attestation root", pki.root_key, ca=True)
     roots_pem = tmp_path / "roots.pem"
     roots_pem.write_bytes(root.public_bytes(serialization.Encoding.PEM))
     monkeypatch.setattr(android_key_attestation.load_root_public_keys.__wrapped__, "__defaults__", (roots_pem,))
     request.addfinalizer(android_key_attestation.load_root_public_keys.cache_clear)  # drop the test roots
+    android_key_attestation.load_root_public_keys.cache_clear()
+
+
+def test_attest_contract_reads_roots_once_and_revocations_with_one_keyed_select(tmp_path, monkeypatch, request):
+    pki = AttestationPki()
+    _roots(tmp_path, monkeypatch, request, pki)
     actor = SimpleNamespace(is_authenticated=True, account_id=1, session_id=1)
     environ = {SIGNING_CERTIFICATES_ENV["sandbox"]: SIGNER, ATTESTATION_STATUS_ENV: "configured"}
 
@@ -153,3 +106,27 @@ def test_attest_contract_reads_roots_once_and_revocations_with_one_keyed_select(
                  "returned_rows": 6, "pool_leases": 4},
         growth=("sql_statements", 0),
     )
+
+
+def test_a_configured_list_without_a_source_row_fails_closed_and_never_opens_the_file(
+        tmp_path, monkeypatch, request):
+    """A list configured but never loaded with the operator command refuses attestation, even when the file
+    it names exists and lists nothing; the server reads only Postgres rows."""
+    pki = AttestationPki()
+    _roots(tmp_path, monkeypatch, request, pki)
+    status_file = tmp_path / "attestation-status.json"
+    status_file.write_text(json.dumps({"entries": {}}), encoding="utf-8")
+    environ = {SIGNING_CERTIFICATES_ENV["sandbox"]: SIGNER, ATTESTATION_STATUS_ENV: str(status_file)}
+    database = _Database(loaded=False)
+    access = AndroidArtifactAccess(CONFIG, {"hmac": {"secret": "0" * 32, "key_version": 1}},
+                                   clock=lambda: NOW, connect=database.connect, environ=environ)
+    android_key_attestation.load_root_public_keys()  # read the roots before counting
+    raw = secrets.token_bytes(32)
+    chain, _ = pki.chain(raw)
+    challenge = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    actor = SimpleNamespace(is_authenticated=True, account_id=1, session_id=1)
+    counts = OperationCounts()
+    with count_filesystem_and_media(monkeypatch, counts), pytest.raises(ArtifactAccessError) as refusal:
+        access.attest(actor, "sandbox", challenge, [base64.b64encode(item).decode() for item in chain])
+    assert (refusal.value.status, refusal.value.code) == (503, "attestation_unavailable")
+    assert (counts.open_calls, counts.stat_calls) == (0, 0)

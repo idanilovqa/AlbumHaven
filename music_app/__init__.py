@@ -77,8 +77,6 @@ def _start_library_warmup(
     prewarm_postgres,
     hydrate_metadata=None,
     recover_persistence=None,
-    import_attestation_revocations=None,
-    import_cover_cache=None,
     freeze_startup_objects=None,
 ):
     stop_requested = threading.Event()
@@ -124,22 +122,10 @@ def _start_library_warmup(
                     except Exception:
                         runtime.logger.exception("Postgres scan timestamp hydration failed.")
                 _startup_timing(runtime.logger, "warmup-scan-metadata")
-                if import_attestation_revocations is not None:
-                    try:
-                        import_attestation_revocations(runtime.config, stop_requested=stop_requested)
-                    except Exception:
-                        runtime.logger.exception("Attestation status list import failed.")
-                _startup_timing(runtime.logger, "warmup-attestations")
                 if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
                     return
                 ensure_relations(runtime, cancel_requested=stop_requested)
                 _startup_timing(runtime.logger, "warmup-relations-ready")
-                # After relation readiness: the one-time backfill never delays artist pages at startup.
-                if import_cover_cache is not None and not stop_requested.is_set():
-                    try:
-                        import_cover_cache(runtime.config, stop_requested=stop_requested)
-                    except Exception:
-                        runtime.logger.exception("Cover provider cache import failed.")
                 freeze_after_warmup()
                 # /status reports it, so a measurement can start once startup work no longer competes.
                 if not stop_requested.is_set():
@@ -500,11 +486,7 @@ def create_asgi_app():
     from music_app.services.runtime_shutdown import request_runtime_shutdown
     from music_app.services.runtime_asset_versions import runtime_asset_version_cache
     from music_app.services.postgres_connections import prewarm_connection_pool
-    from music_app.services.android_attestation_revocations import import_status_list_on_startup
-    from music_app.services.cover_provider_cache import (
-        configure_shared_cover_search_cache,
-        import_cover_search_cache_file,
-    )
+    from music_app.services.cover_provider_cache import configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.mp3_stream_map import configure_stream_map_store
     from music_app.services.state import (
@@ -633,8 +615,6 @@ def create_asgi_app():
             prewarm_connection_pool,
             hydrate_metadata=hydrate_runtime_scan_metadata_on_startup,
             recover_persistence=recover_runtime_library_persistence_on_startup,
-            import_attestation_revocations=import_status_list_on_startup,
-            import_cover_cache=import_cover_search_cache_file,
             freeze_startup_objects=freeze_startup_objects,
         )
         lastfm_started = False

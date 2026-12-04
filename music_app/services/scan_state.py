@@ -564,11 +564,17 @@ def refresh_library_state(
         if library_state.get(QUEUED_ROOT_CHANGE_KEY):
             # A batch carries no identity: once the roots changed, the queued scan publishes instead.
             return {}
-        return publish_folders(
+        result = publish_folders(
             root_id=root_id,
             active_file_entries=entries,
             rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
         )
+        revision = int((result or {}).get("inventory_mutation_revision") or 0)
+        with cache_lock:
+            # Status carries the live revision: open pages refresh the published albums while the scan still reads.
+            if revision > int(library_state.get("inventory_mutation_revision") or 0):
+                library_state["inventory_mutation_revision"] = revision
+        return result
 
     progressive_publisher = (
         ProgressiveScanPublisher(

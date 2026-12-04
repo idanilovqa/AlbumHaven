@@ -616,7 +616,6 @@ def test_postgres_prune_finds_expired_rows_through_the_partial_index(cover_cache
         row = connection.execute(
             "explain (format json) " + cover_provider_cache._PRUNE_EXPIRED_SQL, (500,)
         ).fetchone()
-        connection.rollback()
     document = next(iter(row.values())) if isinstance(row, dict) else row[0]
     document = json.loads(document) if isinstance(document, str) else document
 

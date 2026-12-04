@@ -2041,6 +2041,9 @@ test('a song claimed while asked sounds once the press is refused', async () => 
 
   assert.equal(state.player.ownership.activeClaim.claimToken, 'switch-claim');
   assert.equal(permissions.at(-1).untilMs > 0, true, 'it plays on');
+  context.state.player.ownership.askedToStop = true;
+  context.updatePlaybackSoundPermission();
+  assert.equal(permissions.at(-1).untilMs > 0, true, 'asked again, it fades out as any song that sounds');
 });
 
 test('an asked tab that never hears the press is over sounds only once the server says it plays here', async () => {

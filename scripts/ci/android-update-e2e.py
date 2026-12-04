@@ -37,7 +37,8 @@ ACTIVITY = f"{PACKAGE}/org.albumhaven.shell.ShellActivity"
 UPDATED_RECEIVER = f"{PACKAGE}/org.albumhaven.shell.updates.UpdatedReceiver"
 DEV_PORT = 18765
 ORIGIN = f"http://127.0.0.1:{DEV_PORT}"
-UPDATE_PAGE = "/library?artist=Update%20Target"
+# Album Details open at phone width: the web app keeps it in the address (mobile_page, mobile_album).
+UPDATE_PAGE = "/library?artist=Update%20Target&mobile_page=album&mobile_album=update-target"
 APK_NAME = "album-haven-update.apk"
 # The short-lived link the signed APK exchange hands out (ArtifactHttp.DOWNLOAD_PATH).
 DOWNLOAD_PATH = "/artifacts/android/download/album-haven-update." + "d" * 43
@@ -318,6 +319,13 @@ def open_from_the_launcher(device: Device) -> float:
     return opened_at
 
 
+def relaunch_clearing_the_task(device: Device) -> float:
+    """As One UI starts the app again right after an update: its launcher entry, clearing the task."""
+    relaunched_at = time.time()
+    device.shell(f"am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10008000 -n {ACTIVITY}")
+    return relaunched_at
+
+
 def shows_the_update_page(device: Device, origin: Origin, after: float, what: str):
     """The app asked for the update page, and only it (never Home), the page itself answered, and its
     own text is on the app's screen."""
@@ -360,6 +368,11 @@ def reopens_on_the_update_page(device: Device, origin: Origin, old: Path, new_ve
     expect(reopened[:1] == [UPDATE_PAGE], f"reopened on {reopened}, not {UPDATE_PAGE}")
     wait("the reopened page", lambda: UPDATE_PAGE in origin.reported("handshake", after=installed_at), 60)
     shows_the_update_page(device, origin, installed_at, "the reopened app")
+
+
+def reopens_on_the_update_page_after_a_relaunch_that_clears_the_task(device: Device, origin: Origin, old: Path, new_version: int):
+    reopens_on_the_update_page(device, origin, old, new_version)
+    shows_the_update_page(device, origin, relaunch_clearing_the_task(device), "the relaunch that cleared the task")
 
 
 def reopens_on_the_update_page_after_its_first_process_ended(device: Device, origin: Origin, old: Path, new_version: int):
@@ -442,6 +455,10 @@ def main():
     cases = [
         ("one press installs; the update reopens on its page without the old picture", reopens_on_the_update_page),
         ("one press installs; without Appear on top a notification offers the update", notifies_without_appear_on_top),
+        (
+            "one press installs; a relaunch that clears the task right after the update opens the same page",
+            reopens_on_the_update_page_after_a_relaunch_that_clears_the_task,
+        ),
         (
             "one press installs; when the updated app ends before its page shows, the next launch opens that page",
             reopens_on_the_update_page_after_its_first_process_ended,

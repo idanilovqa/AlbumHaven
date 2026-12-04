@@ -2350,6 +2350,21 @@
       "rollback": "Revert the queue-cursor check in currentQueueIndex; every compact player sync then scans the play queue for the current track again. No data or API change."
     },
     {
+      "id": "js:runtime/compact-player-controller.js#scheduleDockedCompactGeometry",
+      "action": "One coalesced frame per docked presentation sync: reads the navigation rail position once, in the frame that paints",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/compact-player-controller.js#scheduleDockedCompactGeometry:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/compact-player-controller.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/compact-player-controller.js#scheduleCompactPlayerMetadata",
       "action": "setTimeout timers installed by scheduleCompactPlayerMetadata",
       "entrypoints": [
@@ -17109,23 +17124,6 @@
         ],
         "forbidden": []
       }
-    },
-    {
-      "id": "js:runtime/compact-player-controller.js#scheduleDockedCompactGeometry",
-      "action": "Read the docked compact player's rail position once in the next frame after a presentation change",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/compact-player-controller.js#scheduleDockedCompactGeometry:timer:requestAnimationFrame",
-        "js:music_app/static/js/runtime/compact-player-controller.js#scheduleDockedCompactGeometry:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/compact-player-controller.js"
-      ],
-      "rules": [
-        "BI-01",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static"
     },
     {
       "id": "js:app-copy-worker.js#data",

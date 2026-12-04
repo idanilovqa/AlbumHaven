@@ -186,6 +186,9 @@ def _start_library_warmup(
                     except Exception:
                         runtime.logger.exception("Cover provider cache import failed.")
                 freeze_after_warmup()
+                # /status reports it, so a measurement can start once startup work no longer competes.
+                if not stop_requested.is_set():
+                    runtime.library_state["startup_warmup_complete"] = True
                 if stop_requested.is_set() or metadata_repair_required is None:
                     return
                 try:

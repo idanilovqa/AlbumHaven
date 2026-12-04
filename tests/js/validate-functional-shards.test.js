@@ -26,7 +26,7 @@ const EXPECTED_SHARD_COUNTS = new Map([
   ['metadata-mutations', 47],
   ['playback-utilities-1', 38],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 39],
+  ['playback-utilities-3', 40],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
@@ -126,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved nine-way 355-case assignment', () => {
+test('functional shard contract pins the approved nine-way 356-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -140,7 +140,7 @@ test('functional shard contract pins the approved nine-way 355-case assignment',
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 355);
+  assert.equal(total, 356);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -913,6 +913,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-ALBUM-DETAILS-033 one finger drags the zoomed cover, which stays zoomed where it is left',
       'FTC-ALBUM-DETAILS-034 a swipe at fit moves to the next and the previous gallery cover',
       'FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit',
+      'FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page',
       'FTC-PLAYBACK-TAKEOVER-004 after a playing browser closes without a word, the first press in another browser plays the song and never stops it',
       'FTC-SETTINGS-H04 Period includes complete local dates across skipped midnight',
       'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import',
@@ -1035,7 +1036,7 @@ validatorTest('all nine shards use explicit effect-compatible wave budgets', () 
     ['metadata-mutations', { cases: 47, waves: [1, 2, 3] }],
     ['playback-utilities-1', { cases: 38, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-3', { cases: 39, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-3', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 

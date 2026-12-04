@@ -31,6 +31,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/galleryViewCluster.spec.js",
+    "case": "Gallery album view buttons unfold into the view choices and fold back on a choice",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Gallery album view buttons unfold into the view choices and fold back on a choice"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/startupProgress.spec.js",
     "case": "startup progress glides with player-colored glow at 390px",
     "profile": null,
@@ -5293,6 +5308,26 @@
       "touch-artwork-fullscreen",
       "touch-cover-lookup-without-hover",
       "mobile-artwork-actions-always-visible"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumDetailsComponents.functional.spec.js",
+    "case": "FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "album:ordinary-numeric-disc-control"
+    ],
+    "filesystemScenarios": [
+      "media:ordinary-numeric-disc-control"
+    ],
+    "expectedContracts": [
+      "album-details-reopens-from-its-address"
     ],
     "ownerApproval": "approved"
   },

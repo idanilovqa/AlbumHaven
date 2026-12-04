@@ -822,6 +822,18 @@ function overlayPendingTagEditMembership(hydratedAlbum, visibleAlbum) {
   };
 }
 
+const ALBUM_OPEN_PHASES = ['shell', 'details-requested', 'details-loaded', 'rendered'];
+
+// Named marks for each phase of opening Album Details, so a slow open shows where its time went.
+// Each open replaces the previous one's marks.
+function markAlbumOpenPhase(phase) {
+  if (typeof performance === 'undefined' || typeof performance.mark !== 'function') return;
+  if (phase === ALBUM_OPEN_PHASES[0]) {
+    ALBUM_OPEN_PHASES.forEach((name) => performance.clearMarks?.(`album-haven:album-open:${name}`));
+  }
+  performance.mark(`album-haven:album-open:${phase}`);
+}
+
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -844,16 +856,19 @@ function openTrackModal(album, options = {}) {
     const albumKey = getAlbumRequestKey(albumWithPlaybackContext);
     const loadToken = invalidatePendingTrackModalLoad();
     state.ui.pendingTrackModalLoadAlbumKey = albumKey;
+    markAlbumOpenPhase('shell');
     openTrackModalShell(albumWithPlaybackContext, options.releaseSet);
     // Already offline: Offline at once instead of loading rows; an answer still replaces it.
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
     const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
+    markAlbumOpenPhase('details-requested');
     const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
       canonicalRefresh: albumWithPlaybackContext.refresh_identity === true,
     });
     detailsPromise.then((hydratedAlbum) => {
       if (loadToken !== state.ui.pendingTrackModalLoadToken) return;
+      markAlbumOpenPhase('details-loaded');
       const refreshedAlbum = getIndexedAlbum(albumKey);
       const resolvedAlbum = overlayPendingTagEditMembership(
         (!refreshedAlbum || albumRequiresHydration(refreshedAlbum)) ? hydratedAlbum : refreshedAlbum,
@@ -911,6 +926,7 @@ function openTrackModal(album, options = {}) {
   state.modalReleaseIndex = releaseSet.selectedIndex;
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
+  markAlbumOpenPhase('rendered');
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);

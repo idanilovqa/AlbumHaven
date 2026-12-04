@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
+import { collectGarbage } from '../helpers/performanceHelpers.js';
 import {
   evaluateTimingBudget,
   expectTimingBudgetOutcome,
@@ -72,6 +73,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
   page.on('requestfinished', onFinished);
   page.on('requestfailed', onFailed);
   const sample = async (phase, step = 0) => {
+    // The retained-growth limits compare baseline and idle samples; DOM counters also count detached
+    // nodes not yet collected, so those samples follow a collection.
+    if (/^(?:baseline|idle-)/u.test(phase)) await collectGarbage(cdp);
     const [heap, domCounters, gallery] = await Promise.all([
       cdp.send('Runtime.getHeapUsage'),
       cdp.send('Memory.getDOMCounters'),

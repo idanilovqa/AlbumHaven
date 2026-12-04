@@ -3234,6 +3234,15 @@ test('cover suspension remains until pending grid settlement finishes', () => {
   }
   assert.equal(diagnostics.events.length, diagnostics.maxEvents);
   assert.equal(diagnostics.events.at(-1).index, diagnostics.maxEvents + 4);
+
+  // A deferral recorded before a busy burst stays readable after the bounded list turns over.
+  const deferred = virtualGrid.recordDiagnosticEvent('group-update-deferred', { reason: 'probe' });
+  for (let index = 0; index < diagnostics.maxEvents; index += 1) {
+    virtualGrid.recordDiagnosticEvent('scroll-event');
+  }
+  assert.ok(!diagnostics.events.some((event) => event.type === 'group-update-deferred'));
+  assert.equal(diagnostics.lastByType['group-update-deferred'].sequence, deferred.sequence);
+  assert.equal(diagnostics.lastByType['scroll-event'].sequence, diagnostics.events.at(-1).sequence);
 }
 
 {

@@ -592,6 +592,7 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         ),
         "relations_phase": library_state.get("relations_phase", "Idle"),
         "relations_source": library_state.get("relations_source", "local"),
+        "startup_warmup_complete": bool(library_state.get("startup_warmup_complete")),
         "relation_projection": {
             "ready": bool(library_state.get("relation_projection_ready")),
             "builder_version": str(library_state.get("relation_projection_builder_version") or ""),

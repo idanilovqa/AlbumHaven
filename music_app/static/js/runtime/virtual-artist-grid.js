@@ -502,6 +502,9 @@ class VirtualArtistGrid {
     this.diagnostics = {
       maxEvents: MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS,
       events: [],
+      // The latest event of each type: a burst can turn the bounded list over before a reader
+      // sees a rare event (one entry per event type, a fixed set).
+      lastByType: {},
       latestScroll: null,
       latestRender: null,
       latestMeasurement: null,
@@ -554,6 +557,7 @@ class VirtualArtistGrid {
       epoch,
     };
     this.diagnostics.events.push(event);
+    this.diagnostics.lastByType[event.type] = event;
     if (this.diagnostics.events.length > this.diagnostics.maxEvents) {
       this.diagnostics.events.splice(0, this.diagnostics.events.length - this.diagnostics.maxEvents);
     }

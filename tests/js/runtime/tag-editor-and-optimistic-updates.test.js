@@ -4760,21 +4760,38 @@ test('a changed cover keeps the decoded one shown until its replacement has deco
   assert.equal(replacement.closest('.track-modal-cover-visual').classList.contains('is-loading'), false);
 });
 
-test('a changed cover already decoded on the page replaces the shown one at once', async () => {
+test('a changed cover already decoded on the page replaces the shown one once its element decodes, with no second load', async () => {
   const { context, cover, image, loaderCalls, showCover } = await openDecodedTrackModalCover();
   const picked = new URL('/cover/picked-cover?size=480&v=fixture', 'http://127.0.0.1:4173/').href;
   context.document.images.push(Object.assign(context.document.createElement('img'), {
     currentSrc: picked, complete: true, naturalWidth: 480,
   }));
+  const decoded = createDeferred();
+  const decoding = [];
+  TrackModalTestImage.prototype.decode = function decode() {
+    decoding.push(this);
+    return decoded.promise;
+  };
+  try {
+    showCover('picked-cover');
+    await flushTrackModalCoverWork();
+    // The new element's src completes only in a later task: until it decodes, the shown cover stays.
+    assertDecodedCoverStillShown(cover, image);
+    assert.equal(decoding.length, 1);
 
-  showCover('picked-cover');
-
-  const shown = cover.querySelector('img');
-  assert.notEqual(shown, image, 'the picked cover must not wait behind an off-page load');
-  assert.equal(shown.isConnected, true);
-  assert.equal(shown.getAttribute('data-production-cover-src'), '/cover/picked-cover?size=480&v=fixture');
-  assert.equal(shown.getAttribute('src'), '/cover/picked-cover?size=480&v=fixture');
-  assert.equal(loaderCalls.length, 1, 'an already decoded cover needs no second load');
+    Object.assign(decoding[0], { complete: true, naturalWidth: 480 });
+    decoded.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    const shown = cover.querySelector('img');
+    assert.equal(shown, decoding[0]);
+    assert.equal(shown.isConnected, true);
+    assert.equal(shown.getAttribute('data-production-cover-src'), '/cover/picked-cover?size=480&v=fixture');
+    assert.equal(shown.getAttribute('src'), '/cover/picked-cover?size=480&v=fixture');
+    assert.equal(shown.closest('.track-modal-cover-visual').classList.contains('is-loading'), false);
+    assert.equal(loaderCalls.length, 1, 'an already decoded cover needs no second load');
+  } finally {
+    delete TrackModalTestImage.prototype.decode;
+  }
 });
 
 test('only the last of several cover changes replaces the decoded cover', async () => {

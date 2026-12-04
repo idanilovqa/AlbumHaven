@@ -6,6 +6,7 @@ import {
   expectPostgresLibraryBrowseTelemetry,
   measureActionTime,
   logBenchmarkTimingResults,
+  observeInteractionBreakdown,
 } from '../helpers/index.js';
 import {
   enterAndWaitForPostgresBrowseWarmRoot,
@@ -661,6 +662,9 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     expect(nealAlbumNames.length).toBeGreaterThan(6);
     expect(nealAlbumNames[0]).not.toEqual(nealAlbumNames[6]);
 
+    // Kept for an over-budget open only: its requests, long tasks and frames, and album-open marks.
+    // It starts before the preparation, so nothing but the click stands between that and the timing.
+    const firstAlbumOpenBreakdown = await observeInteractionBreakdown(page);
     await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 0);
     const firstAlbumOpenMs = await stepLogger.step('Open the first visible Neal Morse album details', async () => (
       measureActionTime(
@@ -672,6 +676,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
         },
       )
     ));
+    const firstAlbumOpenTimeline = await firstAlbumOpenBreakdown.stop();
     await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
     await artistFamilyLocalReport.recordTimingCheckpoint({
       key: 'neal-first-album-open',
@@ -888,6 +893,11 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       benchmarkResults: benchmarkEvaluation.results,
       benchmarkFailures: benchmarkEvaluation.failures,
     });
+    if (benchmarkEvaluation.failures.some((failure) => failure.startsWith('nealFirstAlbumOpenMs'))) {
+      const breakdown = JSON.stringify(firstAlbumOpenTimeline, null, 2);
+      await test.info().attach('neal-first-album-open-breakdown.json', { body: breakdown, contentType: 'application/json' });
+      console.log(`[album-open-breakdown] nealFirstAlbumOpenMs ${firstAlbumOpenMs} ms\n${breakdown}`);
+    }
     expect(benchmarkEvaluation.failures, benchmarkEvaluation.failures.join('\n')).toEqual([]);
   });
 });

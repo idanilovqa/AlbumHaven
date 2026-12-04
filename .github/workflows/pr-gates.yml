@@ -1131,6 +1131,13 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      # A fresh runner's first CJK text makes Chrome load large system fonts from cold caches;
+      # that one-time load is paid here, not inside a timed case (scripts/ci/warm-system-fonts.cjs).
+      - name: Warm the system CJK fonts before the timed cases
+        env:
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_functional_chrome.outputs.chrome-path }}
+        run: node scripts/ci/warm-system-fonts.cjs
+
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
 
@@ -1357,6 +1364,13 @@ jobs:
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
+
+      # A fresh runner's first CJK text makes Chrome load large system fonts from cold caches;
+      # that one-time load is paid here, not inside a timed case (scripts/ci/warm-system-fonts.cjs).
+      - name: Warm the system CJK fonts before the timed cases
+        env:
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_performance_chrome.outputs.chrome-path }}
+        run: node scripts/ci/warm-system-fonts.cjs
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535

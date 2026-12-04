@@ -10151,3 +10151,60 @@ require('node:test')('FTC-COVERS-061: an Other art picture saved as the cover re
   assert.equal(active.candidate_cover_ref, sourcePath);
   assert.equal(active.relative_path, 'Art\Front-Larger.jpg', 'the reopened card is never an unnamed "Cover art" card');
 });
+
+function focusableTaskOpener(document, label) {
+  const card = {};
+  const attributes = { 'data-open-cover-lookup-task': 'task-7', role: 'button' };
+  const opener = {
+    label,
+    outerHTML: `<div data-open-cover-lookup-task="task-7">${label}</div>`,
+    innerHTML: label,
+    focusCalls: 0,
+    getAttribute: (name) => attributes[name] ?? null,
+    getAttributeNames: () => Object.keys(attributes),
+    hasAttribute: (name) => Object.hasOwn(attributes, name),
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: (selector) => (selector === '.cover-lookup-task-card' ? card : null),
+    querySelector: () => null,
+    focus() { this.focusCalls += 1; document.activeElement = this; },
+  };
+  card.querySelector = (selector) => (selector === '[data-open-cover-lookup-task]' ? opener : null);
+  return opener;
+}
+
+require('node:test')('a drawer re-render gives keyboard focus back to the task card it took it from', () => {
+  const document = { body: {}, activeElement: null, getElementById: () => null };
+  const focused = focusableTaskOpener(document, 'Studio recordings, searching');
+  const incoming = focusableTaskOpener(document, 'Studio recordings, matches found');
+  let mounted = focused;
+  incoming.replaceWith = (element) => { mounted = element; };
+  const body = { contains: (element) => element === mounted, querySelectorAll: () => [mounted] };
+  Object.defineProperty(body, 'innerHTML', {
+    get: () => 'cards',
+    // Rebuilding the list detaches the focused card, and the page gets focus.
+    set: () => { mounted = incoming; document.activeElement = document.body; },
+  });
+  document.activeElement = focused;
+  const context = loadHelper({ document });
+
+  context.replaceCoverLookupDrawerMarkup(body, incoming.outerHTML);
+
+  assert.strictEqual(mounted, focused);
+  assert.strictEqual(document.activeElement, focused);
+  assert.equal(focused.focusCalls, 1);
+});
+
+require('node:test')('a drawer re-render leaves focus alone when the render did not take it', () => {
+  const document = { body: {}, activeElement: null, getElementById: () => null };
+  const focused = focusableTaskOpener(document, 'Studio recordings');
+  const body = { contains: () => true, querySelectorAll: () => [focused] };
+  Object.defineProperty(body, 'innerHTML', { get: () => 'cards', set: () => {} });
+  focused.replaceWith = () => {};
+  document.activeElement = focused;
+  const context = loadHelper({ document });
+
+  context.replaceCoverLookupDrawerMarkup(body, focused.outerHTML);
+
+  assert.equal(focused.focusCalls, 0);
+});

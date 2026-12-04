@@ -693,7 +693,8 @@ function resetLibraryHomeNavigation() {
     state.gallery.mainState.familyArtists = [];
     delete state.gallery.mainState.familySelectionExplicit;
   }
-  if (typeof setLibraryNavigationMode === 'function') void setLibraryNavigationMode('artists');
+  // The tree is not switched here: the All artists gallery this opens switches it when it arrives, through
+  // syncLibraryNavigationToMainPanel (owner 2026-11-18).
   state.ui.pendingSidebarRevealArtist = '';
   const sidebarList = document.getElementById('sidebar-list');
   if (sidebarList) {

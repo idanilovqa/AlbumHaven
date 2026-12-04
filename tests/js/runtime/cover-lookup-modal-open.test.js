@@ -101,7 +101,7 @@ test('collection Cover Lookup renders one unlabeled local gallery and only the s
     /<span>Night<\/span><span class="cover-lookup-modal-subtitle-separator" aria-hidden="true"> • <\/span><span class="cover-lookup-modal-subtitle-meta">Custom collection<\/span>/);
   const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'runtime', 'cover-lookup-modal.css'), 'utf8');
   // Owner 2026-11-17: "do some spaces between the words and dot too" - the flex row drops the dot's spaces.
-  assert.match(css, /\.cover-lookup-modal-subtitle-separator \{\s*margin-inline: 0\.45em;\s*font-weight: 700;/);
+  assert.match(css, /\.cover-lookup-modal-subtitle-separator \{\s*white-space: pre;\s*font-weight: 700;/);
   assert.equal((body.innerHTML.match(/cover-lookup-gallery/g) || []).length, 1);
   assert.match(body.innerHTML, /data-cover-lookup-file-input/);
   assert.match(body.innerHTML, /data-add-cover-lookup-remote/);

@@ -94,12 +94,9 @@ test('loadWaveformPeaks uses a bounded reference instead of an opaque member ide
     return { ok: true, json: async () => peakPayload(0.25) };
   });
 
-  const peaks = await context.loadWaveformPeaks(
-    'opaque-resume-token',
-    280,
-    7,
-    'opaque-playback-ref',
-  );
+  context.state.player.current = { path: 'opaque-resume-token', playbackRef: 'opaque-playback-ref' };
+
+  const peaks = await context.loadWaveformPeaks('opaque-resume-token', 280, 7);
 
   assert.equal(peaks.sampleCount, 280);
   const query = new URL(`http://album-haven.test${requests[0]}`).searchParams;
@@ -107,20 +104,22 @@ test('loadWaveformPeaks uses a bounded reference instead of an opaque member ide
   assert.equal(query.has('path'), false);
 });
 
-test('probeCachedWaveformPeaks uses a bounded reference instead of an opaque member identity', async () => {
+test('loadPlayingWaveformPeaks uses a bounded reference instead of an opaque member identity', async () => {
   const requests = [];
   const context = loadPeaksRuntime(async (url) => {
     requests.push(String(url));
     return { ok: true, status: 200, json: async () => peakPayload(0.25, 720) };
   });
-  context.state.player.current = { path: 'opaque-resume-token' };
+  context.state.player.current = { path: 'opaque-resume-token', playbackRef: 'opaque-playback-ref' };
 
-  await context.probeCachedWaveformPeaks('opaque-resume-token', 7, 'opaque-playback-ref');
+  const peaks = await context.loadPlayingWaveformPeaks('opaque-resume-token', 7);
 
+  assert.equal(peaks.sampleCount, 720);
   const query = new URL(`http://album-haven.test${requests[0]}`).searchParams;
   assert.equal(query.get('playbackRef'), 'opaque-playback-ref');
-  assert.equal(query.get('cachedOnly'), '1');
+  assert.equal(query.get('priority'), 'current');
   assert.equal(query.has('path'), false);
+  assert.equal(query.has('track'), false);
 });
 
 test('loadSavedLoopWaveformPeaks requests bounded server peaks by loop id without fetching media', async () => {

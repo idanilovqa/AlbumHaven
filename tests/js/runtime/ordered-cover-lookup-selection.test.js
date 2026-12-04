@@ -24,7 +24,10 @@ function loadRuntime() {
     URLSearchParams,
     escapeHtml: (value) => String(value ?? ''),
     buildCoverUrl: (value) => `/cover?path=${encodeURIComponent(value)}`,
-    ButtonComponent: { renderActionButton: () => '' },
+    ButtonComponent: {
+      renderActionButton: () => '',
+      setDisabled: (button, disabled) => { button.disabled = Boolean(disabled); },
+    },
     setTimeout,
     clearTimeout,
     AbortController,
@@ -689,8 +692,9 @@ require('node:test')('a saved selection stays on the exact file even when anothe
     other_art: [],
   });
 
+  // Every file keeps its own card, in the listing's sorted order (no sizes, so by path).
   assert.deepEqual(modal.localCovers.map((cover) => cover.candidate_cover_ref), [
-    'ref-cover', 'ref-covers-front', 'ref-cover-existing-1',
+    'ref-cover', 'ref-cover-existing-1', 'ref-covers-front',
   ]);
   assert.deepEqual(modal.orderedCoverSelections.map((item) => item.key),
     ['local:ref-cover', 'local:ref-cover-existing-1']);

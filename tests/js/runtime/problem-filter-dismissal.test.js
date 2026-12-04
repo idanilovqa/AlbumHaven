@@ -154,7 +154,8 @@ test('list refreshes keep the open filter menu options, so its scroll position s
 
 test('refreshed one-copy summaries remove only the now-empty duplicate problem filter', () => {
   // Read-state convergence only: no deletion, stale-row retirement or refresh
-  // delivery is simulated. The current filter label is "Duplicate files".
+  // delivery is simulated. The current filter label is "Duplicate files". Each refresh is a complete
+  // summary whose server-listed problem types are those of its albums, as the problematic index reports them.
   const state = { utility: { problematicFiles: [], selectedProblemFilters: [], problemDropdownOpen: true } };
   const context = vm.createContext({ state, window: {}, escapeHtml: value => value });
   const runtime = path.resolve(__dirname, '../../../music_app/static/js/runtime');
@@ -168,6 +169,9 @@ test('refreshed one-copy summaries remove only the now-empty duplicate problem f
     };
     for (const otherAlbums of [[], [secondDuplicate]]) {
       state.utility.problematicFiles = [refreshed, ...otherAlbums];
+      state.utility.problematicFilesComplete = true;
+      state.utility.completeProblemReasonTypes = [...new Set(state.utility.problematicFiles
+        .flatMap(album => album.problem_reasons))];
       context.renderProblemFilterControls(els);
       const hasDuplicates = copyCount > 1 || otherAlbums.length > 0;
       assert.equal(context.getProblemReasonTypes().includes('Duplicate files'), hasDuplicates);

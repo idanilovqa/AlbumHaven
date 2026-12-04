@@ -323,8 +323,12 @@ const DEFECTS = [
     id: 'BI-01 grid relayout reached through a local alias of the virtualGrid singleton',
     language: 'js',
     file: 'music_app/static/js/runtime/mobile-navigation.js',
-    anchor: "  gallery.addEventListener('touchmove', event => {\n    if (!gesture || event.touches.length !== 2) return;\n",
-    replacement: "  gallery.addEventListener('touchmove', event => {\n    if (!gesture || event.touches.length !== 2) return;\n"
+    anchor: "  gallery.addEventListener('touchmove', event => {\n"
+      + '    if (!eligible() || event.touches.length > 2) { finish(true); return; }\n'
+      + '    if (!gesture || event.touches.length !== 2) return;\n',
+    replacement: "  gallery.addEventListener('touchmove', event => {\n"
+      + '    if (!eligible() || event.touches.length > 2) { finish(true); return; }\n'
+      + '    if (!gesture || event.touches.length !== 2) return;\n'
       + '    const seededGrid = virtualGrid;\n    seededGrid.captureScrollAnchor();\n',
     expected: /^js:runtime\/mobile-navigation\.js#initMobileGalleryPinch: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
   },

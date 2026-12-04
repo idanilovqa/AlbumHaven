@@ -3120,6 +3120,28 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#saveLocalCoverFromLookup",
+      "action": "fetch requests installed by saveLocalCoverFromLookup",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#saveLocalCoverFromLookup:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/local-select"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#saveCustomCollectionCoverFromLookup",
       "action": "fetch requests installed by saveCustomCollectionCoverFromLookup",
       "entrypoints": [
@@ -3178,6 +3200,28 @@
       "requestOwnership": {
         "allowed": [
           "/utilities/cover-lookup/pasted-image-save"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#saveRemoteCoverFromLookup",
+      "action": "fetch requests installed by saveRemoteCoverFromLookup",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#saveRemoteCoverFromLookup:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/save-remote"
         ],
         "forbidden": []
       }
@@ -5185,36 +5229,6 @@
       "action": "scheduleBrowserTimeout timers installed by hideGalleryFocusGlow",
       "entrypoints": [
         "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#hideGalleryFocusGlow:timer:scheduleBrowserTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/modal-and-overlay-helpers.js#hydrateLibraryNonAlbumTracks",
-      "action": "scheduleBrowserTimeout timers installed by hydrateLibraryNonAlbumTracks",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#hydrateLibraryNonAlbumTracks:timer:scheduleBrowserTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/modal-and-overlay-helpers.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/modal-and-overlay-helpers.js#installNonAlbumCollapsibleSections",
-      "action": "toggle listeners installed by installNonAlbumCollapsibleSections",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/modal-and-overlay-helpers.js#installNonAlbumCollapsibleSections:event:toggle"
       ],
       "owners": [
         "music_app/static/js/runtime/modal-and-overlay-helpers.js"
@@ -12581,6 +12595,43 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote",
+      "action": "Serve POST /utilities/cover-lookup/save-remote",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_save_remote:route:POST /utilities/cover-lookup/save-remote"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/cover_workflow.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-06",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "candidate_rows": 0,
+        "membership_rows": 0,
+        "filesystem_enumerations": 0,
+        "stat_calls": 12,
+        "open_calls": 0,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_library_route_bounded_contracts.py::test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "testIdentity": "test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_start",
       "action": "Serve POST /utilities/cover-lookup/start",
       "entrypoints": [
@@ -14215,6 +14266,40 @@
       ],
       "workClass": "background-batch",
       "proof": "static"
+    },
+    {
+      "id": "py:services/cover_lookup_runtime.py#_run_cover_lookup_save_remote_task",
+      "action": "Download and save a chosen remote cover for the selected album's tracks",
+      "entrypoints": [
+        "py:music_app/services/cover_lookup_runtime.py#_run_cover_lookup_save_remote_task:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_lookup_runtime.py",
+        "music_app/services/cover_workflow.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "selected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 2,
+        "stat_calls": 61,
+        "open_calls": 2,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_lookup_runtime.py::test_remote_save_task_contract_writes_only_the_selected_album_folder_at_production_library_size",
+      "testIdentity": "test_remote_save_task_contract_writes_only_the_selected_album_folder_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:services/cover_lookup_tasks.py#_reconcile_stale_cover_lookup_tasks",

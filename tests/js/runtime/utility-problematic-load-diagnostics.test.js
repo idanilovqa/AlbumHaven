@@ -366,7 +366,8 @@ function loadHelper(overrides = {}) {
   return { context, calls };
 }
 
-test('reopening Problematic Files preserves the current query', () => {
+test('reopening Problematic Files starts with an empty search unless the route keeps the current query', () => {
+  // FTC-UTIL-PROBLEMS-001 (owner): a reopened Settings kept a filter that matched nothing, so the list stayed empty.
   const overlay = { hidden: true };
   const { context } = loadHelper({
     document: {
@@ -378,9 +379,12 @@ test('reopening Problematic Files preserves the current query', () => {
   });
   context.state.utility.searchQuery = 'art';
 
-  context.openUtilityModal({ forceLoad: false });
-
+  context.openUtilityModal({ forceLoad: false, resetSearch: false });
   assert.equal(context.state.utility.searchQuery, 'art');
+
+  overlay.hidden = true;
+  context.openUtilityModal({ forceLoad: false });
+  assert.equal(context.state.utility.searchQuery, '');
 });
 
 test('Problematic Files reads pages only: neither a background load nor an opened tab downloads the complete list', async () => {

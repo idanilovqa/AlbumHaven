@@ -117,7 +117,9 @@ test('AlbumArtbox CSS makes every state square', () => {
     path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'utilities.css'),
     'utf8',
   );
-  assert.match(utilitiesCss, /\.tag-editor-artwork img,\s*\.tag-editor-artwork-placeholder\s*\{[^}]*flex:\s*0 0 52px;[^}]*aspect-ratio:\s*1\s*\/\s*1/s);
+  const tagEditorArtwork = utilitiesCss.match(/\.tag-editor-artwork img,\s*\.tag-editor-artwork-placeholder\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(tagEditorArtwork, /flex:\s*0 0 52px;/);
+  assert.match(tagEditorArtwork, /aspect-ratio:\s*1\s*\/\s*1/);
 });
 
 test('album artwork stretches into every fixed display box without cropping or bars', () => {

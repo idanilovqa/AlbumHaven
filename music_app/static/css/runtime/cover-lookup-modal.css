@@ -45,17 +45,16 @@
   color: var(--muted);
   font-size: 0.86rem;
 }
-/* Flex items drop their edge spaces, so the dot's gaps are margins (owner 2026-11-17: "do some spaces between
+/* Flex items drop their edge spaces, so the dot keeps its own (owner 2026-11-17: "do some spaces between
    the words and dot too"). */
 .cover-lookup-modal-subtitle-separator {
-  margin-inline: 0.45em;
+  white-space: pre;
   font-weight: 700;
 }
 .cover-lookup-modal-album-link {
   min-width: 0;
   text-align: left;
 }
-.cover-lookup-modal-subtitle-separator { white-space: pre; }
 .cover-lookup-search-action {
   display: grid;
   gap: 5px;

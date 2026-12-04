@@ -73,9 +73,12 @@ test('a library page on screen overrides the default All Artists fallback', () =
     'utf8',
   );
   // Derived from the page on screen, never stored (owner 2026-11-18).
-  assert.match(coreSource, /const libraryPageOwnsSelection = typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen\(\);/);
-  assert.match(coreSource, /effectiveAllArtistsActive = Boolean\(\s*!libraryPageOwnsSelection/s);
-  assert.match(coreSource, /selectedArtistOverride:\s*libraryPageOwnsSelection\s*\?\s*''/s);
+  assert.match(
+    coreSource,
+    /const selectionSuppressed = Boolean\([^;]*\|\| \(typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen\(\)\),\s*\);/s,
+  );
+  assert.match(coreSource, /effectiveAllArtistsActive = Boolean\(\s*!selectionSuppressed/s);
+  assert.match(coreSource, /selectedArtistOverride:\s*selectionSuppressed\s*\?\s*''/s);
   assert.doesNotMatch(coreSource, /suppressSidebarSelection/);
 });
 

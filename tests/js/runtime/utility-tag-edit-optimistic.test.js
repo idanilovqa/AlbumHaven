@@ -16,6 +16,9 @@ const helperPath = path.join(
   'utility-loaders-and-cover-lookup.js',
 );
 const helperSource = fs.readFileSync(helperPath, 'utf8');
+// The tag-editor list names each track through the shared problematic-album helpers.
+const albumHelpersPath = path.join(path.dirname(helperPath), 'problematic-album-helpers.js');
+const albumHelpersSource = fs.readFileSync(albumHelpersPath, 'utf8');
 
 function loadHelpers() {
   const context = {
@@ -38,6 +41,7 @@ function loadHelpers() {
     },
   };
   vm.createContext(context);
+  vm.runInContext(albumHelpersSource, context, { filename: albumHelpersPath });
   vm.runInContext(helperSource, context, { filename: helperPath });
   return context;
 }
@@ -87,8 +91,10 @@ test('shared tag-editor list shows a title instead of an opaque member identity'
     media_ref: 'opaque-resume-token',
     title: 'Loose Song',
   }), 'Loose Song');
+  // A file track's path is an opaque reference; the server names the file beside it.
   assert.equal(context.getTagEditorTrackDisplayName({
-    path: 'C:/Music/Artist/01 Track.flac',
+    path: 'opaque-track-ref',
+    file_name: '01 Track.flac',
     title: 'Track',
   }), '01 Track.flac');
   // Owner 2026-11-17: a CUE track listed its opaque cue: key; it shows its number and title instead.

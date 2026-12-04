@@ -37481,8 +37481,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
   const shownDetail = renderedProblematicDetails.get(els.detail);
   // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
-  // replacing it restarted its cover and looked like the album loading a second time.
-  if (!shownDetail || shownDetail.html !== detailHtml || shownDetail.node !== els.detail.firstElementChild) {
+  // replacing it restarted its cover and looked like the album loading a second time. Another album is
+  // always rebuilt, even when its detail reads the same, so no open copy carries over to it.
+  if (!shownDetail || shownDetail.key !== selectedAlbum.key || shownDetail.html !== detailHtml
+      || shownDetail.node !== els.detail.firstElementChild) {
     // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
     const priorReview = problematicDuplicateReviewContent.get(els.detail);
     const priorReviewForAlbum = priorReview
@@ -37504,7 +37506,9 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
     els.detail.innerHTML = detailHtml;
-    renderedProblematicDetails.set(els.detail, { html: detailHtml, node: els.detail.firstElementChild });
+    renderedProblematicDetails.set(els.detail, {
+      key: selectedAlbum.key, html: detailHtml, node: els.detail.firstElementChild,
+    });
     let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
     if (retainReview && reviewElement) {
       reviewElement.replaceWith(priorReview.element);
@@ -54777,6 +54781,13 @@ try {
 const playbackResumeTokenFailures = new Set();
 let playbackResumeTokenRequest = null;
 
+// A CUE track is named by its segment reference, a content hash rather than a file path, so it is saved as
+// it is and needs no resume token (its path is `cue:<ref>` or the bare ref, never a file's).
+function savedCueSegmentRef(track) {
+  const path = String(track?.path || '');
+  return String(track?.cueSegmentRef || track?.cue_segment_ref || (path.startsWith('cue:') ? path : ''));
+}
+
 function rememberPlaybackResumeToken(path, token) {
   const key = String(path || '');
   if (key && typeof token === 'string' && token) playbackResumeTokens.set(key, token);
@@ -54809,6 +54820,11 @@ function requestPlaybackResumeTokens(paths) {
 }
 
 function savedPlayerTrack(track) {
+  const cueSegmentRef = savedCueSegmentRef(track);
+  if (cueSegmentRef) {
+    const { src: _src, path: _path, playbackRef: _ref, playbackRefExpiresAt: _expires, ...shown } = track;
+    return { ...shown, cueSegmentRef };
+  }
   const resumeToken = playbackResumeTokens.get(String(track?.path || ''));
   if (!resumeToken) return null;
   const { src: _src, path: _path, ...shown } = track;
@@ -54819,17 +54835,26 @@ function savedPlayerTrack(track) {
 // of a song no longer in the library. Null when any song names a path (saved before this rule) or
 // the server refuses the tokens; a network failure rejects, so the caller can ask again later.
 async function playerTracksFromDevice(saved) {
-  if (!saved.every(track => typeof track?.resumeToken === 'string' && track.resumeToken && !('path' in track))) return null;
-  const response = await fetch('/playback/refs/resume', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ protocol: 1, includePath: true,
-      tracks: saved.map((track, index) => ({ clientKey: String(index), resumeToken: track.resumeToken })) }),
-  });
-  if (!response.ok) return null;
-  const answer = await response.json();
-  const answers = new Map((answer?.tracks || []).map(item => [Number(item?.clientKey), item]));
+  const isCue = track => typeof track?.cueSegmentRef === 'string' && track.cueSegmentRef && !('path' in track);
+  if (!saved.every(track => isCue(track)
+    || (typeof track?.resumeToken === 'string' && track.resumeToken && !('path' in track)))) return null;
+  const tokened = saved.map((track, index) => ({ track, index })).filter(entry => !isCue(entry.track));
+  let answers = new Map();
+  if (tokened.length) {
+    const response = await fetch('/playback/refs/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ protocol: 1, includePath: true,
+        tracks: tokened.map(({ track, index }) => ({ clientKey: String(index), resumeToken: track.resumeToken })) }),
+    });
+    if (!response.ok) return null;
+    const answer = await response.json();
+    answers = new Map((answer?.tracks || []).map(item => [Number(item?.clientKey), item]));
+  }
   return saved.map((track, index) => {
+    if (isCue(track)) {
+      return { ...track, path: track.cueSegmentRef, src: `/track?cue=${encodeURIComponent(track.cueSegmentRef)}` };
+    }
     const answer = answers.get(index);
     const path = answer?.path;
     if (typeof path !== 'string' || !path) return null;
@@ -54844,7 +54869,8 @@ async function playerTracksFromDevice(saved) {
 // token is still on its way.
 function playerStateForDevice(payload) {
   const queue = payload.playbackQueue;
-  requestPlaybackResumeTokens([payload.track?.path, ...(queue?.tracks || []).map(track => track?.path)]);
+  requestPlaybackResumeTokens([payload.track, ...(queue?.tracks || [])]
+    .filter(track => track && !savedCueSegmentRef(track)).map(track => track.path));
   const track = savedPlayerTrack(payload.track);
   if (!track) return null;
   let playbackQueue = null;
@@ -66298,7 +66324,8 @@ function resetLibraryHomeNavigation() {
     state.gallery.mainState.familyArtists = [];
     delete state.gallery.mainState.familySelectionExplicit;
   }
-  if (typeof setLibraryNavigationMode === 'function') void setLibraryNavigationMode('artists');
+  // The tree is not switched here: the All artists gallery this opens switches it when it arrives, through
+  // syncLibraryNavigationToMainPanel (owner 2026-11-18).
   state.ui.pendingSidebarRevealArtist = '';
   const sidebarList = document.getElementById('sidebar-list');
   if (sidebarList) {

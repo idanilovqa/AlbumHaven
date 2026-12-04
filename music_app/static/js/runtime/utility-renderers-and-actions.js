@@ -259,8 +259,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
   const shownDetail = renderedProblematicDetails.get(els.detail);
   // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
-  // replacing it restarted its cover and looked like the album loading a second time.
-  if (!shownDetail || shownDetail.html !== detailHtml || shownDetail.node !== els.detail.firstElementChild) {
+  // replacing it restarted its cover and looked like the album loading a second time. Another album is
+  // always rebuilt, even when its detail reads the same, so no open copy carries over to it.
+  if (!shownDetail || shownDetail.key !== selectedAlbum.key || shownDetail.html !== detailHtml
+      || shownDetail.node !== els.detail.firstElementChild) {
     // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
     const priorReview = problematicDuplicateReviewContent.get(els.detail);
     const priorReviewForAlbum = priorReview
@@ -282,7 +284,9 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
     els.detail.innerHTML = detailHtml;
-    renderedProblematicDetails.set(els.detail, { html: detailHtml, node: els.detail.firstElementChild });
+    renderedProblematicDetails.set(els.detail, {
+      key: selectedAlbum.key, html: detailHtml, node: els.detail.firstElementChild,
+    });
     let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
     if (retainReview && reviewElement) {
       reviewElement.replaceWith(priorReview.element);

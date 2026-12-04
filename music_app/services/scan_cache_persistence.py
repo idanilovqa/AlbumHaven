@@ -1817,6 +1817,11 @@ class PostgresScanCacheAdapter:
                     # A single-cover write increments the revision and records its album itself (0322).
                     if effect.selection is None and (affected or ordered_changed):
                         connection.execute(_increment_cover_mutation_revision_sql())
+                        # Recorded like a single-cover write (0322): a scan running meanwhile adopts this album's
+                        # new cover instead of publishing what it read, and an ordered Save is the user's save.
+                        record_album_cover_changes(
+                            connection, [scope["album_id"]], accepted_order="now" if ordered_changed else None,
+                        )
 
                     def commit():
                         nonlocal committed, commit_uncertain

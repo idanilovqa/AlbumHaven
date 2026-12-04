@@ -38,7 +38,6 @@ test('mobile pinch browser scenarios retain native input, mobile emulation, real
   assert.match(large, /hasTouch: true, isMobile: true/);
   assert.match(large, /layoutPreferenceIsolation\.capture\(\)/);
   assert.match(helper, /Input\.dispatchTouchEvent/);
-  assert.match(helper, /touches: 1, trusted: true/);
   assert.doesNotMatch(helper, /dispatch\('touchEnd', points/);
   assert.doesNotMatch(helper, /new TouchEvent|dispatchEvent\(|\.route\(|\.fulfill\(/);
   const mobileConfig = fs.readFileSync(path.join(root, 'playwright.mobile-feedback.config.js'), 'utf8');

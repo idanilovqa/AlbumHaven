@@ -1952,14 +1952,15 @@ test('mobile Home leaves Loose Tracks mode and restores the full unqueried Artis
   const getElementById = context.document.getElementById.bind(context.document);
   context.document.getElementById = id => id === 'mobile-library-button' ? button : getElementById(id);
   context.usesMobilePageLayout = () => true;
-  context.syncLibraryNavigationMode = mode => navigationModes.push(mode);
+  context.setLibraryNavigationMode = mode => navigationModes.push(mode);
   context.state.ui.nonAlbumLibraryWide = true;
   context.state.view.query = 'flower kings';
   context.state.view.artists_sidebar = [{ artist: 'The Flower Kings', count: 1 }];
 
   context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
 
-  assert.deepEqual(navigationModes, ['artists']);
+  // The All artists gallery leaves Loose Tracks mode when it arrives (syncLibraryNavigationToMainPanel), not the click.
+  assert.deepEqual(navigationModes, []);
   assert.equal(button.attributes['data-search-results'], undefined);
   assert.equal(context.document.getElementById('search-input').value, '');
   assert.deepEqual(

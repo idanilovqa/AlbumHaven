@@ -1200,8 +1200,10 @@ test('probes and opens an opaque member track with its playback reference instea
   const waveformProbes = [];
   const harness = createEngineHarness({
     trackSampleRates: new Map(),
-    probeCachedWaveformPeaks: (identity, generation, playbackRef) => {
-      waveformProbes.push({ identity, generation, playbackRef });
+    // The waveform loader takes the reference from the player's track at this path.
+    loadPlayingWaveformPeaks: (identity, generation) => {
+      waveformProbes.push({ identity, generation });
+      return Promise.resolve(null);
     },
   });
   const track = {
@@ -1218,10 +1220,10 @@ test('probes and opens an opaque member track with its playback reference instea
   const open = harness.sent('open')[0];
   assert.equal(open.playbackRef, track.playbackRef);
   assert.equal(open.path, undefined);
+  acceptMetadata(harness, open);
   assert.deepEqual(waveformProbes, [{
     identity: track.path,
     generation: open.generation,
-    playbackRef: track.playbackRef,
   }]);
 });
 

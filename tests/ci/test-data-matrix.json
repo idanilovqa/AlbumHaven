@@ -5947,6 +5947,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistTreeReflow.spec.js",
+    "case": "the view buttons travel in step with the moving edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-view-buttons-travel-in-step-with-the-moving-edge"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/searchInput.spec.js",
     "case": "Search: typing owns the field cue; keyboard action focus owns only its button",
     "profile": null,
@@ -6372,14 +6387,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appearanceWorkspace.spec.js",
-    "case": "Album page workspace fits the production Utilities shell at 1024px",
+    "case": "Album page group panels fit the production Utilities shell at 1024px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "album-page-workspace-fits-the-production-utilities-shell-at-1024px"
+      "album-page-group-panels-fit-the-production-utilities-shell-at-1024px"
     ],
     "ownerApproval": "approved"
   },
@@ -6387,14 +6402,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appearanceWorkspace.spec.js",
-    "case": "Album page workspace fits the production Utilities shell at 1280px",
+    "case": "Album page group panels fit the production Utilities shell at 1280px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "album-page-workspace-fits-the-production-utilities-shell-at-1280px"
+      "album-page-group-panels-fit-the-production-utilities-shell-at-1280px"
     ],
     "ownerApproval": "approved"
   },
@@ -6402,14 +6417,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appearanceWorkspace.spec.js",
-    "case": "Album page workspace fits the production Utilities shell at 900px",
+    "case": "Album page group panels fit the production Utilities shell at 900px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "album-page-workspace-fits-the-production-utilities-shell-at-900px"
+      "album-page-group-panels-fit-the-production-utilities-shell-at-900px"
     ],
     "ownerApproval": "approved"
   },
@@ -6417,14 +6432,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appearanceWorkspace.spec.js",
-    "case": "Album page workspace fits the production Utilities shell at 901px",
+    "case": "Album page group panels fit the production Utilities shell at 901px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "album-page-workspace-fits-the-production-utilities-shell-at-901px"
+      "album-page-group-panels-fit-the-production-utilities-shell-at-901px"
     ],
     "ownerApproval": "approved"
   },
@@ -7813,6 +7828,21 @@
       "dark Gallery-bar hover uses its approved surface"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryBarAlignment.spec.js",
+    "case": "mobile collection GalleryBar keeps the track count directly under its title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-collection-gallerybar-keeps-the-track-count-directly-under-its-title"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -9788,46 +9818,6 @@
     "config": "playwright.mobile-feedback.config.js",
     "project": "",
     "test": "tests/e2e/mobile-feedback/galleryPinchPreview.spec.js",
-    "case": "mobile cards: replacement-finger cleans an interrupted gesture and the next pinch still works",
-    "profile": null,
-    "setupScope": "isolated",
-    "stateMode": "global-mutation",
-    "databaseScenarios": [
-      "generated:phase7-mobile-reset"
-    ],
-    "filesystemScenarios": [
-      "generated:extended-mobile-media"
-    ],
-    "expectedContracts": [
-      "mobile cards: replacement-finger cleans an interrupted gesture and the next pinch still works"
-    ],
-    "ownerApproval": "approved",
-    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
-  },
-  {
-    "config": "playwright.mobile-feedback.config.js",
-    "project": "",
-    "test": "tests/e2e/mobile-feedback/galleryPinchPreview.spec.js",
-    "case": "mobile cards: replacement-reused-id cleans an interrupted gesture and the next pinch still works",
-    "profile": null,
-    "setupScope": "isolated",
-    "stateMode": "global-mutation",
-    "databaseScenarios": [
-      "generated:phase7-mobile-reset"
-    ],
-    "filesystemScenarios": [
-      "generated:extended-mobile-media"
-    ],
-    "expectedContracts": [
-      "mobile cards: replacement-reused-id cleans an interrupted gesture and the next pinch still works"
-    ],
-    "ownerApproval": "approved",
-    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
-  },
-  {
-    "config": "playwright.mobile-feedback.config.js",
-    "project": "",
-    "test": "tests/e2e/mobile-feedback/galleryPinchPreview.spec.js",
     "case": "mobile cards: resize cleans an interrupted gesture and the next pinch still works",
     "profile": null,
     "setupScope": "isolated",
@@ -9900,46 +9890,6 @@
     ],
     "expectedContracts": [
       "mobile covers: third-finger cleans an interrupted gesture and the next pinch still works"
-    ],
-    "ownerApproval": "approved",
-    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
-  },
-  {
-    "config": "playwright.mobile-feedback.config.js",
-    "project": "",
-    "test": "tests/e2e/mobile-feedback/galleryPinchPreview.spec.js",
-    "case": "mobile covers: replacement-finger cleans an interrupted gesture and the next pinch still works",
-    "profile": null,
-    "setupScope": "isolated",
-    "stateMode": "global-mutation",
-    "databaseScenarios": [
-      "generated:phase7-mobile-reset"
-    ],
-    "filesystemScenarios": [
-      "generated:extended-mobile-media"
-    ],
-    "expectedContracts": [
-      "mobile covers: replacement-finger cleans an interrupted gesture and the next pinch still works"
-    ],
-    "ownerApproval": "approved",
-    "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
-  },
-  {
-    "config": "playwright.mobile-feedback.config.js",
-    "project": "",
-    "test": "tests/e2e/mobile-feedback/galleryPinchPreview.spec.js",
-    "case": "mobile covers: replacement-reused-id cleans an interrupted gesture and the next pinch still works",
-    "profile": null,
-    "setupScope": "isolated",
-    "stateMode": "global-mutation",
-    "databaseScenarios": [
-      "generated:phase7-mobile-reset"
-    ],
-    "filesystemScenarios": [
-      "generated:extended-mobile-media"
-    ],
-    "expectedContracts": [
-      "mobile covers: replacement-reused-id cleans an interrupted gesture and the next pinch still works"
     ],
     "ownerApproval": "approved",
     "globalMutationReason": "The generated mobile suite owns its isolated Postgres database, temporary media and browser contexts; its phase7 fixture resets application rows before each case."
@@ -11318,6 +11268,96 @@
       "mountSeekbar preserves Mobile profile isolation and disabled TV after load save and cancel"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: Color cards by library source colors the real sample cards at once, whatever the saved choice",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-color-cards-by-library-source-colors-the-real-sample-cards-at-once-whatever-the-saved-choice"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: Color hover outlines by library source switches the hovered sample outline at once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-color-hover-outlines-by-library-source-switches-the-hovered-sample-outline-at-once"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: Show library source icons shows and hides the real source badges; the duplicate warning stays",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-show-library-source-icons-shows-and-hides-the-real-source-badges-the-duplicate-warning-stays"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: Display provider badge for local covers toggles the real CoverSourceBadge on the local sample only",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-display-provider-badge-for-local-covers-toggles-the-real-coversourcebadge-on-the-local-sample-only"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page: layout cards and Currently playing animation redraw the Album Details preview at once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-layout-cards-and-currently-playing-animation-redraw-the-album-details-preview-at-once"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appearanceWorkspace.spec.js",
+    "case": "Album page on a phone stacks each group: switches first, the group live preview directly below",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-page-on-a-phone-stacks-each-group-switches-first-the-group-live-preview-directly-below"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -21001,6 +21041,21 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "drag selection ends when the pointer is released outside the shared table",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "drag-selection-ends-when-the-pointer-is-released-outside-the-shared-table"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
@@ -21520,5 +21575,395 @@
       "IAR-W14: without app-copy.js, a copy shown after no answer says Offline at once and drops it soon after the server answers"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "the front cover of a 3-cover stack shows on first open, after reopening and after shuffling",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-front-cover-of-a-3-cover-stack-shows-on-first-open-after-reopening-and-after-shuffling"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsOrderedCovers.spec.js",
+    "case": "ordered covers keep front art size and rear art outside the track table",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "ordered-covers-keep-front-art-size-and-rear-art-outside-the-track-table"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsOrderedCovers.spec.js",
+    "case": "reduced motion keeps the ordered-cover stack static",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "reduced-motion-keeps-the-ordered-cover-stack-static"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "an over-art badge is the bare mark on the cover corner and shows its legal line and link on hover",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-over-art-badge-is-the-bare-mark-on-the-cover-corner-and-shows-its-legal-line-and-link-on-hover"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "the pointer can travel from the over the art icon onto its popover and click the link",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-pointer-can-travel-from-the-over-the-art-icon-onto-its-popover-and-click-the-link"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "the pointer can travel from the beneath the art icon onto its popover and click the link",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-pointer-can-travel-from-the-beneath-the-art-icon-onto-its-popover-and-click-the-link"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "the popover waits briefly after the pointer leaves, stays open with focus inside, and Escape closes it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-popover-waits-briefly-after-the-pointer-leaves-stays-open-with-focus-inside-and-escape-closes-it"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "Spotify sits centred beneath the cover, never on it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "spotify-sits-centred-beneath-the-cover-never-on-it"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "the Discogs record over a light cover is black",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-discogs-record-over-a-light-cover-is-black"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "the Discogs record over a dark cover is white",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-discogs-record-over-a-dark-cover-is-white"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "a Discogs card badge is black in the light theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-discogs-card-badge-is-black-in-the-light-theme"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "a Discogs card badge is white in the dark theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-discogs-card-badge-is-white-in-the-dark-theme"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "a tap on a card badge opens its popover without selecting the card; Escape and a tap elsewhere close it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-tap-on-a-card-badge-opens-its-popover-without-selecting-the-card-escape-and-a-tap-elsewhere-close-it"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverSourceBadge.spec.js",
+    "case": "the popover follows the content palette in light and dark themes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-popover-follows-the-content-palette-in-light-and-dark-themes"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "desktop collection cover stays sticky while its track pane scrolls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop-collection-cover-stays-sticky-while-its-track-pane-scrolls"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "NavigationTree owns the collection separator at 1200px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "navigationtree-owns-the-collection-separator-at-1200px"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "NavigationTree owns the collection separator at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "navigationtree-owns-the-collection-separator-at-390px"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "mobile tree keeps its view selector in a persistent bottom bar",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-tree-keeps-its-view-selector-in-a-persistent-bottom-bar"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "mobile Loose Tracks uses the full shared track-table width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-loose-tracks-uses-the-full-shared-track-table-width"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "mobile Loose Tracks inherits Album Details table paint and one-row headers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-loose-tracks-inherits-album-details-table-paint-and-one-row-headers"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "library mode rail is divided from the tree and page headers have no bottom rule",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "library-mode-rail-is-divided-from-the-tree-and-page-headers-have-no-bottom-rule"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "desktop hidden view rail leaves only a slim full-height edge affordance",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop-hidden-view-rail-leaves-only-a-slim-full-height-edge-affordance"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "the displayed navigation tree button has a visible selected background",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-displayed-navigation-tree-button-has-a-visible-selected-background"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "desktop navigation keeps its header fixed while only the tree list scrolls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop-navigation-keeps-its-header-fixed-while-only-the-tree-list-scrolls"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "collection rail and empty art reuse the approved responsive geometry at 1200px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "collection-rail-and-empty-art-reuse-the-approved-responsive-geometry-at-1200px"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/customCollections.spec.js",
+    "case": "collection rail and empty art reuse the approved responsive geometry at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "collection-rail-and-empty-art-reuse-the-approved-responsive-geometry-at-390px"
+    ],
+    "ownerApproval": "pending"
   }
 ]

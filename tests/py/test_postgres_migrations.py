@@ -478,7 +478,6 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
     assert migration_names[-140:] == [
-        "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
         "0044_create_tag_edit_intents.sql",
@@ -618,6 +617,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0321_mark_track_file_updates_per_statement.sql",
         "0322_order_user_cover_saves.sql",
         "0323_key_gallery_membership_patch_lookups.sql",
+        "0345_fold_accents_in_copy_retirement.sql",
     ]
 
 
@@ -678,9 +678,24 @@ def test_unused_copy_retirement_migration_only_revokes_the_app_role_and_leaves_0
             "from album_haven_app;") in sql
     assert "grant " not in sql and "drop " not in sql and "create " not in sql
     assert "grant execute on function library.retire_confirmed_duplicate_copy_files" in applied
-    callers = [path for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
-               if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8")]
-    assert callers == [], "a caller would need the grant back through a reviewed migration"
+
+
+def test_copy_retirement_grant_returns_with_the_accent_fold_for_its_one_caller():
+    """0345: the follow-on's confirmed duplicate-copy deletion calls 0180's function, so the grant 0315 revoked
+    comes back only with release identity folded by 0118's duplicate_identity_text, never plain lower()."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0345_fold_accents_in_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert "create or replace function library.retire_confirmed_duplicate_copy_files(" in sql
+    assert sql.count("library.duplicate_identity_text(") == 2
+    assert "lower(" not in sql
+    assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
+    assert ("grant execute on function library.retire_confirmed_duplicate_copy_files(bigint, jsonb, jsonb) "
+            "to album_haven_app;") in sql
+    for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
+    callers = sorted(path.name for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
+                     if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8"))
+    assert callers == ["duplicate_copy_retirement.py"]
 
 
 def test_user_cover_choice_migration_adds_three_checked_partial_indexes_and_documents_its_restore_order():

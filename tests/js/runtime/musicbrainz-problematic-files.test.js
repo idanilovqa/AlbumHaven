@@ -542,10 +542,11 @@ test('Gallery country pills show the full country name, not the ISO code', () =>
   vm.runInContext(read('music_app/static/js/runtime/markup-format-helpers.js'), context);
   vm.runInContext(read('music_app/static/js/runtime/gallery-main-components.js'), context);
 
-  const html = context.buildGalleryArtistSummaryHtml(2, { country: 'AT', genres: ['black metal'] });
+  // The country sits on the header's first line, beside the artist name (owner 2026-12-01).
+  const html = context.buildGalleryArtistMetadataHtml({ country: 'AT', genres: ['black metal'] });
   assert.match(html, /ui-metadata-pill--country">Austria</);
-  assert.match(context.buildGalleryArtistSummaryHtml(2, { country: 'GB', genres: [] }), />United Kingdom</);
-  assert.match(context.buildGalleryArtistSummaryHtml(2, { country: 'Russia', genres: [] }), />Russia</, 'stored names pass through');
+  assert.match(context.buildGalleryArtistMetadataHtml({ country: 'GB', genres: [] }), />United Kingdom</);
+  assert.match(context.buildGalleryArtistMetadataHtml({ country: 'Russia', genres: [] }), />Russia</, 'stored names pass through');
 });
 
 test('the Artist info panel shows the artist pills main shows: its country, then up to three genres', () => {

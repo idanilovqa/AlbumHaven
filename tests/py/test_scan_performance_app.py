@@ -523,11 +523,12 @@ def _patch_scenario_guards(module, monkeypatch, events):
         "_seed_baseline_scan_snapshot",
         lambda *_args, **_kwargs: events.append("seed"),
     )
+    monkeypatch.setattr(module, "analyze_seeded_scan_tables", lambda: events.append("analyze"))
 
 
 @pytest.mark.parametrize(
     ("scenario", "expected_events"),
-    (("cold", ["paths", "postgres"]), ("cached", ["paths", "postgres", "seed"])),
+    (("cold", ["paths", "postgres"]), ("cached", ["paths", "postgres", "seed", "analyze"])),
 )
 def test_cold_and_cached_scenarios_prepare_only_before_startup(tmp_path, monkeypatch, scenario, expected_events):
     module = _load_module()
@@ -554,7 +555,7 @@ def test_add_album_scenario_seeds_then_mutates_filesystem(tmp_path, monkeypatch)
 
     monkeypatch.setattr(module, "build_album_fixture", fake_build)
     result = module.prepare_scan_scenario("add-album", music_dir, manifest, covers, base_track)
-    assert events == ["paths", "postgres", "seed", "add"]
+    assert events == ["paths", "postgres", "seed", "analyze", "add"]
     assert manifest[-1]["album"] == "Album 1001"
     assert not Path(manifest[-1]["cover_path"]).exists()
     assert result["added_album_name"] == "Album 1001"
@@ -584,7 +585,7 @@ def test_scan_page_scenario_gives_the_post_scan_cover_refresh_real_work(tmp_path
     monkeypatch.setattr(module, "build_album_fixture", fake_build)
     result = module.prepare_scan_scenario("scan-page", music_dir, manifest, [], tmp_path / "base.mp3")
 
-    assert events == ["paths", "postgres", "seed", "add"]
+    assert events == ["paths", "postgres", "seed", "analyze", "add"]
     assert result["added_album_name"] == "Album 1001"
     changed = manifest[module._SCAN_PAGE_COVER_WORK_FIRST_ALBUM:module._TOTAL_ALBUMS]
     assert len(changed) == 400
@@ -607,7 +608,7 @@ def test_metadata_scenario_seeds_then_changes_fixture_tags(tmp_path, monkeypatch
 
     monkeypatch.setattr(module, "update_album_tags", fake_update)
     result = module.prepare_scan_scenario("metadata", *inputs)
-    assert events == ["paths", "postgres", "seed", "metadata"]
+    assert events == ["paths", "postgres", "seed", "analyze", "metadata"]
     assert inputs[1][0]["album"] == "Album 001 Metadata Updated"
     assert result["changed_album_name"] == "Album 001 Metadata Updated"
 
@@ -789,6 +790,7 @@ def test_incremental_scenarios_seed_a_fresh_snapshot_before_mutation(
         "_seed_baseline_scan_snapshot",
         lambda *_args, last_scan_marker: markers.append(last_scan_marker),
     )
+    monkeypatch.setattr(module, "analyze_seeded_scan_tables", lambda: None)
     monkeypatch.setattr(module.time, "time", lambda: 2_000_000_000.0)
     monkeypatch.setattr(
         module,

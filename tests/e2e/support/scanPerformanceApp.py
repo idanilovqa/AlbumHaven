@@ -797,6 +797,31 @@ def _seed_baseline_scan_snapshot(
         )
 
 
+def analyze_seeded_scan_tables() -> None:
+    """Give the planner the seeded library's real size, as the fixture loaders do after a bulk load.
+
+    The seed replaces a truncated library in one transaction seconds before the deploy step reads it. An
+    autovacuum ANALYZE that ran while that transaction was open recorded every table as empty
+    (reltuples 0 over its full page count), and autovacuum analyzes again only on its next round: the deploy
+    step planned the 1,000-album duplicate read for one row per table and evaluated the identity functions
+    for every file of every track, past the runner's 120 s start-up allowance (heavy-gates 47249875429,
+    scan-error; PR Gates 47230804033, scan-cached). A library the app has kept is analyzed by autovacuum as
+    it grows; only this harness bulk-replaces it right before the step."""
+    import psycopg
+    from psycopg import sql
+
+    setup_database_url, _runtime_database_url = resolve_scan_performance_database_urls()
+    with psycopg.connect(setup_database_url, autocommit=True) as connection:
+        tables = connection.execute(
+            """select schemaname, tablename from pg_catalog.pg_tables
+               where tableowner = current_user and schemaname = any(%s) order by 1, 2""",
+            (["app", "integration", "library", "ops"],),
+        ).fetchall()
+        connection.execute(sql.SQL("analyze {}").format(sql.SQL(", ").join(
+            sql.Identifier(schema, table) for schema, table in tables
+        )))
+
+
 def prepare_scan_scenario(
     scenario: str,
     music_dir: Path,
@@ -821,6 +846,7 @@ def prepare_scan_scenario(
             music_dir,
             last_scan_marker=last_scan_marker,
         )
+        analyze_seeded_scan_tables()
     if normalized_scenario in {"add-album", "scan-page"}:
         next_index = len(library_manifest)
         added_album = build_album_fixture(

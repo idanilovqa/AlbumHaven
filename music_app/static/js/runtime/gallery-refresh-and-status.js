@@ -1832,6 +1832,24 @@ async function fetchAndRender(url, push = true, options = {}) {
     else syncAddressAfterKeptArtistRefresh(apiUrl);
     recordSuccessfulCanonicalFullViewApply(data, requestOptions);
     consumePendingScanCompletionViewRefresh(requestId, data, requestOptions);
+    // A selected page that asked for its root tree after startup (a Sources change on an artist page)
+    // was answered before that tree was built: the tree follows, and the page stays as it is.
+    const rootSidebarFollowupEndpoint = requestOptions.startupRefresh
+      ? '' : String(data?.root_sidebar_followup_endpoint || '').trim();
+    if (rootSidebarFollowupEndpoint && !state.ui.pendingViewRequest) {
+      state.ui.pendingViewRequest = {
+        url: rootSidebarFollowupEndpoint,
+        push: false,
+        options: {
+          preserveScroll: true,
+          preserveSidebarState: false,
+          revealSidebarSelection: true,
+          retainMountedSelectedViewState: { ...state.view },
+          skipPendingViewTransition: true,
+        },
+        originatingViewStateRevision: readViewStateRevision(),
+      };
+    }
     return true;
   } catch (error) {
     if (!requestOwnsCurrentViewState(requestId, requestViewStateRevision)) {

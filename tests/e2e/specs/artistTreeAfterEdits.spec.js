@@ -6,6 +6,7 @@ import { AlbumDetailsFrames } from '../poms/albumDetailsFrames.js';
 import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { holdInventoryPublication, holdSaveBeforeMediaWrite } from '../helpers/structuralSavePollWindowHelpers.js';
 import { expectEveryAlbumDetailsFrame, expectShownWithinBudgetAndKept } from '../helpers/editTagsFrameExpectations.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 let ownedFixture;
 
@@ -638,7 +639,12 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
     await tagEditorActions.expectFolderLinkPresentation();
     await tagEditorActions.loadAllFilesFromFolder({ expectedTrackCount: 4 });
-    expect((await tagEditorActions.readTrackPaths()).map(path => path.split(/[\\/]/u).slice(-2).join('/'))).toEqual([
+    // The rows name their files and discs in disc order; each row's track reference names that fixture file.
+    await expect(tagEditorActions.tagEditor.trackTitles).toHaveText([
+      '01. Harbor Main One.mp3', '02. Harbor Main Two.mp3', '01. Harbor Extra One.mp3', '02. Harbor Extra Two.mp3',
+    ]);
+    await expect(tagEditorActions.tagEditor.trackListFolderLabels).toHaveText(['CD 1', 'CD 1', 'CD 2', 'CD 2']);
+    expect((await withTrackPaths(await tagEditorActions.readTrackPaths())).map(path => path.split(/[\\/]/u).slice(-2).join('/'))).toEqual([
       'CD 1 - Main/01. Harbor Main One.mp3', 'CD 1 - Main/02. Harbor Main Two.mp3',
       'Bonus CD 2/01. Harbor Extra One.mp3', 'Bonus CD 2/02. Harbor Extra Two.mp3',
     ]);

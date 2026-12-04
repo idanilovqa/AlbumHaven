@@ -93,7 +93,8 @@ test.describe('phone owner regressions', () => {
       expect(results.length, 'the search results rendered while recorded').toBeGreaterThan(0);
       for (const { at, state } of results) {
         expect(state.libraryButton['data-search-results'], `results dot at ${at} ms after the submit`).toBe('true');
-        expect(state.searchButton['data-has-query'], `query badge at ${at} ms`).toBe('true');
+        expect(state.searchButton['data-indicator'], `query dot at ${at} ms`).toBe('dot');
+        expect(state.searchButton['aria-description'], `query dot description at ${at} ms`).toBe('Search query present');
       }
     });
 
@@ -110,7 +111,8 @@ test.describe('phone owner regressions', () => {
       expect(home.length, 'Home rendered while recorded').toBeGreaterThan(0);
       for (const { at, state } of home) {
         expect(state.input.value, `search field at ${at} ms`).toBe('');
-        expect(state.searchButton['data-has-query'], `query badge at ${at} ms`).toBe('false');
+        expect(state.searchButton['data-indicator'], `query dot at ${at} ms`).toBeNull();
+        expect(state.searchButton['aria-description'], `query dot description at ${at} ms`).toBeNull();
         expect(state.libraryButton['data-search-results'], `results dot at ${at} ms`).toBeNull();
       }
       expect(new URL(page.url()).searchParams.get('q')).toBeNull();
@@ -253,7 +255,7 @@ test.describe('phone owner regressions', () => {
         await mobileLayout.tapSearchTextStart();
         await expect.poll(async () => (await mobileLayout.readSearchCaret()).start).toBeLessThan(length);
         await mobileLayout.collapseSearch();
-        await expect(mobileLayout.searchButton).toHaveAttribute('data-has-query', 'true');
+        await mobileLayout.expectSearchDot(true);
       });
     }
   });

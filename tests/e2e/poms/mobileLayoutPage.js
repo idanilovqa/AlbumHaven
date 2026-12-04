@@ -2,6 +2,11 @@ import { expect } from '@playwright/test';
 import { resolveTextBaselines } from '../helpers/textBaseline.js';
 
 /** Selectors and user interactions for the shared responsive application shell. */
+// The owner-approved indicator dot (2026-12-01): one solid 8 px fill, no ring.
+const PAINTED_INDICATOR_DOT = Object.freeze({
+  content: '""', width: '8px', height: '8px', background: 'rgb(100, 168, 255)', boxShadow: 'none', borderWidth: '0px',
+});
+
 export class MobileLayoutPage {
   constructor(page) {
     this.page = page;
@@ -164,7 +169,7 @@ export class MobileLayoutPage {
     return {
       home: { selector: '#mobile-home' },
       libraryButton: { selector: '#mobile-library-button', attributes: ['data-search-results'] },
-      searchButton: { selector: '#mobile-search-button', attributes: ['data-has-query'] },
+      searchButton: { selector: '#mobile-search-button', attributes: ['data-indicator', 'aria-description'] },
       input: { selector: '#search-input', properties: ['value'] },
       firstCard: { selector: '#artist-groups .album-card .album-title-button', visibleOnly: true, text: true },
       looseTracksTab: { selector: this.looseTracksTabSelector, attributes: ['data-search-match', 'aria-description'] },
@@ -530,18 +535,32 @@ export class MobileLayoutPage {
     }
     await expect(this.sourcesButton).toHaveAttribute('data-indicator', 'dot');
     await expect(this.sourcesButton).toHaveAttribute('aria-description', 'Some sources hidden');
-    expect(await this.sourcesDot()).toMatchObject({
-      content: '""', width: '8px', height: '8px', background: 'rgb(100, 168, 255)', boxShadow: 'none', borderWidth: '0px',
-    });
+    expect(await this.indicatorDot(this.sourcesButton)).toMatchObject(PAINTED_INDICATOR_DOT);
   }
 
-  async sourcesDot() {
+  /** The search button's query dot (owner-approved indicator dot): marked, described and painted, or none at all. */
+  async expectSearchDot(shown) {
+    if (!shown) {
+      await expect(this.searchButton).not.toHaveAttribute('data-indicator');
+      await expect(this.searchButton).not.toHaveAttribute('aria-description');
+      expect((await this.indicatorDot(this.searchButton)).content).toBe('none');
+      return;
+    }
+    await expect(this.searchButton).toHaveAttribute('data-indicator', 'dot');
+    await expect(this.searchButton).toHaveAttribute('aria-description', 'Search query present');
+    expect(await this.indicatorDot(this.searchButton)).toMatchObject(PAINTED_INDICATOR_DOT);
+  }
+
+  async indicatorDot(button) {
     // parity-check: allow-read-only-measurement-evaluate -- the dot must actually be painted, not only marked in state.
-    return this.sourcesButton.evaluate(node => {
+    return button.evaluate(node => {
       const css = getComputedStyle(node, '::before');
       return {
         content: css.content, width: css.width, height: css.height, background: css.backgroundColor,
-        boxShadow: css.boxShadow, borderWidth: css.borderTopWidth, buttonInnerWidth: node.clientWidth,
+        boxShadow: css.boxShadow, borderWidth: css.borderTopWidth,
+        // The open ring lies on the trigger's border box; its interior fills the box inside the ring's line.
+        openInteriorWidth: node.getBoundingClientRect().width
+          - 2 * (parseFloat(getComputedStyle(node).getPropertyValue('--trigger-anchor-line')) || 2),
       };
     });
   }
@@ -552,9 +571,9 @@ export class MobileLayoutPage {
     const source = this.page.locator('#gallery-sources-menu').getByRole('switch', { name: label, exact: true });
     if ((await source.getAttribute('aria-checked')) !== String(on)) await source.click();
     await expect(source).toHaveAttribute('aria-checked', String(on));
-    // No dot while the menu is open, even with a source off; the open highlight keeps its full-width interior.
-    const open = await this.sourcesDot();
-    expect(parseFloat(open.width)).toBeCloseTo(open.buttonInnerWidth, 0);
+    // No dot while the menu is open, even with a source off; the open highlight keeps its whole interior.
+    const open = await this.indicatorDot(this.sourcesButton);
+    expect(parseFloat(open.width)).toBeCloseTo(open.openInteriorWidth, 0);
     expect(open.background).not.toBe('rgb(100, 168, 255)');
     await this.page.keyboard.press('Escape');
     await expect(this.page.locator('#gallery-sources-menu')).not.toBeVisible();

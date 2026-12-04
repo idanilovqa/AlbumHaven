@@ -4180,6 +4180,10 @@ test('canonical same-artist reconciliation retains mounted cards without an opti
   assert.match(containerEl.innerHTML, /No albums in the selected sources/);
   assert.match(containerEl.innerHTML, /<button[^>]*data-gallery-show-all-sources[^>]*>.*Show all sources/);
   assert.doesNotMatch(containerEl.innerHTML, /Main Album/);
+  // A repaint with no rows (the gallery revealed after the source switch's loader) keeps the notice.
+  containerEl.innerHTML = '';
+  virtualGrid.patchRenderedSections([]);
+  assert.match(containerEl.innerHTML, /data-gallery-source-filter-empty/);
   context.state.gallery.mainState = context.reduceGalleryMainState(context.state.gallery.mainState, { type: 'show-all-sources' });
   assert.deepEqual({ ...context.state.gallery.mainState.sources }, { main_library: true, new_arrivals: true, hoard: true });
   context.state.view.primary_artist_groups = [];

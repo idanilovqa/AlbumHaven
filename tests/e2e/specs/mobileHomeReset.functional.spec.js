@@ -54,7 +54,7 @@ test.describe('mobile Home reset', () => {
       await mobileLayout.homeLink.click();
       await expect(mobileLayout.home).toBeVisible();
       await expect(mobileLayout.searchInput).toHaveValue('');
-      await expect(mobileLayout.searchButton).toHaveAttribute('data-has-query', 'false');
+      await mobileLayout.expectSearchDot(false);
       await expect(mobileLayout.libraryButton).not.toHaveAttribute('data-search-results', /.*/);
       await expect(mobileLayout.galleryContextMetadata).toBeHidden();
       await expect(mobileLayout.galleryContextMetadata).toBeEmpty();

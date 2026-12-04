@@ -6454,7 +6454,7 @@ test('source changes request an authoritative Artist Tree instead of preserving 
   assert.equal(calls.fetchAndRender.at(-1).runtimeOptions.preserveSidebarState, false);
 });
 
-test('a source change on an artist page asks for the scoped tree and keeps the gallery on that artist', () => {
+test('a source change on an artist page asks for the scoped tree and keeps the gallery on that artist', async () => {
   const { context, calls } = createContext({
     useProductionBuildApiUrl: true,
     currentUrl: 'http://localhost/?surface=albums&artist=Echo%20Harbor',
@@ -6470,9 +6470,22 @@ test('a source change on an artist page asks for the scoped tree and keeps the g
   context.state.gallery.mainState = context.createGalleryMainState({
     sources: { main_library: true, new_arrivals: true, hoard: true },
   });
+  // The Sources switch reads the current source totals first, then refreshes the artist page.
+  const totalsRequests = [];
+  const scopes = ['', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+    'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals'];
+  context.fetch = async (url) => {
+    totalsRequests.push({ url, hydrationRequestsBefore: calls.buildApiUrlOptions.length });
+    return { ok: true, json: async () => ({
+      inventory_mutation_revision: 0,
+      source_totals_by_scope: Object.fromEntries(scopes.map(scope => [scope, { artist_count: 1, album_count: 1 }])),
+    }) };
+  };
 
-  context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
+  await context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
 
+  assert.deepEqual(totalsRequests, [{ url: '/home-data?source_totals=1', hydrationRequestsBefore: 0 }]);
+  assert.equal(calls.buildApiUrlOptions.length, 1);
   assert.equal(calls.buildApiUrlOptions.at(-1).rootSidebar, true);
   const url = new URL(calls.fetchAndRender.at(-1).url, 'http://localhost');
   assert.equal(url.searchParams.get('artist'), 'Echo Harbor');

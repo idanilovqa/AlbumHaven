@@ -386,6 +386,23 @@ function buildCoverLookupLocalSummaryCards(_checkpoints, metricsPayload) {
       value: `${Math.round(Number(metricsPayload?.saveAcceptedMs || 0))} ms`,
       note: 'Save action to accepted response and closed modal',
     },
+    {
+      label: 'Local Cards Shown',
+      value: `${Math.round(Number(metricsPayload?.localCardsShownMs || 0))} ms`,
+      note: 'Cover Lookup action to every LOCAL card, or the empty state',
+    },
+    {
+      label: 'Projection Pending Windows',
+      value: (metricsPayload?.projectionPendingWindows || [])
+        .map(({ durationMs }) => `${Math.round(Number(durationMs))} ms`).join(', ') || 'none',
+      note: `First post-ready pending to success per scope; ${
+        Number(metricsPayload?.projectionPendingPreReadyCount || 0)} pending before readiness`,
+    },
+    {
+      label: 'Reopen Cards Shown',
+      value: `${Math.round(Number(metricsPayload?.reopenAllCardsShownMs || 0))} ms`,
+      note: 'Reopening after Save to every LOCAL and REMOTE card',
+    },
   ];
 }
 
@@ -418,6 +435,61 @@ function buildEditTagsPostEditSummaryCards(_checkpoints, metricsPayload) {
     value: Number.isFinite(timingMs) ? `${Math.round(timingMs)} ms` : 'Not recorded',
     note,
   }));
+}
+
+function buildTimingSummaryCards(metricsPayload, cards) {
+  return cards.map(([label, key, note]) => ({
+    label,
+    value: Number.isFinite(metricsPayload?.[key]) ? `${Math.round(metricsPayload[key])} ms` : 'Not recorded',
+    note,
+  }));
+}
+
+function buildEditTagsSplitMergeSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Slowest Split Save', 'splitSaveMs', 'Click to terminal success, five cycles'],
+    ['Slowest Merge Save', 'mergeSaveMs', 'Click to terminal success, five cycles'],
+    ['Slowest Cards Ready', 'cardsReadyMs', 'Click to both album cards with exact track counts'],
+    ['Slowest Album Details', 'albumDetailsOpenMs', 'Card to loaded track table'],
+    ['Slowest Editor Open', 'tagEditorOpenMs', 'Edit Tags opened with every track'],
+    ['Unrelated Search', 'unrelatedSearchGalleryReadyMs', 'Exact artist search between saves'],
+    ['Album Search', 'albumSearchVisibleMs', 'Album search to the restored ten-track card'],
+  ]);
+}
+
+function buildEditTagsApiConsecutiveSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Slowest HTTP 200', 'acceptedMs', 'POST /utilities/edit-tags answered'],
+    ['Slowest Completed Save', 'completedMs', 'POST to completed save task'],
+    ['Slowest Browse Consistency', 'browseConsistentMs', 'POST to edit visible in browse payloads'],
+    ['Slowest /status', 'statusProbeMs', 'Between and after saves'],
+    ['Slowest Concurrent /status', 'concurrentStatusProbeMs', 'While a save was in flight'],
+  ]);
+}
+
+function buildColdStartSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['First Page Ready', 'firstPageReadyMs', 'Navigation to the first artist open, on the first start after a deploy'],
+    ['Gallery Populated', 'galleryPopulatedMs', 'Navigation to All Artists sections with a decoded cover'],
+    ['First Artist Open', 'firstArtistOpenMs', 'First tree artist click to its gallery'],
+    ['HTML Response', 'htmlResponseMs', 'Document response end'],
+  ]);
+}
+
+function buildLooseTracksOpenSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Library-wide Open', 'libraryWideOpenMs', 'Click to the track count and first rows'],
+    ['Library-wide Reopen', 'libraryWideReopenMs', 'Second open after leaving the page'],
+    ['Artist Open', 'artistOpenMs', 'Non-album tracks to every row, desktop'],
+    ['Artist Open On A Phone', 'artistPhoneOpenMs', 'Non-album tracks to every row, 390 px phone'],
+  ]);
+}
+
+function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
+    ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
+  ]);
 }
 
 function buildAlbumTitleSearchSummaryCards(_checkpoints, metricsPayload) {
@@ -471,6 +543,16 @@ function buildSearchBrowseFocusedLocalSummaryCards(_checkpoints, metricsPayload)
       label: 'Source',
       value: String(metricsPayload?.viewDataSource || 'unknown'),
       note: String(metricsPayload?.persistenceBackend || 'unknown'),
+    },
+  ];
+}
+
+function buildGallerySourceSwitchSummaryCards(_checkpoints, metricsPayload) {
+  return [
+    {
+      label: 'Slowest Switch',
+      value: `${Math.round(Number(metricsPayload?.maximumSelectionReadyMs || 0))} ms`,
+      note: `${Number(metricsPayload?.sampleCount || 0)} switches from click to a ready gallery`,
     },
   ];
 }
@@ -1176,6 +1258,8 @@ export const test = base.extend({
         'cover-lookup.candidateReadyMs',
         'cover-lookup.candidateSelectionMs',
         'cover-lookup.saveAcceptedMs',
+        'cover-lookup.localCardsShownMs',
+        'cover-lookup.reopenAllCardsShownMs',
       ],
     });
   },
@@ -1220,6 +1304,90 @@ export const test = base.extend({
         'edit-tags-post-edit.albumDetailsCoverMs',
         'edit-tags-post-edit.artistJumpAlignedMs',
         'edit-tags-post-edit.rootContinuationCommittedMs',
+      ],
+    });
+  },
+
+  editTagsSplitMergeLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'edit-tags-split-merge-local',
+      reportId: 'editTagsSplitMergeLocal',
+      caseId: 'FTC-TAGS-031P',
+      title: 'Repeated Edit Tags Split And Merge Benchmark',
+      intro: 'This synthetic performance report records five Edit Tags cycles that move five «Ремиксы» tracks to «Ремиксы2» and merge them back, each save from click to terminal success with its server phase timings, plus album search and unrelated search between and after the saves.',
+      buildSummaryCards: buildEditTagsSplitMergeSummaryCards,
+      expectedTimingMetricIds: [
+        'edit-tags-split-merge.optimisticCardsMs',
+        'edit-tags-split-merge.confirmedSaveMs',
+        'edit-tags-split-merge.splitSaveMs',
+        'edit-tags-split-merge.mergeSaveMs',
+        'edit-tags-split-merge.cardsReadyMs',
+        'edit-tags-split-merge.albumDetailsOpenMs',
+        'edit-tags-split-merge.tagEditorOpenMs',
+        'edit-tags-split-merge.unrelatedSearchGalleryReadyMs',
+        'edit-tags-split-merge.albumSearchVisibleMs',
+      ],
+    });
+  },
+
+  editTagsApiConsecutiveLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'edit-tags-api-consecutive-local',
+      reportId: 'editTagsApiConsecutiveLocal',
+      caseId: 'FTC-TAGS-032P',
+      title: 'Consecutive Edit Tags API Saves Benchmark',
+      intro: 'This synthetic performance report records eight consecutive authenticated Edit Tags saves on «Ремиксы» (three split and merge cycles plus a title edit and its restore): time to HTTP 200, to the completed save task and to browse consistency, with /status probes during, between and after the saves.',
+      buildSummaryCards: buildEditTagsApiConsecutiveSummaryCards,
+      expectedTimingMetricIds: [
+        'edit-tags-api-consecutive.acceptedMs',
+        'edit-tags-api-consecutive.completedMs',
+        'edit-tags-api-consecutive.browseConsistentMs',
+        'edit-tags-api-consecutive.statusProbeMs',
+        'edit-tags-api-consecutive.concurrentStatusProbeMs',
+      ],
+    });
+  },
+
+  coldStartLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'cold-start-local',
+      reportId: 'coldStartLocal',
+      caseId: 'FTC-GALLERY-STARTUP-008P',
+      title: 'Cold First Start After A Deploy Benchmark',
+      intro: 'This synthetic performance report records the first start after a deploy (migrations and the deploy step only): the first page, its populated gallery and the first artist open through the real UI while the start-up builds relationships and gallery scopes once.',
+      buildSummaryCards: buildColdStartSummaryCards,
+      expectedTimingMetricIds: ['cold-start.firstPageReadyMs'],
+    });
+  },
+
+  looseTracksOpenLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'loose-tracks-open-local',
+      reportId: 'looseTracksOpenLocal',
+      caseId: 'FTC-LOOSE-PERF-001P',
+      title: 'Loose Tracks Open Benchmark',
+      intro: 'This synthetic performance report records opening library-wide Loose Tracks (first open and reopen) and the Loose Tracks of one artist on desktop and a phone, over 924 loose tracks seeded before start, with the longest browser main-thread task of each open.',
+      buildSummaryCards: buildLooseTracksOpenSummaryCards,
+      expectedTimingMetricIds: [
+        'loose-tracks-open.libraryWideOpenMs',
+        'loose-tracks-open.libraryWideReopenMs',
+        'loose-tracks-open.artistOpenMs',
+        'loose-tracks-open.artistPhoneOpenMs',
+      ],
+    });
+  },
+
+  searchDuringScanLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'search-during-scan-local',
+      reportId: 'searchDuringScanLocal',
+      caseId: 'FTC-SEARCH-SCAN-001P',
+      title: 'Search During Full Rescan Benchmark',
+      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search.',
+      buildSummaryCards: buildSearchDuringScanSummaryCards,
+      expectedTimingMetricIds: [
+        'search-during-scan.idleSearchMs',
+        'search-during-scan.scanSearchMs',
       ],
     });
   },
@@ -1274,6 +1442,18 @@ export const test = base.extend({
       intro: 'This synthetic performance report captures the visible root All Artists gallery flow through the selected library_browse repository. It is a focused seam checkpoint inside the broader synthetic performance suite.',
       buildSummaryCards: buildRootAlbumBrowseFocusedLocalSummaryCards,
       expectedTimingMetricIds: ['root-album-browse.rootAlbumBrowseApiMs'],
+    });
+  },
+
+  gallerySourceSwitchReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'gallery-source-switch',
+      reportId: 'gallerySourceSwitch',
+      caseId: 'FTC-GALLERY-SOURCES-004',
+      title: 'Gallery Sources Switch Benchmark',
+      intro: 'This synthetic performance report times each Sources switch on the large library, from the click to a settled gallery showing the selected sources.',
+      buildSummaryCards: buildGallerySourceSwitchSummaryCards,
+      expectedTimingMetricIds: ['gallery-source-switch.selectionReadyMs'],
     });
   },
 

@@ -42,6 +42,27 @@ const listBuildersPath = path.join(
 );
 const listBuildersSource = fs.readFileSync(listBuildersPath, 'utf8');
 
+// The renderer resolves rows through getAllProblematicItems() and its key indexes (utility-list-builders.js).
+// Contexts that do not load that file get the same album + Artist owner union, indexed on each call.
+function runProblematicRenderer(context) {
+  if (typeof context.getAllProblematicItems !== 'function') {
+    context.getAllProblematicItems = () => [
+      ...(context.state?.utility?.problematicFiles || []),
+      ...(context.state?.utility?.problematicArtistItems || []),
+    ];
+  }
+  if (typeof context.getProblematicItemsByKey !== 'function') {
+    context.getProblematicItemsByKey = () => new Map(context.getAllProblematicItems().map(album => [String(album.key), album]));
+  }
+  if (typeof context.getProblematicListIndex !== 'function') {
+    context.getProblematicListIndex = items => new Map(items.map(item => [item.key, item]));
+  }
+  if (typeof context.problematicServerQuery !== 'function') {
+    context.problematicServerQuery = () => ({ q: '', reasons: [], key: '' });
+  }
+  vm.runInContext(rendererSource, context, { filename: rendererPath });
+}
+
 function createDeferred() {
   let resolve;
   const promise = new Promise((resolvePromise) => { resolve = resolvePromise; });
@@ -73,6 +94,10 @@ function loadProblematicLoader(fetch) {
     },
     renderUtilityModalContent() {
       renders.push(context.state.utility.selectedProblematicKey);
+    },
+    // The loaders draw their own tab; here every draw is recorded the same way.
+    renderProblematicFilesTab() {
+      context.renderUtilityModalContent();
     },
     scheduleBrowserAnimationFrame(callback) {
       callback();
@@ -116,6 +141,7 @@ test('problematic-file render scrolls the focused track row into view determinis
       return { top: 40, bottom: 200 };
     },
     querySelector(selector) {
+      if (selector === 'img[data-gallery-cover-src]') return null;
       selectorCalls.push(selector);
       return selector === `[data-problematic-track-path="${escapedTrackPath}"]`
         ? focusedTrackMatch
@@ -177,7 +203,7 @@ test('problematic-file render scrolls the focused track row into view determinis
     async loadProblematicAlbumDetail() {},
   };
   vm.createContext(context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderProblematicFiles();
 
@@ -233,7 +259,7 @@ test('rerender leaves a failed problematic album detail in its terminal state', 
   context.escapeHtml = value => String(value || '');
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(path.dirname(rendererPath), 'alert-components.js'), 'utf8'), context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderProblematicFiles();
   context.renderProblematicFiles();
@@ -289,7 +315,7 @@ test('focused-track navigation keeps the matching album selected during a summar
     async loadProblematicAlbumDetail() {},
   };
   vm.createContext(context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderProblematicFiles();
 
@@ -297,7 +323,7 @@ test('focused-track navigation keeps the matching album selected during a summar
   assert.match(elements.detail.innerHTML, /Studio Records \(Suffix 5\)/);
 });
 
-test('incomplete problematic summary does not replace a missing existing selection', () => {
+test('a summary still loading does not replace a missing existing selection', () => {
   const boundedAlbum = { key: 'unrelated', name: 'Unrelated', detail_loaded: false };
   const loadCalls = [];
   const elements = {
@@ -314,7 +340,9 @@ test('incomplete problematic summary does not replace a missing existing selecti
       utility: {
         activeTab: 'problematic-files',
         focusedTrackPath: '',
-        loading: false,
+        // A paged list is never complete; only a load in flight may still bring the selected album.
+        loading: true,
+        loaded: true,
         problematicFiles: [boundedAlbum],
         problematicFilesComplete: false,
         searchQuery: '',
@@ -323,6 +351,7 @@ test('incomplete problematic summary does not replace a missing existing selecti
       },
     },
     getUtilityModalElements() { return elements; },
+    getAllProblematicItems() { return [boundedAlbum]; },
     getFilteredProblematicAlbums() { return [boundedAlbum]; },
     renderProblemFilterControls() {},
     getSelectedProblematicAlbumFrom() { return null; },
@@ -332,13 +361,18 @@ test('incomplete problematic summary does not replace a missing existing selecti
     loadProblematicAlbumDetail(albumKey) { loadCalls.push(albumKey); },
   };
   vm.createContext(context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderProblematicFiles();
 
   assert.equal(context.state.utility.selectedProblematicKey, 'edited-source');
   assert.deepEqual(loadCalls, []);
   assert.match(elements.detail.innerHTML, /Loading problematic albums/);
+
+  context.state.utility.searchQuery = 'art zoyd';
+  context.renderProblematicFiles();
+  assert.match(elements.detail.innerHTML, /Select an entry from the list to see the details/);
+  assert.doesNotMatch(elements.detail.innerHTML, /Loading/);
 });
 
 test('optimistic problematic detail shell defers the ordinary loader to its targeted hydration owner', () => {
@@ -383,7 +417,7 @@ test('optimistic problematic detail shell defers the ordinary loader to its targ
     loadProblematicAlbumDetail(albumKey) { loadCalls.push(albumKey); },
   };
   vm.createContext(context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderProblematicFiles();
 
@@ -445,7 +479,6 @@ test('pending tag mutation preserves list and scroll while scrimming only the af
         problematicMutation: {
           taskId: 'task-17',
           albumKey: 'album-alpha',
-          priorKeys: ['album-alpha'],
           priorScrollTop: 237,
         },
         searchQuery: '',
@@ -462,7 +495,7 @@ test('pending tag mutation preserves list and scroll while scrimming only the af
     buildProblematicAlbumDetail() { return '<div>normal detail</div>'; },
   };
   vm.createContext(context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderUtilityModalContent();
   context.renderUtilityModalContent();
@@ -488,8 +521,7 @@ test('pending tag mutation preserves list and scroll while scrimming only the af
   assert.deepEqual(ownerWrites, ['appearance'], 'Log History retains its own navigation-owner boundary');
 });
 
-test('removed mutation owner keeps its scrim until the nearest previous survivor detail is hydrated', async () => {
-  const detailHydration = createDeferred();
+test('a removed mutation owner releases its scrim to no selection, with the list where it was', async () => {
   const previous = { key: 'album-previous', name: 'Previous', detail_loaded: false };
   const next = { key: 'album-next', name: 'Next', detail_loaded: true };
   const list = { innerHTML: '', scrollTop: 237, querySelector() { return null; } };
@@ -521,7 +553,6 @@ test('removed mutation owner keeps its scrim until the nearest previous survivor
         problematicMutation: {
           taskId: 'task-remove',
           albumKey: 'album-removed',
-          priorKeys: ['album-previous', 'album-removed', 'album-next'],
           priorScrollTop: 237,
         },
         searchQuery: '',
@@ -539,10 +570,7 @@ test('removed mutation owner keeps its scrim until the nearest previous survivor
     initializeRepairSelections() {},
     buildProblematicAlbumDetail(album) { return `<div>Hydrated ${album.name}</div>`; },
     async loadProblematicAlbumDetail(key) {
-      assert.equal(key, previous.key);
-      await detailHydration.promise;
-      previous.detail_loaded = true;
-      return previous;
+      assert.fail(`no other album's detail loads in its place (${key})`);
     },
   };
   vm.createContext(context);
@@ -557,29 +585,22 @@ test('removed mutation owner keeps its scrim until the nearest previous survivor
     initializeRepairSelections() {},
     buildProblematicAlbumDetail(album) { return `<div>Hydrated ${album.name}</div>`; },
   });
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderProblematicFiles();
   assert.match(detail.innerHTML, /Hold on\. Your changes are being applied/);
 
-  const settlement = context.settleProblematicSaveTaskMutation(
-    'task-remove',
-    { reconcileSelection: true },
-  );
-
-  assert.notEqual(context.state.utility.problematicMutation, null);
-  assert.match(detail.innerHTML, /Hold on\. Your changes are being applied/);
-  assert.doesNotMatch(detail.innerHTML, /Loading selected problematic album/);
-
-  detailHydration.resolve();
-  await settlement;
+  await context.settleProblematicSaveTaskMutation('task-remove', { reconcileSelection: true });
 
   assert.equal(context.state.utility.problematicMutation, null);
-  assert.equal(context.state.utility.selectedProblematicKey, previous.key);
-  assert.equal(previous.detail_loaded, true);
-  assert.match(detail.innerHTML, /Hydrated Previous/);
-  assert.doesNotMatch(detail.innerHTML, /Loading selected problematic album/);
+  assert.equal(context.state.utility.selectedProblematicKey, '');
+  assert.match(detail.innerHTML, /Select an entry from the list to see the details/);
+  assert.doesNotMatch(detail.innerHTML, /Hold on|Hydrated/);
   assert.equal(list.scrollTop, 237);
+  // A later render (a list refresh) still selects nothing.
+  context.renderProblematicFiles();
+  assert.equal(context.state.utility.selectedProblematicKey, '');
+  assert.match(detail.innerHTML, /Select an entry from the list to see the details/);
 });
 
 test('late Problematic detail responses are discarded after a newer selection owns the pane', async () => {
@@ -786,7 +807,7 @@ function renderFocusedAlbumWithGeometry({
     async loadProblematicAlbumDetail() {},
   };
   vm.createContext(context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   context.renderProblematicFiles();
 
@@ -1015,7 +1036,7 @@ test(`problematic-file render preserves owned mutation scroll geometry across a 
     async loadProblematicAlbumDetail() {},
   };
   vm.createContext(context);
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
 
   if (withLoadingRefresh) {
     context.state.utility.loading = true;
@@ -1036,12 +1057,14 @@ test('empty scoped log history renders its captured console and keeps export exp
     detail: { innerHTML: '' },
     count: { textContent: '' },
     search: { disabled: false, placeholder: '', value: '' },
-    problemFilterButton: { disabled: false, hidden: false, setAttribute() {} },
+    // The shared field button still carries the Problematic Files filter's active state.
+    problemFilterButton: { disabled: false, hidden: false, setAttribute() {}, classList: new Set(['is-active']) },
     problemFilterMenu: { hidden: false },
     problemFilterChips: { innerHTML: 'old chips' },
     sidebarLabel: { textContent: '' },
     tabs: [],
   };
+  elements.problemFilterButton.classList.remove = elements.problemFilterButton.classList.delete;
   const context = {
     state: {
       utility: {
@@ -1070,8 +1093,9 @@ test('empty scoped log history renders its captured console and keeps export exp
   for (const file of ['utility-log-history-query.js', 'utility-log-history-ui.js']) {
     vm.runInContext(fs.readFileSync(path.join(path.dirname(rendererPath), file), 'utf8'), context);
   }
-  vm.runInContext(rendererSource, context, { filename: rendererPath });
+  runProblematicRenderer(context);
   context.renderUtilityLogHistory();
+  assert.equal(elements.problemFilterButton.classList.has('is-active'), false, 'the Period button is not a selected PF filter');
   assert.match(elements.detail.innerHTML, /No events in this snapshot/);
   assert.match(elements.detail.innerHTML, /Recent activity/);
   assert.equal(elements.count.textContent, '0');
@@ -1084,4 +1108,136 @@ test('empty scoped log history renders its captured console and keeps export exp
   const exportCurrent = elements.detail.innerHTML.match(/<button[^>]*data-log-history-action="export-current"[^>]*>/)?.[0];
   assert.ok(exportCurrent);
   assert.match(exportCurrent, /\bdisabled(?:="[^"]*")?(?:\s|>)/);
+});
+
+for (const focused of [true, false]) {
+  test(`a summary refresh that moves the selected album ${focused ? 'reveals it during track navigation' : 'keeps the user scroll position'}`, () => {
+    const trackPath = 'C:\Music\DDT\Studio Records\01 Track.flac';
+    const target = { key: 'studio', name: 'Studio Records', detail_loaded: true, track_paths: [trackPath] };
+    const others = Array.from({ length: 60 }, (_, index) => ({ key: `album-${index}`, name: `Album ${index}` }));
+    let items = [...others.slice(0, 50), target];
+    const reveals = [];
+    const elements = {
+      overlay: {},
+      list: { innerHTML: '', querySelector() { return null; } },
+      detail: { innerHTML: '', removeAttribute() {}, querySelector() { return null; } },
+      count: { textContent: '' },
+      search: { disabled: false, placeholder: '', value: '' },
+      problemFilterButton: { disabled: false, hidden: false },
+      tabs: [],
+    };
+    const context = {
+      window: { ProblematicFilesVirtualList: { create() {
+        return { render() {}, reveal(key) { reveals.push(key); }, dispose() {} };
+      } } },
+      state: {
+        utility: {
+          activeTab: 'problematic-files',
+          focusedTrackPath: focused ? trackPath : '',
+          loading: false,
+          problemDropdownOpen: false,
+          problematicFiles: items,
+          searchQuery: '',
+          selectedProblematicKey: 'studio',
+          selectedProblemFilters: [],
+          showRepairedDisplay: true,
+        },
+      },
+      getUtilityModalElements() { return elements; },
+      getFilteredProblematicAlbums() { return items; },
+      renderProblemFilterControls() {},
+      getSelectedProblematicAlbumFrom(list) { return list.find((item) => item.key === 'studio') || null; },
+      buildProblematicAlbumListItem(album) { return `<button>${album.name}</button>`; },
+      initializeRepairSelections() {},
+      buildProblematicAlbumDetail(album) { return `<h2>${album.name}</h2>`; },
+      cssEscape(value) { return value; },
+      async loadProblematicAlbumDetail() {},
+    };
+    vm.createContext(context);
+    runProblematicRenderer(context);
+
+    context.renderProblematicFiles();
+    reveals.length = 0;
+    // The complete list moves the pinned target from the page tail to its sorted place.
+    items = [...others.slice(0, 30), target, ...others.slice(30)];
+    context.state.utility.problematicFiles = items;
+    context.renderProblematicFiles();
+
+    assert.deepEqual(reveals, focused ? ['studio'] : []);
+  });
+}
+
+test('a selected album that leaves the list leaves nothing selected and the list where it was', () => {
+  const albums = ['album-1', 'album-2', 'album-3', 'album-4'].map((key) => ({ key, name: key, detail_loaded: true }));
+  const virtualRenders = [];
+  const reveals = [];
+  const elements = {
+    overlay: {},
+    list: { innerHTML: '', scrollTop: 340, querySelector() { return null; } },
+    detail: { innerHTML: '', removeAttribute() {} },
+    count: { textContent: '' },
+    search: { disabled: false, placeholder: '', value: '' },
+    problemFilterButton: { disabled: false, hidden: false },
+    tabs: [],
+  };
+  const context = {
+    window: {
+      ProblematicFilesVirtualList: {
+        create() {
+          return {
+            render(items, key) { virtualRenders.push({ keys: items.map((item) => item.key), key }); },
+            reveal(key) { reveals.push(key); },
+            dispose() {},
+          };
+        },
+      },
+    },
+    state: {
+      utility: {
+        activeTab: 'problematic-files',
+        focusedTrackPath: '',
+        loading: false,
+        loaded: true,
+        problematicFiles: albums,
+        searchQuery: '',
+        selectedProblematicKey: '',
+        selectedProblemFilters: [],
+      },
+    },
+    getUtilityModalElements() { return elements; },
+    getFilteredProblematicAlbums() { return context.state.utility.problematicFiles; },
+    renderProblemFilterControls() {},
+    getSelectedProblematicAlbumFrom(items) {
+      return items.find((item) => item.key === context.state.utility.selectedProblematicKey) || null;
+    },
+    buildProblematicAlbumListItem(album) { return `<button>${album.name}</button>`; },
+    initializeRepairSelections() {},
+    buildProblematicAlbumDetail(album) { return `<h2>${album.name}</h2>`; },
+    clearProblematicSelection() {
+      context.state.utility.selectedProblematicKey = '';
+      context.state.utility.problematicSelectionCleared = true;
+    },
+  };
+  vm.createContext(context);
+  runProblematicRenderer(context);
+
+  // A freshly opened list selects its first album.
+  context.renderProblematicFiles();
+  assert.equal(context.state.utility.selectedProblematicKey, 'album-1');
+
+  // The user picks an album mid-list; a refresh then drops it (its problem is fixed elsewhere).
+  context.state.utility.selectedProblematicKey = 'album-3';
+  context.state.utility.problematicFiles = albums.filter((album) => album.key !== 'album-3');
+  context.renderProblematicFiles();
+
+  assert.equal(context.state.utility.selectedProblematicKey, '', 'no other album is selected in its place');
+  assert.match(elements.detail.innerHTML, /Select an entry from the list to see the details/);
+  assert.deepEqual(virtualRenders.at(-1), { keys: ['album-1', 'album-2', 'album-4'], key: '' },
+    'the list keeps its rows and selects none, so it is not scrolled to another album');
+  assert.deepEqual(reveals, []);
+  assert.equal(elements.list.scrollTop, 340);
+
+  // Later renders keep nothing selected.
+  context.renderProblematicFiles();
+  assert.equal(context.state.utility.selectedProblematicKey, '');
 });

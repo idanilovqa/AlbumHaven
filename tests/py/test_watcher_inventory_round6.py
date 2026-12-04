@@ -18,7 +18,10 @@ def test_targeted_release_year_matches_complete_surviving_members(watcher_repair
     fixture = watcher_repair_inventory
     first = {**fixture.entry("Owner/A/song.flac"), "year": 2000}
     other_root = 1 if mutation == "delete_first" else 0
-    other = {**fixture.entry("Owner/Z/song.flac", root=other_root), "year": 2001}
+    # refresh_other: one album whose files disagree on the year (since SMALL-11, 25b61c459, separate
+    # folders with different years are separate editions, so the member shares the first one's folder).
+    other_relative = "Owner/Z/song.flac" if mutation == "delete_first" else "Owner/A/other.flac"
+    other = {**fixture.entry(other_relative, root=other_root), "year": 2001}
     fixture.seed(first, other)
     if explicit_date:
         with isolatedPostgres._connect(fixture.setup_url) as connection:

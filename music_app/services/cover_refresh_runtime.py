@@ -72,6 +72,10 @@ def is_cover_refresh_busy(library_state: dict[str, object]) -> bool:
     )
 
 
+def is_cover_refresh_cancelable(library_state: dict[str, object]) -> bool:
+    return bool(library_state.get("covers_in_progress"))
+
+
 def build_cover_progress_status(library_state: dict[str, object], *, now=None) -> dict[str, object]:
     """Project monotonic run timing without inventing estimates for older workers."""
     now = time.monotonic() if now is None else now
@@ -95,7 +99,7 @@ def build_cover_progress_status(library_state: dict[str, object], *, now=None) -
         remaining = max(0.0, (finished or now) - execution) / completed * (total - completed)
     return {
         "covers_in_progress": covers_in_progress,
-        "covers_cancelable": bool(library_state.get("covers_in_progress")),
+        "covers_cancelable": is_cover_refresh_cancelable(library_state),
         "covers_spotify_quota_exceeded": False if pending_handoff else bool(
             library_state.get("covers_spotify_quota_exceeded")
         ),
@@ -132,6 +136,7 @@ def _reset_cover_refresh_progress(library_state: dict[str, object], *, in_progre
     library_state["covers_total"] = 0
     library_state["covers_downloaded"] = 0
     library_state["covers_current_folder"] = ""
+    library_state["covers_last_error"] = None
 
 
 def record_cover_change(library_state: dict[str, object]) -> None:
@@ -142,7 +147,7 @@ def record_cover_change(library_state: dict[str, object]) -> None:
 def _handle_cover_refresh_failure(library_state: dict[str, object], exc: Exception) -> None:
     # A failed run may have changed covers before it stopped.
     record_cover_change(library_state)
-    library_state["last_error"] = str(exc)
+    library_state["covers_last_error"] = str(exc)
     library_state["covers_in_progress"] = False
     library_state["covers_finished_monotonic"] = time.monotonic()
     library_state["covers_outcome"] = "failed"
@@ -779,7 +784,7 @@ def cancel_cover_refresh(get_state: StateGetter, *, cache_lock=None) -> bool:
         library_state = get_state()
         # A cancelled lookup does not come back as the follow-up pass.
         library_state["background_cover_refresh_requested"] = False
-        if not library_state.get("covers_in_progress"):
+        if not is_cover_refresh_cancelable(library_state):
             return False
         library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
         library_state["covers_in_progress"] = False
@@ -795,7 +800,7 @@ def cancel_cover_refresh_status(*, get_state: StateGetter, cache_lock=None) -> d
         library_state = get_state()
         return {
             "cancelled": bool(cancelled),
-            "covers_in_progress": bool(library_state.get("covers_in_progress")),
+            "covers_in_progress": is_cover_refresh_busy(library_state),
         }
 
 
@@ -812,6 +817,7 @@ def refresh_cover_artwork_request(
     log_cover_refresh_completion: CoverRefreshLogger,
     bulk_negative_cache_ttl_seconds: float,
     job_workers: int,
+    force_search: bool = False,
 ) -> dict[str, object]:
     context = build_cover_refresh_context(get_state=get_state, config=config)
     # This pass has read the library, so a request made before this point is
@@ -841,6 +847,7 @@ def refresh_cover_artwork_request(
         logger=logger,
         log_app_event=log_app_event,
         mode="background",
+        force_search=force_search,
         allow_apple_web_fallback=False,
         allow_apple_web_fallback_when_has_cover=False,
         negative_cache_ttl_seconds=bulk_negative_cache_ttl_seconds,

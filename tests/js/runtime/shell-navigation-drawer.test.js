@@ -348,6 +348,42 @@ function loadHelper({ isMobile = false, artistTreeFolded = false, savedArtistTre
 }
 
 {
+  const { context, navigationButton, drawerRail } = loadHelper({ isMobile: false, artistTreeFolded: true });
+  context.state.view.shell_layout.slots.navigation_rail.content_kind = 'custom_collections';
+  let navigationMode = null;
+  context.syncLibraryNavigationMode = mode => {
+    navigationMode = mode;
+    drawerRail.setAttribute('data-library-navigation-mode', mode);
+  };
+  navigationButton.closest = selector => (
+    selector === '[data-toggle-artist-tree-fold="1"]' ? navigationButton : null
+  );
+
+  const handled = context.handleArtistsDrawerClick({
+    target: navigationButton,
+    preventDefault() {},
+  });
+
+  assert.equal(handled, true);
+  assert.equal(navigationMode, 'artists');
+  assert.equal(context.state.ui.artistTreeFolded, false);
+}
+
+{
+  const { context, navigationButton, drawerRail } = loadHelper({ isMobile: false, artistTreeFolded: true });
+  context.state.view.shell_layout.slots.navigation_rail.content_kind = 'playlist_sidebar';
+  drawerRail.setAttribute('data-library-navigation-mode', 'artists');
+  context.syncLibraryNavigationMode = () => {};
+  navigationButton.closest = selector => (
+    selector === '[data-toggle-artist-tree-fold="1"]' ? navigationButton : null
+  );
+
+  context.handleArtistsDrawerClick({ target: navigationButton, preventDefault() {} });
+
+  assert.equal(context.state.ui.artistTreeFolded, true);
+}
+
+{
   const { context, foldButton, artistList, appShell } = loadHelper({ isMobile: true });
   context.state.ui.artistTreeFolded = true;
 
@@ -443,4 +479,36 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   assert.equal(opener.getAttribute('aria-expanded'), 'true');
   assert.equal(opener.getAttribute('data-search-results'), null);
   assert.equal(opener.getAttribute('aria-description'), null);
+}
+
+// REC-007 / MOBILE-EMPTY-SEARCH: the band an empty phone search kept is revealed when the drawer opens.
+{
+  const { context } = loadHelper({ isMobile: true });
+  let renders = 0;
+  context.renderSidebar = () => { renders += 1; };
+  context.state.ui.pendingSidebarRevealArtist = 'Neal Morse';
+  assert.equal(context.openArtistsDrawer(), true);
+  assert.equal(renders, 1);
+  context.closeArtistsDrawer({ restoreFocus: false });
+  context.state.ui.pendingSidebarRevealArtist = '';
+  context.openArtistsDrawer();
+  assert.equal(renders, 1);
+}
+
+// An app-bar control (the logo's Home) closes the open phone drawer and still runs its own action.
+{
+  const { context, drawerRail } = loadHelper({ isMobile: true });
+  drawerRail.contains = () => false;
+  let prevented = false;
+  let stopped = false;
+  context.openArtistsDrawer();
+  const handled = context.handleArtistsDrawerClick({
+    target: { closest: selector => (selector === '.app-bar a, .app-bar button' ? {} : null) },
+    preventDefault() { prevented = true; },
+    stopImmediatePropagation() { stopped = true; },
+  });
+  assert.equal(handled, false);
+  assert.equal(prevented, false);
+  assert.equal(stopped, false);
+  assert.equal(context.state.ui.artistsDrawerOpen, false);
 }

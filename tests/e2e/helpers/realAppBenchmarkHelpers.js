@@ -332,11 +332,16 @@ export function expectPagedRootBrowseAuthority(payload, { accumulated = false, e
     else expect(count).toBe(page.page_size);
     expect(typeof page.next_cursor).toBe('string');
     const cursor = JSON.parse(Buffer.from(page.next_cursor, 'base64url').toString('utf8'));
-    expect(cursor).toHaveLength(3);
+    // The persisted membership's cursor: [1, revision, offset, [artist id, album key]], the key of the
+    // first entry after the page, which the next page reads by key on the order index.
+    expect(cursor).toHaveLength(4);
     expect(cursor[0]).toBe(1);
     expect(cursor[1]).toBe(page.revision);
     expect(Number.isInteger(cursor[2])).toBe(true);
     expect(cursor[2]).toBe(count);
+    expect(cursor[3]).toHaveLength(2);
+    expect(cursor[3].every((part) => typeof part === 'string' && part.length > 0)).toBe(true);
+    expect(albums.map((album) => album.key)).not.toContain(cursor[3][1]);
   } else {
     expect(page.next_cursor).toBeNull();
   }

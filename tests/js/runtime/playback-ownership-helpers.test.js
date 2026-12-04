@@ -1993,6 +1993,74 @@ test('a press settled after this tab took playback over since replays nothing of
   assert.equal(state.player.ownership.activeClaim.claimToken, 'taken-over-since');
 });
 
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 47339254009, 2026-12-04): asked during a switch, the tab fell silent and
+// answered, then the switch's own claim was granted before the server moved playback to the taker. It sounded
+// that song until the taker's claim was read, and the two browsers sounded together for 3 ms.
+function switchGrantedWhileAsked() {
+  const harness = handoverHolder();
+  const permissions = [];
+  harness.context.syncStreamingSoundPermission = () => permissions.push(harness.context.playbackSoundPermission());
+  const grant = async () => {
+    harness.context.fetch = async () => jsonResponse({ protocol: 1, claimToken: 'switch-claim',
+      expiresAt: '2099-01-01T00:00:00Z', leaseMs: 30000 });
+    assert.equal(await harness.context.claimPlaybackOwnership({ ...localTrack, title: 'Pressed For The Switch' }), true);
+  };
+  return { ...harness, permissions, grant };
+}
+
+test('a song claimed after this tab answered Play here elsewhere never sounds, and goes to the taker with the press', async () => {
+  const { context, state, permissions, grant, answers } = switchGrantedWhileAsked();
+  await context.answerPlaybackHandover('request-14');
+  assert.equal(answers[0].type, 'handover-answer');
+  await grant();
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'switch-claim');
+  assert.equal(permissions.every(({ untilMs, forMs }) => untilMs === 0 && forMs === 0), true,
+    'no moment of sound while the press is not over');
+
+  const stopped = [];
+  context.pauseStreamingPlayback = () => {};
+  context.stopStreamingPlayback = (reason) => { stopped.push(reason); };
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: false, is_playing_elsewhere: true,
+    track: { title: 'Theirs' } });
+  await context.settlePlaybackHandover(true);
+
+  assert.equal(state.player.ownership.activeClaim, null, 'the press took that song over');
+  assert.deepEqual(stopped.slice(0, 1), ['ownership-takeover']);
+  assert.equal(state.player.ownership.blockedReason, 'playing_in_another_tab');
+  assert.equal(permissions.every(({ untilMs, forMs }) => untilMs === 0 && forMs === 0), true);
+});
+
+test('a song claimed while asked sounds once the press is refused', async () => {
+  const { context, state, permissions, grant } = switchGrantedWhileAsked();
+  await context.answerPlaybackHandover('request-15');
+  await grant();
+  assert.equal(permissions.at(-1).untilMs, 0);
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: true, is_playing_elsewhere: false });
+
+  await context.settlePlaybackHandover(false);
+
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'switch-claim');
+  assert.equal(permissions.at(-1).untilMs > 0, true, 'it plays on');
+  context.state.player.ownership.askedToStop = true;
+  context.updatePlaybackSoundPermission();
+  assert.equal(permissions.at(-1).untilMs > 0, true, 'asked again, it fades out as any song that sounds');
+});
+
+test('an asked tab that never hears the press is over sounds only once the server says it plays here', async () => {
+  const { context, state, permissions, grant } = switchGrantedWhileAsked();
+  await context.answerPlaybackHandover('request-16');
+  await grant();
+  context.fetch = async () => { throw new Error('offline'); };
+  await context.settlePlaybackHandover();
+  assert.equal(permissions.at(-1).untilMs, 0, 'a failed read lifts nothing');
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: true, is_playing_elsewhere: false });
+
+  await context.settlePlaybackHandover();
+
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'switch-claim');
+  assert.equal(permissions.at(-1).untilMs > 0, true);
+});
+
 test('told the press is over while still falling silent, the asked tab still plays on', async () => {
   const { context } = handoverHolder();
   const drained = deferred();

@@ -46,6 +46,8 @@ _NOTIFICATION_ARTWORK_EDGE = 768
 _QUIET_STEP_LOG_MS = 1000
 # How long Play here waits for the playing client to say anything before it is refused.
 HANDOVER_ANSWER_SECONDS = 1.5
+# How long a confirmed Play here listens for its own client's disconnect before it hands over.
+CLIENT_LEFT_READ_SECONDS = 0.02
 # How long a plain press waits for a paused holder's word that nothing of it sounds: its output's drain.
 YIELD_ANSWER_SECONDS = 1.5
 ARTWORK_PREFIX = "/playback/artwork/"
@@ -273,6 +275,16 @@ async def _claimed_track(request, payload):
     return {**named, "playbackRef": reference}, {"playbackRef": reference, "referenceExpiresAt": issued["expiresAt"]}
 
 
+async def _client_left(request) -> bool:
+    """Whether the client already closed this request. Starlette's is_disconnected reads only a message that
+    needs no await at all, which a receive passed through the middleware stack never is."""
+    try:
+        message = await asyncio.wait_for(request.receive(), CLIENT_LEFT_READ_SECONDS)
+    except asyncio.TimeoutError:
+        return False
+    return message.get("type") == "http.disconnect"
+
+
 async def _confirmed_takeover(request, payload):
     """playback.claim.takeover, confirmed: the holder stops and says what sounds and where. Without its word
     that it is silent the press is refused: nothing starts without an answer."""
@@ -310,6 +322,11 @@ async def _confirmed_takeover(request, payload):
                     headers={"Cache-Control": "no-store"})
             if answer is None and not gone and not observed.get("silent"):
                 raise HTTPException(409, "Playback is active on another client.")
+            # A taker that stopped waiting can never play the claim: the holder plays on instead. Hosted
+            # FTC-PLAYBACK-TAKEOVER-006 under full CPU load: Play here was read 10.7 s after it was sent, the
+            # browser had given up at 10 s, and the late grant silenced the holder for a taker that never sounded.
+            if await _client_left(request):
+                raise HTTPException(409, "Play here was withdrawn.")
             result = await playback_call(claims.hand_over, actor, client_id=client_id,
                 client_surface=payload.get("clientSurface"), observed=observed, answer=answer,
                 silences_itself=payload.get("silencesItself", False), gone=gone)

@@ -55,15 +55,16 @@
   --trigger-anchor-line-right: linear-gradient(to right, var(--trigger-anchor-accent) 0 5px, color-mix(in srgb, var(--trigger-anchor-accent) 65%, var(--border)) 25%, color-mix(in srgb, var(--trigger-anchor-accent) 20%, var(--border)) 65%, var(--border) 100%);
 }
 :root .trigger-anchor-open {
+  /* The ring keeps the open accent on every edge: the pointer is still over the
+     trigger after the opening click, and hover or focus never recolour it. */
   --trigger-anchor-cap: var(--trigger-anchor-accent);
-  --trigger-anchor-extension: calc(var(--trigger-anchor-gap, 0px) + 2px);
+  --trigger-anchor-extension: calc(var(--trigger-anchor-gap, 0px) + var(--trigger-anchor-line, 2px));
   transition: --trigger-anchor-cap 220ms ease;
   position: relative;
   /* Joined controls paint above the shared menu layer (105), including its shadow. */
   z-index: 106;
-  border: 2px solid transparent !important;
+  border-color: transparent !important;
   --trigger-anchor-direction: to bottom;
-  border-bottom: 0 !important;
   border-radius: 8px 8px 0 0 !important;
   outline: none !important;
   box-shadow: none !important;
@@ -85,72 +86,99 @@
   border-radius: 0; background: var(--trigger-anchor-background); pointer-events: none;
 }
 :root .trigger-anchor-surface::after {
-  content: ''; position: absolute; inset: 0 0 auto; height: 2px; padding: 0;
-  /* Anchor geometry uses the outer border box, not the inset padding box. */
-  left: -1px; right: -1px;
+  content: ''; position: absolute; inset: 0 0 auto; height: var(--trigger-anchor-line, 2px); padding: 0;
+  /* Anchor geometry uses the outer border box, not the inset padding box.
+     trigger-anchor.js moves the box onto whole device pixels (the line-shift values). */
+  left: calc(-1px + var(--trigger-anchor-line-shift-left, 0px)); right: calc(-1px + var(--trigger-anchor-line-shift-right, 0px));
+  margin-top: var(--trigger-anchor-line-shift-y, 0px);
   border: 0; border-radius: 0; pointer-events: none; mask: none; clip-path: none;
-  background: linear-gradient(var(--trigger-anchor-background), var(--trigger-anchor-background)) calc(var(--trigger-anchor-left) + 2px) top / calc(var(--trigger-anchor-width) - 4px) var(--trigger-top-line-width, 2px) no-repeat,
-    var(--trigger-anchor-line-left) left top / calc(var(--trigger-anchor-left) + 2px) var(--trigger-top-line-width, 2px) no-repeat,
-    var(--trigger-anchor-line-right) right top / calc(var(--trigger-anchor-right) + 2px) var(--trigger-top-line-width, 2px) no-repeat;
+  /* trigger-anchor.js measures the trigger's interior in this box. The line also
+     covers the trigger's ring, which the panel may paint over, and stays open
+     across the interior. */
+  background: linear-gradient(var(--trigger-anchor-background), var(--trigger-anchor-background)) var(--trigger-anchor-left) top / var(--trigger-anchor-width) var(--trigger-top-line-width, var(--trigger-anchor-line, 2px)) no-repeat,
+    var(--trigger-anchor-line-left) left top / var(--trigger-anchor-left) var(--trigger-top-line-width, var(--trigger-anchor-line, 2px)) no-repeat,
+    var(--trigger-anchor-line-right) right top / var(--trigger-anchor-right) var(--trigger-top-line-width, var(--trigger-anchor-line, 2px)) no-repeat;
 }
 :root .trigger-anchor-open[data-trigger-anchor-edge="bottom"] {
-  border-top: 0 !important; border-bottom: 2px solid transparent !important;
   --trigger-anchor-direction: to top;
   border-radius: 0 0 8px 8px !important;
 }
 :root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"] { border-top: 1px solid var(--border); border-bottom: 0; }
 :root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"]::before { top: auto; bottom: calc(-1 * var(--trigger-anchor-gap) - 2px); }
-:root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"]::after { top: auto; bottom: 0; }
+:root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"]::after { top: auto; bottom: 0; margin-top: 0; margin-bottom: calc(-1 * var(--trigger-anchor-line-shift-y, 0px)); }
 @media (prefers-reduced-motion: reduce) {
   :root .trigger-anchor-surface { animation: none; transition: none; }
 }
 /* One outline spans the trigger and gap: separately rasterized borders can
-   step at fractional device pixels. Keep the join outside scrollable contents. */
+   step at fractional device pixels. Keep the join outside scrollable contents.
+   The ring lies on the trigger's border box (trigger-anchor.js sets the insets
+   from its borders), so a panel aligned with the trigger shares its outer edge;
+   it reaches the far edge of the panel's joining line (--trigger-anchor-gap). */
 :root .trigger-anchor-surface::before { display: none; }
 :root .trigger-anchor-open::after {
-  content: ''; position: absolute; left: -2px; right: -2px; top: -2px;
-  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - 2px);
-  border: 0; border-radius: inherit; z-index: -2; pointer-events: none;
+  content: ''; position: absolute;
+  left: var(--trigger-anchor-inset-left, 0px); right: var(--trigger-anchor-inset-right, 0px);
+  top: var(--trigger-anchor-inset-top, 0px);
+  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - var(--trigger-anchor-line, 2px));
+  /* The insets size the outline; a trigger's own pseudo-element (a selected
+     filter's dot, a dropdown's chevron) must not leave a size or transform behind. */
+  width: auto; height: auto; transform: none;
+  border: 0; border-radius: inherit; z-index: 0; pointer-events: none;
   background: var(--trigger-anchor-border-fill);
 }
 :root .trigger-anchor-open::before {
   /* The opaque interior extends past the outline's open end. Separate image
      clips at the same fractional pixel would otherwise leave a colored seam. */
-  content: ''; position: absolute; left: 0; right: 0; top: 0;
-  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - 4px);
-  border: 0; border-radius: 6px 6px 0 0; z-index: -1; pointer-events: none;
+  content: ''; position: absolute;
+  left: calc(var(--trigger-anchor-inset-left, 0px) + var(--trigger-anchor-line, 2px)); right: calc(var(--trigger-anchor-inset-right, 0px) + var(--trigger-anchor-line, 2px));
+  top: calc(var(--trigger-anchor-inset-top, 0px) + var(--trigger-anchor-line, 2px));
+  bottom: calc(-1 * var(--trigger-anchor-gap, 0px) - 2 * var(--trigger-anchor-line, 2px));
+  width: auto; height: auto; transform: none;
+  border: 0; border-radius: 6px 6px 0 0; z-index: 1; pointer-events: none;
   background: var(--trigger-anchor-background);
 }
+:root .trigger-anchor-open > * { position: relative; z-index: 2; }
+/* An open dropdown control's own field joins the control's interior: no ring or fill of its own. */
+:root .ui-dropdown-control.trigger-anchor-open > input {
+  border-color: transparent !important; background: transparent !important; box-shadow: none !important; outline: none !important;
+}
 :root .trigger-anchor-open[data-trigger-anchor-edge="bottom"]::after {
-  top: calc(-1 * var(--trigger-anchor-gap, 0px) - 2px); bottom: -2px;
+  top: calc(-1 * var(--trigger-anchor-gap, 0px) - var(--trigger-anchor-line, 2px)); bottom: var(--trigger-anchor-inset-bottom, 0px);
 }
 :root .trigger-anchor-open[data-trigger-anchor-edge="bottom"]::before {
-  top: calc(-1 * var(--trigger-anchor-gap, 0px) - 4px); bottom: 0;
+  top: calc(-1 * var(--trigger-anchor-gap, 0px) - 2 * var(--trigger-anchor-line, 2px)); bottom: calc(var(--trigger-anchor-inset-bottom, 0px) + var(--trigger-anchor-line, 2px));
   border-radius: 0 0 6px 6px;
 }
 :root .trigger-anchor-surface { border-color: var(--border); }
+.trigger-anchor-scroll {
+  max-height: var(--trigger-anchor-scroll-max-height, min(320px, 60vh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 
 /* A popup's shadow must not darken the connected button or their shared join.
-   Keep room for the side/bottom shadow without clipping the menu contents. */
-:root .trigger-anchor-surface:not(.artist-family-panel) {
-  clip-path: inset(0 -80px -80px -80px);
+   Keep room for the side/bottom shadow without clipping the menu contents.
+   The joining edge's clip follows the line as it moves onto a device pixel, so no shadow shows beside it. */
+:root .trigger-anchor-surface:not(.artist-family-panel):not(.artist-info-overlay) {
+  clip-path: inset(var(--trigger-anchor-line-shift-y, 0px) -80px -80px -80px);
 }
-:root .trigger-anchor-surface:not(.artist-family-panel)[data-trigger-anchor-edge="bottom"] {
-  clip-path: inset(-80px -80px 0 -80px);
+:root .trigger-anchor-surface:not(.artist-family-panel):not(.artist-info-overlay)[data-trigger-anchor-edge="bottom"] {
+  clip-path: inset(-80px -80px calc(-1 * var(--trigger-anchor-line-shift-y, 0px)) -80px);
+}
+:root .artist-info-overlay.trigger-anchor-surface {
+  clip-path: inset(0 -80px -80px -80px);
 }
 /* Nested popups must escape the parent's shadow/anchor clipping boundary. */
 :root .trigger-anchor-surface:not(.artist-family-panel):has(.trigger-anchor-surface:not([hidden])) {
   clip-path: none;
 }
 
-/* Selected accents stay separate from the chosen interaction color. */
-:root .trigger-anchor-open:is(:hover, :focus-visible) { --trigger-anchor-cap: var(--appearance-interaction-outline, var(--appearance-play)); }
 /* One shared edge fade for every connected panel/dropdown. The regular border
    stays underneath; the accent becomes transparent without a terminal seam. */
 :root .trigger-anchor-surface[data-trigger-anchor-side]:not([data-trigger-anchor-side="none"])::before {
   display: block;
-  top: 0; bottom: auto; left: -1px;
-  width: 2px; height: min(210px, 100%);
+  top: 0; bottom: auto; left: var(--trigger-anchor-side-left, -1px);
+  width: var(--trigger-anchor-line, 2px); height: min(210px, 100%);
   z-index: 1;
   border: 0;
   --trigger-edge-direction: to bottom;
@@ -163,7 +191,7 @@
     transparent 100%);
 }
 :root .trigger-anchor-surface[data-trigger-anchor-side="right"]:not([data-trigger-anchor-side="none"])::before {
-  left: auto; right: -1px;
+  left: auto; right: var(--trigger-anchor-side-right, -1px);
 }
 :root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"][data-trigger-anchor-side]::before {
   top: auto; bottom: 0;
@@ -176,12 +204,12 @@
   clip-path: inset(-1px 0 100% 0);
 }
 :root .artist-family-panel.trigger-anchor-surface.is-open {
-  clip-path: inset(-1px 0 0 0);
+  clip-path: inset(calc(-1px + var(--trigger-anchor-line-shift-y, 0px)) 0 0 0);
 }
 :root .artist-family-panel.trigger-anchor-surface::after {
   top: -1px;
-  height: 2px;
-  --trigger-top-line-width: 2px;
+  height: var(--trigger-anchor-line, 2px);
+  --trigger-top-line-width: var(--trigger-anchor-line, 2px);
   z-index: 2;
 }
 
@@ -239,7 +267,8 @@
     text-decoration: none; text-decoration-thickness: 1px; text-underline-offset: .22em;
   }
   :root .gallery-bar :is(.action-button, .gallery-action-button, .gallery-view-choice, .gallery-view-cluster):not(.trigger-anchor-open):is(:hover, :active) { background: transparent !important; box-shadow: none !important; }
-  :root .artist-family-panel.trigger-anchor-surface { clip-path: inset(0 -80px -80px -80px) !important; }
+  /* Keep the joining line's row above the panel: the line stays 2px. */
+  :root .artist-family-panel.trigger-anchor-surface { clip-path: inset(calc(-1px + var(--trigger-anchor-line-shift-y, 0px)) -80px -80px -80px) !important; }
 }
 
 @media (max-width: 900px) {
@@ -252,7 +281,10 @@
 
 /* Album Types uses the same seam position as Artist Family. The center is painted
    with the panel color while the two outer segments retain the shared accent. */
-:root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"] { border-top-width: 0; }
+/* The clip keeps the line's upper row, above the panel, so the line stays 2px. */
+:root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"] {
+  border-top-width: 0; clip-path: inset(calc(-1px + var(--trigger-anchor-line-shift-y, 0px)) -80px -80px -80px);
+}
 :root #gallery-album-types-menu.trigger-anchor-surface[data-trigger-anchor-edge="top"]::after {
-  top: -1px; height: 2px; --trigger-top-line-width: 2px; z-index: 2;
+  top: -1px; height: var(--trigger-anchor-line, 2px); --trigger-top-line-width: var(--trigger-anchor-line, 2px); z-index: 2;
 }

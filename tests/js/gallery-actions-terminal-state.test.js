@@ -243,6 +243,24 @@ test('waitForAlbumVisibleUnderHeading mounts a canonical album detached by virtu
   assert.ok(scrollCalls[0][2].timeout > 0);
 });
 
+test('waitForAlbumVisibleUnderHeading reads the target only once the observed view request has answered', async () => {
+  const { GalleryActions } = await import(galleryActionsUrl);
+  let activeRequestCount = 1;
+  const reads = [];
+  const actions = new GalleryActions({
+    productionViewObserver: { read: () => ({ activeRequestCount }) },
+    async readAlbumTargetState() {
+      reads.push(activeRequestCount);
+      return settledSnapshot({ canonicalMatch: true, attachedMatch: true });
+    },
+  });
+  setTimeout(() => { activeRequestCount = 0; }, 30);
+
+  await actions.waitForAlbumVisibleUnderHeading('Neal Morse', 'Neal Morse Plays Pink Floyd', { timeout: 1000 });
+
+  assert.deepEqual(reads, [0]);
+});
+
 test('gallery target classification rejects an attached DOM match without canonical response evidence', async () => {
   const { classifyGalleryAlbumTargetState } = await import(galleryActionsUrl);
   const snapshot = settledSnapshot({
@@ -622,4 +640,80 @@ test('opening an already visible details action does not add scroll or recovery 
   await h.actions.selectAlbumDetailsByIdentity({ artist: 'ДДТ', album: 'Студийные записи4', year: '1999' });
   assert.deepEqual(h.movements, []);
   assert.deepEqual(h.clicks, ['native-title-click']);
+});
+
+
+test('queried album absence uses full applied artist surface while positive targets stay compact', async () => {
+  const { GalleryPage } = await import(galleryPageUrl);
+  const { GalleryActions } = await import(galleryActionsUrl);
+  const groups = [{ artist: 'Partner', albums: [{ key: 'shared', name: 'Shared Album' }] }];
+  const payload = { payload_tier: 'full', query: 'Lead', selected_artist: 'Partner',
+    gallery_scope: 'all', visible_library_categories: ['main_library'], related_filter_artists: [],
+    primary_filter_active: false, primary_artist_groups: groups };
+  const projection = { ...payload, surface: 'albums', locationQuery: 'Lead', locationArtist: 'Partner',
+    busy: false, pendingViewTransition: false, viewRevision: 1 };
+  const observation = { stateRevision: 1, activeRequestCount: 0, pendingPayloadReadCount: 0,
+    latestFullPayload: payload, canonicalScopeComplete: true };
+  let fullReads = 0;
+  let compactReads = 0;
+  const owner = Object.create(GalleryPage.prototype);
+  owner.productionViewObserver = { read: () => observation };
+  owner.page = {
+    url: () => 'http://localhost/?surface=albums&q=Lead&artist=Partner',
+    locator: () => ({ count: async () => 1, inputValue: async () => 'Lead' }),
+    evaluate: async () => assert.fail('Use the supplied applied projection readers'),
+  };
+  owner.readAppliedGalleryProjection = async () => { fullReads += 1; return projection; };
+  owner.readAppliedAlbumTargetProjection = async ({ artist }) => {
+    compactReads += 1;
+    return { ...projection, primary_artist_groups: artist === 'Partner' ? groups : [] };
+  };
+  owner.albumCard = { detailsButtonByArtistAndAlbum: (artist) => ({ count: async () => artist === 'Partner' ? 1 : 0 }) };
+  owner.libraryLoader = { isVisible: async () => false };
+  owner.artistHeadings = { allTextContents: async () => ['Partner'] };
+  const absent = { artist: 'Lead', album: 'Interview Album', query: 'Lead' };
+  const state = await owner.readAlbumTargetState(absent, { fullProjection: true });
+  assert.equal(state.canonicalApplied, true);
+  assert.equal(state.canonicalInventoryComplete, true);
+  assert.equal(state.canonicalMatch, false);
+  assert.equal(state.attachedMatch, false);
+  assert.equal(state.busy, false);
+  assert.equal(compactReads, 0);
+  await new GalleryActions(owner).expectAlbumAbsentFromSettledGallery(absent);
+  assert.equal(compactReads, 0, 'The negative assertion must inspect the complete applied surface');
+  assert.ok(fullReads >= 4);
+  const present = await owner.readAlbumTargetState({ artist: 'Partner', album: 'Shared Album', query: 'Lead' });
+  assert.equal(present.canonicalReadyMatch, true);
+  assert.equal(compactReads, 2, 'Positive target reads keep their compact path');
+  projection.busy = true;
+  assert.equal((await owner.readAlbumTargetState(absent, { fullProjection: true })).busy, true);
+});
+
+// FTC-TAGS-043 (run 45359719308): while a save is held, the renamed card is on screen but no server
+// response names it yet, so the canonical wait cannot pass before the save answers.
+const HELD_SAVE_SNAPSHOT = {
+  activeLoader: false, activeRequestUrl: '', attachedMatch: true, busy: false, canonicalApplied: true,
+  canonicalInventoryComplete: true, canonicalMatch: true, canonicalReadyMatch: false, canonicalQuery: '',
+  expectedAlbum: 'Renamed Album', expectedArtist: 'Artist', expectedQuery: '', inputQuery: '',
+  locationQuery: '', pendingViewTransition: false, startupHydrating: false,
+};
+
+test('the canonical album wait cannot pass before a held save answers', async () => {
+  const { classifyGalleryAlbumTargetState } = await import(galleryActionsUrl);
+  assert.deepEqual(classifyGalleryAlbumTargetState(HELD_SAVE_SNAPSHOT), {
+    status: 'retryable', reason: 'canonical membership awaiting applied evidence',
+  });
+});
+
+test('a shown album card is ready only when attached, inside the gallery viewport and unobscured', async () => {
+  const { classifyShownAlbumCard } = await import(galleryActionsUrl);
+  const shown = { attached: true, intersects: true, exposed: true };
+  assert.deepEqual(classifyShownAlbumCard(shown), { status: 'ready', reason: 'card shown' });
+  assert.deepEqual(classifyShownAlbumCard({ ...shown, exposed: false }), { status: 'retryable', reason: 'card obscured' });
+  assert.deepEqual(classifyShownAlbumCard({ ...shown, intersects: false }), {
+    status: 'retryable', reason: 'card outside the gallery viewport',
+  });
+  assert.deepEqual(classifyShownAlbumCard({ attached: false, intersects: false, exposed: false }), {
+    status: 'retryable', reason: 'card not attached',
+  });
 });

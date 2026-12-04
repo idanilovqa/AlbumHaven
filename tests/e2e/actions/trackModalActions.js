@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
 const LASTFM_JOURNEY_PATHS = new Set([
   '/playback/session/now-playing',
@@ -294,8 +295,14 @@ export class TrackModalActions {
   }
 
   async waitForInteractiveSummary(options = {}) {
-    await this.waitForReady(options);
-    const summary = await this.readSummary();
+    let summary;
+    await expect.poll(async () => {
+      const snapshot = await this.trackModal.readExactAlbumDetailsSnapshot({ includeSummary: true });
+      summary = snapshot.summary;
+      return snapshot.visible && !snapshot.loading
+        && summary.trackRows > 0 && summary.playButtons > 0 && Boolean(summary.title)
+        && (!options.expectedTitle || summary.title === options.expectedTitle);
+    }, { timeout: options.timeout || 60000 }).toBe(true);
     expect(summary.trackRows).toBeGreaterThan(0);
     expect(summary.playButtons).toBeGreaterThan(0);
     expect(summary.title).not.toEqual('');
@@ -411,6 +418,20 @@ export class TrackModalActions {
     return this.trackModal.readDetailedCoverImageCheckpoint();
   }
 
+  async readTrackRowGeometryAt(index) {
+    return this.trackModal.albumTrackTable.readRowGeometry(this.trackModal.trackRows.nth(index));
+  }
+
+  /** The table's "Total Length: 1h 2m 3s" (or "2:03") in seconds. */
+  async readTotalLengthSeconds() {
+    const text = String(await this.trackModal.albumTrackTable.total.textContent() || '');
+    expect(text).toMatch(/Total Length:/u);
+    const clock = text.match(/(\d+):(\d{2})\b/u);
+    if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+    const units = { h: 3600, m: 60, s: 1 };
+    return [...text.matchAll(/(\d+)\s*([hms])\b/gu)].reduce((sum, [, value, unit]) => sum + Number(value) * units[unit], 0);
+  }
+
   async readTrackAt(index) {
     const row = this.trackModal.trackRowAt(index);
     const playButton = this.trackModal.playButtonAt(index);
@@ -490,6 +511,18 @@ export class TrackModalActions {
     const trackRow = this.trackModal.trackRowByTitle(trackTitle);
     await expect(trackRow).toBeVisible();
     return String(await trackRow.getAttribute('data-track-row-path') || '');
+  }
+
+  // Hovers a track's "!" and returns what its tooltip says.
+  async readProblemLinkTooltip(trackTitle) {
+    const button = this.trackModal.problemButtonByTrackTitle(trackTitle);
+    await expect(button).toBeVisible();
+    await button.hover();
+    return String(await button.getAttribute('title') || '');
+  }
+
+  async readEditTagsButtonPresentation() {
+    return readActionButtonPresentation(this.trackModal.editTagsButton, this.trackModal.editTagsIcon);
   }
 
   async openProblematicFilesForTrack(trackTitle) {

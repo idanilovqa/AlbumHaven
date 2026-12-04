@@ -202,7 +202,7 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     await this.galleryCards.getByRole('button', { name: title, exact: true }).click();
     await expect(this.trackTable).toBeVisible();
   }
-  async expectGalleryTextColumn(stackedActions) {
+  async expectGalleryTextColumn(narrow = false) {
     const summary = this.mainGalleryBar.locator('[data-gallery-context-summary]');
     const actions = this.mainGalleryBar.locator(':scope > .gallery-bar__actions');
     await expect(summary).toBeVisible();
@@ -215,7 +215,9 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       this.libraryButton.boundingBox(), this.mainGalleryBar.boundingBox(),
     ]);
     expect(counts.x).toBeGreaterThanOrEqual(hamburger.x + hamburger.width);
-    expect(counts.y).toBeGreaterThanOrEqual(name.y + name.height);
+    // Owner-approved 2026-11-29: the count line is pulled 4 px up into the title's line box (MOBILE-SETTINGS-HEADER 2),
+    // so its box starts up to 2 px above the title box's bottom.
+    expect(counts.y).toBeGreaterThanOrEqual(name.y + name.height - 2);
     expect(counts.y - name.y - name.height).toBeLessThanOrEqual(4);
     expect(controls.x + controls.width).toBeCloseTo(bar.x + bar.width, 0);
     // parity-check: allow-read-only-measurement-evaluate -- count text must fit without splitting numbers from their labels.
@@ -224,13 +226,13 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       return Array.from(range.getClientRects()).length;
     });
     expect(textLines).toBe(1);
-    if (stackedActions) {
-      expect(controls.y).toBeGreaterThanOrEqual(counts.y + counts.height);
-      expect(controls.y - counts.y - counts.height).toBeLessThanOrEqual(4);
-    } else {
-      expect(controls.y).toBeCloseTo(counts.y, 0);
-      expect(counts.x + counts.width).toBeLessThanOrEqual(controls.x);
-    }
+    // Owner-approved 2026-11-30: at every phone width the actions sit beside the title and the counts, within the
+    // span of both lines; they never stack under the counts.
+    expect(controls.y, 'actions start no higher than the title').toBeGreaterThanOrEqual(name.y);
+    expect(controls.y + controls.height, 'actions end no lower than the counts')
+      .toBeLessThanOrEqual(counts.y + counts.height);
+    // Up to 350 px the counts line spans to the bar's end under the actions; wider, it ends before them.
+    if (!narrow) expect(counts.x + counts.width).toBeLessThanOrEqual(controls.x);
     expect(await this.hasNoHorizontalOverflow()).toBe(true);
   }
   async expectThumbnailTopAligned() {
@@ -239,7 +241,9 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       this.albumThumbnail.boundingBox(), this.pageTitle.boundingBox(), this.pageSummary.boundingBox(),
     ]);
     expect(image.y).toBeCloseTo(title.y, 0);
-    expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height);
+    // Owner-approved 2026-11-29: the count line is pulled 4 px up into the title's line box (MOBILE-SETTINGS-HEADER 2),
+    // so its box starts up to 2 px above the title box's bottom.
+    expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height - 2);
     expect(summary.y + summary.height).toBeLessThanOrEqual(image.y + image.height);
   }
   async expectSearchCollapsed(query) {

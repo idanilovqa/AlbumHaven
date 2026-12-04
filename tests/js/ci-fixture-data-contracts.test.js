@@ -161,8 +161,8 @@ function validateFunctionalShards(contract, expectedCases) {
   if (contract?.schemaVersion !== 1) errors.push('functional shard contract must use schemaVersion 1');
   if (contract?.browser !== 'chrome') errors.push('functional shards must use Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard invocations must use one worker');
-  if (!Array.isArray(contract?.shards) || contract.shards.length !== 8) {
-    errors.push('functional contract must declare exactly eight shards');
+  if (!Array.isArray(contract?.shards) || contract.shards.length !== 9) {
+    errors.push('functional contract must declare exactly nine shards');
     return errors;
   }
 
@@ -258,12 +258,13 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
       }
     }
 
+    // Owner-approved (2026-11-29): every performance target blocks the pipeline on a hard-fail.
+    if (target.blocking !== true) errors.push(`${name} must be blocking`);
     const thresholds = [target.targetMs, target.graceMs, target.ceilingMs];
     if (target.calibrationState !== 'approved') {
       if (thresholds.some((value) => value !== null)) {
         errors.push(`${name} must keep unapproved thresholds null`);
       }
-      if (target.blocking !== false) errors.push(`${name} must remain nonblocking until approved`);
     } else {
       if (!Number.isFinite(target.targetMs) || target.targetMs <= 0) {
         errors.push(`${name} must declare a positive target`);
@@ -292,7 +293,7 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
 
   const defaults = contract.targets.filter((target) => target.defaultMember === true);
   const omissions = contract.targets.filter((target) => target.defaultMember === false);
-  if (defaults.length !== 29) errors.push('default performance group must expose all 29 targets');
+  if (defaults.length !== 35) errors.push('default performance group must expose all 35 targets');
   if (omissions.length !== 0) errors.push('default performance group must not omit a reviewed target');
   return errors;
 }
@@ -311,7 +312,7 @@ function validPerformanceTarget(overrides = {}) {
     workers: 1,
     defaultMember: true,
     calibrationState: 'uncalibrated',
-    blocking: false,
+    blocking: true,
     targetMs: null,
     graceMs: null,
     ceilingMs: null,
@@ -392,7 +393,7 @@ test('problematic-files cases exclusively use the dedicated fixture surface whil
   const problematicCases = matrix.filter((entry) =>
     /FTC-UTIL-PROBLEMS-(009|010)/.test(entry.case));
 
-  assert.equal(problematicCases.length, 2);
+  assert.equal(problematicCases.length, 4);
   assert.deepEqual(
     new Set(problematicCases.map((entry) => entry.case.match(/FTC-UTIL-PROBLEMS-(?:009|010)/)[0])),
     new Set(['FTC-UTIL-PROBLEMS-009', 'FTC-UTIL-PROBLEMS-010']),
@@ -432,7 +433,7 @@ test('problematic-files performance targets use only the dedicated profile and s
     assert.ok(target, name);
     assert.equal(target.fixtureProfile, 'utility-problematic-files', name);
     assert.equal(target.workers, 1, name);
-    assert.equal(target.cases.length, 1, name);
+    assert.equal(target.cases.length, name === 'problematic-files-focused' ? 3 : 1, name);
     assert.equal(target.cases[0].config, 'playwright.utility-problematic-files.config.cjs', name);
     assert.equal(target.cases[0].project, 'utility-problematic-files', name);
     assert.match(target.cases[0].test, /^tests\/e2e\/utilityProblematicFiles\//, name);
@@ -535,7 +536,7 @@ test('functional shard contract owns every browser-functional case exactly once'
   const errors = validateFunctionalShards(contract, expectedCases);
 
   assert.deepEqual(errors, []);
-  assert.equal(contract.shards.length, 8);
+  assert.equal(contract.shards.length, 9);
   assert.equal(contract.shards.every((shard) => shard.invocations.length > 0), true);
   assert.equal(contract.workersPerInvocation, 1);
 });
@@ -553,6 +554,7 @@ test('performance target contract owns every performance case across the approve
       .map(caseIdentity),
   );
   const expectedNames = new Set([
+    'gallery-source-switch',
     'idle-memory',
     'playback-start',
     'gapless-playback',
@@ -581,6 +583,11 @@ test('performance target contract owns every performance case across the approve
     'scan-metadata',
     'scan-page',
     'scan-health', 'scan-error',
+    'edit-tags-split-merge',
+    'edit-tags-api-consecutive',
+    'cold-start',
+    'loose-tracks-open',
+    'search-during-scan',
   ]);
   const contract = readJson(performanceTargetsPath);
   const errors = validatePerformanceTargets(contract, expectedCases, expectedNames);
@@ -628,7 +635,7 @@ test('functional shard validation rejects duplicate, missing, and empty ownershi
         suitePrerequisites: ['fixture seed'],
         invocations: [{ config: first.config, project: first.project, workers: 1, cases: [first] }],
       },
-      ...['fifth', 'sixth', 'seventh', 'eighth'].map((name) => ({
+      ...['fifth', 'sixth', 'seventh', 'eighth', 'ninth'].map((name) => ({
         name: `${name}-shard`,
         fixtureProfile: 'functional-core',
         suitePrerequisites: ['fixture seed'],

@@ -3,7 +3,7 @@ const path = require('node:path');
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-  'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_functional', 'e2e_performance_ci',
+  'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   'review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review',
 ];
 const REVIEW_JOBS = new Set(['pr_agent_review', 'codex_review']);

@@ -1,8 +1,29 @@
 # Changelog
 
+## 0.12.1 - 2026-12-04
+
+- On Android on Samsung phones, a paused song stays in the notifications. One UI hides a paused media player about a minute after the pause, from the shade, the Now Bar and the lock screen. Album Haven now replaces it then with an ordinary "Paused" notification showing the song, artist and cover, with Play and Next. Play resumes and brings the full player back. The notification is silent, stays at the top of the list, and goes away after 6 hours of one pause. Other phones keep the paused player as before.
+
+## 0.12.0 - 2026-11-29
+
+Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.
+
+- Library roots: Settings › Integrations › Library manages Main Library, Hoard and New Arrivals folders; the gallery and Album Details mark each album's source, and duplicates across roots are marked on both copies, also right after a rescan.
+- Loose Tracks: a per-artist store kept current per track, built once at start-up with "Preparing Loose Tracks… N%" progress. Only tracks Problematic Files lists show "!", the hover names the real problem and opens its entry. A search that matches only loose tracks opens Loose Tracks with the track highlighted. Section headers drop the total length; rows are a little more compact.
+- Tag edits redraw at once: a new Album Artist or track artist appears in the tree, gallery and Album Details the moment you save; a moved album appears in its sorted place, a merged-back track's album keeps its full track list, and an artist left with no albums leaves the tree. The gallery keeps its place when a save overlaps loading more albums.
+- No request rebuilds the whole library; the home gallery only reads stored duplicate results, and the first search after a page load is no longer held up by the background totals refresh.
+- Problematic Files: a fixed album leaves the list without selecting another or moving the list; an entry shows one Paths section; the watcher's newly found album appears in an open list.
+- Cover Look Up: opens at once from a notification card (a split album goes straight to its release chooser); pasted images are kept per user for 7 days (10 per album, 32 MB each) and leave PASTED IMAGES once saved as the cover; a pasted copy of a picture already shown scrolls to it instead of adding a card; old lookups no longer stay "running"; rescans ask providers again for missing or poor art.
+- Settings › Integrations: ALL-CAPS section headings with a divider, golden Library subsections with their action on the same line, a darker gold in light themes, and Last.FM status under SCROBBLING.
+- UI: one shared spinner; dropdowns join their buttons with clean square corners; artist header labels stop before the buttons; Edit Tags always shows on desktop; Home closes Problematic Files and Album Details on the phone; the Admin menu opens on the first tap.
+- Privacy: a member who may not read library paths receives none. Each track arrives as its opaque track reference (the same ones 0203 stores), which plays, opens its album and records listens; folders and other paths are left out.
+- Startup: the database connection pool is warmed on its own thread so the first actions after a restart are fast.
+- Migrations: 0300 (Loose Tracks rows by artist), 0301 (remote cover previews), 0309 (pasted images), 0310 (Problematic Files items by track path, Loose Tracks build progress), 0311 (album cover size index), 0312 (retire the library-wide relation views copy), 0313 (remote cover previews by age), 0314 (New Arrivals auto-removal lookups), 0315 (revoke the unused copy-retirement function), 0316 (library root activity journaled by album), 0317 (Problematic Files track-path index without a pending list, so Loose Tracks' "!" lookups stay fast after a rebuild), 0318 (indexed loose-track search text, so a search knows whether a loose track matches without reading the whole Loose Tracks store), 0319 (album cover path index, so an older album's gallery cover is versioned by its file hash like Cover Look Up), 0320 (exception-override intents, so an override saved while a scan publishes is kept and applied after it instead of deadlocking on the publication lock), 0321 (track-file triggers once per statement, so a rescan that marks a removed root's files missing journals each album once), 0322 (accepted order of cover saves, so the newest accepted pick of an album or a shared cover file wins and a cover chosen during a scan survives it). Apply them as the migrator, then run `scripts/prepare_duplicate_results.py` before starting the app.
+- Test and CI only: tighter timing limits for 18 measured interactions, the FTC-TAGS-015 gallery timing measured inside the page, and stale unit stubs brought up to date.
+
 ## 0.11.70 - 2026-12-04
 
-- On Android, a paused song's media card no longer disappears from the notifications, the Now Bar and the lock screen about a minute after the pause on Samsung phones. While paused, the app shows its own card again every 40 seconds, still paused with a working Play, for up to 6 hours of one pause. It stops on Play, Stop, swiping the card away, or when another app takes over playback from Album Haven.
+- A cover save no longer fails when Windows briefly refuses to replace the old cover.jpg because another program has it open for a moment. The save retries for about two seconds. If it is still refused, the log names the program holding the file. In production 19 of 32 cover saves to formerly read-only files failed this way.
 
 ## 0.11.69 - 2026-12-03
 

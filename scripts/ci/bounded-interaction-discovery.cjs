@@ -1793,7 +1793,7 @@ function routeOwnershipHazards(file) {
 // Also rejected: storing a response from a library API path through the Cache
 // API or `setItem`, followed from the stored value (or cache key) back to the
 // `fetch` that requested it. The library lives in Postgres and is read per key.
-const STORAGE_RULE = 'BI-16';
+const STORAGE_RULE = 'BI-17';
 const STORAGE_REGISTRY_FILE = 'music_app/static/js/runtime/browser-storage-helpers.js';
 const STORAGE_REGISTRY_NAME = 'BROWSER_STORAGE_REGISTRY';
 const WEB_STORAGE_AREAS = ['localStorage', 'sessionStorage'];

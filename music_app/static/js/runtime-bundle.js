@@ -2795,7 +2795,7 @@ function dropViewFromHistoryState() {
 
 // Every name the web client stores under on the device, declared once: localStorage and sessionStorage
 // keys, IndexedDB databases (with their object stores) and Cache API caches, each with its class. A
-// `prefix` declares every name that starts with it. The bounded-interaction guard (BI-16 in
+// `prefix` declares every name that starts with it. The bounded-interaction guard (BI-17 in
 // scripts/ci/bounded-interaction-discovery.cjs) rejects a write under any other name, a write under a
 // `retired` name, and a library API response stored on the device;
 // tests/js/runtime/browser-storage-registry.test.js asserts each class's properties against the code

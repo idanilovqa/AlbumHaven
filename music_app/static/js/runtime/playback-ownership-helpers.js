@@ -1104,12 +1104,14 @@ async function settlePlaybackHandover(takenOver = null) {
 function endAskedToStop(takenOver) {
   const ownership = getPlaybackOwnershipState();
   ownership.askedToStop = false;
-  if (takenOver && ownership.activeClaim?.grantedWhileAsked) {
+  if (!ownership.activeClaim?.grantedWhileAsked) return;
+  if (takenOver) {
     losePlaybackOwnership('ownership-takeover', false);
     ownership.blockedReason = 'playing_in_another_tab';
     if (typeof updatePlayerUi === 'function') updatePlayerUi();
     return;
   }
+  ownership.activeClaim.grantedWhileAsked = false;
   updatePlaybackSoundPermission();
 }
 

@@ -72,15 +72,15 @@ test('performance CI isolates application, trusted workflow, and pinned generato
   assert.match(job, /name:\s*Checkout pull request[\s\S]*?ref:\s*\$\{\{\s*github\.sha\s*\}\}[\s\S]*?path:\s*album-haven-app/);
   assert.match(job, /name:\s*Checkout trusted fixture downloader[\s\S]*?path:\s*album-haven-trusted-ci/);
   assert.match(job, /repository:\s*idanilovqa\/album-haven-test-data/);
-  assert.match(job, /ref:\s*b7ffc6b586fd5b25a049617c5e95fbdcccfddc11/);
+  assert.match(job, /ref:\s*38aa02ef034c6235362950946fdf15a4a9a65dc4/);
   assert.match(job, /path:\s*album-haven-test-data/);
   assert.doesNotMatch(job, /path:\s*album-haven-app[\\/]album-haven-test-data/);
   assert.match(job, /working-directory:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-app/);
 });
 
-test('dedicated Phase 7 jobs select their pinned Chrome executable', () => {
+test('dedicated Phase 7 and phone jobs select their pinned Chrome executable', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  for (const jobName of ['e2e_phase7_auth', 'e2e_phase7_admin']) {
+  for (const jobName of ['e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile']) {
     const start = workflow.indexOf(`  ${jobName}:`);
     const next = workflow.slice(start + 1).match(/\n {2}[A-Za-z_][A-Za-z0-9_]*:\r?\n/);
     const job = workflow.slice(start, next ? start + 1 + next.index : workflow.length);
@@ -332,7 +332,7 @@ test('foundation validator rejects every test family losing its review-success d
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const job of [
     'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
-    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_functional', 'e2e_performance_ci',
+    'e2e_phase7_auth', 'e2e_phase7_admin', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
   ]) {
     assertWorkflowDrift(validator, workflow,
       replaceInJob(workflow, job, /      - review_prerequisites\r?\n/, ''),

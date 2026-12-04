@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import hashlib
 import hmac
+import logging
 import re
 from urllib.parse import parse_qsl
 
@@ -23,6 +24,7 @@ from music_app.services.auth_session_csrf import issue_session_csrf, matches_ses
 _PUBLIC_AUTH_PATHS = frozenset(
     {"/login", "/forgot-password", "/reset-password", "/accept-invitation"}
 )
+_LOGGER = logging.getLogger(__name__)
 _READ_METHODS = frozenset({"GET", "HEAD"})
 _SESSION_COOKIE = "__Host-album_haven_session"
 _SESSION_CSRF_COOKIE = "__Host-album_haven_csrf"
@@ -56,12 +58,16 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/account/password"): "account.self.password.change",
     ("POST", "/account/password-suggestion/dismiss"): "account.self.password_suggestion.dismiss",
     ("GET", "/"): "app.shell.read",
+    # Same app shell as "/"; reloading a gallery or Loose Tracks address must not need more.
+    ("GET", "/albums"): "app.shell.read",
+    ("GET", "/loose-tracks"): "app.shell.read",
     ("GET", "/news"): "app.shell.read",
     ("GET", "/bootstrap-data"): "app.bootstrap.read",
     ("GET", "/app-copy/account"): "app.shell.read",
     ("GET", "/status"): "app.status.read",
     ("POST", "/account/library-warning/dismiss"): "account.self.library_warning.dismiss",
     ("GET", "/view-data"): "library.browse.read",
+    ("GET", "/library/loose-tracks"): "library.browse.read",
     ("GET", "/home-data"): "library.browse.read",
     ("GET", "/home/recent-albums"): "library.browse.read",
     ("GET", "/album-details"): "library.browse.read",
@@ -141,7 +147,11 @@ _PRIVATE_ROUTE_ACTIONS = {
         "POST",
         "/api/library/albums/{album_key:path}/confirm-removal",
     ): "library.inventory.manage",
+    ("POST", "/api/library/albums/{album_key:path}/rescan"): "library.inventory.manage",
+    ("GET", "/api/library/albums/{album_key:path}/rescan"): "library.inventory.manage",
+    ("POST", "/api/library/albums/{album_key:path}/keep-missing"): "library.inventory.manage",
     ("POST", "/cancel-refresh-api"): "library.refresh.cancel",
+    ("POST", "/library/relations/retry"): "library.relations.retry",
     ("GET", "/refresh"): "library.refresh.read",
     ("GET", "/library-settings"): "library.settings.read",
     ("GET", "/library-settings/browse"): "library.filesystem.browse",
@@ -158,7 +168,9 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/open-album-location"): "library.files.open_location",
     ("POST", "/utilities/repair-album"): "library.files.repair",
     ("POST", "/utilities/edit-tags"): "library.files.edit_tags",
+    ("POST", "/utilities/edit-tags/requests/status"): "library.files.edit_tags",
     ("POST", "/utilities/tag-editor/folder-files"): "library.files.edit_tags",
+    ("POST", "/utilities/tag-editor/fold-decision"): "library.files.edit_tags",
     ("GET", "/utilities/cover-lookup/tasks"): "library.covers.tasks.read",
     ("GET", "/utilities/cover-lookup/tasks/counts"): "library.covers.tasks.read",
     ("POST", "/utilities/cover-lookup/tasks/clear-completed"): "library.covers.tasks.manage",
@@ -171,7 +183,13 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/local-select"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/local-delete"): "library.covers.delete",
     ("POST", "/utilities/cover-lookup/pasted-image-save"): "library.covers.upload",
+    ("POST", "/utilities/cover-lookup/pasted-images/list"): "library.covers.upload",
+    ("POST", "/utilities/cover-lookup/pasted-images"): "library.covers.upload",
+    ("POST", "/utilities/cover-lookup/pasted-images/delete"): "library.covers.upload",
+    ("GET", "/utilities/cover-lookup/pasted-images/{album_id}/{image_id}"): "library.covers.upload",
     ("POST", "/utilities/cover-lookup/save-remote"): "library.covers.write",
+    ("POST", "/utilities/cover-lookup/additional-artwork"): "library.covers.write",
+    ("POST", "/utilities/cover-lookup/additional-artwork/remove"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/add-remote"): "library.covers.link",
     ("POST", "/utilities/fetch-cover"): "library.covers.fetch",
     ("POST", "/utilities/fetch-covers-unsuccessful"): "library.covers.fetch",
@@ -214,6 +232,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/playlists/{playlist_ref}/playback-settings"): "library.playlists.settings.manage",
     ("POST", "/track-preferences"): "library.track_preferences.manage",
 }
+# The app shell's addresses: signed out, each opens the sign-in page.
+_APP_SHELL_PATHS = frozenset({"/", "/albums", "/loose-tracks"})
 
 
 # An address naming a file path: by the parameter's name, or a value that is an absolute path.
@@ -299,10 +319,12 @@ def install_private_route_boundary(app: FastAPI) -> None:
                     _refresh_session_csrf_cookie(request, artwork)
                     return artwork
         except HTTPException as exc:
+            if exc.status_code == 403 and request.method.upper() not in _READ_METHODS:
+                _LOGGER.warning("Write refused: %s %s needs %s.", request.method, route_path, action)
             if (
                 exc.status_code == 401
                 and request.method.upper() in _READ_METHODS
-                and request.url.path == "/"
+                and request.url.path in _APP_SHELL_PATHS
             ):
                 return RedirectResponse("/login", status_code=303)
             if (
@@ -329,11 +351,21 @@ def install_private_route_boundary(app: FastAPI) -> None:
             )
         csrf_mode = csrf_mode_for_route(request.method, route_path)
         if csrf_mode == "session_header" and not _valid_session_csrf(request):
-            return JSONResponse(
+            # Owner (11-09): writes failed now and then with a stale or missing page token. The refusal carries the
+            # session's current token, so the page can retry once; the reason is logged for diagnosis.
+            _LOGGER.warning(
+                "Write refused: CSRF validation failed for %s %s (same origin %s, token cookie %s, token header %s).",
+                request.method, route_path, _same_origin(request),
+                bool(request.cookies.get(_SESSION_CSRF_COOKIE)), bool(request.headers.get(_SESSION_CSRF_HEADER)),
+            )
+            rejected = JSONResponse(
                 {"detail": "CSRF validation failed."},
                 status_code=403,
                 headers=preference_headers,
             )
+            if _same_origin(request):
+                _refresh_session_csrf_cookie(request, rejected)
+            return rejected
         response = await call_next(request)
         if request.method.upper() in _READ_METHODS:
             _refresh_session_csrf_cookie(request, response)

@@ -15,12 +15,10 @@ from typing import Any
 from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
-from music_app.services.cache import serialize_relation_views
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.relation_projection_builder import (
-    album_credited_artists,
+    COMPATIBILITY_SEMANTICS_SQL,
     build_postgres_relation_views,
-    relation_album_facts,
 )
 
 try:  # pragma: no cover - exercised when psycopg is installed locally.
@@ -40,6 +38,23 @@ _PROJECTION_READY_MAX_ATTEMPTS = 3
 _ARTIST_SEARCH_PROJECTION_ROWS_KEY = "_artist_search_projection_rows"
 _COOPERATIVE_YIELD_INTERVAL = 256
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
+# Whole-projection staleness that no journal replay can repair: the published readiness is gone or came from an
+# older builder. Start-up rebuilds it once in the background, with progress; meanwhile requests serve the stored rows
+# for grouping but no family (FTC-GALLERY-STARTUP-005Q).
+UNPUBLISHED_PROJECTION_REASONS = frozenset({"missing_readiness_metadata", "builder_version_changed"})
+# Reading, fingerprinting, building and publishing the whole library's relations.
+FULL_BUILD_STEPS = 4
+# The start-up read of the stored projection steps aside this many times for requests, then reads regardless.
+_SNAPSHOT_READ_REQUEST_YIELDS = 3
+
+
+class RelationReconciliationRequired(RuntimeError):
+    """The scoped relation index needs explicit reconciliation: tag edits refuse with this message, while
+    readiness keeps serving the stored relation rows (FTC-GALLERY-STARTUP-005Q)."""
+
+
+class RelationInitializationRequired(RelationReconciliationRequired):
+    """Nothing journaled proves the change: only the explicit (whole-library) initialization reconciles it."""
 
 
 def _raise_if_projection_cancelled(cancel_requested: object | None) -> None:
@@ -188,79 +203,6 @@ def _affected_folder_relations_are_empty(
     return True
 
 
-def _renamed_family_views(
-    relation_views: Mapping[str, object],
-    family_rename: Mapping[str, str],
-) -> dict[str, object]:
-    """Families, sidebar families and related artists after each renamed source artist became its
-    destination at the same folders. The caller guarantees no file moved and no other credit of a
-    source remains, so a family held a source only through the renamed albums."""
-    renames = {str(source).strip().casefold(): str(target).strip() for source, target in family_rename.items()}
-    family_to_artists = {
-        str(family): {str(member).strip() for member in members if str(member or "").strip()}
-        for family, members in (relation_views.get("family_to_artists") or {}).items()
-    }
-    affected_artists: set[str] = set()
-    for family, members in list(family_to_artists.items()):
-        if not {member.casefold() for member in members} & set(renames):
-            continue
-        renamed = {renames.get(member.casefold(), member) for member in members}
-        affected_artists |= members | renamed
-        if len(renamed) >= 2:
-            family_to_artists[family] = renamed
-        else:
-            del family_to_artists[family]
-    sidebar_families = []
-    for entry in relation_views.get("sidebar_families") or []:
-        family = str(entry.get("family") or "") if isinstance(entry, Mapping) else ""
-        if not family:
-            raise TargetedRelationPatchUnsupported("Sidebar family entries are incomplete.")
-        if family not in family_to_artists:
-            continue
-        members = sorted(family_to_artists[family], key=str.casefold)
-        sidebar_families.append({**entry, "artists": members, "count": len(members)})
-    folder_related = {
-        str(artist): set(related)
-        for artist, related in (relation_views.get("folder_related") or {}).items()
-        if str(artist) not in affected_artists
-    }
-    for artist in affected_artists:
-        related = {
-            other
-            for members in family_to_artists.values()
-            if artist in members
-            for other in members
-            if other != artist
-        }
-        if related:
-            folder_related[artist] = related
-    return {
-        "family_to_artists": family_to_artists,
-        "sidebar_families": sidebar_families,
-        "folder_related": folder_related,
-    }
-
-
-def relation_families_involve(relation_views: Mapping[str, object], artist_names: set[str]) -> bool:
-    """Whether any of [artist_names] is a family member, has related artists or heads a sidebar family."""
-    keys = {str(name or "").strip().casefold() for name in artist_names if str(name or "").strip()}
-    return (
-        _mapping_values_contain_artist(relation_views.get("family_to_artists"), keys)
-        or not _affected_folder_relations_are_empty(relation_views.get("folder_related"), keys)
-        or _relation_value_contains_artist(relation_views.get("sidebar_families"), keys)
-    )
-
-
-def folder_related_changed_artists(
-    before: Mapping[str, object],
-    after: Mapping[str, object],
-) -> set[str]:
-    """Artists whose related artists differ between two projections (their family links change)."""
-    old = {str(artist): set(related) for artist, related in (before.get("folder_related") or {}).items()}
-    new = {str(artist): set(related) for artist, related in (after.get("folder_related") or {}).items()}
-    return {artist for artist in old.keys() | new.keys() if old.get(artist, set()) != new.get(artist, set())}
-
-
 def patch_structural_relation_views(
     relation_views: Mapping[str, object],
     *,
@@ -268,12 +210,7 @@ def patch_structural_relation_views(
     source_artist_names: set[str],
     destination_artist_names: set[str],
     source_album_vacated: bool = False,
-    family_rename: Mapping[str, str] | None = None,
-    artist_album_counts: Mapping[str, int] | None = None,
 ) -> dict[str, object]:
-    """[family_rename] maps each unused source artist to its destination when no file moved; it
-    lets the patch carry families and related artists over instead of refusing them.
-    [artist_album_counts], when given, are the affected names' exact album counts."""
     if not relation_projection_structure_complete(relation_views):
         raise TargetedRelationPatchUnsupported("Relation projection is incomplete.")
 
@@ -290,21 +227,21 @@ def patch_structural_relation_views(
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in a nontrivial alias group."
         )
-    if family_rename is None and _mapping_values_contain_artist(
+    if _mapping_values_contain_artist(
         relation_views.get("family_to_artists"),
         affected_names,
     ):
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in family_to_artists."
         )
-    if family_rename is None and not _affected_folder_relations_are_empty(
+    if not _affected_folder_relations_are_empty(
         relation_views.get("folder_related"),
         affected_names,
     ):
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in folder_related."
         )
-    if family_rename is None and _relation_value_contains_artist(
+    if _relation_value_contains_artist(
         relation_views.get("sidebar_families"),
         affected_names,
     ):
@@ -350,22 +287,16 @@ def patch_structural_relation_views(
         for entry in sidebar_entries
         if str(entry.get("artist") or "").strip()
     }
-    if artist_album_counts is not None:
-        exact_counts = {
-            str(name).strip().casefold(): int(count) for name, count in artist_album_counts.items()
-        }
-        updated_counts = {key: exact_counts.get(key, 0) for key in affected_names}
-    else:
-        updated_counts = {
-            key: current_counts.get(key, 0)
-            - int(
-                source_album_vacated
-                and key in source_names_by_key
-                and key not in destination_names_by_key
-            )
-            + int(key in destination_names_by_key and key not in source_names_by_key)
-            for key in affected_names
-        }
+    updated_counts = {
+        key: current_counts.get(key, 0)
+        - int(
+            source_album_vacated
+            and key in source_names_by_key
+            and key not in destination_names_by_key
+        )
+        + int(key in destination_names_by_key and key not in source_names_by_key)
+        for key in affected_names
+    }
     patched = dict(relation_views)
     artists = {
         str(name or "").strip()
@@ -440,132 +371,7 @@ def patch_structural_relation_views(
     patched["alias_to_canonical"] = patched_alias_to_canonical
     patched["canonical_to_aliases"] = patched_canonical_to_aliases
     patched["folder_related"] = patched_folder_related
-    if family_rename is not None:
-        patched.update(_renamed_family_views(relation_views, family_rename))
     return patched
-
-
-def _names_by_key(names: set[str]) -> dict[str, str]:
-    return {
-        str(name or "").strip().casefold(): str(name or "").strip()
-        for name in names
-        if str(name or "").strip()
-    }
-
-
-def structural_alias_folds(
-    relation_views: Mapping[str, object],
-    *,
-    source_artist_names: set[str],
-    destination_artist_names: set[str],
-) -> dict[str, str] | None:
-    """The typo aliases an edit renames to their own canonical artist, or None for any other edit.
-
-    A fold leaves the album in the same alias group: families, related artists and sidebar
-    families are kept under canonical names, so only the group's aliases and count can change.
-    """
-    alias_to_canonical = relation_views.get("alias_to_canonical")
-    canonical_to_aliases = relation_views.get("canonical_to_aliases")
-    if not isinstance(alias_to_canonical, Mapping) or not isinstance(canonical_to_aliases, Mapping):
-        return None
-    sources = _names_by_key(source_artist_names)
-    destinations = _names_by_key(destination_artist_names)
-    canonical_by_alias = {str(alias).strip(): str(canonical).strip() for alias, canonical in alias_to_canonical.items()}
-    folds: dict[str, str] = {}
-    for key, source in sources.items():
-        if key in destinations:
-            continue
-        canonical = canonical_by_alias.get(source, "")
-        if (
-            not canonical
-            or canonical.casefold() == key
-            or destinations.get(canonical.casefold()) != canonical
-            or source not in {str(alias).strip() for alias in canonical_to_aliases.get(canonical) or []}
-        ):
-            return None
-        folds[source] = canonical
-    if not folds or not set(destinations) <= set(sources) | {canonical.casefold() for canonical in folds.values()}:
-        return None
-    # A typo is never a family member under its own name; if it is, the projection says otherwise.
-    typo_keys = {source.casefold() for source in folds}
-    if (
-        _mapping_values_contain_artist(relation_views.get("family_to_artists"), typo_keys)
-        or not _affected_folder_relations_are_empty(relation_views.get("folder_related"), typo_keys)
-        or _relation_value_contains_artist(relation_views.get("sidebar_families"), typo_keys)
-    ):
-        return None
-    return folds
-
-
-def fold_structural_alias_relation_views(
-    relation_views: Mapping[str, object],
-    *,
-    folds: Mapping[str, str],
-    artist_album_counts: Mapping[str, int],
-    orphaned_source_names: set[str],
-) -> dict[str, object]:
-    """The views after [folds], with each affected group recounted from [artist_album_counts].
-
-    A typo no album, track or featured credit uses any more leaves its group, but only from a
-    group of just it and its canonical artist: in a larger group it may be what joined the others.
-    """
-    patched = dict(relation_views)
-    alias_to_canonical = dict(relation_views.get("alias_to_canonical") or {})
-    canonical_to_aliases = {
-        str(canonical): list(aliases)
-        for canonical, aliases in (relation_views.get("canonical_to_aliases") or {}).items()
-    }
-    orphaned_keys = {str(name).strip().casefold() for name in orphaned_source_names}
-    counts: dict[str, int] = {}
-    for canonical in sorted(set(folds.values())):
-        group = [str(alias).strip() for alias in canonical_to_aliases.get(canonical) or []]
-        leaving = {source for source, target in folds.items() if target == canonical and source.casefold() in orphaned_keys}
-        if leaving and set(group) - leaving - {canonical}:
-            raise TargetedRelationPatchUnsupported("A typo leaving its group may join other aliases.")
-        remaining = [alias for alias in group if alias not in leaving]
-        count = sum(int(artist_album_counts.get(alias, 0)) for alias in remaining)
-        if count <= 0 or canonical not in remaining:
-            raise TargetedRelationPatchUnsupported("The folded group has no albums left.")
-        for alias in leaving:
-            alias_to_canonical.pop(alias, None)
-        canonical_to_aliases[canonical] = sorted(remaining, key=str.casefold)
-        counts[canonical] = count
-    sidebar = []
-    for entry in relation_views.get("artists_sidebar") or []:
-        if not isinstance(entry, Mapping):
-            raise TargetedRelationPatchUnsupported("Artist sidebar entries are incomplete.")
-        artist = str(entry.get("artist") or "").strip()
-        sidebar.append({"artist": artist, "count": counts.pop(artist, int(entry.get("count") or 0))})
-    if counts:
-        raise TargetedRelationPatchUnsupported("A folded canonical artist has no sidebar entry.")
-    patched["artists_sidebar"] = sidebar
-    patched["alias_to_canonical"] = alias_to_canonical
-    patched["canonical_to_aliases"] = canonical_to_aliases
-    return patched
-
-
-def relation_artist_album_counts(rows: list[object], artist_names: set[str]) -> dict[str, int]:
-    """Albums crediting each named artist, counted as the full build counts them."""
-    # lower(), not casefold(): the keys are matched by Postgres lower() too.
-    keys = {str(name or "").strip().lower() for name in artist_names if str(name or "").strip()}
-    counts: dict[str, int] = {}
-    for album in relation_album_facts(rows):
-        for artist in album_credited_artists(album):
-            if artist.lower() in keys:
-                counts[artist] = counts.get(artist, 0) + 1
-    return counts
-
-
-def load_relation_artist_album_counts(connection: Any, artist_names: set[str]) -> dict[str, int]:
-    """Reads only the albums that credit [artist_names] (by owner, album artist or featured)."""
-    keys = sorted({str(name or "").strip().lower() for name in artist_names if str(name or "").strip()})
-    if not keys:
-        return {}
-    rows = connection.execute(
-        load_relation_source_rows_for_artists_sql(),
-        {"artist_keys": keys},
-    ).fetchall()
-    return relation_artist_album_counts(list(rows), set(keys))
 
 
 def relation_projection_stale_reason(scan_cache: object) -> str:
@@ -579,7 +385,7 @@ def relation_projection_stale_reason(scan_cache: object) -> str:
 
 def relation_projection_metadata_stale_reason(metadata: object) -> str:
     """Why a structurally complete projection is stale, from its metadata alone."""
-    if not isinstance(metadata, Mapping):
+    if not isinstance(metadata, Mapping) or not metadata:  # browse reads a missing object as {}
         return "missing_readiness_metadata"
     if str(metadata.get("status") or "") != "ready":
         return "projection_not_ready"
@@ -635,9 +441,12 @@ def artist_search_projection_stale_reason(scan_cache: object) -> str:
 
 
 def relation_projection_readiness_stale_reason(scan_cache: object) -> str:
-    return relation_projection_stale_reason(scan_cache) or artist_search_projection_stale_reason(
-        scan_cache
-    )
+    legacy_reason = relation_projection_stale_reason(scan_cache)
+    if legacy_reason:
+        return legacy_reason
+    if isinstance(scan_cache, Mapping) and scan_cache.get('normalized_relation_ready') is False:
+        return 'normalized_relation_index_not_initialized'
+    return artist_search_projection_stale_reason(scan_cache)
 
 
 def relation_source_fingerprint(
@@ -733,28 +542,42 @@ def ensure_relation_projection_ready(
     logger: object | None = None,
     connect: Callable[[str], Any] | None = None,
     cancel_requested: object | None = None,
+    rebuild_unpublished: bool = False,
+    progress: Callable[[Mapping[str, object]], None] | None = None,
+    yield_to_requests: bool = False,
 ) -> dict[str, object]:
+    """``rebuild_unpublished`` is the start-up owner's: it alone rebuilds an initialized library whose
+    published readiness is gone or from an older builder (``progress`` reports that one-time build).
+    ``yield_to_requests``: a background caller (start-up) reads the stored projection only between requests."""
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:
         raise RuntimeError("ALBUM_HAVEN_APP_DATABASE_URL is required for relation projection readiness.")
-    _raise_if_projection_cancelled(cancel_requested)
-    with _RELATION_REPAIRS_LOCK:
-        future = _RELATION_REPAIRS.get(database_url)
-        owns_repair = future is None
+    while True:
+        _raise_if_projection_cancelled(cancel_requested)
+        with _RELATION_REPAIRS_LOCK:
+            future = _RELATION_REPAIRS.get(database_url)
+            owns_repair = future is None
+            if owns_repair:
+                future = Future()
+                _RELATION_REPAIRS[database_url] = future
         if owns_repair:
-            future = Future()
-            _RELATION_REPAIRS[database_url] = future
-    if not owns_repair:
+            break
         while True:
             _raise_if_projection_cancelled(cancel_requested)
             try:
-                return future.result(timeout=0.1)
+                result = future.result(timeout=0.1)
+                break
             except FutureTimeoutError:
                 if future.done():
                     raise
+        # Another caller only served the stored rows; the start-up owner still runs its rebuild.
+        if not (rebuild_unpublished and result.get("rebuild_reason") == "reconciliation_required"):
+            return result
     try:
         result = _ensure_relation_projection_ready(
             config, logger=logger, connect=connect, cancel_requested=cancel_requested,
+            rebuild_unpublished=rebuild_unpublished, progress=progress,
+            yield_to_requests=yield_to_requests,
         )
         future.set_result(result)
         return result
@@ -766,12 +589,46 @@ def ensure_relation_projection_ready(
             _RELATION_REPAIRS.pop(database_url, None)
 
 
+def _read_relation_projection_snapshot(connector, database_url, cancel_requested, *, on_read=None):
+    with connector(database_url) as connection:
+        with _cancel_active_connection_on_request(connection, cancel_requested):
+            row = _first_row(connection.execute(_load_relation_projection_sql()))
+            if on_read is not None:
+                on_read()
+            return row
+
+
+def _read_relation_projection_snapshot_between_requests(connector, database_url, cancel_requested):
+    """The stored projection is the whole library's relation views: one large read and parse that slowed a
+    first search after start-up beside it (11-30). A request arriving mid-read cancels it; it is read again
+    once requests finish, and after a few such yields under steady traffic it reads regardless."""
+    from music_app.services import foreground_requests
+
+    for _ in range(_SNAPSHOT_READ_REQUEST_YIELDS):
+        foreground_requests.wait_between_requests(stop=cancel_requested)
+        _raise_if_projection_cancelled(cancel_requested)
+        request_or_stop = foreground_requests.RequestOrStop(cancel_requested)
+        try:
+            return _read_relation_projection_snapshot(
+                connector, database_url, request_or_stop, on_read=request_or_stop.settle,
+            )
+        except InterruptedError:
+            _raise_if_projection_cancelled(cancel_requested)
+            if not request_or_stop.request_arrived:
+                raise
+    return _read_relation_projection_snapshot(connector, database_url, cancel_requested)
+
+
 def _ensure_relation_projection_ready(
     config: Mapping[str, object],
     *,
     logger: object | None = None,
     connect: Callable[[str], Any] | None = None,
     cancel_requested: object | None = None,
+    allow_initialized_rebuild: bool = False,
+    rebuild_unpublished: bool = False,
+    progress: Callable[[Mapping[str, object]], None] | None = None,
+    yield_to_requests: bool = False,
 ) -> dict[str, object]:
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     if not database_url:
@@ -780,10 +637,26 @@ def _ensure_relation_projection_ready(
     started_at = perf_counter()
     phase_timings_ms: dict[str, float] = {}
     source_row_count = 0
-    with connector(database_url) as connection:
-        with _cancel_active_connection_on_request(connection, cancel_requested):
-            snapshot_row = _first_row(connection.execute(_load_relation_projection_sql()))
+    snapshot_row = (
+        _read_relation_projection_snapshot_between_requests(connector, database_url, cancel_requested)
+        if yield_to_requests
+        else _read_relation_projection_snapshot(connector, database_url, cancel_requested)
+    )
     scan_cache = _relation_projection_scan_cache_from_row(snapshot_row)
+    # Neither a journal replay nor the stored rows can stand in for a published readiness that is gone.
+    allow_initialized_rebuild = allow_initialized_rebuild or (
+        rebuild_unpublished and relation_projection_stale_reason(scan_cache) in UNPUBLISHED_PROJECTION_REASONS)
+    if scan_cache.get('normalized_relation_dirty') and not allow_initialized_rebuild:
+        from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+        try:
+            ensure_pending_relation_projection_ready(config, connect=connect, cancel_requested=cancel_requested)
+        except RelationReconciliationRequired as refusal:
+            return _stored_relation_rows_result(config, connect=connect, refusal=refusal, logger=logger,
+                                                started_at=started_at, published=scan_cache.get("relation_views"))
+        with connector(database_url) as connection:
+            with _cancel_active_connection_on_request(connection, cancel_requested):
+                snapshot_row = _first_row(connection.execute(_load_relation_projection_sql()))
+        scan_cache = _relation_projection_scan_cache_from_row(snapshot_row)
     reason = relation_projection_readiness_stale_reason(scan_cache)
     if not reason:
         metadata = dict(scan_cache.get(RELATION_PROJECTION_METADATA_KEY) or {})
@@ -797,10 +670,23 @@ def _ensure_relation_projection_ready(
 
     if config.get("SHARED_LIBRARY_BROWSE_ONLY") is True:
         raise RuntimeError("Shared browsing cannot rebuild a stale relation projection: " + reason)
+    if scan_cache.get('normalized_relation_initialized') and not allow_initialized_rebuild:
+        return _stored_relation_rows_result(
+            config, connect=connect, logger=logger, started_at=started_at,
+            published=scan_cache.get("relation_views"),
+            refusal=RelationReconciliationRequired(
+                'Initialized library projection requires explicit startup reconciliation: ' + reason),
+        )
+
+    def report(update: Mapping[str, object]) -> None:
+        if progress is not None:
+            progress({**update, "steps": FULL_BUILD_STEPS,
+                      "elapsed_ms": round((perf_counter() - started_at) * 1000)})
 
     try:
         for attempt in range(_PROJECTION_READY_MAX_ATTEMPTS):
             _raise_if_projection_cancelled(cancel_requested)
+            report({"state": "running", "phase": "Reading library relationships", "step": 1})
             phase_timings_ms = {
                 "source_load": 0.0,
                 "fingerprint": 0.0,
@@ -822,6 +708,10 @@ def _ensure_relation_projection_ready(
                     baseline_metadata = dict(
                         baseline_scan_cache.get(RELATION_PROJECTION_METADATA_KEY) or {}
                     )
+                    baseline_inventory_revision = _int_value(
+                        baseline_snapshot_row, "inventory_mutation_revision"
+                    )
+                    baseline_gallery_generation = _int_value(baseline_snapshot_row, "source_gallery_generation")
                     phase_started_at = perf_counter()
                     rows = list(
                         source_connection.execute(load_relation_source_rows_sql()).fetchall()
@@ -831,6 +721,7 @@ def _ensure_relation_projection_ready(
                 ) * 1000
                 source_row_count = len(rows)
                 _raise_if_projection_cancelled(cancel_requested)
+                report({"state": "running", "phase": "Checking library relationships", "step": 2})
                 phase_started_at = perf_counter()
                 if cancel_requested is None:
                     source_fingerprint = relation_source_fingerprint(rows)
@@ -846,6 +737,7 @@ def _ensure_relation_projection_ready(
                 # checking its relation inputs; unchanged inputs need no rebuild.
                 source_unchanged = _restorable_ready_metadata(baseline_scan_cache, source_fingerprint) is not None
                 if not source_unchanged:
+                    report({"state": "running", "phase": "Building artist relationships", "step": 3})
                     phase_started_at = perf_counter()
                     if cancel_requested is None:
                         relation_views = build_relation_views_from_postgres_rows(config, rows)
@@ -867,6 +759,7 @@ def _ensure_relation_projection_ready(
                     close_source_connection()
 
             retry_with_current_sources = False
+            report({"state": "running", "phase": "Publishing artist relationships", "step": 4})
             with connector(database_url) as connection:
                 with _cancel_active_connection_on_request(connection, cancel_requested):
                     # Inventory writers lock library metadata before replacing family
@@ -878,6 +771,10 @@ def _ensure_relation_projection_ready(
                     locked_metadata = dict(
                         locked_scan_cache.get(RELATION_PROJECTION_METADATA_KEY) or {}
                     )
+                    locked_inventory_revision = _int_value(
+                        locked_snapshot_row, "inventory_mutation_revision"
+                    )
+                    locked_gallery_generation = _int_value(locked_snapshot_row, "source_gallery_generation")
                     # An inventory publication only flips the status to stale,
                     # which leaves an already-stale identity unchanged; its
                     # revision tells a projection built before it apart.
@@ -887,6 +784,7 @@ def _ensure_relation_projection_ready(
                         str(baseline_metadata.get("builder_version") or ""),
                         str(baseline_metadata.get("source_fingerprint") or ""),
                         str(baseline_metadata.get("built_from_fingerprint") or ""),
+                        baseline_inventory_revision,
                     )
                     locked_publication_identity = (
                         _int_value(locked_snapshot_row, "inventory_mutation_revision"),
@@ -894,10 +792,15 @@ def _ensure_relation_projection_ready(
                         str(locked_metadata.get("builder_version") or ""),
                         str(locked_metadata.get("source_fingerprint") or ""),
                         str(locked_metadata.get("built_from_fingerprint") or ""),
+                        locked_inventory_revision,
                     )
                     if (
-                        str(locked_metadata.get("status") or "") == "stale"
-                        and locked_publication_identity != baseline_publication_identity
+                        locked_inventory_revision != baseline_inventory_revision
+                        or locked_gallery_generation != baseline_gallery_generation
+                        or (
+                            str(locked_metadata.get("status") or "") == "stale"
+                            and locked_publication_identity != baseline_publication_identity
+                        )
                     ):
                         retry_with_current_sources = True
                     else:
@@ -905,6 +808,7 @@ def _ensure_relation_projection_ready(
                             locked_scan_cache
                         )
                         if not locked_reason:
+                            report({"state": "completed", "phase": "Done", "step": FULL_BUILD_STEPS})
                             return _projection_result(
                                 locked_scan_cache.get("relation_views"),
                                 locked_metadata,
@@ -915,6 +819,7 @@ def _ensure_relation_projection_ready(
                         if source_unchanged:
                             restored_metadata = _restorable_ready_metadata(locked_scan_cache, source_fingerprint)
                             if restored_metadata is not None:
+                                report({"state": "completed", "phase": "Done", "step": FULL_BUILD_STEPS})
                                 return _restore_unchanged_projection(
                                     connection,
                                     locked_scan_cache,
@@ -938,9 +843,8 @@ def _ensure_relation_projection_ready(
                             next_scan_cache = {
                                 key: value
                                 for key, value in scan_cache.items()
-                                if key != _ARTIST_SEARCH_PROJECTION_ROWS_KEY
+                                if key not in {_ARTIST_SEARCH_PROJECTION_ROWS_KEY, 'relation_views', 'normalized_relation_ready', 'normalized_relation_dirty', 'normalized_relation_initialized'}
                             }
-                            next_scan_cache["relation_views"] = serialize_relation_views(relation_views)
                             next_scan_cache["relations_last_built"] = relations_last_built
                             next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = metadata
                             phase_started_at = perf_counter()
@@ -963,10 +867,16 @@ def _ensure_relation_projection_ready(
                                 perf_counter() - phase_started_at
                             ) * 1000
                             phase_started_at = perf_counter()
+                            from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
+                            replace_scoped_relation_projection(
+                                connection, rows, relation_views, metadata=metadata,
+                                relations_last_built=relations_last_built)
                             connection.execute(
                                 _save_scan_cache_sql(),
                                 {"scan_cache": _jsonb(next_scan_cache)},
                             )
+                            from music_app.services.gallery_projection_postgres import finish_full_relation_publication
+                            finish_full_relation_publication(connection, config, relation_views)
                             phase_timings_ms["snapshot_publication"] = (
                                 perf_counter() - phase_started_at
                             ) * 1000
@@ -979,8 +889,10 @@ def _ensure_relation_projection_ready(
                     "Relation projection sources changed during all bounded publication attempts."
                 )
     except InterruptedError:
+        report({"state": "cancelled"})
         raise
     except Exception as exc:
+        report({"state": "failed"})
         _persist_failed_projection_status(
             database_url,
             reason=reason,
@@ -996,6 +908,7 @@ def _ensure_relation_projection_ready(
                 exc,
             )
         raise RuntimeError(f"Relation projection startup rebuild failed ({reason}): {exc}") from exc
+    report({"state": "completed", "phase": "Done", "step": FULL_BUILD_STEPS})
 
     if logger is not None:
         logger.info(
@@ -1032,6 +945,7 @@ def replace_artist_search_projection_in_transaction(
     *,
     metadata: Mapping[str, object],
     relations_last_built: float,
+    legacy: bool = False,
 ) -> int:
     rows = _artist_search_projection_rows(relation_views)
     builder_version = str(metadata.get("builder_version") or "").strip()
@@ -1040,7 +954,7 @@ def replace_artist_search_projection_in_transaction(
         raise RuntimeError("Ready projection metadata is required for search publication.")
     result = _first_row(
         connection.execute(
-            _replace_artist_search_projection_sql(),
+            _replace_artist_search_projection_sql(legacy=legacy),
             {
                 "rows": _jsonb(rows),
                 "builder_version": builder_version,
@@ -1184,6 +1098,41 @@ def _restore_unchanged_projection(
     )
 
 
+def _stored_relation_rows_result(
+    config: Mapping[str, object],
+    *,
+    connect: Callable[[str], Any] | None,
+    refusal: RelationReconciliationRequired,
+    logger: object | None,
+    started_at: float,
+    published: object = None,
+) -> dict[str, object]:
+    """Readiness from the stored relation rows while the index waits for explicit reconciliation.
+
+    The normalized relation rows serve first; without them (missing compatibility evidence hides them) the
+    last published projection does. Browsing never waits on a whole-library rebuild here; tag edits keep
+    refusing with the same message.
+    """
+    from music_app.services.scoped_relation_projection import load_current_relation_state
+
+    try:
+        stored = load_current_relation_state(config, connect=connect)
+    except RuntimeError:
+        if not relation_projection_structure_complete(published):
+            raise refusal from None  # no stored relation rows to serve either
+        stored = {"relation_views": published}
+    warning = getattr(logger, "warning", None)
+    if callable(warning):
+        warning("Relation index needs reconciliation; browsing serves the stored relation rows: %s", refusal)
+    return _projection_result(
+        stored["relation_views"],
+        {},
+        startup_rebuilt=False,
+        reason="reconciliation_required",
+        duration_ms=(perf_counter() - started_at) * 1000,
+    )
+
+
 def _projection_result(
     relation_views: object,
     metadata: Mapping[str, object],
@@ -1282,12 +1231,18 @@ def _scan_cache_from_row(row: object | None) -> dict[str, object]:
     scan_cache[_ARTIST_SEARCH_PROJECTION_ROWS_KEY] = row_mapping.get(
         "artist_search_projection"
     )
+    scan_cache['normalized_relation_ready'] = row_mapping.get('normalized_relation_ready')
+    scan_cache['normalized_relation_initialized'] = row_mapping.get('normalized_relation_initialized')
     return scan_cache
 
 
 def _relation_projection_scan_cache_from_row(row: object | None) -> dict[str, object]:
     row_mapping = _row_mapping(row) if row is not None else {}
     return {
+        'normalized_relation_ready': row_mapping.get('normalized_relation_ready'),
+        'normalized_relation_initialized': row_mapping.get('normalized_relation_initialized'),
+        'normalized_relation_dirty': row_mapping.get('normalized_relation_dirty'),
+        'normalized_relation_published': row_mapping.get('normalized_relation_published'),
         "relation_views": row_mapping.get("relation_views"),
         RELATION_PROJECTION_METADATA_KEY: row_mapping.get(RELATION_PROJECTION_METADATA_KEY),
         "relations_last_built": row_mapping.get("relations_last_built"),
@@ -1337,8 +1292,24 @@ def _load_scan_cache_sql() -> str:
           limit 1
         )
         select
-          library.libraries.metadata -> 'scan_cache' as scan_cache,
-          library.libraries.metadata -> 'inventory_mutation_revision' as inventory_mutation_revision,
+          (library.libraries.metadata -> 'scan_cache') || jsonb_build_object(
+            'relation_views',library.local_relation_views(library.libraries.id)) as scan_cache,
+          exists(select 1 from library.local_relation_projection_state state
+            where state.library_id=library.libraries.id) as normalized_relation_initialized,
+          coalesce((library.libraries.metadata ->> 'inventory_mutation_revision')::bigint, 0)
+            as inventory_mutation_revision,
+                (select generation from library.gallery_projection_state
+                 where library_id=library.libraries.id) as source_gallery_generation,
+          exists(select 1 from library.local_relation_projection_state state
+            where state.library_id=library.libraries.id
+              and state.builder_version=library.libraries.metadata #>> '{scan_cache,relation_projection,builder_version}'
+              and state.source_fingerprint=library.libraries.metadata #>> '{scan_cache,relation_projection,source_fingerprint}'
+              and exists(select 1 from library.local_relation_compatibility_state compatibility
+                where compatibility.library_id=state.library_id
+                  and """ + COMPATIBILITY_SEMANTICS_SQL + """
+                  and compatibility.source_fingerprint=state.source_fingerprint
+                  and compatibility.last_publication_xid=state.last_publication_xid)
+              and not exists(select 1 from library.local_relation_dirty_albums dirty where dirty.library_id=library.libraries.id)) as normalized_relation_ready,
           coalesce(
             (
               select jsonb_agg(
@@ -1351,7 +1322,7 @@ def _load_scan_cache_sql() -> str:
                 )
                 order by search_projection.normalized_artist_key
               )
-              from library.local_artist_search_projection as search_projection
+              from library.local_artist_search_projection_current as search_projection
               where search_projection.library_id = library.libraries.id
             ),
             '[]'::jsonb
@@ -1375,7 +1346,30 @@ def _load_relation_projection_sql() -> str:
           limit 1
         )
         select
-          library.libraries.metadata #> '{scan_cache,relation_views}' as relation_views,
+          library.local_relation_views(library.libraries.id) as relation_views,
+          exists(select 1 from library.local_relation_projection_state state
+            where state.library_id=library.libraries.id) as normalized_relation_initialized,
+          exists(select 1 from library.local_relation_dirty_albums dirty where dirty.library_id=library.libraries.id) as normalized_relation_dirty,
+          -- The stored entries match the published fingerprint; pending dirty albums may still be unpatched.
+          exists(select 1 from library.local_relation_projection_state state
+            where state.library_id=library.libraries.id
+              and state.builder_version=library.libraries.metadata #>> '{scan_cache,relation_projection,builder_version}'
+              and state.source_fingerprint=library.libraries.metadata #>> '{scan_cache,relation_projection,source_fingerprint}'
+              and exists(select 1 from library.local_relation_compatibility_state compatibility
+                where compatibility.library_id=state.library_id
+                  and """ + COMPATIBILITY_SEMANTICS_SQL + """
+                  and compatibility.source_fingerprint=state.source_fingerprint
+                  and compatibility.last_publication_xid=state.last_publication_xid)) as normalized_relation_published,
+          exists(select 1 from library.local_relation_projection_state state
+            where state.library_id=library.libraries.id
+              and state.builder_version=library.libraries.metadata #>> '{scan_cache,relation_projection,builder_version}'
+              and state.source_fingerprint=library.libraries.metadata #>> '{scan_cache,relation_projection,source_fingerprint}'
+              and exists(select 1 from library.local_relation_compatibility_state compatibility
+                where compatibility.library_id=state.library_id
+                  and """ + COMPATIBILITY_SEMANTICS_SQL + """
+                  and compatibility.source_fingerprint=state.source_fingerprint
+                  and compatibility.last_publication_xid=state.last_publication_xid)
+              and not exists(select 1 from library.local_relation_dirty_albums dirty where dirty.library_id=library.libraries.id)) as normalized_relation_ready,
           library.libraries.metadata #> '{scan_cache,relation_projection}' as relation_projection,
           library.libraries.metadata #> '{scan_cache,relations_last_built}' as relations_last_built,
           coalesce(
@@ -1390,7 +1384,7 @@ def _load_relation_projection_sql() -> str:
                 )
                 order by search_projection.normalized_artist_key
               )
-              from library.local_artist_search_projection as search_projection
+              from library.local_artist_search_projection_current as search_projection
               where search_projection.library_id = library.libraries.id
             ),
             '[]'::jsonb
@@ -1414,16 +1408,18 @@ def _save_scan_cache_sql() -> str:
           limit 1
         )
         update library.libraries
-           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb),
+           -- 0312: the relation views live only in their indexed rows; no writer keeps a copy here.
+           set metadata = library.libraries.metadata || jsonb_build_object('scan_cache', %(scan_cache)s::jsonb - 'relation_views'),
                updated_at = now()
         from bootstrap_context
         where library.libraries.id = bootstrap_context.library_id;
     """
 
 
-def _replace_artist_search_projection_sql() -> str:
-    return """
-        select library.replace_local_artist_search_projection(
+def _replace_artist_search_projection_sql(*, legacy: bool = False) -> str:
+    function = 'replace_local_artist_search_projection' + ('' if legacy else '_current')
+    return f"""
+        select library.{function}(
           %(rows)s::jsonb,
           %(builder_version)s::text,
           %(source_fingerprint)s::text,
@@ -1432,9 +1428,10 @@ def _replace_artist_search_projection_sql() -> str:
     """
 
 
-def _patch_artist_search_projection_sql() -> str:
-    return """
-        select library.patch_local_artist_search_projection(
+def _patch_artist_search_projection_sql(*, legacy: bool = False) -> str:
+    function = 'patch_local_artist_search_projection' + ('' if legacy else '_current')
+    return f"""
+        select library.{function}(
           %(affected_normalized_keys)s::text[],
           %(rows)s::jsonb,
           %(builder_version)s::text,
@@ -1497,6 +1494,7 @@ def load_relation_alias_source_rows_sql() -> str:
           join library.library_roots as roots
             on roots.id = files.library_root_id
            and roots.library_id = bootstrap_context.library_id
+           and roots.is_active is true
           where tracks.album_id is not null
           group by
             tracks.album_id,
@@ -1543,49 +1541,22 @@ def load_relation_alias_source_rows_sql() -> str:
     """
 
 
-_RELATION_SOURCE_TARGET_CTES = """
-        target_artist_ids as (
-          select library.local_artists.id
-          from bootstrap_context
-          cross join unnest(%(artist_keys)s::text[]) as target(artist_key)
-          join library.local_artists
-            on library.local_artists.library_id = bootstrap_context.library_id
-           and lower(btrim(coalesce(library.local_artists.name, ''))) = target.artist_key
-        ),
-        target_albums as (
-          select library.local_albums.id as album_id
-          from library.local_albums
-          where library.local_albums.artist_id in (select id from target_artist_ids)
-          union
-          select library.local_albums.id
-          from bootstrap_context
-          cross join unnest(%(artist_keys)s::text[]) as target(artist_key)
-          join library.local_albums
-            on library.local_albums.library_id = bootstrap_context.library_id
-           and lower(btrim(coalesce(library.local_albums.metadata ->> 'album_artist', ''))) = target.artist_key
-          union
-          select library.local_album_featured_artists.album_id
-          from library.local_album_featured_artists
-          where library.local_album_featured_artists.artist_id in (select id from target_artist_ids)
-        ),"""
-_RELATION_SOURCE_LIVE_FILES_FILTER = "          where library.local_tracks.album_id is not null\n"
-
-
-def load_relation_source_rows_for_artists_sql() -> str:
-    """The full build's source rows, for only the albums crediting %(artist_keys)s (lower-cased)."""
-    sql = load_relation_source_rows_sql()
-    head, tail = sql.split("        live_files as not materialized (", 1)
-    tail = tail.replace(
-        _RELATION_SOURCE_LIVE_FILES_FILTER,
-        _RELATION_SOURCE_LIVE_FILES_FILTER
-        + "            and library.local_tracks.album_id in (select album_id from target_albums)\n",
-        1,
-    )
-    return head + _RELATION_SOURCE_TARGET_CTES.lstrip("\n") + "\n        live_files as not materialized (" + tail
-
-
 def load_relation_source_rows_sql() -> str:
-    return """
+    """Every live relation source row of the library (library-scale: registered)."""
+    return _relation_source_rows_sql(scoped=False)
+
+
+def load_scoped_relation_source_rows(connection: Any, album_ids) -> list:
+    """The relation source rows of these albums only (affected-set, 6.5 11-23). The album-id filter is
+    mandatory: no ids raises, never a library read."""
+    ids = sorted({int(value) for value in (album_ids or ())})
+    if not ids:
+        raise ValueError("A scoped relation source load needs its album ids.")
+    return connection.execute(_relation_source_rows_sql(scoped=True), {"album_ids": ids}).fetchall()
+
+
+def _relation_source_rows_sql(*, scoped: bool) -> str:
+    sql = """
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -1616,6 +1587,7 @@ def load_relation_source_rows_sql() -> str:
           join library.library_roots
             on library.library_roots.id = library.local_track_files.library_root_id
            and library.library_roots.library_id = bootstrap_context.library_id
+           and library.library_roots.is_active is true
           where library.local_tracks.album_id is not null
         ),
         relation_locations as materialized (
@@ -1796,6 +1768,113 @@ def load_relation_source_rows_sql() -> str:
           on relation_locations.library_id = album_facts.library_id
          and relation_locations.album_id = album_facts.album_id;
     """
+
+
+    if scoped:
+        # Keyed by the affected albums, with no planner settings: the tracks by the album index in a
+        # materialized fence, then each file, album, owner, featured artist and member by its own key in a
+        # lateral lookup (offset 0 keeps each one a parameterized index lookup). Joins by key only, so the
+        # read never grows with the library, even on tables with no statistics yet (case 55's shape).
+        replacements = (
+            ('live_files as not materialized (', """scoped_tracks as materialized (
+          select library.local_tracks.id
+          from library.local_tracks
+          where library.local_tracks.album_id = any(%(album_ids)s::bigint[])
+        ),
+        live_files as not materialized ("""),
+            ("""            library.local_track_files.id as track_file_id,
+            library.local_track_files.library_root_id,
+            library.library_roots.root_kind,
+            library.library_roots.root_path,
+            library.local_track_files.relative_path,
+            library.local_track_files.private_path
+          from bootstrap_context
+          join library.local_tracks
+            on library.local_tracks.library_id = bootstrap_context.library_id
+          join library.local_track_files
+            on library.local_track_files.track_id = library.local_tracks.id
+           and library.local_track_files.scan_cache_stale is false
+          join library.library_roots
+            on library.library_roots.id = library.local_track_files.library_root_id
+           and library.library_roots.library_id = bootstrap_context.library_id""",
+             """            scoped_file.id as track_file_id,
+            scoped_file.library_root_id,
+            library.library_roots.root_kind,
+            library.library_roots.root_path,
+            scoped_file.relative_path,
+            scoped_file.private_path
+          from bootstrap_context
+          join scoped_tracks on true
+          join lateral (
+            select library.local_tracks.* from library.local_tracks
+            where library.local_tracks.id = scoped_tracks.id
+              and library.local_tracks.library_id = bootstrap_context.library_id
+            offset 0
+          ) as local_tracks on true
+          join lateral (
+            select file.id, file.library_root_id, file.relative_path, file.private_path
+            from library.local_track_files as file
+            where file.track_id = local_tracks.id and file.scan_cache_stale is false
+            offset 0
+          ) as scoped_file on true
+          join library.library_roots
+            on library.library_roots.id = scoped_file.library_root_id
+           and library.library_roots.library_id = bootstrap_context.library_id"""),
+            ("""            library.local_tracks.library_id,
+            library.local_tracks.album_id,
+            library.local_tracks.artist_id as track_artist_id,""",
+             """            local_tracks.library_id,
+            local_tracks.album_id,
+            local_tracks.artist_id as track_artist_id,"""),
+            ('where library.local_tracks.album_id is not null',
+             'where local_tracks.album_id = any(%(album_ids)s::bigint[])'),
+            ("""          from album_track_artist_summary
+          join library.local_albums
+            on library.local_albums.library_id = album_track_artist_summary.library_id
+           and library.local_albums.id = album_track_artist_summary.album_id
+          left join library.local_artists as owner_artist
+            on owner_artist.id = library.local_albums.artist_id""",
+             """          from album_track_artist_summary
+          join lateral (
+            select album.* from library.local_albums as album
+            where album.id = album_track_artist_summary.album_id
+              and album.library_id = album_track_artist_summary.library_id
+            offset 0
+          ) as local_albums on true
+          left join lateral (
+            select artist.id, artist.name from library.local_artists as artist
+            where artist.id = local_albums.artist_id
+            offset 0
+          ) as owner_artist on true"""),
+            ("""        join library.local_album_featured_artists
+          on library.local_album_featured_artists.library_id = album_facts.library_id
+         and library.local_album_featured_artists.album_id = album_facts.album_id
+        left join library.local_artists as member_artist
+          on member_artist.id = library.local_album_featured_artists.artist_id""",
+             """        join lateral (
+          select featured.* from library.local_album_featured_artists as featured
+          where featured.library_id = album_facts.library_id and featured.album_id = album_facts.album_id
+          offset 0
+        ) as local_album_featured_artists on true
+        left join lateral (
+          select artist.id, artist.name from library.local_artists as artist
+          where artist.id = local_album_featured_artists.artist_id
+          offset 0
+        ) as member_artist on true"""),
+        )
+        for old, replacement in replacements:
+            # Not an assert: python -O strips those, and a missed replacement would read the whole library.
+            if sql.count(old) != 1:
+                raise RuntimeError(f"The scoped relation SQL lost a replacement target: {old[:60]!r}")
+            sql = sql.replace(old, replacement)
+        # The album and featured-artist columns now come from the keyed lookups' aliases.
+        head, found, select = sql.partition('        album_facts as materialized (')
+        if not found:
+            raise RuntimeError("The scoped relation SQL lost its album_facts section.")
+        select = select.replace('library.local_albums.', 'local_albums.').replace(
+            'library.local_album_featured_artists.', 'local_album_featured_artists.')
+        sql = head + '        album_facts as materialized (' + select
+    return sql
 
 
 def inventory_publication_advisory_lock_sql() -> str:

@@ -3216,6 +3216,40 @@ test('functional-core app startup completes shared gallery, cover, and utility w
   });
 });
 
+test('fixture-profile startup fails instead of skipping the Problematic Files index wait when sign-in fails', async () => {
+  const child = createFakeChildProcess(5456);
+  let indexWaits = 0;
+  await assert.rejects(_private.startManagedIsolatedApp({
+    PLAYWRIGHT_PYTHON: 'python-test.exe',
+    PLAYWRIGHT_PORT: '4334',
+    PLAYWRIGHT_PROVIDER_PORT: '4336',
+    ALBUM_HAVEN_FIXTURE_PROFILE: 'synthetic-large-library',
+  }, {
+    spawnFn() { return child; },
+    onSpawnFn() {},
+    readProcessCreationIdentityFn() { return 'python-fixture-start'; },
+    probeHttpStatusReadyFn: async () => true,
+    authenticateFunctionalFixtureFn: async () => {
+      throw new Error('Managed functional fixture could not start a login session.');
+    },
+    waitForProblematicIndexReadyFn: async () => { indexWaits += 1; },
+    stdout: { write() {} },
+    stderr: { write() {} },
+  }), /synthetic-large-library could not sign in .*Problematic Files index on port 4334/);
+  assert.equal(indexWaits, 0);
+});
+
+test('the Problematic Files index is ready only when /status reports it explicitly not in progress', async () => {
+  const child = createFakeChildProcess(5457);
+  const statuses = [{}, { problematic_index_in_progress: true }, { problematic_index_in_progress: false }];
+  let reads = 0;
+  await _private.waitForProblematicIndexReady(child, 4338, {
+    fetchHttpResponseCompleteFn: async () => ({ ok: true, body: JSON.stringify(statuses[reads++]) }),
+    sleepFn: async () => {},
+  });
+  assert.equal(reads, 3);
+});
+
 test('functional fixture HTTP authentication uses the real CSRF-protected login form', async () => {
   const requests = [];
   const responses = [
@@ -3449,7 +3483,7 @@ test('functional fixture warmup derives each named cover preview once from the r
   const firstUrl = `http://127.0.0.1:4324/cover/${firstCover}?size=480`;
   const secondUrl = `http://127.0.0.1:4324/cover/${secondCover}?size=480`;
   assert.deepEqual(requests.map((request) => request.url), [
-    'http://127.0.0.1:4324/?surface=albums',
+    'http://127.0.0.1:4324/albums',
     'http://127.0.0.1:4324/view-data?surface=albums&omit_sidebar=1',
     firstUrl,
     secondUrl,
@@ -3903,6 +3937,37 @@ test('managed isolated restart request stops the old child and acknowledges only
   }
 });
 
+test('a managed restart without the Loose Tracks deploy step tells only the launcher, and unknown steps fail', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-deploy-step-'));
+  const deploySteps = [];
+  try {
+    const controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot, PLAYWRIGHT_PORT: '4330', PLAYWRIGHT_PROVIDER_PORT: '4332' },
+      ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(5670),
+      ports: [4330, 4332],
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv) {
+        deploySteps.push(activeEnv.ALBUM_HAVEN_E2E_DEPLOY_STEP);
+        return createFakeChildProcess(5671 + deploySteps.length);
+      },
+      autoStart: false,
+    });
+    const request = (body) => fs.writeFileSync(
+      path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body), 'utf8');
+    request({ nonce: 'deploy-step-1', deployStep: 'without-loose-tracks' });
+    await controller.processPendingRequest();
+    request({ nonce: 'deploy-step-2' });
+    await controller.processPendingRequest();
+    assert.deepEqual(deploySteps, ['without-loose-tracks', 'complete']);
+    request({ nonce: 'deploy-step-3', deployStep: 'skip-everything' });
+    await assert.rejects(controller.processPendingRequest(), /unknown deploy step/);
+    await controller.close().catch(() => {});
+  } finally {
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
 test('managed watcher cleanup derives its only path from runner media ownership', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-watcher-derived-'));
   const calls = [];
@@ -3928,14 +3993,61 @@ test('managed watcher cleanup derives its only path from runner media ownership'
       '-m', 'tests.e2e.support.watcherFixture', '--owned-root',
       path.join(ownedRoot, 'media', 'cases', 'watcher-grouped-feature-credit'),
     ]);
+    calls.length = 0;
+    await _private.cleanupManagedWatcherFixture(environment, {
+      ownedDirectoryName: 'watcher-artist-collation-curly',
+      runCommandFn(command, args, options) {
+        calls.push({ command, args, options });
+        return { status: 0, signal: null };
+      },
+    });
+    assert.deepEqual(calls[0].args, [
+      '-m', 'tests.e2e.support.watcherFixture', '--owned-root',
+      path.join(ownedRoot, 'media', 'cases', 'watcher-artist-collation-curly'),
+    ]);
     await assert.rejects(
       _private.cleanupManagedWatcherFixture(environment, { ownedDirectoryName: 'not-runner-owned' }),
       /owned directory/i,
     );
-    await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
-      return { status: 1, stderr: 'private database/path detail must not enter the error' };
-    } }), (error) => error.message === 'Runner-owned watcher inventory cleanup failed; evidence retained.');
+    const logged = [];
+    const consoleError = console.error;
+    console.error = (line) => logged.push(String(line));
+    try {
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: 'private database/path detail must not enter the error' };
+      } }), (error) => error.message === 'Runner-owned watcher inventory cleanup failed; evidence retained.');
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: 'Traceback C:\\private\\path\n{"error": "ForeignKeyViolation", "sqlstate": "23503"}\n' };
+      } }), /evidence retained/u);
+    } finally { console.error = consoleError; }
+    // Only the failure's kind is logged, never the module's messages.
+    assert.deepEqual(logged, [
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":null,"sqlstate":null}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"ForeignKeyViolation","sqlstate":"23503"}',
+    ]);
   } finally { fs.rmSync(ownedRoot, { recursive: true, force: true }); }
+});
+
+test('managed watcher cleanup serves the Problematic Files profile whose target owns a missing-album case', async () => {
+  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-watcher-profile-'));
+  try {
+    fs.mkdirSync(path.join(fixtureRoot, 'media'));
+    const calls = [];
+    await _private.cleanupManagedWatcherFixture({
+      ALBUM_HAVEN_FIXTURE_PROFILE: 'utility-problematic-files',
+      ALBUM_HAVEN_FIXTURE_ROOT: fixtureRoot,
+      ALBUM_HAVEN_MEDIA_ROOT: path.join(fixtureRoot, 'media'),
+    }, {
+      ownedDirectoryName: 'problematic-files-missing-album',
+      runCommandFn(_command, args) {
+        calls.push(args);
+        return { status: 0, signal: null };
+      },
+    });
+    assert.deepEqual(calls[0].slice(2), [
+      '--owned-root', path.join(fs.realpathSync(fixtureRoot), 'media', 'cases', 'problematic-files-missing-album'),
+    ]);
+  } finally { fs.rmSync(fixtureRoot, { recursive: true, force: true }); }
 });
 
 test('managed watcher cleanup rejects a request-supplied path or unknown directory before touching inventory', async () => {
@@ -6049,6 +6161,92 @@ test('owned temp cleanup failure rejects authoritative pass while passive diagno
   );
 });
 
+test('owned port capture rejection preserves safe context before database cleanup', async () => {
+  const child = createFakeChildProcess();
+  const timerHarness = createTimerHarness();
+  let databaseCleanupCalls = 0;
+  const runPromise = _private.runPlaywrightProcess(['test'], {}, 1000, {
+    spawnFn() { return child; },
+    stopProcessTreeFn() {},
+    reclaimPortFn() { return []; },
+    readProcessTreeIdentitiesFn() { return []; },
+    readPortOwningProcessIdentitiesFn() {
+      throw Object.assign(new Error('port identity probe failed: password="hidden" C:\\private\\music.mp3'), { code: 'EACCES' });
+    },
+    cleanupIsolatedLibraryDatabaseFn() { databaseCleanupCalls += 1; },
+    setTimeoutFn: timerHarness.setTimeoutFn,
+    clearTimeoutFn: timerHarness.clearTimeoutFn,
+    stdout: { write() {} }, stderr: { write() {} },
+  });
+  child.stdout.emit('data', Buffer.from(`Running 1 test using 1 worker\n1 passed (1.1s)\n${PASS_FINAL_RESULT.replace('"run-final"', '"tests-complete"')}\n`));
+  child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  await timerHarness.timers.find((timer) => timer.delay === 15000).fn();
+  child.emit('exit', 0);
+  await assert.rejects(runPromise, (error) => {
+    assert.equal(databaseCleanupCalls, 0);
+    assert.equal(error.lifecycle.exitReason, 'owned-process-cleanup-error');
+    const diagnostic = _private.buildAuthoritativePassFinalDecisionDiagnostic({
+      lifecycle: { fakeDatabaseCleanup: { status: 'failed', error } },
+    });
+    const failures = diagnostic.fakeDatabaseCleanup.error.cleanup.failures;
+    assert.ok(failures.length > 0);
+    assert.equal(failures[0].cleanup.phase, 'capture-port-owner');
+    assert.equal(failures[0].cleanup.error.code, 'EACCES');
+    assert.ok(Number.isInteger(failures[0].cleanup.port));
+    assert.match(failures[0].cleanup.message, /port identity probe failed/);
+    assert.doesNotMatch(JSON.stringify(diagnostic), /hidden|private|music\.mp3/);
+    return true;
+  });
+});
+
+test('owned cleanup diagnostics redact secrets and paths without hiding the exception', () => {
+  let failure;
+  assert.throws(() => _private.cleanupIsolatedLibraryDatabase({
+    PGPASSWORD: 'raw-environment-secret',
+    DATABASE_APP_URL: 'postgresql://user:password@host/database',
+  }, { runCommandFn() {
+    return {
+      status: 1, signal: null,
+      stderr: 'Traceback\nFile "N:\\Music\\Private Artist\\song.mp3"\n'
+        + 'RuntimeError: ownership lock unavailable\n'
+        + 'postgresql://other:credentials@host/db https://private.example/image\n'
+        + 'password="hidden phrase" raw-environment-secret\n'
+        + '{"token":"unlisted-json-secret"} {\'password\': \'unlisted-dict-secret\'}\n'
+        + 'Authorization: Bearer unlisted-auth-secret\n'
+        + '/mnt/music/private/song.flac\n\\\\server\\music\\track.mp3\n',
+      stdout: 'cleanup phase: acquire',
+    };
+  } }), (error) => { failure = error; return true; });
+  const diagnostic = _private.buildAuthoritativePassFinalDecisionDiagnostic({
+    lifecycle: { fakeDatabaseCleanup: { status: 'failed', error: failure } },
+  });
+  const cleanup = diagnostic.fakeDatabaseCleanup.error.cleanup;
+  assert.equal(cleanup.exitCode, 1);
+  assert.match(cleanup.stderr, /RuntimeError: ownership lock unavailable/);
+  assert.equal(cleanup.stdout, 'cleanup phase: acquire');
+  assert.doesNotMatch(JSON.stringify(diagnostic), /raw-environment-secret|hidden phrase|unlisted-|credentials|private\.example|Private Artist|song\.flac|track\.mp3|postgresql:\/\//);
+  assert.equal(failure.message, 'Isolated library database cleanup failed.');
+});
+
+test('owned cleanup diagnostics preserve bounded spawn failure context', () => {
+  let failure;
+  assert.throws(() => _private.cleanupIsolatedLibraryDatabase({}, { runCommandFn() {
+    return { status: null, signal: 'SIGTERM',
+      error: Object.assign(new Error('spawn C:\\private\\python.exe timed out'), { code: 'ETIMEDOUT' }),
+      stderr: 'x'.repeat(10000), stdout: '',
+    };
+  } }), (error) => { failure = error; return true; });
+  const diagnostic = _private.buildAuthoritativePassFinalDecisionDiagnostic({
+    lifecycle: { fakeDatabaseCleanup: { status: 'failed', error: failure } },
+  });
+  const cleanup = diagnostic.fakeDatabaseCleanup.error.cleanup;
+  assert.equal(cleanup.exitCode, null);
+  assert.equal(cleanup.signal, 'SIGTERM');
+  assert.deepEqual(cleanup.spawnError, { name: 'Error', code: 'ETIMEDOUT' });
+  assert.equal(cleanup.stderr.length, 2048);
+  assert.doesNotMatch(cleanup.message, /private|python\.exe/);
+});
+
 test('authoritative pass cleanup rejection carries safe final-decision evidence', async () => {
   const child = createFakeChildProcess();
   const timerHarness = createTimerHarness();
@@ -6070,7 +6268,9 @@ test('authoritative pass cleanup rejection carries safe final-decision evidence'
       setTimeoutFn: timerHarness.setTimeoutFn,
       clearTimeoutFn: timerHarness.clearTimeoutFn,
       cleanupIsolatedLibraryDatabaseFn() {
-        throw new Error('fixture database cleanup failed');
+        _private.cleanupIsolatedLibraryDatabase({}, { runCommandFn() {
+          return { status: 1, stderr: 'RuntimeError: ownership lock unavailable' };
+        } });
       },
       stdout: { write() {} },
       stderr: { write() {} },
@@ -6086,7 +6286,10 @@ test('authoritative pass cleanup rejection carries safe final-decision evidence'
   await assert.rejects(runPromise, (error) => {
     assert.equal(error.lifecycle.authoritativeResult.status, 'passed');
     assert.equal(error.lifecycle.fakeDatabaseCleanup.status, 'failed');
-    assert.deepEqual(error.lifecycle.fakeDatabaseCleanup.error, { name: 'Error' });
+    assert.equal(error.lifecycle.fakeDatabaseCleanup.error.name, 'Error');
+    const diagnostic = _private.buildAuthoritativePassFinalDecisionDiagnostic({ lifecycle: error.lifecycle });
+    assert.equal(diagnostic.fakeDatabaseCleanup.error.cleanup.exitCode, 1);
+    assert.equal(diagnostic.fakeDatabaseCleanup.error.cleanup.stderr, 'RuntimeError: ownership lock unavailable');
     assert.equal(error.lifecycle.exitReason, 'fake-database-cleanup-error');
     return true;
   });

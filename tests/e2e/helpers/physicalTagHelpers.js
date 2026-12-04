@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -118,6 +118,57 @@ export function changedId3Frames(beforeSnapshots, afterSnapshots) {
       )),
     };
   });
+}
+
+// An unwritable file stays in the library (the watcher sees no change), so a save fails at its write while the
+// track keeps its place for a retry once write access returns.
+export function temporarilyMakeGeneratedMp3Unwritable({ artist, album, filename }) {
+  const mediaRoot = resolveWritableFixtureMediaRoot(process.env);
+  const sourcePath = path.resolve(mediaRoot, String(artist), String(album), String(filename));
+  const relativePath = path.relative(mediaRoot, sourcePath);
+  const isContained = relativePath !== ''
+    && !relativePath.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relativePath);
+  if (
+    !isContained
+    || path.extname(sourcePath).toLowerCase() !== '.mp3'
+    || path.basename(sourcePath) !== String(filename)
+    || !fs.statSync(sourcePath).isFile()
+  ) {
+    throw new Error('Refusing to alter a path that is not a test-owned generated MP3 fixture.');
+  }
+  denyFileWrites(sourcePath);
+  let restored = false;
+  return {
+    sourcePath,
+    restore() {
+      if (restored) return;
+      allowFileWrites(sourcePath);
+      restored = true;
+    },
+  };
+}
+
+const EVERYONE_SID = '*S-1-1-0';
+
+// A real media-write failure for a file that stays in the library: the file system refuses the write. On Windows the
+// read-only flag no longer does this, because a save clears the flag on the file it writes (owner-approved
+// 2026-12-02), so an ACL entry denying write and append data refuses it with "Access is denied" while reads still
+// work; elsewhere the file loses its write bits.
+export function denyFileWrites(filePath) {
+  if (process.platform === 'win32') {
+    execFileSync('icacls', [filePath, '/deny', `${EVERYONE_SID}:(WD,AD)`], { stdio: 'ignore', windowsHide: true });
+  } else {
+    fs.chmodSync(filePath, fs.statSync(filePath).mode & ~0o222);
+  }
+}
+
+export function allowFileWrites(filePath) {
+  if (process.platform === 'win32') {
+    execFileSync('icacls', [filePath, '/remove:d', EVERYONE_SID], { stdio: 'ignore', windowsHide: true });
+  } else {
+    fs.chmodSync(filePath, fs.statSync(filePath).mode | 0o200);
+  }
 }
 
 export function temporarilyMakeGeneratedMp3Unavailable({ artist, album, filename }) {

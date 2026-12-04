@@ -202,6 +202,10 @@ export class GalleryRegressions {
     this.cardsView=page.getByRole('button',{name:'Cards',exact:true});
     this.info=page.locator('[data-artist-info-trigger]').first();
     this.galleryBar=page.locator('[data-gallery-bar-instance="gallery"]');
+    this.singleArtistContextName=page.locator('[data-gallery-bar-instance="gallery"][data-gallery-context-kind="single-artist"] [data-gallery-context-name]');
+    this.versionPickerDialog=page.locator('#app-form-modal');
+    this.versionPickerTargets=this.versionPickerDialog.locator('[data-version-picker-target]');
+    this.versionPickerSave=this.versionPickerDialog.locator('#app-form-submit');
     this.toolbarInfo=page.locator('[data-gallery-bar-instance="gallery"] [data-artist-info-trigger]').first();
     this.headingInfo=page.locator('#artist-groups .family-artist-header [data-artist-info-trigger]').first();
     this.infoPanel=page.locator('[data-artist-info-overlay]');
@@ -226,6 +230,42 @@ export class GalleryRegressions {
   waitForAnimationFrame() {
     // parity-check: allow-read-only-measurement-evaluate -- synchronize one native input per observed frame
     return this.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+  }
+  // The gallery bar's context and height once they stop changing: an artist whose name does not fit
+  // beside the controls takes a second row, which shortens the gallery under it.
+  async waitForGalleryBarSettled({ stableFrames = 2, maximumFrames = 60 } = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the gallery bar's settled layout
+    const read = () => this.galleryBar.evaluate(bar => ({
+      kind: String(bar.dataset.galleryContextKind || ''),
+      height: Math.round(bar.getBoundingClientRect().height),
+    }));
+    let previous = await read();
+    let stable = 0;
+    for (let frame = 0; frame < maximumFrames; frame += 1) {
+      await this.waitForAnimationFrame();
+      const current = await read();
+      stable = current.kind === previous.kind && current.height === previous.height ? stable + 1 : 0;
+      previous = current;
+      if (stable >= stableFrames) return current;
+    }
+    throw new Error(`Gallery bar did not settle: ${JSON.stringify(previous)}`);
+  }
+  // Scroll geometry plus the content positions where the gallery bar's artist context changes:
+  // the bottom of each mounted artist label (the bar names the last label scrolled past the top).
+  async readGalleryContextGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- read scroll extent and artist label boundaries
+    return this.galleryScroll.evaluate(scroll => {
+      const viewportTop = scroll.getBoundingClientRect().top;
+      return {
+        scrollTop: scroll.scrollTop,
+        scrollHeight: scroll.scrollHeight,
+        clientHeight: scroll.clientHeight,
+        // Native scrolling lands scrollTop on device pixels.
+        scrollGranularity: 1 / window.devicePixelRatio,
+        labelBottoms: [...scroll.querySelectorAll('[data-scroll-artist] .artist-name')]
+          .map(label => label.getBoundingClientRect().bottom - viewportTop + scroll.scrollTop),
+      };
+    });
   }
   async waitForNativeScrollSettled({ stableFrames = 2, maximumFrames = 60 } = {}) {
     // parity-check: allow-read-only-measurement-evaluate -- read native scroll position until it stabilizes
@@ -911,6 +951,9 @@ export class GalleryRegressions {
     return this.galleryScroll.evaluate(scroll => ({
       remaining: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight,
       viewport: scroll.clientHeight,
+      scrollTop: scroll.scrollTop,
+      // A root page still loading will extend the gallery once it lands.
+      pageRequestInFlight: typeof rootGalleryPageRequest !== 'undefined' && Boolean(rootGalleryPageRequest),
     }));
   }
 
@@ -1058,6 +1101,58 @@ export class GalleryRegressions {
       record();
       return { finish() { observer.disconnect(); record(); return evidence.seen; } };
     });
+  }
+  async startLoaderFrameRecording() {
+    // parity-check: allow-read-only-measurement-evaluate -- record whether the Loading page shows on any frame
+    return this.page.evaluateHandle(() => {
+      const recording = { frames: [], stopped: false };
+      const read = () => {
+        const loader = document.getElementById('library-loader');
+        recording.frames.push(Boolean(loader && !loader.hidden));
+        if (!recording.stopped) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { finish() { recording.stopped = true; return recording.frames; } };
+    });
+  }
+  async finishLoaderFrameRecording(recording) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop the owned frame recorder and read its frames
+      return await recording.evaluate(value => value.finish());
+    } finally {
+      await recording.dispose();
+    }
+  }
+  async readGalleryScrollTop() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the gallery scroll owner's position
+    return this.galleryScroll.evaluate(node => node.scrollTop);
+  }
+  async readArtistInfoGeometry(artist) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the open artist info panel, its trigger and connector
+    return this.infoPanel.evaluate((panel, targetArtist) => {
+      const trigger = [...document.querySelectorAll('[data-artist-info-trigger][aria-expanded="true"]')]
+        .find(item => item.getAttribute('data-artist') === targetArtist);
+      const player = document.querySelector('[data-shell-slot="bottom_player"]');
+      const panelBounds = panel.getBoundingClientRect();
+      const triggerBounds = trigger?.getBoundingClientRect();
+      const playerBounds = player?.getBoundingClientRect();
+      // The connector is the shared trigger-anchor join drawn by the open trigger (eea310882), not a panel ::before.
+      const connector = trigger ? getComputedStyle(trigger, '::after') : null;
+      return {
+        connectorHeight: parseFloat(connector?.height) || 0,
+        connectorVisible: Boolean(trigger?.classList.contains('trigger-anchor-open') && connector.display !== 'none' && connector.visibility !== 'hidden'),
+        connectorWidth: parseFloat(connector?.width) || 0,
+        panelClipPath: getComputedStyle(panel).clipPath,
+        panelBottom: panelBounds.bottom,
+        panelTop: panelBounds.top,
+        playerTop: playerBounds?.top ?? window.innerHeight,
+        triggerOwner: trigger?.closest('.family-artist-header') ? 'divider' : (trigger?.closest('[data-gallery-bar-instance="gallery"]') ? 'header' : 'unknown'),
+        triggerTop: triggerBounds?.top ?? null,
+        triggerBottom: triggerBounds?.bottom ?? null,
+        triggerExpanded: trigger?.getAttribute('aria-expanded') === 'true',
+        viewportHeight: window.innerHeight,
+      };
+    }, artist);
   }
   async finishLoaderVisibility(observation) {
     try {

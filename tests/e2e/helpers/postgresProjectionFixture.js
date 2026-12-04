@@ -56,3 +56,105 @@ export async function markRelationProjectionStale(options = {}) {
   }
   throw new Error('No PostgreSQL client command was available.');
 }
+
+// An older writer's library: the scoped index has no compatibility evidence, so edits commit and their relation
+// publication waits in the journal until the reconciliation owner proves the evidence (FTC-GALLERY-STARTUP-005Q).
+const REMOVE_COMPATIBILITY_EVIDENCE_SQL = `
+with removed as (
+  delete from library.local_relation_compatibility_state state
+  using library.libraries libraries
+  join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
+  where state.library_id = libraries.id and libraries.library_kind = 'local'
+  returning state.library_id
+)
+select count(*) from removed;
+`;
+
+// One statement on the case's own isolated database (setup only); returns psql's single-value output.
+async function runIsolatedSetupStatement(statement, options = {}) {
+  const env = options.env || process.env;
+  const connection = resolveIsolatedE2ESetupConnection(env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL);
+  const childEnv = { ...env, PGCLIENTENCODING: 'UTF8' };
+  delete childEnv.PGDATABASE;
+  if (connection.password) childEnv.PGPASSWORD = connection.password;
+  const commands = resolvePsqlCommands(env, options.platform || process.platform);
+  const execute = options.execFileAsync || execFileAsyncDefault;
+  for (let index = 0; index < commands.length; index += 1) {
+    try {
+      const result = await execute(commands[index], [
+        '--no-psqlrc', '--quiet', '--tuples-only', '--no-align',
+        `--dbname=${connection.databaseTarget}`,
+        '--set=ON_ERROR_STOP=1', '--command', statement,
+      ], { encoding: 'utf8', env: childEnv, windowsHide: true });
+      return String(result.stdout || '').trim();
+    } catch (error) {
+      if (error?.code !== 'ENOENT' || index === commands.length - 1) throw error;
+    }
+  }
+  throw new Error('No PostgreSQL client command was available.');
+}
+
+export async function removeRelationCompatibilityEvidence(options = {}) {
+  const removed = Number.parseInt(await runIsolatedSetupStatement(REMOVE_COMPATIBILITY_EVIDENCE_SQL, options), 10);
+  if (removed !== 1) throw new Error(`Expected one library's compatibility evidence; removed ${removed || 0}.`);
+  return removed;
+}
+
+// The Loose Tracks store as a deploy finds it before migration 0300's rebuild: its rows without their artist
+// scope keys and its builder version older, so the next start rebuilds every row.
+const RESET_LOOSE_TRACK_STORE_TO_PRE_0300_SQL = `
+with rows_reset as (
+  update library.non_album_track_rows set scope_keys = '{}' returning 1
+), state_reset as (
+  update library.non_album_track_store_state set builder_version = 2 returning 1
+)
+select (select count(*) from state_reset) || ' ' || (select count(*) from rows_reset);
+`;
+
+export async function resetLooseTrackStoreToPre0300(options = {}) {
+  const [states, rows] = (await runIsolatedSetupStatement(RESET_LOOSE_TRACK_STORE_TO_PRE_0300_SQL, options))
+    .split(/\s+/).map(value => Number.parseInt(value, 10));
+  if (states !== 1 || !(rows > 0)) throw new Error(`Expected one Loose Tracks store with rows; reset ${states} / ${rows}.`);
+  return rows;
+}
+
+// What the app's first start still has to build after a deploy: published relationships and gallery scopes.
+const FIRST_START_WORK_SQL = `
+select (select count(*) from library.local_relation_projection_state)
+  || ' ' || (select count(*) from library.gallery_membership_headers);
+`;
+
+// Read-only: the cold-start target's precondition that nothing but the deploy step has run.
+export async function readFirstStartWork(options = {}) {
+  const [relationStates, galleryHeaders] = (await runIsolatedSetupStatement(FIRST_START_WORK_SQL, options))
+    .split(/\s+/).map((value) => Number.parseInt(value, 10));
+  return { relationStates, galleryHeaders };
+}
+
+// Call only while the managed app is stopped (FTC-LOOSE-PREP-001P). Owner exceptions for many tracks, as Edit
+// Tags saves them, so the Loose Tracks store has tens of thousands of candidates, and the store as a builder
+// change leaves it: the next start rebuilds it while serving, long enough to watch its progress.
+export const LOOSE_TRACKS_BUILD_SCALE_TRACKS = 30000;
+const SEED_LOOSE_TRACKS_BUILD_SCALE_SQL = `
+with seeded as (
+  insert into library.exception_overrides (library_id, track_id, track_key, override_payload)
+  select t.library_id, t.id, t.track_key, '{"exception_type": "Interview"}'::jsonb
+  from library.local_tracks t
+  where not exists (select 1 from library.exception_overrides o where o.library_id = t.library_id and o.track_key = t.track_key)
+  order by t.id
+  limit ${LOOSE_TRACKS_BUILD_SCALE_TRACKS}
+  returning 1
+), outdated as (
+  update library.non_album_track_store_state set builder_version = 2 returning 1
+)
+select (select count(*) from seeded) || ' ' || (select count(*) from outdated);
+`;
+
+export async function seedLooseTracksBuildScale(options = {}) {
+  const [seeded, outdated] = (await runIsolatedSetupStatement(SEED_LOOSE_TRACKS_BUILD_SCALE_SQL, options))
+    .split(/\s+/).map((value) => Number.parseInt(value, 10));
+  if (seeded !== LOOSE_TRACKS_BUILD_SCALE_TRACKS || outdated !== 1) {
+    throw new Error(`Expected ${LOOSE_TRACKS_BUILD_SCALE_TRACKS} seeded loose tracks and one outdated store; got ${seeded} / ${outdated}.`);
+  }
+  return seeded;
+}

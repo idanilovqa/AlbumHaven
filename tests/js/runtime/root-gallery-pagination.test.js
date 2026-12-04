@@ -32,6 +32,20 @@ test('root page appends split artist albums without duplicates and preserves aut
   assert.equal(f.renders[0].semanticScrollOwnerGeneration, 7);
 });
 
+test('a cleared search showing the root gallery on the home surface pages it as the albums surface', async () => {
+  const f = fixture();
+  const asked = [];
+  f.context.buildApiUrl = view => { asked.push(view.surface_request); return '/view-data?surface=albums'; };
+  f.state.view.surface_request = 'home';
+  f.state.view.surface = { active: 'home' };
+  const request = f.context.loadNextRootGalleryPage();
+  assert.equal(f.pending.length, 1);
+  assert.match(f.pending[0].url, /gallery_cursor=page-1/);
+  assert.deepEqual(asked, ['albums']);
+  f.pending[0].resolve(page([{ artist: 'B', albums: [{ key: 'b1' }] }]));
+  assert.equal(await request, true);
+});
+
 test('forward continuation preserves anchored backward-page ownership', async () => {
   const f = fixture();
   f.state.view.gallery_page = {
@@ -160,6 +174,26 @@ test('stale cursor recovery retains the mounted artist window instead of returni
   assert.equal(await request, true);
   assert.equal(recoveryUrl.searchParams.get('gallery_anchor_artist'), 'Hamster Theater');
   assert.equal(recoveryUrl.searchParams.has('gallery_cursor'), false);
+});
+
+// FTC-TAGS-050 (debug run 46259864442): a continuation in flight when a save committed came back 409, the
+// recovered window replaced the artists above the viewport, and without the held leading space the gallery
+// jumped from 15848 to 3255, moving the saved album out of place.
+test('stale cursor recovery holds the scroll position as a window refresh does', async () => {
+  const f = fixture();
+  f.scroll.scrollTop = 300;
+  f.context.fetch = (url, options) => new Promise(resolve => f.pending.push({ url, options, resolve }));
+  f.context.renderView = options => f.renders.push(options);
+  const request = f.context.loadNextRootGalleryPage();
+  f.pending[0].resolve({ status: 409, ok: false, json: async () => ({ restart_required: true }) });
+  await new Promise(resolve => setImmediate(resolve));
+  f.pending[1].resolve({
+    status: 200, ok: true,
+    json: async () => page(f.state.view.artist_groups, { gallery_page: { revision: 'r2', has_more: false, next_cursor: null } }),
+  });
+  assert.equal(await request, true);
+  assert.equal(f.renders.at(-1).holdGalleryScrollTop, true);
+  assert.equal(f.renders.at(-1).preserveScroll, true);
 });
 
 test('stale cursor recovery rejects later continuation churn without restarting again', async () => {
@@ -506,6 +540,41 @@ function deepRootGallery(f, artists, visibleIndex) {
   f.context.renderView = options => f.renders.push(options);
 }
 
+test('reverse prefetch stops when a prepend fails to move the viewport, until the user scrolls', async () => {
+  // Owner regression (TO/DIE/FOR, empty search, Home): every prepend left the
+  // viewport at the top, so earlier artists streamed in one page after another.
+  const f = fixture();
+  let userScrollGeneration = 7;
+  f.context.virtualGrid.getUserScrollIntentGeneration = () => userScrollGeneration;
+  f.scroll.clientHeight = 754;
+  f.scroll.scrollHeight = 20000;
+  f.scroll.scrollTop = 0;
+  f.state.view.gallery_page = { ...f.state.view.gallery_page, previous_cursor: 'p1', has_previous: true };
+  const prepend = async (cursor, nextCursor) => {
+    const loading = f.context.loadPreviousRootGalleryPage();
+    assert.equal(f.pending.length, 1, `previous page ${cursor} must be requested`);
+    f.pending.shift().resolve(page([{ artist: `Earlier ${cursor}`, albums: [{ key: cursor }] }], {
+      gallery_page: { revision: 'r1', previous_cursor: nextCursor, has_previous: true },
+    }));
+    assert.equal(await loading, true);
+  };
+
+  await prepend('p1', 'p2');
+  f.scroll.scrollHeight += 2500; // rendered above the viewport...
+  f.scroll.scrollTop += 2500; // ...and the anchor kept the same cards in view
+  await prepend('p2', 'p3');
+  f.scroll.scrollHeight += 2500; // rendered, but the viewport stayed at the top
+  assert.equal(await f.context.loadPreviousRootGalleryPage(), false, 'a stalled prepend must not chain');
+  assert.equal(f.pending.length, 0);
+
+  userScrollGeneration += 1; // a real user scroll near the top resumes loading
+  f.scroll.scrollTop = 10;
+  const resumed = f.context.loadPreviousRootGalleryPage();
+  assert.equal(f.pending.length, 1);
+  f.pending.shift().resolve(page([], { gallery_page: { revision: 'r1', previous_cursor: null, has_previous: false } }));
+  await resumed;
+});
+
 const windowAround = (anchor, extra = {}) => page(
   Array.from({ length: 50 }, (_, offset) => ({ artist: `Fresh ${anchor} ${offset}`, albums: [{ key: offset === 16 ? `retained-${anchor}` : `fresh-${anchor}-${offset}` }] })),
   { gallery_page: { revision: 'r2', has_more: true, next_cursor: 'after-window', has_previous: true, previous_cursor: 'before-window', anchor_artist: `Retained ${anchor}`, anchor_offset: anchor, anchor_group_artist: `Retained ${anchor}` }, ...extra },
@@ -550,4 +619,16 @@ test('stale cursor recovery anchors at the nearest surviving neighbour of a dele
   };
   assert.equal(await f.context.loadNextRootGalleryPage(), true);
   assert.deepEqual(anchors, ['Retained 150', 'Retained 151']);
+});
+test('the startup continuation waits for the first idle period after the initial render, then fills the viewport', async () => {
+  const f = fixture(); f.scroll.scrollHeight = 300;
+  const idle = [];
+  f.context.window.requestIdleCallback = (callback, options) => { idle.push({ callback, options }); return idle.length; };
+  f.context.holdRootGalleryContinuationUntilIdle();
+  assert.equal(await f.context.loadNextRootGalleryPage(), false, 'held while the first artwork renders');
+  assert.equal(f.pending.length, 0);
+  assert.deepEqual(idle.map(({ options }) => options.timeout), [500], 'the hold never outlasts half a second');
+  idle[0].callback();
+  assert.equal(f.pending.length, 1, 'the idle release requests the continuation at once');
+  assert.match(f.pending[0].url, /gallery_cursor=page-1/);
 });

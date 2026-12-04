@@ -9,7 +9,8 @@ for (const palette of ['black', 'parchment-pine']) {
     await phone.browseArtist();
     await phone.selectView('cards');
     await phone.familyButton.tap();
-    await phone.activateUncoveredArtwork(phone.familyPanel);
+    // Owner-approved 2026-11-30: the family panel is a drawer; a tap beside it only closes it (FTC-MOBILE-DISMISS-001).
+    await phone.dismissOverAlbumAndOpenOnNextTap(phone.familyPanel);
     await phone.backButton.tap();
     await phone.libraryButton.tap();
     await phone.expectSelectedAccent(phone.activeArtist);

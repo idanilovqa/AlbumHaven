@@ -5,8 +5,12 @@ from music_app.services.log_history import history_scope_for_request, normalize_
 from music_app.services.loops import project_loop_for_client, project_loop_order_for_client
 
 import logging
+import hashlib
+import json
+import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlencode
 from collections.abc import Iterable, Mapping
 
 from fastapi import APIRouter, Query, Request
@@ -45,8 +49,11 @@ from music_app.services.album_identity_lineage_postgres import (
 from music_app.services.library_indexing import resolve_scan_stage_elapsed_seconds
 from music_app.services.library_browse_postgres import (
     GalleryProjectionPending, PostgresLibraryBrowseRepository, SearchProjectionPending, build_transient_root_gallery_page,
+    is_library_browse_postgres_available, problematic_detail_folders,
 )
 from music_app.services.library_watch_health import LibraryWatchHealthService
+from music_app.services import deferred_missing_marks, problematic_index
+from music_app.services.private_track_search import build_private_track_search_contract
 from music_app.services.library_warning_dismissals import PostgresLibraryWarningDismissals, warning_token
 from music_app.routes.bounded_json import read_bounded_json_object, JSONBodyTooLarge
 from music_app.routes.musicbrainz_enrichment_asgi import (
@@ -68,6 +75,9 @@ from music_app.services.view_payloads import (
     project_missing_album_actions,
 )
 from music_app.services.client_surfaces import resolve_client_surface_class
+from music_app.services.playlist_read_seams import build_view_surface_payload
+from music_app.services.recent_listen_read_seams import build_recent_listen_payloads
+from music_app.services.shell_layout_seams import build_shell_layout_payload
 from music_app.services.track_references import track_path_for_actor
 from music_app.services.database_identity import load_database_identity_status
 from config import PERSISTENCE_BACKEND_POSTGRES
@@ -119,12 +129,26 @@ def _project_missing_album_actions_for_request(
         ("library.inventory.manage", "library.files.edit_tags", "library.rules.manage", "library.files.open_location", "library.covers.fetch", "library.paths.read"),
     )
 
+    can_read_paths = bool(allowed_actions.as_payload().get("library.paths.read"))
+
     def visit(value: object) -> None:
         if isinstance(value, dict):
+            if "track_problem_rows" in value and "album_problem_rows" in value:
+                # An open Problematic Files entry names its folders to path readers only.
+                value.pop("album_folders", None)
+                if can_read_paths:
+                    value.update(problematic_detail_folders(value))
             if isinstance(value.get("duplicate_sources"), list):
                 value["duplicate_source_count"] = len(value["duplicate_sources"])
                 if not allowed_actions.as_payload().get("library.paths.read"):
                     value["duplicate_sources"] = []
+            if not can_read_paths:
+                # An album's folders serve only Open in File Explorer, which needs path reading too.
+                value.pop("open_directory_paths", None)
+                for key in ("non_album_tracks", "library_non_album_tracks"):
+                    for track in value.get(key) or ():
+                        if isinstance(track, dict):
+                            track.pop("display_path", None)
             if "suggested_edits" in value or (
                 "album_id" in value and value.get("key") and "album_artist" in value
             ):
@@ -455,6 +479,20 @@ async def status(request: Request) -> JSONResponse:
             payload["scan_in_progress"] = True
             payload["scan_phase"] = "discovering"
             payload["scan_mode"] = "background"
+    # Test harnesses wait for this with scans and relations: Problematic Files answers from
+    # its index only once the one-time backfill and queued album evaluations are done.
+    # Status stays observational without the library database: no index, nothing in progress.
+    repository = (
+        PostgresLibraryBrowseRepository(_app_config(request))
+        if is_library_browse_postgres_available(_app_config(request)) else None
+    )
+    payload["problematic_index_in_progress"] = problematic_index.in_progress(repository) if repository else False
+    # A failed whole-library backfill parks until the owner's explicit retry; it is shown, never rerun on a timer.
+    payload["problematic_index_parked"] = problematic_index.parked_backfill(repository) if repository else None
+    # The Loose Tracks page's "Preparing Loose Tracks… N%" note follows this through the existing status poll.
+    payload["loose_tracks_preparation"] = (
+        await run_in_threadpool(repository.loose_tracks_preparation) if repository else None
+    )
     payload["watcher_health"] = await run_in_threadpool(
         _project_library_watch_health_for_request,
         request,
@@ -543,6 +581,8 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "scan_mode": str(library_state.get("scan_mode") or "idle"),
         "scan_outcome": str(library_state.get("scan_outcome") or "idle"),
         "relations_in_progress": bool(library_state.get("relations_in_progress")),
+        # Save and index's reconciliation of the changed roots (owner, 2026-12-01: only changed folders).
+        "roots_reconciling": bool(library_state.get("roots_reconciling")),
         "relations_processed": int(library_state.get("relations_processed") or 0),
         "relations_total": int(library_state.get("relations_total") or 0),
         "relations_percent": _state_percent(
@@ -561,8 +601,11 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             "duration_ms": float(library_state.get("relation_projection_duration_ms") or 0.0),
         },
         "pending_cover_refresh_after_scan": bool(library_state.get("pending_cover_refresh_after_scan")),
+        # A full scan's files not found are marked missing after it reports done (deferred_missing_marks).
+        "missing_marks_in_progress": deferred_missing_marks.in_progress(),
         "last_scan_display": format_timestamp(float(library_state.get("last_scan") or 0.0)),
         "last_error": library_state.get("last_error"),
+        "covers_last_error": library_state.get("covers_last_error"),
         "album_total": len(browse_state.get("albums", []) or []),
         "inventory_mutation_revision": int(
             library_state.get("inventory_mutation_revision") or 0
@@ -591,6 +634,19 @@ def _transient_scan_view_response(
         _transient_view_album_payloads(payload),
     )
     _log_view_data_request_from_asgi(request, payload, request_started_at)
+    _project_missing_album_actions_for_request(request, payload)
+    return JSONResponse(payload)
+
+
+@router.get("/library/loose-tracks")
+def library_loose_tracks(request: Request) -> JSONResponse:
+    """Loose Tracks without the gallery the full view-data response carries."""
+    if not is_library_browse_postgres_available(_app_config(request)):
+        return JSONResponse({"ok": False, "error": "Loose Tracks needs the Postgres library."}, status_code=409)
+    payload = PostgresLibraryBrowseRepository(_app_config(request)).build_library_loose_tracks_payload(
+        query_params=request.query_params,
+    )
+    payload["inventory_mutation_revision"] = int(_library_state(request).get("inventory_mutation_revision") or 0)
     _project_missing_album_actions_for_request(request, payload)
     return JSONResponse(payload)
 
@@ -651,9 +707,16 @@ def view_data(request: Request) -> JSONResponse:
         return _transient_scan_view_response(request, browse_state)
 
     if _is_postgres_root_sidebar_request(request):
-        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_sidebar_payload(
-            query_params=request.query_params,
-        )
+        try:
+            payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_sidebar_payload(
+                query_params=request.query_params,
+            )
+        except (GalleryProjectionPending, SearchProjectionPending):
+            # A selected page's sidebar follow-up retries this (fetchRetryingPendingProjection) until it is built.
+            return JSONResponse(
+                {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
+                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
         _project_missing_album_actions_for_request(request, payload)
         return JSONResponse(payload)
@@ -669,22 +732,10 @@ def view_data(request: Request) -> JSONResponse:
                     query_params=request.query_params,
                 )
             except GalleryProjectionPending:
-                # The selected gallery never waits for the root header's rebuild: the sidebar route's own
-                # builder, which needs no header, answers instead.
-                try:
-                    root_sidebar_payload = repository.build_root_sidebar_payload(
-                        query_params=request.query_params,
-                    )
-                except (GalleryProjectionPending, SearchProjectionPending):
-                    return JSONResponse(
-                        {
-                            "ok": False,
-                            "code": "gallery_projection_pending",
-                            "error": "Gallery is being prepared.",
-                        },
-                        status_code=503,
-                        headers={"Retry-After": "1", "Cache-Control": "no-store"},
-                    )
+                # The selected gallery never waits for the root header's rebuild: the page shows it now
+                # and asks for the sidebar next, from the root sidebar route, which needs no header.
+                root_sidebar_payload = {}
+                payload["root_sidebar_followup_endpoint"] = _root_sidebar_followup_endpoint(request)
             payload.update(
                 {
                     field: root_sidebar_payload[field]
@@ -699,6 +750,12 @@ def view_data(request: Request) -> JSONResponse:
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
         _project_missing_album_actions_for_request(request, payload)
         return JSONResponse(compact_selected_artist_wire_payload(payload))
+    if _is_postgres_search_loose_tracks_prefetch_request(request):
+        payload = PostgresLibraryBrowseRepository(
+            _app_config(request)
+        ).build_library_loose_tracks_payload(query_params=request.query_params)
+        payload["inventory_mutation_revision"] = request_inventory_mutation_revision
+        return JSONResponse(payload)
     if _is_postgres_album_search_request(request):
         request_started_at = time.perf_counter()
         query = str(request.query_params.get("q") or "").strip()
@@ -715,8 +772,7 @@ def view_data(request: Request) -> JSONResponse:
                 library_state=_postgres_browse_library_state(request),
             )
         except SearchProjectionPending:
-            from music_app.services.gallery_projection_postgres import schedule_gallery_projection_refresh
-            schedule_gallery_projection_refresh(_app_config(request))
+            # The relation projection's owners (startup, scans, the watcher, tag saves) prepare it (6.5).
             return JSONResponse(
                 {"ok": False, "code": "search_projection_pending",
                  "error": "Artist relationships are being prepared."},
@@ -760,17 +816,19 @@ def view_data(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
+# The root view's own parameters: they choose which root sidebar a selected page sits in.
+_ROOT_SIDEBAR_VIEW_PARAMS = ("gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent", "category")
+
+
+def _root_sidebar_followup_endpoint(request: Request) -> str:
+    """The root sidebar request for this page's root view (`_is_postgres_root_sidebar_request`)."""
+    params = [("surface", "albums"), ("payload_tier", "sidebar")]
+    params += [(key, value) for key, value in request.query_params.multi_items() if key in _ROOT_SIDEBAR_VIEW_PARAMS]
+    return f"/view-data?{urlencode(params)}"
+
+
 def _is_postgres_root_sidebar_request(request: Request) -> bool:
-    allowed_root_sidebar_params = {
-        "gallery_offset",
-        "payload_tier",
-        "surface",
-        "gallery_scope",
-        "gallery_display",
-        "gallery_display_mode",
-        "gallery_scale_percent",
-        "category",
-    }
+    allowed_root_sidebar_params = {"gallery_offset", "payload_tier", "surface", *_ROOT_SIDEBAR_VIEW_PARAMS}
     if any(str(key) not in allowed_root_sidebar_params for key in request.query_params.keys()):
         return False
     if str(request.query_params.get("payload_tier") or "").strip().casefold() != "sidebar":
@@ -839,6 +897,7 @@ def _unsupported_postgres_selected_artist_browse_response(request: Request) -> J
 def _is_postgres_album_search_request(request: Request) -> bool:
     allowed_search_params = {
         "q",
+        "keep_artist",
         "payload_tier",
         "surface",
         "all_artists",
@@ -848,6 +907,8 @@ def _is_postgres_album_search_request(request: Request) -> bool:
         "gallery_scale_percent",
         "category",
         "omit_sidebar",
+        "include_non_album",
+        "include_library_wide_non_album",
     }
     if any(str(key) not in allowed_search_params for key in request.query_params.keys()):
         return False
@@ -861,6 +922,17 @@ def _is_postgres_album_search_request(request: Request) -> bool:
         return False
     selection = select_runtime_persistence_adapter("library_browse", _app_config(request))
     return selection.effective_backend == PERSISTENCE_BACKEND_POSTGRES
+
+
+def _is_postgres_search_loose_tracks_prefetch_request(request: Request) -> bool:
+    params = request.query_params
+    return (
+        _is_postgres_album_search_request(request)
+        and not str(params.get("payload_tier") or "").strip()
+        and _request_flag_value(params.get("omit_sidebar"))
+        and _request_flag_value(params.get("include_non_album"))
+        and _request_flag_value(params.get("include_library_wide_non_album"))
+    )
 
 
 def _is_postgres_album_search_candidate(request: Request) -> bool:
@@ -977,64 +1049,167 @@ def _query_requires_file_backed_search_semantics(query: str) -> bool:
     normalized = str(query or "").strip()
     if not normalized:
         return True
-    for token in normalized.split():
+    malformed_quotes = False
+    try:
+        tokens = shlex.split(normalized)
+    except ValueError:
+        malformed_quotes = True
+        tokens = normalized.split()
+    grammar = build_private_track_search_contract()["grammar"]
+    for token in tokens:
+        if malformed_quotes:
+            token = token.strip("\"'\\")
         candidate = token[1:] if token.startswith("-") else token
+        if malformed_quotes:
+            candidate = candidate.strip("\"'\\")
         if "%" in candidate or "_" in candidate:
             return True
-        if candidate.startswith("#"):
+        if candidate.startswith("#") or candidate in grammar["shortcut_tokens"]:
             return True
-        field, _, value = candidate.partition(":")
-        if field and value:
+        field_name, separator, _value = candidate.partition(":")
+        if separator and field_name.casefold() in grammar["field_terms"]:
             return True
     return False
 
 
+_HOME_POSTGRES_PARAMS = frozenset({
+    "gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent",
+    "category", "omit_sidebar", "include_non_album", "include_library_wide_non_album",
+    "client_surface", "client_surface_class", "source_totals",
+})
+
+
 @router.get("/home-data")
-def home_data(request: Request) -> JSONResponse:
+async def home_data(request: Request) -> JSONResponse:
+    # Every builder below is synchronous library work. Running it on the event
+    # loop stalled every other request (search, covers, status) until it ended.
+    request_started_at = time.perf_counter()
+    try:
+        payload = await run_in_threadpool(_build_home_data_payload, request, request_started_at)
+    except GalleryProjectionPending:
+        return JSONResponse(
+            {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
+            status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
+        )
+    if isinstance(payload, JSONResponse):
+        return payload
+    return JSONResponse(payload)
+
+
+def _build_home_data_payload(
+    request: Request, request_started_at: float | None = None,
+) -> dict[str, object] | JSONResponse:
+    payload = _compose_home_data_payload(request)
+    # The request log is a Postgres write, so it is written here, off the event loop (freeze guard BI-08).
+    if request_started_at is not None and not isinstance(payload, JSONResponse):
+        _log_view_data_request_from_asgi(request, payload, request_started_at)
+    return payload
+
+
+def _compose_home_data_payload(request: Request) -> dict[str, object] | JSONResponse:
+    library_state = _library_state(request)
+    # An active scan keeps its transient sidebar; only source totals read Postgres then.
+    if (
+        (
+            _request_flag_value(request.query_params.get("source_totals"))
+            or not library_state.get("scan_in_progress")
+        )
+        and select_runtime_persistence_adapter(
+            "library_browse", _app_config(request)
+        ).effective_backend
+        == PERSISTENCE_BACKEND_POSTGRES
+    ):
+        return _build_postgres_home_payload(request)
+    # The legacy builder needs the in-memory library; answer pending while the
+    # background owner publishes it instead of hydrating on the request.
     if (pending := _library_hydration_pending_for_asgi(request)) is not None:
         return pending
-    request_started_at = time.perf_counter()
-    library_state = _library_state(request)
-    browse_state = resolve_active_scan_browse_state(library_state)
-    payload = build_home_payload(
+    return build_home_payload(
         query_args=_AsgiQueryArgs(request.query_params),
         config=_app_config(request),
         logger=_app_logger(request),
-        library_state=browse_state,
-        client_surface_class=resolve_client_surface_class(
-            request.query_params.get("client_surface")
-            or request.query_params.get("client_surface_class")
-            or request.headers.get("X-Album-Haven-Client-Surface")
-            or request.headers.get("X-Album-Haven-Client-Surface-Class")
-        ),
+        library_state=resolve_active_scan_browse_state(library_state),
+        client_surface_class=_home_client_surface_class(request),
     )
-    if not library_state.get("scan_in_progress"):
-        selection = select_runtime_persistence_adapter("library_browse", _app_config(request))
-        if selection.effective_backend == PERSISTENCE_BACKEND_POSTGRES:
-            omit_sidebar = _request_flag_value(request.query_params.get("omit_sidebar"))
-            repository = PostgresLibraryBrowseRepository(_app_config(request))
-            payload_builder = (
-                repository.build_root_counts_payload
-                if omit_sidebar
-                else repository.build_root_sidebar_payload
-            )
-            root_sidebar_payload = payload_builder(query_params=request.query_params)
-            authoritative_fields = [
-                "artist_count",
-                "album_count",
-                "show_all_artists_sidebar_link",
-            ]
-            if not omit_sidebar:
-                authoritative_fields.insert(0, "artists_sidebar")
-            payload.update(
-                {
-                    field: root_sidebar_payload[field]
-                    for field in authoritative_fields
-                    if field in root_sidebar_payload
-                }
-            )
-    _log_view_data_request_from_asgi(request, payload, request_started_at)
-    return JSONResponse(payload)
+
+
+def _home_client_surface_class(request: Request) -> str:
+    return resolve_client_surface_class(
+        request.query_params.get("client_surface")
+        or request.query_params.get("client_surface_class")
+        or request.headers.get("X-Album-Haven-Client-Surface")
+        or request.headers.get("X-Album-Haven-Client-Surface-Class")
+    )
+
+
+def _build_postgres_home_payload(request: Request) -> dict[str, object]:
+    """Home is a shell over the bounded Postgres root, never a whole-library rebuild.
+
+    The legacy builder computed every root artist group and every loose-track
+    candidate (over two minutes at library scale) only to discard the groups.
+    """
+    from starlette.datastructures import QueryParams
+
+    config = _app_config(request)
+    repository = PostgresLibraryBrowseRepository(config)
+    if _request_flag_value(request.query_params.get("source_totals")):
+        inventory_mutation_revision = int(
+            _library_state(request).get("inventory_mutation_revision") or 0
+        )
+        payload = repository.build_root_source_totals_payload()
+        payload["inventory_mutation_revision"] = inventory_mutation_revision
+        return payload
+    omit_sidebar = _request_flag_value(request.query_params.get("omit_sidebar"))
+    root_params = QueryParams([
+        ("surface", "albums"),
+        ("gallery_page_size", "1"),
+        *(
+            (key, value)
+            for key, value in request.query_params.multi_items()
+            if key in _HOME_POSTGRES_PARAMS and key not in {"client_surface", "client_surface_class"}
+        ),
+    ])
+    payload = repository.build_root_startup_preview_payload(
+        query_params=root_params,
+        library_state=_postgres_browse_library_state(request),
+    )
+    payload.pop("gallery_page", None)
+    payload.update({
+        "surface": build_view_surface_payload("home"),
+        "shell_layout": build_shell_layout_payload(
+            active_surface="home", selected_artist="", local_tree_submode="",
+        ),
+        "artist_groups": [],
+        "primary_artist_groups": [],
+        "family_artist_groups": [],
+        "selected_artist": "",
+        "all_artists_active": False,
+        "payload_tier": "full",
+        "initial_view_partial": False,
+    })
+    if omit_sidebar and _request_flag_value(request.query_params.get("include_non_album")):
+        # Loose Tracks reads only its tracks from this follow-up. Counts,
+        # hydration and recent-listen matching over every track froze it.
+        payload.pop("artists_sidebar", None)
+        return payload
+    sidebar_payload = (
+        repository.build_root_counts_payload(query_params=request.query_params)
+        if omit_sidebar
+        else repository.build_root_sidebar_payload(query_params=request.query_params)
+    )
+    for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link"):
+        if field in sidebar_payload and (field != "artists_sidebar" or not omit_sidebar):
+            payload[field] = sidebar_payload[field]
+    if omit_sidebar:
+        payload.pop("artists_sidebar", None)
+    # Recent listens match the in-memory albums; an unpublished inventory only
+    # queues the background hydration owner, never hydrates on this request.
+    _library_hydration_pending_for_asgi(request)
+    payload.update(build_recent_listen_payloads(config, _library_state(request).get("albums", []) or []))
+    payload["inventory_mutation_revision"] = int(
+        _library_state(request).get("inventory_mutation_revision") or 0
+    )
+    return payload
 
 
 @router.get("/album-details")
@@ -1124,6 +1299,18 @@ async def album_details(request: Request) -> JSONResponse:
                 )
             except (RuntimeError, OSError):
                 lineage = {"status": "unresolved", "album": None, "choices": []}
+            if lineage["status"] == "split" and album_id is not None and album_key:
+                surviving_album = next(
+                    (
+                        choice
+                        for choice in lineage["choices"]
+                        if choice.get("album_id") == album_id
+                        and choice.get("album_key") == album_key
+                    ),
+                    None,
+                )
+                if surviving_album is not None:
+                    lineage = {"status": "resolved", "album": surviving_album, "choices": []}
             if lineage["status"] == "split":
                 return JSONResponse(
                     {
@@ -1190,6 +1377,8 @@ async def album_details(request: Request) -> JSONResponse:
             _app_config(request),
             payload,
         )
+        if _positive_album_id(payload.get("album_id")):
+            await run_in_threadpool(_attach_additional_artworks, request, payload)
         _project_missing_album_actions_for_request(request, payload)
         return JSONResponse({"ok": True, "album": payload})
 
@@ -1223,6 +1412,27 @@ def _file_backed_album_details_response(
         _apply_transient_scan_album_rating_overlays(request, [payload])
     _project_missing_album_actions_for_request(request, payload)
     return JSONResponse({"ok": True, "album": payload})
+
+
+def _positive_album_id(value: object) -> int:
+    try:
+        album_id = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return album_id if album_id > 0 else 0
+
+
+def _attach_additional_artworks(request: Request, payload: dict[str, object]) -> None:
+    """Add the album's extra artboxes; Album Details still opens if they cannot be read."""
+    from music_app.services.album_additional_artworks_postgres import AlbumAdditionalArtworkRepository
+
+    album_id = _positive_album_id(payload.get("album_id"))
+    try:
+        payload["additional_artworks"] = AlbumAdditionalArtworkRepository(_app_config(request)).list_for_album(
+            album_id=album_id,
+        )
+    except Exception:
+        _app_logger(request).exception("Additional artworks could not be read for album %s", album_id)
 
 
 def _should_use_postgres_album_detail_path(
@@ -1286,23 +1496,102 @@ def _unsupported_postgres_non_album_modal_response(
     )
 
 
+def _problematic_artist_page(
+    loaded_items: list[dict[str, object]], *, limit: int | None, cursor: str,
+) -> dict[str, object] | JSONResponse:
+    """One page of the owner's Artist rows, in name order, behind a fingerprinted cursor."""
+    sort_key = lambda item: (
+        str(item.get("name") or "").lower(),
+        str(item.get("album_artist") or "").lower(),
+        str(item.get("year") or ""),
+        str(item.get("key") or "").lower(),
+    )
+    artist_items = sorted(loaded_items, key=sort_key)
+    fingerprint = hashlib.sha256(json.dumps(
+        [(item.get("key"), item.get("problem_reasons")) for item in artist_items],
+        sort_keys=True,
+        default=str,
+    ).encode("utf-8")).hexdigest()[:16]
+    after = None
+    cursor_restarted = False
+    if cursor:
+        try:
+            cursor_payload = json.loads(cursor)
+            if cursor_payload.get("fingerprint") == fingerprint:
+                after = tuple(str(value) for value in cursor_payload["after"])
+            else:
+                cursor_restarted = True
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+            return JSONResponse({"error": "Invalid Problematic Files Artist cursor."}, status_code=422)
+    remaining = [item for item in artist_items if after is None or sort_key(item) > after]
+    page_limit = limit or 50
+    page_items = remaining[:page_limit]
+    has_more = len(remaining) > page_limit
+    next_cursor = json.dumps({
+        "fingerprint": fingerprint,
+        "after": list(sort_key(page_items[-1])),
+    }, separators=(",", ":")) if has_more and page_items else ""
+    return {
+        "items": page_items,
+        "count": len(page_items),
+        "complete": not has_more,
+        "has_more": has_more,
+        "next_cursor": next_cursor,
+        "cursor_restarted": cursor_restarted,
+    }
+
+
 @router.get("/utilities/problematic-files")
 def utilities_problematic_files(
     request: Request,
     limit: int | None = Query(default=None, ge=1, le=200),
+    q: str = Query(default="", max_length=200),
+    artists: bool = Query(default=False),
+    cursor: str = Query(default="", max_length=1000),
+    reason: list[str] = Query(default=[]),
 ) -> JSONResponse:
+    # Problem filters, as the filter menu names them: only albums with one of them.
+    reasons = tuple(sorted({value.strip() for value in reason if value.strip()}))
     if _is_postgres_utility_projection_request(request):
+        if artists:
+            artist_page = _problematic_artist_page(load_problematic_artist_items(request), limit=limit, cursor=cursor)
+            if isinstance(artist_page, JSONResponse):
+                return artist_page
+            return JSONResponse(_attach_library_watch_health(request, artist_page))
         repository = PostgresLibraryBrowseRepository(_app_config(request))
-        # The owner's Artist rows load beside the page, adding no readiness time.
+        if limit is not None and not q.strip():
+            # The first page also carries the first page of Artist rows, so their filters arrive
+            # with the album filters; the client keeps one row per key when Artist paging repeats them.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                artist_items = None if cursor or reasons else pool.submit(load_problematic_artist_items, request)
+                try:
+                    payload = repository.build_problematic_files_page(limit=limit, cursor=cursor, reasons=reasons)
+                except ValueError as error:
+                    return JSONResponse({"error": str(error)}, status_code=422)
+                _project_missing_album_actions_for_request(request, payload)
+                if artist_items is not None:
+                    first_artists = _problematic_artist_page(artist_items.result(), limit=limit, cursor="")
+                    project_artist_problems_into_problematic_files(request, payload, first_artists["items"])
+            return JSONResponse(_attach_library_watch_health(request, payload))
+        # Artist rows have their own bounded client owner. Search combines those
+        # already-loaded rows locally, keeping this request on the SQL search path.
         with ThreadPoolExecutor(max_workers=1) as pool:
-            artist_items = pool.submit(load_problematic_artist_items, request)
-            payload = (
-                repository.build_problematic_files_page(limit=limit)
-                if limit is not None
-                else repository.build_problematic_files_payload()
-            )
+            artist_items = None if q.strip() else pool.submit(load_problematic_artist_items, request)
+            if q.strip():
+                try:
+                    payload = repository.build_problematic_files_search(
+                        q,
+                        limit=limit or 50,
+                        cursor=cursor,
+                        reasons=reasons,
+                    )
+                except ValueError as error:
+                    return JSONResponse({"error": str(error)}, status_code=422)
+            else:
+                payload = repository.build_problematic_files_payload()
             _project_missing_album_actions_for_request(request, payload)
-            project_artist_problems_into_problematic_files(request, payload, artist_items.result())
+            if artist_items is not None:
+                project_artist_problems_into_problematic_files(request, payload, artist_items.result())
         return JSONResponse(_attach_library_watch_health(request, payload))
     if (pending := _library_hydration_pending_for_asgi(request)) is not None:
         return pending
@@ -1318,6 +1607,18 @@ def utilities_problematic_files(
 @router.get("/utilities/problematic-files/detail")
 def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
     album_key = str(request.query_params.get("album_key", "") or "")
+    track_path = str(request.query_params.get("track_path", "") or "")
+    if not album_key and track_path and _is_postgres_utility_projection_request(request):
+        payload = PostgresLibraryBrowseRepository(
+            _app_config(request)
+        ).build_problematic_file_detail_payload_for_track_path(track_path)
+        if payload is None:
+            return JSONResponse(
+                {"ok": False, "error": "Problematic album not found."},
+                status_code=404,
+            )
+        _project_missing_album_actions_for_request(request, payload)
+        return JSONResponse(payload)
     if not album_key:
         return JSONResponse({"ok": False, "error": "Missing album_key."}, status_code=400)
     if _is_postgres_utility_projection_request(request):
@@ -1406,7 +1707,7 @@ async def utilities_log_history(request: Request) -> JSONResponse:
     except Exception:
         logging.getLogger(__name__).warning('Operational history is unavailable')
         return JSONResponse({'ok': False, 'error': 'Operational history is unavailable'}, status_code=503)
-    actions = allowed_actions_for_request(request, ('library.logs.read', 'library.logs.export'))
+    actions = allowed_actions_for_request(request, ('library.logs.read', 'library.logs.export', 'library.relations.retry'))
     return JSONResponse({'ok': True, **snapshot, 'allowed_actions': actions.as_payload()}, headers={'Cache-Control': 'no-store'})
 
 

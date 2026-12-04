@@ -1453,6 +1453,7 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
   let initialRefreshBegins = 0;
   let fetchedEndpoint = null;
   let pageChecks = 0;
+  let continuationHolds = 0;
   const context = {
     window: {
       location: { href: 'http://localhost:5000/?artist=Broadcast' },
@@ -1471,6 +1472,7 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
     URL,
     isPagedRootGallery: () => pagedRoot,
     loadNextRootGalleryPage: () => { pageChecks += 1; },
+    holdRootGalleryContinuationUntilIdle: () => { continuationHolds += 1; },
     state: {
       ui: {},
       view: {
@@ -1582,18 +1584,31 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
     assert.equal(initialRefreshBegins, 0);
     assert.equal(fetchedEndpoint, null, 'complete root page must not trigger full hydration');
     assert.equal(context.state.awaitingInitialDataRefresh, false);
-    scheduledAnimationFrames.splice(0).forEach(frame => frame());
-    assert.equal(pageChecks, 0, "startup geometry must wait for the write frame");
     while (scheduledAnimationFrames.length) scheduledAnimationFrames.shift()();
-    assert.equal(pageChecks, 1, 'only the bounded viewport fill runs after initial render');
+    assert.equal(pageChecks, 0, 'the bounded viewport fill waits until the browser is idle after the first render');
+    assert.equal(continuationHolds, 1, 'only the bounded viewport fill is held for the initial render');
     assert.equal(completedViews.length, 1);
   } else {
     assert.equal(initialRefreshBegins, 1);
     assert.equal(fetchedEndpoint, '/view-data?artist=Broadcast');
     assert.equal(completedViews.length, 0);
     assert.equal(scheduledAnimationFrames.length, 0);
+    assert.equal(continuationHolds, 0);
   }
 });
+}
+
+for (const settings of ['', '?settings=appearance']) {
+  test(`standalone Settings entry opens Appearance only when requested: ${settings}`, () => {
+    const calls = [];
+    const entry = helperSource.slice(helperSource.indexOf('// Standalone admin pages link'));
+    vm.runInNewContext(entry, {
+      URL, window: { location: { href: 'https://albumhaven.example/' + settings } },
+      setUtilityActiveTab: tab => calls.push(tab),
+      openUtilityModal: () => calls.push('open'),
+    });
+    assert.deepEqual(calls, settings ? ['appearance', 'open'] : []);
+  });
 }
 
 // Request-capture contract (tests/ci/bounded-interactions.json): startup hydration resolves its

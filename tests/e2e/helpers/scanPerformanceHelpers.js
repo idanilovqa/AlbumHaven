@@ -10,7 +10,24 @@ export const SCAN_FIXTURE = Object.freeze({
   changedAlbumName: 'Album 001 Metadata Updated',
   cachedLastScanEpoch: 1609459200,
   cachedLastScanYearCandidates: Object.freeze(['2020', '2021']),
+  // scan-page: before start, albums 601-1000 lose their cover art and their files change (scanPerformanceApp.py).
+  scanPageCoverWorkAlbums: 400,
 });
+
+// Read-only: each post-scan cover refresh plan the managed scan app logged (its log copy, written by the runner).
+export function readCoverRefreshPlans(options = {}) {
+  const logPath = String(options.logPath || process.env.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  if (!logPath) throw new Error('ALBUM_HAVEN_SCAN_APP_LOG_PATH is required to read the scan app log.');
+  const source = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
+  return [...source.matchAll(
+    /Cover refresh background job selection queued=(\d+)(?: remembered_misses=\d+)?(?: not_albums=\d+)? user_owned=(\d+) scan_generation=(\d+) file_cache_entries=(\d+)/gu,
+  )].map((match) => ({
+    queued: Number(match[1]),
+    userOwned: Number(match[2]),
+    scanGeneration: Number(match[3]),
+    fileCacheEntries: Number(match[4]),
+  }));
+}
 
 export function expectBackgroundBrowseContinuity(observation) {
   expect(observation).not.toBeNull();

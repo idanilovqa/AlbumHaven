@@ -1,5 +1,19 @@
 import { assertCompactProblematicSummary } from '../helpers/problematicPayloadEvidence.js';
 import { expect, test } from '../support/performanceFixtures.js';
+import { setProblematicCompleteListHeld } from '../helpers/coverLookupProviderHelpers.js';
+import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
+import {
+  framesWhere,
+  recordProblematicRequests,
+  startProblematicFrameRecorder,
+} from '../helpers/problematicFrameRecorder.js';
+import {
+  chooseProblematicSearchWords,
+  chooseWordAcrossSubset,
+  rowsShowingWord,
+} from '../helpers/problematicSearchTokens.js';
 
 import {
   expectPostgresLibraryBrowseTelemetry,
@@ -7,6 +21,7 @@ import {
   expectTimingBudgetOutcome,
   formatTimingBudgetOutcome,
   measureProblematicFilesSettingsOpenWithNetworkEvidence,
+  measureUtilityTabSwitch,
   partitionProblematicFilesRuntimeLogs,
   performanceTimingBudget,
   readCompletedResponseDurationMs,
@@ -19,11 +34,33 @@ const READY_TARGET_MS = READY_BUDGET.targetMaximum;
 const READY_GRACE_MS = READY_BUDGET.graceMs;
 const SUMMARY_PATHNAME = '/utilities/problematic-files';
 const DETAIL_PATHNAME = '/utilities/problematic-files/detail';
+const PROBLEMATIC_PATHS = Object.freeze({ summaryPathname: SUMMARY_PATHNAME, detailPathname: DETAIL_PATHNAME });
+// The owner's own no-match search (BUGFIX-13), the list's page size and the generated library's row count.
+const NOTHING_WORD = 'attt';
+const PAGE_SIZE = 50;
+const LIBRARY_ROWS = 706;
+const QUIET_MS = 2000;
+const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('utility-problematic-files-isolated-postgres.searchReadyMs'));
+const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
+  'utility-problematic-files-isolated-postgres.problematicCachedReenterMs',
+));
+// Album-level problems have no track to name; every other type names its tracks and their values (BUGFIX-30).
+const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);
 
 test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
+  // The fixture library has no missing album, so the Missing Albums step owns one.
+  let missingAlbumFixture = null;
+  test.afterEach(async ({ context, managedAppLifecycle }) => {
+    const fixture = missingAlbumFixture;
+    missingAlbumFixture = null;
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle });
+  });
+
 
   test('Problematic Files renders populated Postgres summary and automatic detail', async ({
+    context,
     galleryActions,
+    managedAppLifecycle,
     page,
     problematicFilesFocusedLocalReport,
     settingsModalAppBarActions,
@@ -36,6 +73,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
     await stepLogger.step('Open the isolated production app root', async () => {
       await galleryActions.goto('/');
+      await utilityProblematicFilesActions.waitForIndexReady();
     });
 
     const networkEvidence = await stepLogger.step('Open Settings and wait for Problematic Files automatic detail', async () => (
@@ -66,11 +104,13 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     expect(summaryResponse.ok()).toBe(true);
     const summary = await summaryResponse.json();
     assertCompactProblematicSummary(summary);
-    assertCompactProblematicSummary(await networkEvidence.completeSummaryResponse.json());
-    expect(networkEvidence.summaryRequestCount, 'One bounded summary and one complete summary only').toBe(2);
+    // The list is paged (BUGFIX-14): opening reads its first page and never the complete list.
+    expect(networkEvidence.summaryRequestCount, 'One first page only').toBe(1);
     const firstSummary = summary.items[0];
     const detail = summary.initial_detail;
     let readinessOutcome;
+    let detailReadinessOutcome;
+    let missingAlbumReadinessOutcome;
 
     await stepLogger.step('Verify populated list, automatic detail, telemetry, layout, and timing ceiling', async () => {
       expectPostgresLibraryBrowseTelemetry(summary);
@@ -93,6 +133,130 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       expect(activeItem.meta).toBe([detailSummary.artist, detail.year].filter(Boolean).join(' · '));
       readinessOutcome = evaluateTimingBudget(readyMs, READY_BUDGET);
       expect(await utilityProblematicFilesActions.readErrorToastCount()).toBe(0);
+    });
+
+    await stepLogger.step('Measure a newly selected populated detail independently', async () => {
+      const detailLoads = await utilityProblematicFilesActions.startDetailLoadObservation();
+      const startedAt = performance.now();
+      const selected = await utilityProblematicFilesActions.selectListItemByIndex(1);
+      const selectedDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
+      detailReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      // Owner: one click loads and shows its album's detail once, and it stays (no second load or render
+      // when later list pages arrive).
+      const { detailRequests, detailContentRenders } = await detailLoads.finish();
+      expect(detailRequests).toEqual([selected.key]);
+      expect(detailContentRenders).toBe(1);
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).title).toBe(selectedDetail.title);
+      expect(selectedDetail.title, 'The selected PF detail must render its album title.').not.toBe('');
+      expect(selectedDetail.artist, 'The selected PF detail must render its artist.').not.toBe('');
+      expect(selectedDetail.problemReasons.length, 'The selected PF detail must render its problems.').toBeGreaterThan(0);
+    });
+
+    await stepLogger.step('Measure Missing Albums and keep its selected row stable', async () => {
+      // Create a uniquely named album, let the watcher index it, then remove its folder so the
+      // library keeps it as an explicit missing album. Timing starts only once it is listed.
+      const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      missingAlbumFixture = await createWatchedAlbumFixture({
+        artist: `PF Missing Artist ${token}`,
+        album: `PF Missing Album ${token}`,
+        year: 2003,
+        trackTitles: ['PF Missing First', 'PF Missing Second'],
+        ownedDirectoryName: 'problematic-files-missing-album',
+        context,
+        managedAppLifecycle,
+      });
+      const ownedAlbumReasons = async () => {
+        const response = await authenticatedPageGet(
+          page,
+          `/utilities/problematic-files?q=${encodeURIComponent(`PF Missing Album ${token}`)}&limit=50`,
+        );
+        const payload = await response.json();
+        return (payload.items || []).flatMap((item) => item.problem_reasons || []);
+      };
+      const ownedMissingAlbumCount = async () => (await ownedAlbumReasons())
+        .filter((reason) => reason === 'Album not found').length;
+      // The watcher must persist the album before its folder is removed.
+      await expect.poll(async () => {
+        const identity = await queryPersistedAlbumIdentity({
+          artist: `PF Missing Artist ${token}`, album: `PF Missing Album ${token}`, year: 2003,
+        });
+        return identity.track_counts;
+      }, {
+        message: 'The watcher must index the owned album before it is removed.',
+        timeout: 90000,
+        intervals: [500, 1000, 2000],
+      }).toEqual([2]);
+      // Two more albums of the same artist, so the Album not found list has rows below the first (PERF-MISSING-ALBUMS).
+      for (const suffix of ['B', 'C']) {
+        await missingAlbumFixture.createSiblingAlbum({
+          album: `PF Missing Album ${token} ${suffix}`, year: 2003, trackTitles: [`PF Missing ${suffix}`],
+        });
+        await expect.poll(async () => (await queryPersistedAlbumIdentity({
+          artist: `PF Missing Artist ${token}`, album: `PF Missing Album ${token} ${suffix}`, year: 2003,
+        })).track_counts, { timeout: 90000, intervals: [500, 1000, 2000] }).toEqual([1]);
+      }
+      // Main Library albums: only New Arrivals removes an untouched deleted album by itself
+      // (owner rule 2026-11-08, corrected 2026-11-18), so these stay listed as "Album not found".
+      missingAlbumFixture.deleteArtistFolder();
+      await expect.poll(async () => ownedAlbumReasons(), {
+        message: 'The server must report the removed owned album as Album not found.',
+        timeout: 120000,
+        intervals: [500, 1000, 2000],
+      }).toContain('Album not found');
+      await expect.poll(ownedMissingAlbumCount, {
+        message: 'The server must report all three removed owned albums as Album not found.',
+        timeout: 120000,
+        intervals: [500, 1000, 2000],
+      }).toBe(3);
+      await expect.poll(async () => utilityProblematicFilesActions.readProblemFilterValues(), {
+        message: 'The removed owned album must be listed as Album not found.',
+        timeout: 120000,
+        intervals: [500, 1000, 2000],
+      }).toContain('Album not found');
+      const startedAt = performance.now();
+      await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
+      const missingSelection = await utilityProblematicFilesActions.selectListItemByIndex(0);
+      const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
+      missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      expect(missingDetail.problemReasons).toContain('Album not found');
+
+      const activeBefore = await utilityProblematicFilesActions.readActiveListItem();
+      expect(activeBefore.key).toBe(missingSelection.key);
+      expect(activeBefore.title).toBe(missingDetail.title);
+      await utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterButton.click();
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterMenu).toBeVisible();
+      await utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterButton.click();
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection.problemFilterMenu).toBeHidden();
+      expect(await utilityProblematicFilesActions.readActiveListItem()).toEqual(activeBefore);
+      expect(
+        (await utilityProblematicFilesActions.readVisibleListItems()).some((item) => item.key === activeBefore.key),
+        'The selected missing-album row must remain in the list after its detail opens.',
+      ).toBe(true);
+
+      // PERF-MISSING-ALBUMS (owner, 11-11): the second row clicked stays selected and listed through a refresh
+      // of the open list, never jumping to the first. MISSING-ALBUM-REMOVE-RIGHTMOST: Remove from library last.
+      const secondMissing = await utilityProblematicFilesActions.selectListItemByIndex(1);
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Album not found');
+      const missingActions = await utilityProblematicFilesActions.readMissingAlbumActions();
+      expect(missingActions.map((action) => action.label)).toEqual(['Re-scan', 'Keep as missing', 'Remove from library']);
+      expect(Math.max(...missingActions.map((action) => action.right))).toBe(missingActions.at(-1).right);
+      const frames = await startProblematicFrameRecorder(utilityProblematicFilesActions.utilityProblematicFilesTab);
+      const refreshed = page.waitForResponse((response) => {
+        const params = new URL(response.url()).searchParams;
+        return new URL(response.url()).pathname === SUMMARY_PATHNAME && params.has('limit')
+          && !params.has('cursor') && !params.has('artists');
+      }, { timeout: 120000 });
+      // A new album makes the watcher publish, and the open list refreshes.
+      await missingAlbumFixture.createSiblingAlbum({
+        album: `PF Missing Album ${token} Refresh`, year: 2003, trackTitles: ['PF Missing Refresh'],
+      });
+      await refreshed;
+      await utilityProblematicFilesActions.waitForServerQueryAnswered();
+      const refreshFrames = await frames.finish();
+      expect(framesWhere(refreshFrames, (frame) => frame.activeKey !== secondMissing.key
+        || !frame.keys.includes(secondMissing.key)), 'the clicked row stays selected and listed').toEqual([]);
+      await utilityProblematicFilesActions.clearProblemFilter('Album not found');
     });
 
     await problematicFilesFocusedLocalReport.recordTimingCheckpoint({
@@ -138,7 +302,6 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     const focusedMetrics = {
       firstVisibleMs,
       boundedResponseMs: await readCompletedResponseDurationMs(summaryResponse),
-      completeResponseMs: await readCompletedResponseDurationMs(networkEvidence.completeSummaryResponse),
       summaryRequestCount: networkEvidence.summaryRequestCount,
       loadDiagnostics,
       problematicFilesApiMs: readyMs,
@@ -152,6 +315,10 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       readinessGraceUsed: readinessOutcome.graceUsed,
       readinessPerformanceStatus: readinessOutcome.status,
       readinessTargetMet: readinessOutcome.targetMet,
+      selectedDetailReadyMs: detailReadinessOutcome.actualMs,
+      selectedDetailReadinessPerformanceStatus: detailReadinessOutcome.status,
+      missingAlbumReadyMs: missingAlbumReadinessOutcome.actualMs,
+      missingAlbumReadinessPerformanceStatus: missingAlbumReadinessOutcome.status,
       persistenceBackend: summary.persistence_backend,
       persistenceSeam: summary.persistence_seam,
       viewDataSource: summary.view_data_source,
@@ -188,6 +355,410 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         }],
       },
     });
+    // Timing verdicts follow the retained metrics so a hard failure keeps its evidence.
     expectTimingBudgetOutcome(expect, readinessOutcome, 'Problematic Files populated detail readiness');
+    expectTimingBudgetOutcome(expect, detailReadinessOutcome, 'Problematic Files selected detail readiness');
+    expectTimingBudgetOutcome(expect, missingAlbumReadinessOutcome, 'Problematic Files Missing Albums readiness');
+  });
+
+  test('Problematic Files paints its bounded first page before the complete tree and keeps the filter icon stable', async ({
+    galleryActions,
+    page,
+    settingsModalAppBarActions,
+    utilityProblematicFilesActions,
+  }, testInfo) => {
+    expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
+    expect(process.env.ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE).toBe('postgres');
+    await galleryActions.goto('/');
+    await utilityProblematicFilesActions.waitForIndexReady();
+    // The earlier test leaves the complete list warm; holding it makes "bounded first" a
+    // controlled precondition instead of a race the warm list always wins.
+    await setProblematicCompleteListHeld(testInfo, true);
+
+    let completeResponseReceived = false;
+    const trackCompleteResponse = (response) => {
+      const url = new URL(response.url());
+      if (url.pathname === SUMMARY_PATHNAME && !url.searchParams.has('limit')) {
+        completeResponseReceived = true;
+      }
+    };
+    page.on('response', trackCompleteResponse);
+
+    try {
+      await settingsModalAppBarActions.prepareToOpenSettings();
+      const firstPageStartedAt = performance.now();
+      const boundedResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === SUMMARY_PATHNAME && url.searchParams.has('limit');
+      }, { timeout: 120000 });
+      const openSettings = settingsModalAppBarActions.openSettings();
+      await boundedResponse;
+      await utilityProblematicFilesActions.waitForFirstVisible({ timeout: 120000 });
+      const firstPageReadiness = evaluateTimingBudget(performance.now() - firstPageStartedAt, READY_BUDGET);
+      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
+      expectTimingBudgetOutcome(expect, firstPageReadiness, 'Problematic Files first populated page readiness');
+      expect(
+        completeResponseReceived,
+        'The bounded first page must paint before the complete background tree response arrives.',
+      ).toBe(false);
+
+      const filterSection = utilityProblematicFilesActions.utilityProblematicFilesTab.searchSection;
+      const earlyFilterButton = filterSection.problemFilterButton;
+      const earlyFilterMenu = filterSection.problemFilterMenu;
+      await earlyFilterButton.click();
+      await expect(earlyFilterMenu).toBeVisible();
+      expect(
+        completeResponseReceived,
+        'The filter must open from bounded metadata before the complete response arrives.',
+      ).toBe(false);
+      const earlyOptions = filterSection.problemFilterMenuOptions;
+      expect(await earlyOptions.count(), 'The bounded response must provide multiple usable filter types.').toBeGreaterThanOrEqual(2);
+      const boundedDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
+      const normalizeReason = (reason) => {
+        const value = String(reason || '').trim();
+        if (value === 'Inconsistent year' || value.startsWith('Year mismatch')) return 'Year mismatch';
+        return value.startsWith('Incomplete track order:') ? 'Incomplete track order' : value;
+      };
+      const boundedReasons = new Set(boundedDetail.problemReasons.map(normalizeReason));
+      const earlyOptionValues = await filterSection.readProblemFilterMenuValues();
+      const retainedIndex = earlyOptionValues.findIndex((value) => boundedReasons.has(value));
+      expect(retainedIndex, 'The bounded selected detail must expose one usable matching filter.').toBeGreaterThanOrEqual(0);
+      const secondIndex = retainedIndex === 0 ? 1 : 0;
+      const retainedOption = earlyOptions.nth(retainedIndex);
+      const secondOption = earlyOptions.nth(secondIndex);
+      await retainedOption.click();
+      await expect(retainedOption).toHaveAttribute('aria-selected', 'true');
+      await expect(earlyFilterMenu).toBeVisible();
+      await secondOption.click();
+      await expect(secondOption).toHaveAttribute('aria-selected', 'true');
+      await expect(earlyFilterMenu).toBeVisible();
+      await secondOption.click();
+      await expect(secondOption).toHaveAttribute('aria-selected', 'false');
+      await expect(retainedOption).toHaveAttribute('aria-selected', 'true');
+      await expect(earlyFilterMenu).toBeVisible();
+      await earlyFilterButton.click();
+      await expect(earlyFilterMenu).toBeHidden();
+      const activeBeforeComplete = await utilityProblematicFilesActions.readActiveListItem();
+      await setProblematicCompleteListHeld(testInfo, false);
+
+      await openSettings;
+      await utilityProblematicFilesActions.waitForReady({ timeout: 120000, requirePopulated: true });
+      expect(await utilityProblematicFilesActions.readActiveListItem()).toEqual(activeBeforeComplete);
+      expect(
+        (await utilityProblematicFilesActions.readVisibleListItems())
+          .some((item) => item.key === activeBeforeComplete.key),
+        'The bounded selected row must remain visible when complete PF work settles.',
+      ).toBe(true);
+      await earlyFilterButton.click();
+      await expect(earlyFilterMenu).toBeVisible();
+      const settledOptions = filterSection.problemFilterMenuOptions;
+      const settledOptionValues = await filterSection.readProblemFilterMenuValues();
+      expect(settledOptionValues.length).toBeGreaterThanOrEqual(earlyOptionValues.length);
+      const settledRetainedIndex = settledOptionValues.indexOf(earlyOptionValues[retainedIndex]);
+      expect(settledRetainedIndex).toBeGreaterThanOrEqual(0);
+      const settledRetainedOption = settledOptions.nth(settledRetainedIndex);
+      await expect(settledRetainedOption).toHaveAttribute('aria-selected', 'true');
+      await settledRetainedOption.click();
+      await expect(settledRetainedOption).toHaveAttribute('aria-selected', 'false');
+      await earlyFilterButton.click();
+      await expect(earlyFilterMenu).toBeHidden();
+
+      const filterButton = filterSection.problemFilterButton;
+      const filterControl = filterSection.problemFilterControl;
+      const filterIcon = filterSection.problemFilterIcon;
+      const filterMenu = filterSection.problemFilterMenu;
+      const baseline = await filterIcon.boundingBox();
+      expect(baseline, 'Expected a measurable Problematic Files filter icon.').toBeTruthy();
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await filterButton.click();
+        await expect(filterMenu).toBeVisible();
+        const openBox = await filterIcon.boundingBox();
+        expect(openBox, 'Expected the filter icon to remain measurable while open.').toBeTruthy();
+        for (const property of ['x', 'y', 'width', 'height']) {
+          expect(
+            Math.abs(openBox[property] - baseline[property]),
+            `Opening Filters must not move or resize the SVG ${property}.`,
+          ).toBeLessThanOrEqual(0.5);
+        }
+        await expect(filterButton).toHaveClass(/trigger-anchor-open/);
+        await expect(filterControl).not.toHaveClass(/trigger-anchor-open/);
+        await expect(filterMenu).toHaveClass(/trigger-anchor-surface/);
+        await expect(filterButton).toHaveAttribute('data-trigger-anchor-edge', /^(top|bottom)$/);
+        await expect(filterMenu).toHaveAttribute('data-trigger-anchor-edge', /^(top|bottom)$/);
+        const edge = await filterButton.getAttribute('data-trigger-anchor-edge');
+        expect(edge).toBe(await filterMenu.getAttribute('data-trigger-anchor-edge'));
+        const anchorBox = await filterButton.boundingBox();
+        const menuBox = await filterMenu.boundingBox();
+        expect(anchorBox, 'Expected a measurable open filter anchor.').toBeTruthy();
+        expect(menuBox, 'Expected a measurable open filter menu.').toBeTruthy();
+        const connectedGap = edge === 'bottom'
+          ? Math.abs((menuBox.y + menuBox.height) - anchorBox.y)
+          : Math.abs(menuBox.y - (anchorBox.y + anchorBox.height));
+        expect(connectedGap, 'The trigger and menu must retain a continuous connected edge.').toBeLessThanOrEqual(2);
+        expect(anchorBox.x + anchorBox.width).toBeGreaterThanOrEqual(menuBox.x);
+        expect(anchorBox.x).toBeLessThanOrEqual(menuBox.x + menuBox.width);
+
+        await filterButton.click();
+        await expect(filterMenu).toBeHidden();
+        const closedBox = await filterIcon.boundingBox();
+        expect(closedBox, 'Expected the filter icon to remain measurable after closing.').toBeTruthy();
+        for (const property of ['x', 'y', 'width', 'height']) {
+          expect(
+            Math.abs(closedBox[property] - baseline[property]),
+            `Closing Filters must restore the SVG ${property} without jitter.`,
+          ).toBeLessThanOrEqual(0.5);
+        }
+      }
+    } finally {
+      page.off('response', trackCompleteResponse);
+      await setProblematicCompleteListHeld(testInfo, false);
+    }
+  });
+
+  // Owner-approved 2026-11-29 (S5, S-PF-1, P2-PF-1/2, P1-P3, P9, S11): BUGFIX-13/14/25/28/30, UI-013, PERF-5,
+  // PF-COLD-FIRST-PAGE, PF-FIRST-PAGE-LATEST, INT-004/005, NEW-PF-SEARCH-PAGES-01, PF-FILTER-CLICK.
+  test('FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing', async ({
+    galleryActions,
+    page,
+    settingsModalAppBarActions,
+    stepLogger,
+    utilityProblematicFilesActions,
+    utilityRulesActions,
+    utilityTabBarActions,
+  }, testInfo) => {
+    test.setTimeout(900000);
+    expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
+    const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
+    const nothingFound = tab.nothingFoundText;
+    const timings = [];
+    let inventory = [];
+    let words;
+
+    await stepLogger.step('Read the whole list once, by scrolling it, to choose the search words', async () => {
+      await galleryActions.goto('/');
+      await utilityProblematicFilesActions.waitForIndexReady();
+      await settingsModalAppBarActions.openSettings();
+      await utilityProblematicFilesActions.waitForReady({ timeout: 120000, requirePopulated: true });
+      inventory = await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 });
+      expect(inventory).toHaveLength(LIBRARY_ROWS);
+      words = chooseProblematicSearchWords(inventory, { pageSize: PAGE_SIZE });
+      expect(words.offPage, 'a search only rows beyond the first page show').not.toBe('');
+      expect(words.manyPages, 'a word more than one page of rows show').not.toBe('');
+      expect(rowsShowingWord(inventory, NOTHING_WORD)).toEqual([]);
+      await settingsModalAppBarActions.closeSettings();
+    });
+
+    await setProblematicCompleteListHeld(testInfo, true);
+    try {
+      await stepLogger.step('A fresh Problematic Files opens on its first page alone', async () => {
+        await galleryActions.goto('/');
+        const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
+        await settingsModalAppBarActions.openSettings();
+        await utilityProblematicFilesActions.waitForReady({ timeout: 120000, requirePopulated: true });
+        // Artist rows page on their own (artists=true). The album list asks for its first page once; the pages it
+        // reads ahead of the user follow that page's cursor, only as far as the list's own read-ahead extent
+        // (the first page that passes it is the last), and never the complete list.
+        const albumPages = requests.stop().summary.filter((url) => !url.searchParams.has('artists'));
+        const readAheadExtent = await tab.readListReadAheadExtent();
+        expect(albumPages.map((url) => url.searchParams.get('limit')), 'pages only, never the complete list')
+          .toEqual(albumPages.map(() => String(PAGE_SIZE)));
+        expect(albumPages.map((url) => url.searchParams.has('cursor')), 'one first page, then cursor pages')
+          .toEqual(albumPages.map((_url, index) => index > 0));
+        expect(albumPages.length - 1, 'read-ahead pages stop at the read-ahead extent')
+          .toBeLessThanOrEqual(Math.floor(readAheadExtent / PAGE_SIZE));
+        expect(albumPages.length * PAGE_SIZE, 'the rows asked for on open stay below the whole list')
+          .toBeLessThan(LIBRARY_ROWS);
+      });
+
+      let offPageResults = [];
+      await stepLogger.step('An off-page word shows all its albums at once, never a part and never "Nothing found"', async () => {
+        const expected = rowsShowingWord(inventory, words.offPage).map((item) => item.key);
+        const frames = await startProblematicFrameRecorder(tab);
+        const startedAt = performance.now();
+        await utilityProblematicFilesActions.search(words.offPage);
+        await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
+        timings.push(['cold off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        offPageResults = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key);
+        const recorded = (await frames.finish()).filter((frame) => frame.search === words.offPage);
+        expect(offPageResults).toEqual(expect.arrayContaining(expected));
+        const settled = offPageResults.join('\n');
+        const resultSet = new Set(offPageResults);
+        expect(framesWhere(recorded, (frame) => frame.listEmpty.includes(nothingFound)),
+          'never "Nothing found" while it searches').toEqual([]);
+        expect(framesWhere(recorded, (frame) => frame.keys.length > 0 && frame.keys.length < resultSet.size
+          && frame.keys.every((key) => resultSet.has(key))), 'never a part of the matches first').toEqual([]);
+        const firstFull = recorded.findIndex((frame) => frame.keys.join('\n') === settled);
+        expect(firstFull).toBeGreaterThanOrEqual(0);
+        expect(framesWhere(recorded.slice(firstFull), (frame) => frame.keys.join('\n') !== settled),
+          'the matches stay as first shown').toEqual([]);
+      });
+
+      await stepLogger.step('The same search again shows the same albums, fast', async () => {
+        await utilityProblematicFilesActions.clearSearch();
+        const startedAt = performance.now();
+        await utilityProblematicFilesActions.search(words.offPage);
+        await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
+        timings.push(['repeat off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key)).toEqual(offPageResults);
+      });
+
+      await stepLogger.step('"attt" says "Nothing found." and stops asking', async () => {
+        const frames = await startProblematicFrameRecorder(tab);
+        const startedAt = performance.now();
+        await utilityProblematicFilesActions.search(NOTHING_WORD);
+        await utilityProblematicFilesActions.waitForNoSearchResults(NOTHING_WORD);
+        timings.push(['no-match search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        const quiet = recordProblematicRequests(page, PROBLEMATIC_PATHS);
+        await page.waitForTimeout(QUIET_MS);
+        const { summary, detail } = quiet.stop();
+        expect([...summary, ...detail].map(String), 'no request after the answer').toEqual([]);
+        await expect(tab.listEmptyState).toHaveText(nothingFound);
+        const recorded = (await frames.finish()).filter((frame) => frame.search === NOTHING_WORD);
+        const answeredAt = recorded.findIndex((frame) => frame.listEmpty.includes(nothingFound));
+        expect(answeredAt).toBeGreaterThanOrEqual(0);
+        expect(framesWhere(recorded.slice(answeredAt), (frame) => frame.keys.length > 0
+          || frame.listEmpty.join() !== nothingFound), 'the answer stays "Nothing found."').toEqual([]);
+      });
+
+      await stepLogger.step('Clearing returns to the paged list and scrolling loads page after page ahead of the user', async () => {
+        const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
+        await utilityProblematicFilesActions.clearSearch();
+        // The list has already read ahead of its first page (as far as its read-ahead extent): the scroll crosses
+        // three more page boundaries at normal speed, then three more fast.
+        const loaded = await utilityProblematicFilesActions.readVisibleResultCount();
+        const frames = await startProblematicFrameRecorder(tab);
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 3), { speed: 'normal' });
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 6), { speed: 'fast' });
+        const recorded = await frames.finish();
+        const { summary, summaryResponses } = requests.stop();
+        expect(summary.filter((url) => !url.searchParams.has('limit')).map(String), 'never the complete list').toEqual([]);
+        expect(framesWhere(recorded, (frame) => new Set(frame.keys).size !== frame.keys.length), 'no row twice')
+          .toEqual([]);
+        expect(framesWhere(recorded, (frame) => frame.atEnd && frame.keys.length > 0
+          && Number(frame.count) < LIBRARY_ROWS && !frame.footer), 'the list end always says more is coming').toEqual([]);
+        expect(recorded.filter((frame, index) => index > 0 && frame.scrollTop < recorded[index - 1].scrollTop - 1)
+          .map((frame) => frame.scrollTop), 'a new page never moves the list back').toEqual([]);
+        const pages = summaryResponses.filter((response) => {
+          const params = new URL(response.url()).searchParams;
+          return params.has('cursor') && !params.has('q') && !params.has('artists');
+        });
+        expect(pages.length).toBeGreaterThanOrEqual(3);
+        timings.push(['third page fetched while scrolling', evaluateTimingBudget(await readCompletedResponseDurationMs(pages[2]), READY_BUDGET)]);
+      });
+
+      await stepLogger.step('Rules to Problematic Files never shows a Rules frame and reloads nothing', async () => {
+        const selected = await utilityProblematicFilesActions.selectListItemByIndex(0);
+        const detailTitle = (await utilityProblematicFilesActions.readSelectedDetailSummary()).title;
+        for (let round = 1; round <= 3; round += 1) {
+          await utilityTabBarActions.openTab('rules');
+          await utilityRulesActions.waitForReady({ timeout: 120000 });
+          const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
+          const frames = await startProblematicFrameRecorder(tab);
+          const enterMs = await measureUtilityTabSwitch(
+            'problematic-files',
+            utilityTabBarActions,
+            (options) => utilityProblematicFilesActions.waitForReady(options),
+          );
+          timings.push([`Rules to Problematic Files ${round}`, evaluateTimingBudget(enterMs, REENTER_BUDGET)]);
+          const recorded = (await frames.finish()).filter((frame) => frame.tab === 'problematic-files');
+          const { summary, detail } = requests.stop();
+          expect([...summary, ...detail].map(String), 'the loaded list and detail are reused').toEqual([]);
+          expect(framesWhere(recorded, (frame) => frame.ruleRows > 0
+            || (frame.keys.length === 0 && !frame.listEmpty.some((text) => text.startsWith('Loading')))),
+          'every Problematic Files frame shows its own list or its loading state').toEqual([]);
+          expect((await utilityProblematicFilesActions.readActiveListItem()).key).toBe(selected.key);
+          expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).title).toBe(detailTitle);
+        }
+      });
+
+      await stepLogger.step('Two filters ticked while pages load answer each click by the next frame and hold through a search', async () => {
+        const [first, second] = ['Missing year', 'Missing track number'];
+        const frames = await startProblematicFrameRecorder(tab);
+        await utilityProblematicFilesActions.clickProblemFilterOption(first);
+        await utilityProblematicFilesActions.clickProblemFilterOption(second);
+        await utilityProblematicFilesActions.waitForServerQueryAnswered();
+        await utilityProblematicFilesActions.closeProblemFilterMenu();
+        const recorded = await frames.finish();
+        for (const value of [first, second]) {
+          const shownAt = recorded.findIndex((frame) => frame.filters.includes(value));
+          const clickedAt = recorded.slice(0, shownAt).map((frame) => frame.source).lastIndexOf('click');
+          expect(clickedAt, `${value} was clicked`).toBeGreaterThanOrEqual(0);
+          expect(recorded.slice(clickedAt + 1, shownAt).filter((frame) => frame.source === 'frame'),
+            `${value} is ticked by the next frame`).toEqual([]);
+        }
+        expect(framesWhere(recorded, (frame) => frame.listEmpty.includes(nothingFound)),
+          'a filter never shows an empty list while pages load').toEqual([]);
+        const filtered = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))
+          .map((item) => item.key);
+        const filteredSet = new Set(filtered);
+        const word = chooseWordAcrossSubset(inventory, filtered);
+        expect(word, 'a word rows inside and outside the filters show').not.toBe('');
+        await utilityProblematicFilesActions.search(word);
+        await utilityProblematicFilesActions.waitForSearchResults(word);
+        expect((await utilityProblematicFilesActions.readSelectedProblemFilters()).sort()).toEqual([first, second].sort());
+        expect(await utilityProblematicFilesActions.readFilterButtonLabel()).toBe('Filters (2)');
+        const searched = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 }))
+          .map((item) => item.key);
+        expect(searched.filter((key) => !filteredSet.has(key)), 'the search keeps to the filters').toEqual([]);
+        expect(searched).toEqual(expect.arrayContaining(rowsShowingWord(
+          inventory.filter((item) => filteredSet.has(item.key)), word,
+        ).map((item) => item.key)));
+        await utilityProblematicFilesActions.clearSearch();
+        expect((await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 })).map((item) => item.key))
+          .toEqual(filtered);
+
+        // PF-FILTER-CLICK: opening an entry under the filters reloads nothing and leaves the list as it is.
+        const listBefore = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key);
+        const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
+        const clickFrames = await startProblematicFrameRecorder(tab);
+        await utilityProblematicFilesActions.selectListItemByIndex(1);
+        const clickRecorded = await clickFrames.finish();
+        expect(requests.stop().summary.map(String), 'no list request on the click').toEqual([]);
+        expect(framesWhere(clickRecorded, (frame) => frame.keys.join('\n') !== listBefore.join('\n')),
+          'the list never changes').toEqual([]);
+        await utilityProblematicFilesActions.clearProblemFilter(first);
+        await utilityProblematicFilesActions.clearProblemFilter(second);
+      });
+
+      await stepLogger.step('A word more than one page of albums show lists all of them as the list scrolls', async () => {
+        const expected = rowsShowingWord(inventory, words.manyPages).map((item) => item.key);
+        const startedAt = performance.now();
+        await utilityProblematicFilesActions.search(words.manyPages);
+        await utilityProblematicFilesActions.waitForSearchResults(words.manyPages);
+        timings.push(['many-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        expect(await utilityProblematicFilesActions.scrollListToEnd({ timeout: 120000 })).toBeGreaterThan(PAGE_SIZE);
+        const results = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))
+          .map((item) => item.key);
+        expect(results).toEqual(expect.arrayContaining(expected));
+        await utilityProblematicFilesActions.scrollListToEnd({ timeout: 120000 });
+        const visible = await utilityProblematicFilesActions.readVisibleListItems();
+        expect(visible.at(-1).key, 'the last match is shown').toBe(results.at(-1));
+        await utilityProblematicFilesActions.clearSearch();
+      });
+
+      await stepLogger.step('Every problem type names its tracks and their values in the open entry', async () => {
+        for (const problemType of await utilityProblematicFilesActions.readProblemFilterValues()) {
+          await utilityProblematicFilesActions.applySingleProblemFilter(problemType);
+          await utilityProblematicFilesActions.selectListItemByIndex(0);
+          const detail = await utilityProblematicFilesActions.readSelectedDetailSummary();
+          const table = await utilityProblematicFilesActions.readDetectedTrackTable();
+          const rows = table.rows.filter((row) => row.reasons.some((reason) => (
+            reason === problemType || reason.startsWith(`${problemType}:`))));
+          if (ALBUM_LEVEL_TYPES.has(problemType)) {
+            expect(detail.problemReasons, `${detail.title}: ${problemType}`).toContain(problemType);
+          } else {
+            expect(rows.length, `${detail.title} names the tracks with ${problemType}`).toBeGreaterThan(0);
+            expect(rows.filter((row) => !row.label || !row.values),
+              `${detail.title}: every ${problemType} track shows its value`).toEqual([]);
+            expect(table.headers).toEqual(['Track / file', 'Problems', 'Current Value -> Suggested Value']);
+          }
+          await utilityProblematicFilesActions.clearProblemFilter(problemType);
+        }
+      });
+    } finally {
+      await setProblematicCompleteListHeld(testInfo, false);
+    }
+    for (const [label, outcome] of timings) expectTimingBudgetOutcome(expect, outcome, `Problematic Files ${label}`);
   });
 });

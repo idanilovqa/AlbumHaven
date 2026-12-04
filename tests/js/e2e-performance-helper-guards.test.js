@@ -325,7 +325,7 @@ test('root gallery continuation uses the approved 800/1200 timing contract', () 
   assert.doesNotMatch(spec, /continuationDuration\)\.toBeLessThan\(3000\)/);
 });
 
-test('PR gallery traversal gates memory while soak gates decoded-cover timings', () => {
+test('gallery traversal gates memory and decoded-cover timings in PR and soak modes', () => {
   const spec = readRepoFile(
     'tests/e2e/syntheticLargeLibrary/longSessionGalleryMemory.spec.js',
   );
@@ -339,15 +339,16 @@ test('PR gallery traversal gates memory while soak gates decoded-cover timings',
   assert.match(spec, /catch \(error\) \{\s*firstVisibleDecodedError = error;\s*\}/);
   assert.match(
     spec,
-    /if \(SOAK_MODE && firstVisibleDecodedError\) \{\s*expectTimingBudgetOutcome\(\s*expect,\s*firstVisibleDecodedTiming,/,
+    /if \(firstVisibleDecodedError\) \{\s*expectTimingBudgetOutcome\(\s*expect,\s*firstVisibleDecodedTiming,/,
   );
+  assert.match(spec, /expectTimingBudgetOutcome\(expect, firstVisibleDecodedTiming,/);
   assert.match(spec, /expectTimingBudgetOutcome\(expect, slowestWindowRecoveryTiming,/);
   assert.match(spec, /const TRAVERSAL_STEPS = SOAK_MODE \? 400 : 160/);
   assert.match(spec, /const TRAVERSAL_CYCLES = SOAK_MODE \? 2 : 1/);
-  assert.match(spec, /firstVisibleCoverReadinessGated: SOAK_MODE/);
-  assert.match(spec, /windowRecoveryBudgetGated: SOAK_MODE/);
+  assert.match(spec, /firstVisibleCoverReadinessGated: true/);
+  assert.match(spec, /windowRecoveryBudgetGated: true/);
   assert.match(spec, /memoryBoundsGated: true/);
-  assert.match(spec, /TODO\(E3\): make decoded-cover budgets blocking in PR mode/);
+  assert.doesNotMatch(spec, /DIAGNOSTIC ONLY/);
   assert.doesNotMatch(spec, /diagnosticOnly: true/);
 
   const firstStart = spec.indexOf('const firstVisibleDecodedStartedAt = performance.now();');
@@ -769,8 +770,10 @@ test('performance response collection propagates JSON parse failures', () => {
     'export function isRootAlbumsViewDataResponse',
   );
 
-  assert.match(collector, /responseJsonPromises\.push\(response\.json\(\)\)/);
-  assert.doesNotMatch(collector, /response\.json\(\)\.catch/);
+  // Keyed by the request sent during the action, then its response read whenever Playwright delivers it.
+  assert.match(collector, /page\.on\('request', collectRequest\)/);
+  assert.match(collector, /\(await request\.response\(\)\)\?\.json\(\)/);
+  assert.doesNotMatch(collector, /\.json\(\)\.catch/);
   assert.doesNotMatch(collector, /__response_json_error/);
 });
 
@@ -1989,14 +1992,20 @@ test('broad Problematic Files benchmark retains timing classification before its
   const coldBlock = spec.slice(coldStart, coldEnd);
   assert.ok(spec.indexOf('await galleryActions.goto();') < coldStart);
   assert.ok(coldEnd > coldStart, 'A document navigation must discard frontend state before the warm-server open.');
+  const captureStart = spec.indexOf('capture = observeProblematicDetails(page)');
+  const warmOpen = spec.indexOf("stepLogger.step('Open Settings and wait for Problematic Files to become ready'");
+  assert.ok(captureStart > coldEnd, 'Rapid-jump evidence must observe only the document retained after the cold reset.');
+  assert.ok(warmOpen > captureStart, 'Install evidence capture before the retained document opens Problematic Files.');
   assert.match(coldBlock, /measureProblematicFilesSettingsOpenWithNetworkEvidence\(/);
   assert.match(coldBlock, /readCompletedResponseDurationMs\(coldResponse\)/);
   assert.match(coldBlock, /await coldResponse\.text\(\)/);
   assert.match(coldBlock, /new TextEncoder\(\)\.encode\(coldResponseBody\)\.byteLength/);
-  assert.match(coldBlock, /projection_cache_status[^\n]+toBe\('bounded'\)/);
-  assert.match(coldBlock, /completeSummaryResponse\.text\(\)/);
-  assert.match(coldBlock, /JSON\.parse\(completeResponseBody\)/);
-  assert.match(coldBlock, /evaluateProblematicFilesDatasetContract\(/);
+  assert.match(coldBlock, /projection_cache_status[^\n]+toBe\('indexed'\)/);
+  // The list is paged (BUGFIX-14): the cold open reads one page, and the dataset contract is checked on the
+  // pages the list loads as it scrolls to its end.
+  assert.match(coldBlock, /summaryRequestCount, 'One first page only'\)\.toBe\(1\)/);
+  assert.doesNotMatch(spec, /completeSummaryResponse/);
+  assert.match(spec, /scrollListToEnd\(\)[\s\S]{0,1200}evaluateProblematicFilesDatasetContract\(/);
   assert.match(coldBlock, /coldInitialDetail\.key\)\.toBe\(coldFirstSummaryItem\.key\)/);
   assert.doesNotMatch(spec, /page\.goto\(PROBLEMATIC_FILES_PATHNAME/);
   assert.doesNotMatch(spec, /page\.request\.get/);

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import time
 from uuid import uuid4
 
 import pytest
@@ -447,6 +448,7 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
         routes, "get_lastfm_total_scrobbles",
         lambda config, *, session: (_ for _ in ()).throw(LastfmError("provider unavailable", retryable=True)),
     )
+    monkeypatch.setattr(routes, "_LASTFM_TOTAL_CACHE", {})
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
@@ -459,10 +461,15 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
     assert status == 200
     assert _decode_json(body) == {
         "ok": True, "scrobbled": 42, "pending": 3, "too_old": 2,
-        "lastfm_total": None, "playback_statistics": statistics, "can_submit": True,
+        "lastfm_total": None, "lastfm_total_current": False, "playback_statistics": statistics, "can_submit": True,
         "submission": {"state": "idle", "error": ""},
     }
-    assert counts == [(1, 1), ("statistics", 1, 1)]
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/utilities/integrations/lastfm/scrobbles", query={"refresh_total": "1"},
+    )
+    assert status == 200
+    assert _decode_json(body)["lastfm_total"] is None
+    assert counts == [(1, 1), ("statistics", 1, 1), (1, 1), ("statistics", 1, 1)]
 
     # A progress read during a background submission leaves out the Last.fm total.
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *_args, **_kwargs: pytest.fail("no provider total"))
@@ -2380,3 +2387,87 @@ def _authorize_loop_fixture(monkeypatch):
         library_relationships=(SimpleNamespace(library_id=9, membership_role="owner", is_primary_owner=True),))
     async def resolve_actor(_request): return actor
     monkeypatch.setattr(current_actor_asgi, "current_actor_from_request", resolve_actor)
+
+
+def test_lastfm_total_answers_from_memory_and_only_a_refresh_contacts_lastfm(monkeypatch):
+    """Settings > Integrations waited ~2.3 s on the live Last.fm total every time."""
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    calls = []
+
+    def total(_config, *, session):
+        calls.append(session)
+        if len(calls) > 1:
+            raise routes.LastfmError("offline")
+        return 1234
+
+    monkeypatch.setattr(routes, "get_lastfm_total_scrobbles", total)
+    routes._LASTFM_TOTAL_CACHE.pop(987, None)
+    read = lambda refresh, scrobbled=5: routes._lastfm_total_scrobbles(
+        {}, account_id=987, session="s", refresh=refresh, scrobbled=scrobbled,
+    )
+    try:
+        # Opening the page never waits on Last.fm: nothing remembered yet, not current.
+        assert read(False) == (None, False)
+        assert calls == []
+        assert read(True) == (1234, True)
+        assert read(True) == (1234, True)
+        assert read(False) == (1234, True)
+        assert len(calls) == 1
+        # A scrobble recorded since the total was read makes it stale at once.
+        assert read(False, scrobbled=6) == (1234, False)
+        assert len(calls) == 1
+        # An expired total is still shown at once; a failed refresh keeps it. Read one window before now: a
+        # just-booted runner's monotonic clock can be younger than the window, so 0.0 is no expired time.
+        routes._LASTFM_TOTAL_CACHE[987] = (time.monotonic() - routes._LASTFM_TOTAL_TTL_SECONDS - 1, 5, 1234)
+        assert read(False) == (1234, False)
+        assert len(calls) == 1
+        assert read(True) == (1234, False)
+        assert len(calls) == 2
+    finally:
+        routes._LASTFM_TOTAL_CACHE.pop(987, None)
+
+
+def test_lastfm_submission_progress_reports_what_the_optimistic_page_confirms_or_rolls_back(app, monkeypatch):
+    """Owner (2026-11-21): the page shows Submit's expected result at once. Each progress
+    read must report the worker's state and the store's saved counts, so the page confirms
+    them when the run ends and rolls back with the readable error when it fails."""
+    from music_app.routes import api_wave_b_asgi_routes as routes
+    from music_app.services import lastfm_retry
+
+    submissions = {}
+    monkeypatch.setattr(lastfm_retry, "_SUBMISSIONS", submissions)
+    saved = {"listen_history_count": 17, "pending_scrobble_count": 120, "too_old_scrobble_count": 0}
+    monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: dict(saved))
+    monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *_args, **_kwargs: pytest.fail("progress reads never ask Last.fm"))
+    # Main's summary carries playback statistics; this route test has no database for them.
+    monkeypatch.setattr(routes, "_playback_statistics", lambda config, *, account_id, library_id: None)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+
+    def progress():
+        status, _headers, body = _run_asgi_request(
+            asgi_app, "GET", "/utilities/integrations/lastfm/scrobbles", query={"progress": "1"},
+        )
+        assert status == 200
+        return _decode_json(body)
+
+    submissions[1] = {"state": "running", "error": ""}
+    assert progress() == {"ok": True, "scrobbled": 17, "pending": 120, "too_old": 0, "playback_statistics": None,
+                          "can_submit": True,
+                          "submission": {"state": "running", "error": ""}}
+
+    # Confirmed: the run ended and the counts are what the worker saved.
+    saved.update(listen_history_count=137, pending_scrobble_count=0)
+    submissions[1] = {"state": "idle", "error": ""}
+    assert progress()["submission"] == {"state": "idle", "error": ""}
+    assert (progress()["scrobbled"], progress()["pending"]) == (137, 0)
+
+    # Failed: the readable error, with the store's unchanged counts to roll back to.
+    saved.update(listen_history_count=17, pending_scrobble_count=120)
+    submissions[1] = {"state": "failed", "error": "Some pending scrobbles could not be submitted to Last.fm."}
+    failed = progress()
+    assert failed["submission"] == {"state": "failed", "error": "Some pending scrobbles could not be submitted to Last.fm."}
+    assert (failed["scrobbled"], failed["pending"]) == (17, 120)

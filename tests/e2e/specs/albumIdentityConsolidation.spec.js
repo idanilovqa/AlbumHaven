@@ -1,7 +1,9 @@
+import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { restoreDdtStudioRecordsFixture } from '../helpers/ddtStudioRecordsFixture.js';
 import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 import { prepareConsolidatedProblematicRelease } from '../actions/albumIdentityProblemSetupActions.js';
 import {
   captureRendererCheckpoint,
@@ -296,7 +298,8 @@ test('FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons an
     expect([...new Set(approvedLayout.albumReasons)].sort()).toEqual([
       EXPECTED_MISSING_COVER_REASON,
     ]);
-    expect(approvedLayout.headers).toEqual(['Track / file', 'Problems', 'Suggested edits']);
+    expect(approvedLayout.albumLabelExtraWidths.every((width) => width > 0 && width <= 32)).toBe(true);
+    expect(approvedLayout.headers).toEqual(['Track / file', 'Problems', 'Current Value -> Suggested Value']);
     expect(approvedLayout.rows).toHaveLength(TRACKS.length);
     expect(approvedLayout.rows.every((row) => (
       row.cells.length === 3
@@ -320,6 +323,19 @@ test('FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons an
     ).toEqual([SPLIT_TRACKS[1].filename]);
     expect([...new Set(detectedRows.flatMap((row) => row.reasons))].sort())
       .toEqual(EXPECTED_TRACK_PROBLEM_REASONS);
+    // Owner (2026-11-25): the owner sees the album's folders, one per line, and no duplicate line
+    // on an entry without a duplicate problem.
+    const { rendered, payload } = await utilityProblematicFilesActions.readSelectedDetailFolders();
+    const folders = rendered.album.folders;
+    expect(payload.hasAlbumFolders, 'the owner receives the album folders').toBe(true);
+    expect(payload.hasDuplicateFolders).toBe(false);
+    expect(rendered.album.label).toBe(folders.length === 1 ? 'Path:' : 'Paths:');
+    expect(new Set(folders).size, 'each folder appears once').toBe(folders.length);
+    // Rows name their files by reference; each is checked as the fixture file it names.
+    for (const trackPath of await withTrackPaths(detectedRows.map((row) => row.path))) {
+      expect(folders.some((folder) => trackPath.startsWith(folder + path.sep)), `${trackPath} lies in a named folder`).toBe(true);
+    }
+    expect(rendered.duplicates).toBeUndefined();
     await utilityProblematicFilesActions.openTagEditor();
     await tagEditorActions.waitForOpen({ expectedTrackCount: TRACKS.length });
     expect((await tagEditorActions.readSummary()).trackFilenames).toEqual(
@@ -375,6 +391,7 @@ test('FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and remo
     await tagEditorActions.setTrackNumber(15);
     const pendingContinuityPromise = utilityProblematicFilesActions
       .waitForMutationOverlayAndReadContinuity();
+    await utilityProblematicFilesActions.startNavigationRenderObservation();
     const acceptedRepair = await tagEditorActions.applyAndReturnAcceptedEdit();
     const pendingContinuity = await pendingContinuityPromise;
     expect(pendingContinuity).toMatchObject({
@@ -389,13 +406,31 @@ test('FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and remo
     expect(Math.abs(pendingContinuity.scrollTop - pendingContinuity.expectedScrollTop))
       .toBeLessThanOrEqual(1);
     await acceptedRepair.waitForCompletion({ timeout: 90000 });
-    const previousSelection = await utilityProblematicFilesActions
-      .waitForMutationRemovalAndPreviousSelection(mutationTarget);
-    expect(previousSelection).toEqual({
-      key: mutationTarget.previousKey,
-      title: mutationTarget.previousTitle,
-      meta: mutationTarget.previousMeta,
+    // By the time the save is confirmed, the overlay has ended and the album has left the list.
+    expect(await utilityProblematicFilesActions.isMutationOverlayShown()).toBe(false);
+    expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key))
+      .not.toContain(mutationTarget.removedKey);
+    const afterRemoval = await utilityProblematicFilesActions
+      .waitForMutationRemovalWithoutSelection(mutationTarget);
+    // From the removal on, the rows shown never change: never a partial set followed by the rest.
+    const renderRecords = await utilityProblematicFilesActions.finishNavigationRenderObservation();
+    const overlayShownAt = renderRecords.findIndex((record) => record.mutationOverlayVisible);
+    const overlayEndedAt = renderRecords.findIndex((record, index) => (
+      index > overlayShownAt && !record.mutationOverlayVisible
+    ));
+    expect(overlayShownAt).toBeGreaterThanOrEqual(0);
+    expect(overlayEndedAt).toBeGreaterThan(overlayShownAt);
+    const listStates = renderRecords.slice(overlayEndedAt).map((record) => record.listKeys.join('\n'));
+    expect(new Set(listStates)).toEqual(new Set([listStates.at(-1)]));
+    expect(listStates.at(-1).split('\n')).toContain(mutationTarget.previousKey);
+    expect(listStates.at(-1).split('\n')).not.toContain(mutationTarget.removedKey);
+    // Nothing is selected in its place, and the row above stays exactly where it was.
+    expect(afterRemoval).toEqual({
+      activeCount: 0,
+      detailText: 'Select an entry from the list to see the details.',
     });
+    expect((await utilityProblematicFilesActions.readVisibleListItems())
+      .find((item) => item.key === mutationTarget.previousKey)).toBeTruthy();
     expect(await utilityProblematicFilesActions.readVisibleListItems()).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ key: mutationTarget.removedKey })]),
     );

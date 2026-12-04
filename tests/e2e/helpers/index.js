@@ -63,6 +63,7 @@ export {
   createScanStatusSampler,
   expectBackgroundBrowseContinuity,
   expectTerminalScanStatus,
+  readCoverRefreshPlans,
   SCAN_FIXTURE,
   waitForStatusCoverScan,
   waitForStatusDiscovery,

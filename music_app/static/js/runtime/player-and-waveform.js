@@ -74,6 +74,7 @@ function shapeWaveformPeak(value) {
   return peak ** 2.2;
 }
 
+const drawnWaveformCanvases = new WeakSet();
 function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
   if (!canvas) return;
   const width = Math.max(1, canvas.clientWidth || canvas.width || 1);
@@ -87,6 +88,7 @@ function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  drawnWaveformCanvases.add(canvas);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.scale(ratio, ratio);
@@ -188,7 +190,8 @@ function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
 function clearWaveformCanvas() {
   const els = getPlayerElements();
   const canvas = els.waveformCanvas;
-  if (!canvas) return;
+  // A canvas nothing has drawn on is already clear; creating its 2D context would only stall startup.
+  if (!canvas || !drawnWaveformCanvases.has(canvas)) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -304,13 +307,21 @@ function getProblematicAlbumNavigationOptions(album, selected) {
   const showConverted = !album.has_encoding_repairs || !selected || state.utility.showRepairedDisplay;
   const displayName = getProblematicAlbumDisplayValue(album, 'album', showConverted) || 'Unknown Album';
   const displayArtist = getProblematicAlbumDisplayValue(album, 'album_artist', showConverted) || 'Unknown Artist';
+  const looseTrackFolder = String(album.loose_track_folder_path || '').trim();
+  const subtitle = looseTrackFolder
+    ? [
+        looseTrackFolder,
+        String(album.loose_track_artist || '').trim(),
+        String(album.loose_track_album || '').trim(),
+      ].filter(Boolean).join(' · ')
+    : displayArtist;
   const displayYear = String(album.year || '').trim();
   const artworkSource = buildAlbumDisplayCoverUrl(album);
   const artworkLabel = `Artwork for ${displayName}`;
   const artworkHtml = buildUtilityAlbumArtbox(album, { label: artworkLabel, source: artworkSource });
   return {
       variant: 'wide', action: true, key: album.key, selected, label: displayName,
-      subtitle: displayArtist, year: displayYear, artworkHtml, artworkSource, artworkLabel,
+      subtitle, year: displayYear, artworkHtml, artworkSource, artworkLabel,
       count: album.track_count ?? (Array.isArray(album.tracks) ? album.tracks.length : null), countHidden: true,
       attributes: { 'data-problematic-album-key': album.key },
   };

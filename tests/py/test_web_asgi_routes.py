@@ -141,7 +141,7 @@ def _configure_selected_postgres_empty_root_bootstrap(monkeypatch, web_asgi) -> 
     )
 
 
-@pytest.mark.parametrize("path", ["/", "/bootstrap-data"])
+@pytest.mark.parametrize("path", ["/albums", "/bootstrap-data"])
 @pytest.mark.parametrize("all_artists", ["1", "true", "0", ""])
 def test_asgi_search_reload_preserves_all_artists_hydration(app, monkeypatch, path, all_artists):
     from music_app.routes import web_asgi
@@ -165,7 +165,7 @@ def test_asgi_search_reload_preserves_all_artists_hydration(app, monkeypatch, pa
     assert params.get("all_artists") == (["1"] if all_artists in {"1", "true"} else None)
 
 
-@pytest.mark.parametrize("path", ["/", "/bootstrap-data"])
+@pytest.mark.parametrize("path", ["/albums", "/bootstrap-data"])
 def test_asgi_root_partial_preview_hydration_requests_complete_bounded_page(app, monkeypatch, path):
     from music_app.routes import web_asgi
 
@@ -457,6 +457,129 @@ def test_asgi_index_and_news_render_current_template_shell(app, monkeypatch):
     assert news_status == 200
     assert b'data-shell-content-kind="discovery_center_page"' in news_body
     assert b"Discovery Center" in news_body
+
+
+def test_selected_artist_search_reload_requests_lightweight_summary(monkeypatch):
+    from starlette.datastructures import QueryParams
+    from music_app.routes import web_asgi
+
+    captured = []
+
+    class SummaryRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_selected_artist_payload(self, *, query_params, library_state):
+            captured.append(query_params)
+            return {"selected_artist": "Hans Zimmer", "artist_groups": [], "artists_sidebar": []}
+
+    monkeypatch.setattr(web_asgi, "PostgresLibraryBrowseRepository", SummaryRepository)
+    web_asgi._build_postgres_selected_artist_startup_view(
+        config={}, library_state={},
+        query_args=QueryParams("artist=Hans+Zimmer&q=hans+zimmer&category=hoard&category=main_library"),
+    )
+    assert captured[0].get("payload_tier") == "gallery_summary"
+    assert captured[0].get("q") == "hans zimmer"
+    assert captured[0].getlist("category") == ["hoard", "main_library"]
+    assert captured[0].get("root_sidebar") is None
+
+
+def test_index_bootstrap_defers_selected_artist_gallery_until_runtime_hydration(monkeypatch):
+    from starlette.datastructures import QueryParams
+
+    from music_app.routes import web_asgi
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    monkeypatch.setattr(
+        web_asgi,
+        "_build_postgres_selected_artist_startup_view",
+        lambda **_kwargs: pytest.fail("index bootstrap must not build the selected-artist gallery"),
+    )
+
+    payload, _, startup_preview = web_asgi._build_bootstrap_payload(
+        query_args=QueryParams("surface=albums&artist=Broadcast"),
+        config={"MUSIC_DIR": "C:/Music", "APP_NAME": "Album Haven"},
+        logger=None,
+        library_state={},
+        query_raw="",
+        selected_artist="Broadcast",
+        refreshed=False,
+        request_started_epoch_ms=1,
+        defer_selected_artist_startup=True,
+    )
+
+    assert payload["initial_view"]["selected_artist"] == "Broadcast"
+    assert payload["initial_view"]["artist_groups"] == []
+    assert payload["bootstrap"]["startupHydration"]["required"] is True
+    assert payload["bootstrap"]["startupHydration"]["endpoint"] == (
+        "/view-data?surface=albums&root_sidebar=1&artist=Broadcast"
+    )
+    assert payload["bootstrap"]["startupPreview"]["renderedGalleryMarkup"] is False
+    assert startup_preview["gallery_html"] == ""
+
+
+def _saved_sources_context(sources, surface="private_web"):
+    return {"client_surface_class": surface, "profiles": {
+        "web_desktop": {"gallerySources": sources},
+        "mobile": {"gallerySources": {"main_library": True, "new_arrivals": True, "hoard": True}},
+    }}
+
+
+@pytest.mark.parametrize("address, expected", [
+    ("surface=albums&q=Roots", ["main_library", "new_arrivals"]),
+    ("surface=albums&q=Roots&category=hoard", ["hoard"]),
+    ("surface=albums&gallery_scope=new_arrivals", []),
+    ("surface=home", []),
+])
+def test_a_gallery_address_naming_no_source_opens_with_the_saved_sources(address, expected):
+    from starlette.datastructures import QueryParams
+    from music_app.routes import web_asgi
+
+    context = _saved_sources_context({"main_library": True, "new_arrivals": True, "hoard": False})
+    query_args = web_asgi._with_saved_gallery_sources(QueryParams(address), context, "Mozilla/5.0 (Windows NT 10.0)")
+
+    assert query_args.getlist("category") == (expected or QueryParams(address).getlist("category"))
+    assert query_args.get("q") == QueryParams(address).get("q")
+
+
+def test_saved_sources_follow_the_request_profile_and_ignore_all_or_none():
+    from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
+
+    assert request_client_profile("Mozilla/5.0 (Windows NT 10.0)", "private_web") == "web_desktop"
+    assert request_client_profile("Mozilla/5.0 (Linux; Android 14)", "private_web") == "mobile"
+    assert request_client_profile("anything", "mobile") == "mobile"
+    assert request_client_profile("Mozilla/5.0 (Linux; Android 14)", "tv") == "tv"
+    hoard_only = _saved_sources_context({"main_library": False, "new_arrivals": False, "hoard": True})
+    assert saved_gallery_categories(hoard_only, "web_desktop") == ["hoard"]
+    assert saved_gallery_categories(hoard_only, "mobile") == []
+    assert saved_gallery_categories(_saved_sources_context({"main_library": False, "new_arrivals": False, "hoard": False}), "web_desktop") == []
+    assert saved_gallery_categories({"profiles": {}}, "tv") == []
+
+
+def test_saved_sources_reach_the_startup_hydration_request(monkeypatch):
+    from music_app.routes import web_asgi
+
+    monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
+    query_args = web_asgi._with_saved_gallery_sources(
+        web_asgi.QueryParams("surface=albums&q=Roots"),
+        _saved_sources_context({"main_library": True, "new_arrivals": False, "hoard": False}),
+        "Mozilla/5.0 (Windows NT 10.0)",
+    )
+    payload, _, _ = web_asgi._build_bootstrap_payload(
+        query_args=query_args,
+        config={"MUSIC_DIR": "C:/Music", "APP_NAME": "Album Haven"},
+        logger=None,
+        library_state={},
+        query_raw="Roots",
+        selected_artist="",
+        refreshed=False,
+        request_started_epoch_ms=1,
+        defer_selected_artist_startup=True,
+    )
+
+    assert payload["initial_view"]["visible_library_categories"] == ["main_library"]
+    endpoint = payload["bootstrap"]["startupHydration"]["endpoint"]
+    assert parse_qs(urlsplit(endpoint).query)["category"] == ["main_library"]
 
 
 @pytest.mark.parametrize("requested_tier, expected_tier", [(None, "gallery_summary"), ("full", "full")])
@@ -2244,13 +2367,8 @@ def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_
 
         def build_root_startup_preview_payload(
             self, *, query_params, library_state, bounded_gallery_only=False,
-            queue_projection_refresh=True,
         ):
-            calls.append((
-                query_params.get("gallery_page_size"),
-                bounded_gallery_only,
-                queue_projection_refresh,
-            ))
+            calls.append((query_params.get("gallery_page_size"), bounded_gallery_only))
             if query_params.get("gallery_page_size") is not None:
                 raise web_asgi.GalleryProjectionPending("not ready")
             return {
@@ -2279,7 +2397,7 @@ def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_
     status, _, body = _run_asgi_request(asgi_app, "GET", "/")
     assert status == 200
     payload = _extract_bootstrap_payload_from_shell(body)
-    assert calls == [("8", False, False), (None, True, True)]
+    assert calls == [("8", False), (None, True)]
     assert payload["bootstrap"]["startupPreview"]["mode"] == "fresh_preview"
     assert payload["initial_view"]["artist_groups"][0]["artist"] == "Preview Artist"
     hydration = payload["bootstrap"]["startupHydration"]
@@ -2288,3 +2406,19 @@ def test_pending_gallery_bootstrap_renders_bounded_preview_and_hydrates_without_
     assert "gallery_page_size=50" in hydration["followupEndpoint"]
     assert asgi_app.state.library_state["cold_scan_pending"] is False
     assert asgi_app.state.library_state["cold_scan_handoff_status"] == "idle"
+
+
+def test_pending_edit_scope_is_per_account_and_library_and_empty_when_signed_out():
+    """T3 (owner's overlay rule, 2026-11-23): a page's pending tag edits are kept per account and library."""
+    from types import SimpleNamespace
+
+    from music_app.routes.web_asgi import _pending_edit_scope
+
+    def actor(account_id, library_id):
+        return SimpleNamespace(is_authenticated=True, account_id=account_id, current_library_id=library_id)
+
+    scopes = {_pending_edit_scope(actor(1, 10)), _pending_edit_scope(actor(2, 10)), _pending_edit_scope(actor(1, 11))}
+    assert len(scopes) == 3 and all(scopes)
+    assert _pending_edit_scope(actor(1, 10)) == _pending_edit_scope(actor(1, 10))
+    assert _pending_edit_scope(SimpleNamespace(is_authenticated=False, account_id=None)) == ""
+    assert _pending_edit_scope(None) == ""

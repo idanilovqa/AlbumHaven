@@ -153,7 +153,7 @@ def playback_app(tmp_path, monkeypatch, request):
     )
     monkeypatch.setattr(
         "music_app.services.postgres_connections.prewarm_connection_pool",
-        lambda _database_url: None,
+        lambda _database_url, **_kwargs: None,
     )
     app = create_test_asgi_app(tmp_path, monkeypatch)
     app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = (
@@ -1194,25 +1194,22 @@ def test_waveform_busy_response_does_not_wait_for_disconnect_monitor_cancellatio
 ):
     from music_app.services.waveform_peaks import WaveformPeaksBusyError
 
-    class BusyRegistryDouble:
-        def __init__(self, monitor_started: asyncio.Event):
-            self.monitor_started = monitor_started
-
-        async def run(self, _path: Path, *, bins: int, current: bool = False):
-            assert bins == 280
-            # Raise only once the disconnect monitor is blocked in receive();
-            # otherwise the handler can cancel it before it ever starts.
-            await self.monitor_started.wait()
-            raise WaveformPeaksBusyError("waveform peak job already active")
-
     async def scenario() -> None:
         monitor_started = asyncio.Event()
-        playback_app.state.waveform_peaks_registry = BusyRegistryDouble(monitor_started)
         monitor_cancelled = asyncio.Event()
         release_monitor = asyncio.Event()
         response_started = asyncio.Event()
         messages: list[dict[str, object]] = []
         request_delivered = False
+
+        class BusyRegistryDouble:
+            async def run(self, _path: Path, *, bins: int, current: bool = False):
+                assert bins == 280
+                # Reach the cancellation scenario before returning the busy result.
+                await monitor_started.wait()
+                raise WaveformPeaksBusyError("waveform peak job already active")
+
+        playback_app.state.waveform_peaks_registry = BusyRegistryDouble()
 
         async def receive() -> dict[str, object]:
             nonlocal request_delivered
@@ -3335,9 +3332,10 @@ def test_lifespan_shutdown_closes_live_socket_with_1001_and_leaves_zero_decoders
     decoder_factory,
     monkeypatch,
 ):
-    from tests.py.runtime_testing import stub_targeted_reconciliation_repository
+    from tests.py.runtime_testing import stub_migrated_empty_library, stub_targeted_reconciliation_repository
 
     stub_targeted_reconciliation_repository(monkeypatch)
+    stub_migrated_empty_library(monkeypatch)
 
     async def scenario() -> None:
         manager = websocket_session(playback_app, "/playback/pcm")
@@ -4015,6 +4013,76 @@ def test_pcm_socket_opens_and_probes_a_track_by_its_reference_and_refuses_unknow
     asyncio.run(refused({**by_reference, "track": "../outside.wav"}, 4400))
     asyncio.run(refused({"type": "probe", "requestId": 10, "track": reference, "path": str(media_path)}, 4400))
     asyncio.run(refused({**by_reference, "track": reference, "path": str(media_path)}, 4400))
+
+
+def test_pcm_socket_first_after_start_up_plays_a_members_track_by_the_references_it_received(
+    playback_app,
+    media_path,
+    decoder_factory,
+    monkeypatch,
+):
+    """COL-07: a Listener (no library.paths.read) names its track by the `track` reference it received; it
+    resolves through the store's database on a cold start (empty caches), only for the Listener's own library.
+    The HTTP boundary never sees socket frames: `_control_media_path` resolves them."""
+    from music_app.services.current_actor import ActorState, CapabilityGrant, CurrentActor, LibraryRelationship
+    from music_app.services.track_references import TrackReferenceStore
+    from tests.py.asgi_testing import configure_test_bootstrap_actor
+
+    class ListenerResolver:
+        def resolve(self, _token):
+            return CurrentActor(
+                state=ActorState.ACTIVE, account_id=41, session_id=73, username_display="Listener",
+                current_library_id=1, library_relationships=(LibraryRelationship(1, "member", False),),
+                capability_grants=(CapabilityGrant("library.media.read", "library", 1),),
+            )
+
+    monkeypatch.setattr(
+        "music_app.routes.playback_stream_asgi.read_native_sample_rate",
+        lambda path: 44_100 if path == media_path else 0,
+    )
+    reference, foreign = "TrackReference00000001", "TrackReference00000002"
+    rows = [{"library_id": 1, "private_path": str(media_path), "reference": reference},
+            {"library_id": 2, "private_path": str(media_path), "reference": foreign}]
+    leases = []
+
+    class Database:
+        def __call__(self, _url, **_kwargs):
+            leases.append(1)
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, _sql, params):
+            found = [row for row in rows if row["reference"] in params[0]]
+            return SimpleNamespace(fetchall=lambda: found)
+
+    playback_app.state.current_actor_resolver = ListenerResolver()
+    configure_test_bootstrap_actor(playback_app)
+    playback_app.state.track_reference_store = TrackReferenceStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=Database())
+    by_reference = {key: value for key, value in open_command(media_path).items() if key != "path"}
+
+    async def played() -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json({"type": "probe", "requestId": 7, "track": reference})
+            assert (await socket.receive_json())["sampleRate"] == 44_100
+            await socket.send_json({**by_reference, "track": reference})
+            assert (await socket.receive_json())["type"] == "metadata"
+
+    async def refused(control: dict[str, object]) -> None:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json(control)
+            assert await socket.receive_close() == 4404
+
+    asyncio.run(played())
+    assert [decoder.command.path for decoder in decoder_factory.instances] == [media_path]
+    assert len(leases) == 1, "the cold store asked the database once, then answered from memory"
+    asyncio.run(refused({**by_reference, "track": foreign}))
+    asyncio.run(refused({"type": "probe", "requestId": 8, "track": "TrackReference00000404"}))
 
 
 def test_pcm_socket_refuses_a_track_reference_when_the_actor_switched_library_while_it_resolved(

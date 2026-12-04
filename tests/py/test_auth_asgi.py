@@ -306,6 +306,34 @@ def test_get_login_mints_hidden_one_time_token_and_hardened_cookie(auth_asgi):
     assert "Domain=" not in cookie
 
 
+def test_first_sign_in_page_builds_the_login_service_off_the_event_loop(auth_asgi, monkeypatch):
+    # The real login service hashes a dummy password with argon2 as it is built: slow on purpose.
+    built_on_event_loop = []
+
+    class RecordingLoginService(FakeLogin):
+        def __init__(self, _config, **_kwargs):
+            super().__init__(LoginOutcome.INVALID)
+            try:
+                asyncio.get_running_loop()
+                built_on_event_loop.append(True)
+            except RuntimeError:
+                built_on_event_loop.append(False)
+
+    monkeypatch.setattr(auth_asgi, "PostgresPreAuthCsrfService", lambda _config: FakePreAuth())
+    monkeypatch.setattr(auth_asgi, "PostgresAuthSessionService", lambda _config: FakeSessions())
+    monkeypatch.setattr(auth_asgi, "PostgresSecurityAuditRepository", lambda: object())
+    monkeypatch.setattr(auth_asgi, "PostgresLoginAuthService", RecordingLoginService)
+    app, _preauth, _login = _app(auth_asgi)
+    for name in ("auth_preauth_service", "auth_login_service", "auth_session_service"):
+        delattr(app.state, name)
+
+    first_status, _headers, _body = _request(app, "GET")
+    second_status, _headers, _body = _request(app, "GET")
+
+    assert (first_status, second_status) == (200, 200)
+    assert built_on_event_loop == [False], "built once, in the thread pool"
+
+
 class FakeActorResolver:
     """A session cookie naming 'live' is signed in; any other is a session that ended."""
 

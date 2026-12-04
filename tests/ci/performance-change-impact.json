@@ -506,6 +506,8 @@
         "music_app/services/edit_tag_timings.py",
         "music_app/services/tag_edit_intents_postgres.py",
         "music_app/services/tag_edit_recovery.py",
+        "music_app/services/postgres_connections.py",
+        "music_app/services/postgres_first_requests.py",
         "music_app/static/js/runtime/tag-editor-and-optimistic-updates.js",
         "music_app/static/js/runtime/pending-tag-edits.js",
         "tests/e2e/helpers/ddtRemixesFixture.js",

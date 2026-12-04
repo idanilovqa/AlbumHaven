@@ -9,7 +9,7 @@ import atexit
 import contextvars
 import logging
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from threading import Condition, Lock, Thread, get_ident
 from time import monotonic, perf_counter, sleep
 from weakref import WeakSet
@@ -105,9 +105,18 @@ _MAX_SIZE = 4
 # paid both. Each pool starts cold and keeps its minimum only after a connection succeeded, so an
 # unreachable database never leaves a reconnect loop behind (shutdown waits on it).
 POOL_MIN_CONNECTIONS = 2
-# Gallery and search; Cover Look Up and the other request repositories; every response naming covers; and
-# Cover Look Up's local images. Background, save and session work stays cold.
-_WARM_WORKLOADS = ("browse", "default", "cover-references", "cover_inventory")
+# The warm request pools, by workload and nesting depth: gallery and search; Cover Look Up and the other
+# request repositories; every response naming covers; Cover Look Up's local images; every response naming
+# tracks.
+_WARM_POOLS = (
+    ("browse", 0), ("default", 0), ("cover-references", 0), ("cover_inventory", 0), ("track-references", 0),
+)
+# A user's save is warm too: on cold backends the first save after a start took 2-3 times as long as the next
+# (FTC-TAGS-032P). It holds its intent lock's session lease throughout, so after its first reads it leases one
+# level deeper. One connection each: a backend stays slower until it has run a save's writes once, and
+# consecutive saves reuse the one the last save warmed. The session lease's connection is never reused, but one
+# stands open for it. Background work stays cold.
+_SAVE_POOLS = (("session", 0), ("save", 0), ("save", 1), ("browse", 1))
 # Connections above the minimum close after this long unused.
 _MAX_IDLE_SECONDS = 120
 # A connection last lent this long ago is checked with one empty round trip before it is lent again, so one
@@ -198,12 +207,13 @@ def pooled_connection(
     if normalized_workload == "default" and _user_save.get():
         normalized_workload = _SAVE_WORKLOAD
     depth = _held.get(get_ident(), 0)
-    pool_key = (database_url, normalized_workload) if depth == 0 else (database_url, normalized_workload, depth)
+    pool_key = _pool_key(database_url, normalized_workload, depth)
+    warm_minimum = _warm_minimum(normalized_workload, depth)
     with _lock:
         pool = _pools.get(pool_key)
         if pool is None:
             connect_state = _connect_states[pool_key] = _ConnectState()
-            warmer_key = (database_url, normalized_workload) if depth == 0 else None
+            warmer_key = (database_url, normalized_workload) if warm_minimum else None
             pool = ConnectionPool(
                 conninfo=database_url,
                 connection_class=_state_recording_connection_class(connect_state),
@@ -240,8 +250,18 @@ def pooled_connection(
         timeout_seconds=timeout_seconds,
         workload=normalized_workload,
         lease_observer=lease_observer,
-        keep_warm=depth == 0 and normalized_workload in _WARM_WORKLOADS,
+        warm_minimum=warm_minimum,
     )
+
+
+def _pool_key(database_url: str, workload: str, depth: int) -> tuple:
+    return (database_url, workload) if depth == 0 else (database_url, workload, depth)
+
+
+def _warm_minimum(workload: str, depth: int) -> int:
+    if (workload, depth) in _SAVE_POOLS:
+        return 1
+    return POOL_MIN_CONNECTIONS if (workload, depth) in _WARM_POOLS else 0
 
 
 def _pool_max_size(workload: str, depth: int) -> int:
@@ -309,7 +329,7 @@ def _lease_connection(
     timeout_seconds: float | None,
     workload: str,
     lease_observer: Callable[[Mapping[str, object]], None] | None,
-    keep_warm: bool = False,
+    warm_minimum: int = 0,
 ):
     wait_started = perf_counter()
     acquired = False
@@ -325,8 +345,8 @@ def _lease_connection(
             acquired = True
             holder = get_ident()
             _held[holder] = _held.get(holder, 0) + 1
-            if keep_warm and pool.min_size < POOL_MIN_CONNECTIONS:
-                pool.resize(POOL_MIN_CONNECTIONS, pool.max_size)
+            if pool.min_size < warm_minimum:
+                pool.resize(warm_minimum, pool.max_size)
             _observe_pool_lease(
                 lease_observer,
                 "acquired",
@@ -493,13 +513,16 @@ def prewarm_connection_pool(
     one at a time, and only while no request is in flight; one still busy after a while stays cold."""
     for workload, warm in (warmers or {}).items():
         _connection_warmers[(database_url, workload)] = warm
-    for workload in _WARM_WORKLOADS:
-        with pooled_connection(database_url, workload=workload):
-            pass  # proves the database reachable and keeps the minimum
+    for workload, depth in (*_WARM_POOLS, *_SAVE_POOLS):
+        # Holding a lease of each level above, as a nested caller does: proves the database reachable and
+        # keeps the minimum.
+        with ExitStack() as leases:
+            for _level in range(depth + 1):
+                leases.enter_context(pooled_connection(database_url, workload=workload))
         warm = _connection_warmers.get((database_url, workload))
         if warm is None:
             continue
-        pool = _pools[(database_url, workload)]
+        pool = _pools[_pool_key(database_url, workload, depth)]
         # A borrower waiting on the minimum's last connection would make the pool open one more.
         deadline = monotonic() + pool.timeout
         while pool.get_stats().get("pool_available", 0) < pool.min_size and monotonic() < deadline:

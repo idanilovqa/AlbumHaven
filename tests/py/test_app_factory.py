@@ -1175,8 +1175,9 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     # The one-time cover cache backfill runs after relation readiness, never before it.
     assert ("prewarm", database_url) in calls
     assert [call for call in calls if call != ("prewarm", database_url)] == ["relations", "cover-cache-import"]
-    # Every request-path pool runs its first-request reads on each warm connection.
-    assert sorted(warmed_workloads) == ["browse", "cover-references", "cover_inventory", "default"]
+    # Every request-path pool, and a user's save (FTC-TAGS-032P), runs its first reads on each warm connection.
+    assert sorted(warmed_workloads) == [
+        "browse", "cover-references", "cover_inventory", "default", "save", "track-references"]
     assert "Postgres connection pool prewarm failed." in caplog.text
 
 

@@ -25,6 +25,8 @@ def first_request_warmers(config: Mapping[str, object]) -> dict[str, Callable[[C
         "default": lambda connect: _run(_cover_lookup_reads(config, connect)),
         "cover-references": lambda connect: _run(_cover_reference_reads(config, connect)),
         "cover_inventory": lambda connect: _run(_cover_inventory_reads(config, connect)),
+        "track-references": lambda connect: _run(_track_reference_reads(config, connect)),
+        "save": lambda connect: _run(_save_reads(config, connect)),
     }
 
 
@@ -49,6 +51,8 @@ def _browse_reads(config, connect):
             query_params={"artist": _NO_MATCH_QUERY, "payload_tier": "gallery_summary"},
         ),
         lambda: repository.build_search_payload(query_params={"q": _NO_MATCH_QUERY}),
+        # A save's album lookups.
+        lambda: repository.build_album_payloads_by_track_paths({_NO_PATH}),
     )
 
 
@@ -77,6 +81,26 @@ def _cover_reference_reads(config, connect):
         lambda: store.references_for(0, {_NO_PATH: "cover"}),
         lambda: store.paths_for(0, [_NO_REFERENCE]),
     )
+
+
+def _track_reference_reads(config, connect):
+    from music_app.services.track_references import TrackReferenceStore
+
+    # Browse-only, so naming the path reads and never mints.
+    store = TrackReferenceStore({**config, "SHARED_LIBRARY_BROWSE_ONLY": True}, connect=connect)
+    return (lambda: store.references_for(0, {_NO_PATH}),)
+
+
+def _save_reads(config, connect):
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    # A title edit's validation: the track and file reads every save validates and then writes through.
+    entry = {"path": _NO_PATH, "title": _NO_MATCH_QUERY}
+    return (lambda: PostgresScanCacheAdapter(config, connect=connect).validate_structural_tag_edit(
+        changed_paths={_NO_PATH}, previous_file_entries={_NO_PATH: entry},
+        updated_file_entries={_NO_PATH: {**entry, "title": f"{_NO_MATCH_QUERY} edited"}},
+        changed_field_names={"title"},
+    ),)
 
 
 def _cover_inventory_reads(config, connect):

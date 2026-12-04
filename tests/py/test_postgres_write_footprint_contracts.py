@@ -9,6 +9,7 @@ without that database the contracts fail rather than skip.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from dataclasses import dataclass
@@ -29,6 +30,13 @@ _ALBUMS_PER_FILLER_ARTIST = 4
 _ROOT_ID = "footprint-main"
 
 
+def _published(library: "FootprintLibrary") -> object:
+    """The library as it normally is: relation and gallery projections published."""
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+
+    return ensure_gallery_projection_ready(library.config, connect=isolatedPostgres._connect)
+
+
 @dataclass(frozen=True)
 class Contract:
     name: str
@@ -36,7 +44,8 @@ class Contract:
     interactions: tuple[str, ...]
     owned_album: str
     run: Callable[["FootprintLibrary"], object]
-    prepare: Callable[["FootprintLibrary"], object] | None = None
+    # Unmeasured, before each window.
+    prepare: Callable[["FootprintLibrary"], object] = _published
 
 
 class FootprintLibrary:
@@ -80,8 +89,9 @@ class FootprintLibrary:
     def grow_to(self, albums: int) -> None:
         while self.fillers < albums:
             index = self.fillers
-            artist = f"Filler Artist {index // _ALBUMS_PER_FILLER_ARTIST:05d}"
-            item = self.entry(artist, f"Filler Album {index:05d}")
+            # Names as varied as real ones, so a library-wide value compresses like real data.
+            artist = f"Filler {_word(index // _ALBUMS_PER_FILLER_ARTIST)}"
+            item = self.entry(artist, f"Album {_word(-1 - index)}")
             self.file_cache[item["path"]] = item
             self.fillers += 1
         self.save_snapshot()
@@ -103,6 +113,10 @@ class FootprintLibrary:
         return {path: _persisted(self.file_cache[path])}
 
 
+def _word(seed: int) -> str:
+    return hashlib.sha256(str(seed).encode()).hexdigest()[:16]
+
+
 def _persisted(entry: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in entry.items() if key != "footprint_owner"}
 
@@ -112,10 +126,10 @@ def _save_snapshot(library: FootprintLibrary) -> object:
     return library.save_snapshot()
 
 
-def _edit_tags_save(library: FootprintLibrary) -> object:
+def _edit_tags_save(library: FootprintLibrary, album: str = "Edit Tags Album") -> object:
     from music_app.services import cache
 
-    return cache.save_cache_updates_to_disk_for_config(library.config, library.retitled("Edit Tags Album"))
+    return cache.save_cache_updates_to_disk_for_config(library.config, library.retitled(album))
 
 
 def _structural_save(library: FootprintLibrary) -> object:
@@ -139,7 +153,7 @@ def _watcher_pass(library: FootprintLibrary) -> object:
     changed = library.retitled("Watcher Album")
     return TargetedLibraryReconciler(
         library.config, repository=library.adapter, root_definitions=[library.root],
-        metadata_reader=lambda path: dict(changed[str(path)]), wait=lambda _seconds: None,
+        metadata_reader=lambda path: _persisted(library.file_cache[str(path)]), wait=lambda _seconds: None,
     ).reconcile(SimpleNamespace(
         root_id=_ROOT_ID, paths=tuple(Path(path) for path in changed),
         deleted_paths=(), deleted_subtrees=(), moves=(),
@@ -157,20 +171,6 @@ def _cover_selection_save(library: FootprintLibrary) -> object:
     )
 
 
-def _gallery_publication_prepare(library: FootprintLibrary) -> object:
-    return _edit_tags_save_of(library, "Gallery Album")
-
-
-def _edit_tags_save_of(library: FootprintLibrary, album: str) -> object:
-    from music_app.services import cache
-
-    return cache.save_cache_updates_to_disk_for_config(library.config, library.retitled(album))
-
-
-def _gallery_publication(library: FootprintLibrary) -> object:
-    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
-
-    return ensure_gallery_projection_ready(library.config, connect=isolatedPostgres._connect)
 
 
 CONTRACTS = {
@@ -206,7 +206,7 @@ CONTRACTS = {
         "gallery projection publication after a save (ensure_gallery_projection_ready)",
         ("py:services/gallery_projection_postgres.py#ensure_gallery_projection_ready",
          "py:services/gallery_projection_postgres.py#publish_gallery_projection"),
-        "Gallery Album", _gallery_publication, prepare=_gallery_publication_prepare,
+        "Gallery Album", _published, prepare=lambda library: _edit_tags_save(library, "Gallery Album"),
     ),
 }
 
@@ -257,7 +257,7 @@ def write_footprints(tmp_path_factory):
                 try:
                     results[key][size] = probe.measure_settled(
                         lambda contract=contract: contract.run(library),
-                        prepare=None if contract.prepare is None else (lambda contract=contract: contract.prepare(library)),
+                        prepare=lambda contract=contract: contract.prepare(library),
                     )
                 except Exception as error:  # reported by that contract's own test
                     results[key] = error

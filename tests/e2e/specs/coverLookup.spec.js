@@ -1857,9 +1857,14 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
     expect(modal.activeLocalCover.coverPath).toBe(selectedCoverPath);
     expect(persistedSelectedRemoteCover.sha256).toBe(selectedRemoteCover.sha256);
     expect(persistedCandidateSummary?.selected).toBe(false);
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection.
-    expect((await coverLookupActions.readLocalCoverNames())
-      .filter((name) => /^cover-existing-/i.test(name))).toHaveLength(1);
+    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
+    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
+    // and the page shows the new listing once it is complete.
+    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
+      .filter((name) => /^cover-existing-/i.test(name)), {
+      message: 'the replaced cover.jpg is listed once as its backup after the save',
+      timeout: 15000,
+    }).toHaveLength(1);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
 });

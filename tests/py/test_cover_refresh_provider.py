@@ -464,12 +464,23 @@ def test_search_primary_remote_cover_uses_extracted_primary_resolvers(monkeypatc
             matched_album="Album",
         )
 
-    def fail_spotify(*_args, **_kwargs):
-        raise AssertionError("Deezer should be acceptable before Spotify runs")
+    def fake_spotify(*_args, **_kwargs):
+        # The providers are asked together (main 2fa4c97d4), so Spotify may answer too; a larger
+        # acceptable answer from a later provider still loses to Deezer's.
+        calls.append(("spotify", None))
+        return CoverCandidate(
+            source="spotify",
+            url="https://images.example/spotify.jpg",
+            width=3000,
+            height=3000,
+            score=0.99,
+            matched_artist="Artist",
+            matched_album="Album",
+        )
 
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_provider_deezer, "search_deezer_cover", fake_deezer)
-    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fail_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fake_spotify)
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -483,7 +494,10 @@ def test_search_primary_remote_cover_uses_extracted_primary_resolvers(monkeypatc
 
     assert selected is not None
     assert selected.source == "deezer"
-    assert calls == [("apple", False), ("deezer", None)]
+    # Asked at the same time, in any order; each once, Apple without its web fallback.
+    assert len(calls) == len(set(calls))
+    assert {("apple", False), ("deezer", None)} <= set(calls) <= {("apple", False), ("deezer", None), ("spotify", None)}
+    # Judged in provider order, up to the first acceptable answer.
     assert [item["resolver"] for item in trace] == ["_search_apple", "_search_deezer"]
 
 

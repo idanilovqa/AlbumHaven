@@ -422,6 +422,25 @@ def _refresh_covers_for_track_paths(
     return result
 
 
+# (scan generation, track paths) of the albums the cover lookup a scan starts with queued. A user-started
+# rescan's own pass leaves those to that lookup, so no album is searched twice in one scan.
+_SCAN_COVER_LOOKUP_PLAN_KEY = "scan_cover_lookup_plan"
+
+
+def _select_and_remember_scan_cover_jobs(
+    library_state: dict[str, object], scan_generation: int | None, **kwargs,
+) -> list[dict[str, object]]:
+    jobs = select_background_cover_refresh_jobs(**kwargs)
+    if scan_generation is not None:
+        planned = frozenset(str(path) for job in jobs for path in job.get("track_paths") or ())
+        with _CACHE_LOCK:
+            previous_generation, previous = library_state.get(_SCAN_COVER_LOOKUP_PLAN_KEY) or (None, frozenset())
+            if previous_generation == scan_generation:
+                planned |= previous
+            library_state[_SCAN_COVER_LOOKUP_PLAN_KEY] = (scan_generation, planned)
+    return jobs
+
+
 def queue_poor_art_cover_lookup_for_state(
     library_state: dict[str, object],
     config: dict[str, object],
@@ -445,10 +464,15 @@ def _run_poor_art_cover_lookup(
     library pass. The job planner still skips any whose art turns out good, a user-chosen cover only gets
     suggestions, and the providers are asked again rather than an earlier answer reused, since a user-started
     rescan is a retry. An album overtaken by a save runs again, reusing what its search just found; a newer
-    scan ends the pass, since its own end starts the next one."""
+    scan ends the pass, since its own end starts the next one. An album the cover lookup this scan started
+    with already queued is left to it (every scan starts that lookup; a user-started one retries earlier
+    misses too), so the pass searches what the scan itself found missing or poor, once."""
     with _CACHE_LOCK:
         scan_generation = int(library_state.get("scan_generation") or 0)
         cover_generation = int(library_state.get("cover_generation") or 0)
+        plan_generation, planned_paths = library_state.pop(_SCAN_COVER_LOOKUP_PLAN_KEY, None) or (None, frozenset())
+        if plan_generation != scan_generation:
+            planned_paths = frozenset()
         # The pass is the scan's cover phase (FTC-OPS-003C): shown as cover work and cancellable like a cover run,
         # without holding the cover-run slot, so a background refresh the scan starts still runs.
         reported = not library_state.get(RESCAN_COVER_PASS_KEY)
@@ -475,7 +499,7 @@ def _run_poor_art_cover_lookup(
             for _position, key, track_paths in page:
                 if superseded():
                     break
-                if key in skip_album_keys or not track_paths:
+                if key in skip_album_keys or not track_paths or not planned_paths.isdisjoint(track_paths):
                     continue
                 _refresh_poor_art_album(library_state, config, logger, key, track_paths, superseded)
                 searched += 1
@@ -1765,7 +1789,9 @@ def refresh_library_for_state(
                     config=config,
                     logger=logger,
                     log_app_event=log_app_event,
-                    select_background_cover_refresh_jobs=select_background_cover_refresh_jobs,
+                    select_background_cover_refresh_jobs=partial(
+                        _select_and_remember_scan_cover_jobs, library_state, scan_generation,
+                    ),
                     build_cover_jobs=build_cover_refresh_jobs,
                     run_cover_jobs=run_cover_jobs,
                     log_cover_refresh_completion=log_cover_refresh_completion,

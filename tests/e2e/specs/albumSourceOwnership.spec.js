@@ -10,8 +10,10 @@ import {
 import { setOwnedLegacyCoverRepairProvider } from '../helpers/coverLookupProviderHelpers.js';
 import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
+import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 
 let ownedFixture;
+let restoreRecentCoverMisses = null;
 
 async function expectCompleteSourceTracks(payload, fixture, trackModalActions, tagEditorActions = null) {
   // Pages name tracks by reference; each is compared as the fixture file it names.
@@ -88,6 +90,8 @@ test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =
   await managedAppLifecycle.stop();
   try {
     ownedFixture = await createAlbumSourceOwnershipFixture(`E2E Album Source Ownership ${randomUUID().replaceAll('-', '')}`);
+    // Each rescan's cover lookup searches only this case's own albums.
+    restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ trackPathPrefixes: [ownedFixture.owner] });
   } finally {
     await managedAppLifecycle.restart();
   }
@@ -105,10 +109,16 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
     ownedFixture = null;
     await managedAppLifecycle.restart();
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  try {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    await appBarActions.triggerFullRescanAndWait();
+    await appBarActions.waitForScanAndCoverRefreshIdle();
+  } finally {
+    const restore = restoreRecentCoverMisses;
+    restoreRecentCoverMisses = null;
+    if (restore) await restore();
+  }
 });
 
 test('FTC-COVERS-025 a persisted inherited cover from a rejected mixed folder is repaired by a production rescan', { tag: '@area:cover-providers' }, async ({

@@ -319,13 +319,14 @@ def test_background_cover_refresh_contract_coalesces_triggers_and_converges_at_p
     measure_scale_pair(run=run, **_registered(interaction_id))
 
 
-def test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_production_album_count(
+def test_scan_cover_lookup_contract_reads_only_the_albums_the_index_names_at_production_album_count(
     cover_state, tmp_path, monkeypatch,
 ):
-    """Owner (2026-11-29): after a rescan, the albums with missing or poor art are searched. They come from the
-    indexed read; the published library is never walked, whatever its size."""
+    """Owner (2026-11-29, 2026-12-04): a rescan's one cover lookup searches the albums with missing or poor art.
+    They come from the indexed read, each album planned from its own rows; the published library is never walked,
+    whatever its size."""
     from music_app.services import state as state_service
-    from music_app.services.library import album_to_dict, build_albums_from_file_cache
+    from music_app.services.library import build_albums_from_file_cache
 
     app, executor, searches = cover_state
     config, logger = app.state.config, app.state.logger
@@ -361,12 +362,6 @@ def test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_produ
                 counts.returned_rows += sum(len(paths) for _position, _key, paths in page)
                 return page
 
-            def build_album_payloads_by_track_paths(self, track_paths):
-                assert set(track_paths) <= set(poor), "only an album with poor art is read"
-                albums = [album for album in poor_albums if {str(track.path) for track in album.tracks} & set(track_paths)]
-                counts.returned_rows += len(albums)
-                return [album_to_dict(album) for album in albums]
-
             def build_track_file_entries_by_paths(self, track_paths):
                 assert set(track_paths) <= set(poor), "only an album with poor art is read"
                 counts.returned_rows += len(track_paths)
@@ -378,9 +373,13 @@ def test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_produ
         albums = CountingAlbums(build_albums_from_file_cache({**library, **poor}))
         file_cache.counts = albums.counts = counts
         library_state.update({
-            "file_cache": file_cache, "albums": albums, "covers_in_progress": False, "scan_in_progress": False,
+            "file_cache": file_cache, "albums": albums, "covers_in_progress": False, "scan_in_progress": True,
+            "scan_generation": 7, "user_requested_cover_retry": True,
         })
-        state_service.queue_poor_art_cover_lookup_for_state(library_state, config, logger, set())
+        # A user-started rescan starts its lookup with it; the scan then ends and closes it.
+        state_service._start_scan_cover_lookup(library_state, config, logger, 7)
+        library_state["scan_in_progress"] = False
+        state_service.close_scan_cover_lookup(library_state)
         assert len(executor.submitted) == 1
         executor.run_all()
         assert len(searches) == 2, "each album with poor art is searched once"
@@ -388,7 +387,7 @@ def test_rescan_cover_pass_contract_reads_only_the_albums_with_poor_art_at_produ
         return counts
 
     measure_scale_pair(
-        run=run, **_registered("py:services/state.py#_run_poor_art_cover_lookup"),
+        run=run, **_registered("py:services/state.py#_run_scan_cover_lookup"),
     )
 
 
@@ -520,6 +519,9 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
                 counts.returned_rows += len(track_paths)
                 return {path: dict(added[path]) for path in track_paths}
 
+            def albums_with_poor_art_page(self, *, minimum_edge, after, limit):
+                return []  # the other albums' art is fine, or they wait out a recent "nothing found"
+
         monkeypatch.setattr(state_service, "PostgresLibraryBrowseRepository", Repository)
         library_state = app.state.library_state
         library_state.update({
@@ -528,6 +530,8 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
         })
 
         def finish_scan(previous_album_keys):
+            # The scan started its one cover lookup (owner, 2026-12-04); its end hands the added albums to it.
+            state_service._start_scan_cover_lookup(library_state, config, logger, None)
             library_state["scan_in_progress"] = False
             scan_state.finalize_post_scan_actions(
                 library_state,
@@ -536,9 +540,7 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
                 previous_album_keys=previous_album_keys,
                 start_manual_cover_refresh=no_manual_refresh,
                 start_background_cover_refresh=lambda: pytest.fail("no library-wide cover crawl"),
-                start_added_album_cover_lookup=lambda albums: (
-                    state_service.queue_cover_lookup_for_added_albums_for_state(library_state, config, logger, albums)
-                ),
+                finish_scan_cover_lookup=lambda albums: state_service.close_scan_cover_lookup(library_state, albums),
             )
 
         existing_keys = {album.key for album in existing_albums}
@@ -584,7 +586,7 @@ def test_scan_added_album_cover_lookup_searches_only_the_added_albums_at_two_lib
         assert sorted(album for _artist, album in searches) == sorted(album.name for album in added_albums), (
             "each added album is searched exactly once, and no other album"
         )
-        assert not library_state["_watcher_cover_refresh_pending_track_paths"]
+        assert not library_state.get("_watcher_cover_refresh_pending_track_paths"), "nothing is left queued"
         counts.queue_claims = len(searches)
         return counts
 

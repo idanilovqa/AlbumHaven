@@ -65,21 +65,15 @@ class CoverRefreshContext:
 PreparedCoverRefresh = tuple[CoverRefreshContext, list[dict[str, object]]]
 
 
-# A rescan's pass over the albums whose art is missing or poor (state._run_poor_art_cover_lookup): the scan's
-# cover phase, shown and cancellable like a cover run, without holding the cover-run slot other runs check.
-RESCAN_COVER_PASS_KEY = "rescan_cover_pass_in_progress"
-
-
 def is_cover_refresh_busy(library_state: dict[str, object]) -> bool:
     return bool(
         library_state.get("covers_in_progress")
         or library_state.get("post_scan_cover_refresh_pending")
-        or library_state.get(RESCAN_COVER_PASS_KEY)
     )
 
 
 def is_cover_refresh_cancelable(library_state: dict[str, object]) -> bool:
-    return bool(library_state.get("covers_in_progress") or library_state.get(RESCAN_COVER_PASS_KEY))
+    return bool(library_state.get("covers_in_progress"))
 
 
 def build_cover_progress_status(library_state: dict[str, object], *, now=None) -> dict[str, object]:
@@ -794,7 +788,6 @@ def cancel_cover_refresh(get_state: StateGetter, *, cache_lock=None) -> bool:
             return False
         library_state["cover_generation"] = int(library_state.get("cover_generation") or 0) + 1
         library_state["covers_in_progress"] = False
-        library_state[RESCAN_COVER_PASS_KEY] = False
         library_state["covers_current_folder"] = ""
         library_state["covers_finished_monotonic"] = time.monotonic()
         library_state["covers_outcome"] = "cancelled"

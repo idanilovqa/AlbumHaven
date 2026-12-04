@@ -12,6 +12,7 @@ import {
   COVER_LOOKUP_TEST_TARGETS,
   findFixtureCoverBySubtitle,
 } from '../helpers/coverLookupFixtureData.js';
+import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 import { setCoverLookupGalleryHeld, setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
@@ -35,6 +36,14 @@ const {
   userOwnedImprovement: USER_OWNED_IMPROVEMENT_TARGET,
   providerStoragePolicy: PROVIDER_STORAGE_POLICY_TARGET,
 } = COVER_LOOKUP_TEST_TARGETS;
+
+// Set by a case that limits its rescans' cover lookup to its own album; always undone.
+let restoreRecentCoverMisses = null;
+test.afterEach(async () => {
+  const restore = restoreRecentCoverMisses;
+  restoreRecentCoverMisses = null;
+  if (restore) await restore();
+});
 
 const COVER_LOOKUP_FILTERED_URL = `/albums?q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&artist=${encodeURIComponent(COVER_LOOKUP_TARGET.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
 const SPLIT_FIXTURE = Object.freeze({
@@ -1857,9 +1866,14 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
     expect(modal.activeLocalCover.coverPath).toBe(selectedCoverPath);
     expect(persistedSelectedRemoteCover.sha256).toBe(selectedRemoteCover.sha256);
     expect(persistedCandidateSummary?.selected).toBe(false);
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection.
-    expect((await coverLookupActions.readLocalCoverNames())
-      .filter((name) => /^cover-existing-/i.test(name))).toHaveLength(1);
+    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
+    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
+    // and the page shows the new listing once it is complete.
+    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
+      .filter((name) => /^cover-existing-/i.test(name)), {
+      message: 'the replaced cover.jpg is listed once as its backup after the save',
+      timeout: 15000,
+    }).toHaveLength(1);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
 });
@@ -3751,6 +3765,8 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let baselineCover = null;
   let upgradedAlbum = null;
   let upgradedCover = null;
+  // Each rescan's cover lookup searches only the user-owned album this case follows.
+  restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
 
   await stepLogger.step('Explicitly confirm the seeded artwork through the real Save flow', async () => {
     await galleryActions.goto();

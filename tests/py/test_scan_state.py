@@ -236,7 +236,7 @@ def test_finalize_post_scan_actions_looks_up_covers_for_the_added_albums_only(mo
         previous_album_keys={"album-1"},
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
         start_background_cover_refresh=lambda **_: background_calls.append(True),
-        start_added_album_cover_lookup=lambda albums: looked_up.append(list(albums)),
+        finish_scan_cover_lookup=lambda albums: looked_up.append(list(albums)),
     )
 
     assert looked_up == [[added]], "only the added album is looked up"
@@ -274,7 +274,7 @@ def test_finalize_post_scan_actions_does_not_crawl_existing_albums(monkeypatch):
 
 
 def _finish_scan(library_state, previous_album_keys, monkeypatch):
-    added, poor_art = [], []
+    added = []
     monkeypatch.setattr(scan_state, "log_app_event", lambda *args, **kwargs: None)
     scan_state.finalize_post_scan_actions(
         library_state,
@@ -283,61 +283,27 @@ def _finish_scan(library_state, previous_album_keys, monkeypatch):
         previous_album_keys=previous_album_keys,
         start_manual_cover_refresh=lambda *, force_search=False: pytest.fail("no manual refresh"),
         start_background_cover_refresh=lambda **_: pytest.fail("no library-wide cover crawl"),
-        start_added_album_cover_lookup=lambda albums: added.append([album.key for album in albums]),
-        start_poor_art_cover_lookup=lambda skip_album_keys: poor_art.append(set(skip_album_keys)),
+        finish_scan_cover_lookup=lambda albums: added.append([album.key for album in albums]),
     )
-    return added, poor_art
+    return added
 
 
-@pytest.mark.parametrize("full_rescan", [False, True], ids=["quick-rescan", "full-rescan"])
-def test_a_rescan_also_looks_up_every_album_with_missing_or_poor_art(monkeypatch, full_rescan):
-    """Owner (2026-11-29): a quick or full rescan searches every album whose art is missing or poor (the
-    indexed read decides which), besides the albums it added; the added ones are not searched twice."""
+@pytest.mark.parametrize("user_started", [False, True], ids=["automatic-scan", "user-rescan"])
+def test_a_scans_added_albums_join_the_cover_lookup_it_started_with(monkeypatch, user_started):
+    """Owner (2026-12-04): one cover lookup per scan. The albums a scan adds join the lookup the scan started
+    with; the scan's end starts no second pass, a user-started rescan included."""
     library_state = {
-        "user_requested_cover_retry": True,
-        **({"rescan_ignore_existing_cache": True} if full_rescan else {}),
+        **({"user_requested_cover_retry": True} if user_started else {}),
         "albums": [SimpleNamespace(key="album-1"), SimpleNamespace(key="album-2")],
     }
 
-    added, poor_art = _finish_scan(library_state, {"album-1"}, monkeypatch)
-
-    assert added == [["album-2"]]
-    assert poor_art == [{"album-2"}]
-    assert "user_requested_cover_retry" not in library_state, "the next scan is not a rescan unless asked"
+    assert _finish_scan(library_state, {"album-1"}, monkeypatch) == [["album-2"]]
 
 
-def test_the_cover_lookup_a_rescan_starts_with_leaves_the_rescan_pass_to_its_end(monkeypatch):
-    """Every scan starts its cover lookup (main's rule), which reads the user's retry; the rescan's
-    missing-or-poor-art pass at the scan's end still runs (FTC-OPS-003C)."""
-    library_state = {
-        "user_requested_cover_retry": True,
-        "albums": [SimpleNamespace(key="album-1"), SimpleNamespace(key="album-2")],
-    }
+def test_a_first_scan_hands_every_album_to_its_cover_lookup_as_added(monkeypatch):
+    library_state = {"albums": [SimpleNamespace(key="album-1")]}
 
-    assert state_module.background_cover_negative_cache_ttl_seconds(library_state, {}) == 0.0
-    added, poor_art = _finish_scan(library_state, {"album-1"}, monkeypatch)
-
-    assert added == [["album-2"]]
-    assert poor_art == [{"album-2"}]
-    assert "user_requested_cover_retry" not in library_state
-
-
-def test_a_first_scan_looks_up_every_album_once_as_added(monkeypatch):
-    library_state = {"user_requested_cover_retry": True, "albums": [SimpleNamespace(key="album-1")]}
-
-    added, poor_art = _finish_scan(library_state, set(), monkeypatch)
-
-    assert added == [["album-1"]]
-    assert poor_art == []
-
-
-def test_a_scan_the_user_did_not_start_looks_up_only_added_albums(monkeypatch):
-    library_state = {"albums": [SimpleNamespace(key="album-1"), SimpleNamespace(key="album-2")]}
-
-    added, poor_art = _finish_scan(library_state, {"album-1"}, monkeypatch)
-
-    assert added == [["album-2"]]
-    assert poor_art == []
+    assert _finish_scan(library_state, set(), monkeypatch) == [["album-1"]]
 
 
 def test_forced_scan_after_restart_does_not_treat_hydrated_albums_as_new(
@@ -1393,7 +1359,7 @@ def test_refresh_library_state_runs_mbid_follow_up_after_successful_publish(
         refresh_relation_views=refresh_relations,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
         start_background_cover_refresh=lambda **_: order.append("cover lookup with the scan"),
-        start_added_album_cover_lookup=lambda albums: order.append("covers"),
+        finish_scan_cover_lookup=lambda albums: order.append("covers"),
         queue_mbid_assertion_follow_up=queue_mbid_follow_up,
     )
 
@@ -2881,13 +2847,13 @@ def test_scan_watcher_health_failure_remains_best_effort(
         refresh_relation_views=lambda **_kwargs: None,
         start_manual_cover_refresh=lambda **_kwargs: followups.append("manual"),
         start_background_cover_refresh=start_background_cover_refresh,
-        start_added_album_cover_lookup=lambda _albums: followups.append("added covers"),
+        finish_scan_cover_lookup=lambda _albums: followups.append("added covers"),
         queue_mbid_assertion_follow_up=lambda *_args, **_kwargs: followups.append("mbid"),
         recover_library_watch_health=fail_health,
     )
     # The cover lookup starts with the scan (owner, 2026-12-02); a scan that adds no album starts no other cover
-    # work after its save.
-    assert followups == ["background-with-scan", "health", "mbid"]
+    # work after its save: its end only hands the lookup no added albums (owner, 2026-12-04).
+    assert followups == ["background-with-scan", "health", "added covers", "mbid"]
     assert library_state["scan_outcome"] == "completed"
     assert library_state["scan_in_progress"] is False
     assert library_state["post_scan_cover_refresh_pending"] is False

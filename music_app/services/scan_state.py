@@ -142,11 +142,8 @@ def finalize_post_scan_actions(
     previous_album_keys: set[str],
     start_manual_cover_refresh: Callable[..., dict[str, object]],
     start_background_cover_refresh: Callable[..., None],
-    start_added_album_cover_lookup: Callable[[list[object]], None] | None = None,
-    start_poor_art_cover_lookup: Callable[[set[str]], None] | None = None,
+    finish_scan_cover_lookup: Callable[[list[object]], None] | None = None,
 ) -> None:
-    # Set when the user started this scan (a quick or a full rescan); read once, by the scan that ends.
-    user_requested_rescan = bool(library_state.pop("user_requested_cover_retry", False))
     pending_cover_refresh = bool(library_state.get("pending_cover_refresh_after_scan"))
     pending_cover_force_search = bool(library_state.get("pending_cover_refresh_force_search"))
     if pending_cover_refresh:
@@ -163,17 +160,14 @@ def finalize_post_scan_actions(
         start_manual_cover_refresh(force_search=pending_cover_force_search)
         return
 
-    # The albums this scan added get the automatic cover lookup, as albums the watcher adds do (on a first scan
-    # that is every album). Owner (2026-11-29): a quick or full rescan also searches every other album whose art
-    # is missing or poor, including those an earlier search found nothing better for, and never one with good
-    # art; a user-chosen cover only gets suggestions.
+    # The albums this scan added join the cover lookup the scan started with (on a first scan that is every
+    # album), which searches them now instead of at the next scan (owner, 2026-12-04); handing them over ends
+    # the scan's part, so the lookup carries on as the cover phase without a gap.
     added_albums = [
         album for album in library_state.get("albums") or []
         if str(getattr(album, "key", "") or "") and str(album.key) not in previous_album_keys
     ]
-    added_keys = {str(album.key) for album in added_albums}
-    poor_art_lookup = start_poor_art_cover_lookup if user_requested_rescan and previous_album_keys else None
-    if added_albums and start_added_album_cover_lookup is not None:
+    if added_albums:
         log_app_event(
             config,
             logger,
@@ -181,9 +175,8 @@ def finalize_post_scan_actions(
             level="info",
             added_album_count=len(added_albums),
         )
-        start_added_album_cover_lookup(added_albums)
-    if poor_art_lookup is not None:
-        poor_art_lookup(added_keys)
+    if finish_scan_cover_lookup is not None:
+        finish_scan_cover_lookup(added_albums)
 
 
 # A full scan of a slow library can take hours; any watcher or tag-edit
@@ -310,8 +303,7 @@ def refresh_library_state(
     finish_quick_scan: Callable[..., None] | None = None,
     start_manual_cover_refresh: Callable[..., dict[str, object]],
     start_background_cover_refresh: Callable[..., None],
-    start_added_album_cover_lookup: Callable[[list[object]], None] | None = None,
-    start_poor_art_cover_lookup: Callable[[set[str]], None] | None = None,
+    finish_scan_cover_lookup: Callable[[list[object]], None] | None = None,
     queue_problematic_albums_prewarm: Callable[[], None] | None = None,
     queue_utility_rules_prewarm: Callable[[], None] | None = None,
     queue_mbid_assertion_follow_up: Callable[..., object] | None = None,
@@ -503,8 +495,8 @@ def refresh_library_state(
             queue_utility_rules_prewarm()
         return
 
-    # The cover lookup runs alongside the scan from the library as saved; a cover
-    # it saves meanwhile is kept by this scan's save (save_snapshot).
+    # The scan's one cover lookup runs alongside it, from the library as saved, and takes the albums the scan
+    # adds; a cover it saves meanwhile is kept by this scan's save (save_snapshot).
     start_background_cover_refresh(scan_generation=scan_generation)
     with cache_lock:
         if (
@@ -885,8 +877,7 @@ def refresh_library_state(
                 previous_album_keys=previous_album_keys,
                 start_manual_cover_refresh=start_manual_cover_refresh,
                 start_background_cover_refresh=start_background_cover_refresh,
-                start_added_album_cover_lookup=start_added_album_cover_lookup,
-                start_poor_art_cover_lookup=start_poor_art_cover_lookup,
+                finish_scan_cover_lookup=finish_scan_cover_lookup,
             )
             if queue_mbid_assertion_follow_up is not None:
                 try:

@@ -28,7 +28,9 @@ writes. `WriteFootprintProbe` therefore refuses to measure, with an
    roles), and the live connection reports that same database;
 2. the probe schema in that database holds the nonce this process wrote at
    install time, so the triggers and the database are this contract's own;
-3. at both window edges, no client backend is connected to any other database
+3. at both window edges, this process's background executors are drained
+   (`quiesce_background_executors`: earlier work stays out of the window, work
+   the interaction queued counts in it), and no client backend is connected to any other database
    of the cluster, no client backend in this database belongs to a role other
    than the fixture's migrator and app roles, and no autovacuum worker runs
    (the probe turns autovacuum off on the application tables and waits for a
@@ -48,6 +50,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 
 from tests.e2e.support import isolatedPostgres
+from tests.e2e.support.backgroundWork import quiesce_background_executors
 from tests.py.bounded_interactions import WriteFootprint
 
 PROBE_SCHEMA = "bounded_write_probe"
@@ -199,11 +202,14 @@ class WriteFootprintProbe:
         """Runs one interaction inside a measured window, after `prepare` (unmeasured)."""
         if prepare is not None:
             prepare()
+        # Work queued earlier must not land in this window; work the run queues belongs to it.
+        quiesce_background_executors()
         with self._probe_connection() as connection:
             self._assert_own_quiet_database(connection, wait_for_autovacuum=True)
             connection.execute(f"truncate {PROBE_SCHEMA}.written")
             started = connection.execute("select pg_current_wal_insert_lsn() as lsn").fetchone()["lsn"]
             run()
+            quiesce_background_executors()
             ended = connection.execute(
                 "select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), %s)::bigint as wal_bytes", (started,)
             ).fetchone()["wal_bytes"]

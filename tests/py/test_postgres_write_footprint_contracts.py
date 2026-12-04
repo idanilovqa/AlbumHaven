@@ -31,10 +31,11 @@ _ROOT_ID = "footprint-main"
 
 
 def _published(library: "FootprintLibrary") -> object:
-    """The library as it normally is: relation and gallery projections published."""
-    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    """The publication a save queues: the keyed drain of its journaled albums
+    (`queue_journaled_relation_drain`), run here on the caller's thread."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
-    return ensure_gallery_projection_ready(library.config, connect=isolatedPostgres._connect)
+    return drain_journaled_relations(library.config, connect=isolatedPostgres._connect)
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,12 @@ class FootprintLibrary:
             self.file_cache[item["path"]] = item
             self.fillers += 1
         self.save_snapshot()
+        # A full scan is followed by startup's relation and gallery baselines.
+        from music_app.services.gallery_projection_postgres import initialize_gallery_membership
+        from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
+
+        assert ensure_relation_projection_ready(self.config).get("ready")
+        initialize_gallery_membership(self.config)
 
     def save_snapshot(self) -> object:
         return self.adapter.save_snapshot(
@@ -132,11 +139,10 @@ def _edit_tags_save(library: FootprintLibrary, album: str = "Edit Tags Album") -
     return cache.save_cache_updates_to_disk_for_config(library.config, library.retitled(album))
 
 
-def _structural_save(library: FootprintLibrary) -> object:
-    paths = library.owned_paths("Structural Album")
+def _structural_save(library: FootprintLibrary, album: str = "Structural Album") -> object:
+    paths = library.owned_paths(album)
     previous = {path: _persisted(library.file_cache[path]) for path in paths}
-    current = str(previous[paths[0]]["album"])
-    renamed = "Structural Album Renamed" if current == "Structural Album" else "Structural Album"
+    renamed = f"{album} Renamed" if previous[paths[0]]["album"] == album else album
     updated = {path: {**entry, "album": renamed} for path, entry in previous.items()}
     result = library.adapter.persist_structural_tag_edit(
         changed_paths=set(paths), previous_file_entries=previous, updated_file_entries=updated,
@@ -203,10 +209,10 @@ CONTRACTS = {
         "Cover Album", _cover_selection_save,
     ),
     "gallery_publication": Contract(
-        "gallery projection publication after a save (ensure_gallery_projection_ready)",
-        ("py:services/gallery_projection_postgres.py#ensure_gallery_projection_ready",
-         "py:services/gallery_projection_postgres.py#publish_gallery_projection"),
-        "Gallery Album", _published, prepare=lambda library: _edit_tags_save(library, "Gallery Album"),
+        "relation and gallery publication after a save (drain_journaled_relations)",
+        ("py:services/gallery_projection_postgres.py#_schedule_gallery_projection_refresh",
+         "py:services/scoped_relation_projection.py#publish_affected_relation_projection_or_defer"),
+        "Gallery Album", _published, prepare=lambda library: _structural_save(library, "Gallery Album"),
     ),
 }
 
@@ -244,8 +250,8 @@ def write_footprints(tmp_path_factory):
             {"main_library_roots": [library.root], "hoarding_library_roots": [], "new_arrivals_roots": []}
         )
         patches.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: library.adapter)
-        # The queued refresh is the gallery publication contract's own window.
-        patches.setattr(gallery_projection_postgres, "schedule_gallery_projection_refresh", lambda *_a, **_k: None)
+        # Queued publications run in the publication contract's own window instead.
+        patches.setattr(gallery_projection_postgres, "_queue", lambda *_a, **_k: None)
         for contract in CONTRACTS.values():
             library.add_owned_album(contract.owned_album)
         probe.install()

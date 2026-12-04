@@ -408,7 +408,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.cover_references import CoverReferenceStore
     from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
-    from music_app.services.http_compression import JsonGzipMiddleware
+    from music_app.services.http_compression import DynamicGzipMiddleware
     from music_app.services.compressed_static_files import (
         CompressedStaticFiles,
         StaticAssetFastPath,
@@ -514,7 +514,7 @@ def _configure_asgi_app(app, runtime) -> None:
         return response
 
     # Outside every middleware that changes a body, so it compresses the final JSON body.
-    app.add_middleware(JsonGzipMiddleware)
+    app.add_middleware(DynamicGzipMiddleware)
     static_files = CompressedStaticFiles(directory=str(static_dir))
     # Public asset reads skip the per-request middleware above; the mount still names the route.
     app.add_middleware(

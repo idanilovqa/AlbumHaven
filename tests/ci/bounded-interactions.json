@@ -14630,10 +14630,10 @@
       "proof": "static"
     },
     {
-      "id": "py:services/http_compression.py#JsonGzipMiddleware.__call__",
-      "action": "Gzip each GET JSON response of at least 16 KB for clients that accept gzip, buffering that one response and compressing it once in the threadpool; every other response passes through",
+      "id": "py:services/http_compression.py#DynamicGzipMiddleware.__call__",
+      "action": "Gzip each GET JSON or HTML response of at least 16 KB for clients that accept gzip, buffering that one response and compressing it once in the threadpool; every other response passes through",
       "entrypoints": [
-        "py:music_app/services/http_compression.py#JsonGzipMiddleware.__call__:middleware:MIDDLEWARE asgi"
+        "py:music_app/services/http_compression.py#DynamicGzipMiddleware.__call__:middleware:MIDDLEWARE asgi"
       ],
       "owners": [
         "music_app/services/http_compression.py"

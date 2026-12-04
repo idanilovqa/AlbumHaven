@@ -3415,7 +3415,8 @@ def test_schema_migration_attestations_are_append_only_and_owner_written():
 # the numbers then reserved for open pull requests and in-flight work (0294 through 0340); those must
 # comply when they merge. Main's 0299 and 0308 sit inside that range and are checked. Never raise it.
 JSONB_BOUND_GRANDFATHERED_THROUGH = 293
-# Above the cut-off, only migrations a shared database applied before the lint existed are skipped,
+# Above the cut-off, only migrations applied on a shared database or merged to main before the lint
+# existed are skipped,
 # by exact file name. The file may only shrink: adding a name also means widening the pinned set.
 JSONB_BOUND_FROZEN_EXCEPTIONS_FILE = Path(__file__).with_name("jsonb_bound_frozen_exceptions.txt")
 JSONB_BOUND_FROZEN_EXCEPTIONS_ALLOWED = frozenset(

@@ -1,6 +1,6 @@
 # Postgres Migrations
 
-A statement that adds a `jsonb` column or writes `library.libraries.metadata` carries a comment directly above it naming the one entity a value belongs to, such as `-- jsonb-bound: per album`; a missing comment, or a unit meaning the whole library (`library`, `whole library`, `library-wide`, `all albums`), fails `tests/py/test_postgres_migrations.py` for every migration numbered above 0293, except the shared-database-applied files frozen in `tests/py/jsonb_bound_frozen_exceptions.txt`, a list that only shrinks.
+A statement that adds a `jsonb` column or writes `library.libraries.metadata` carries a comment directly above it naming the one entity a value belongs to, such as `-- jsonb-bound: per album`; a missing comment, or a unit meaning the whole library (`library`, `whole library`, `library-wide`, `all albums`), fails `tests/py/test_postgres_migrations.py` for every migration numbered above 0293, except the already-applied or already-merged files frozen in `tests/py/jsonb_bound_frozen_exceptions.txt`, a list that only shrinks.
 
 ## User-action provenance
 

@@ -88,6 +88,25 @@ test('startup probe traces', async ({ page, browser }, testInfo) => {
   // Warm the server once so the first measured run does not pay server cold start.
   await page.goto('/');
   await page.waitForTimeout(3000);
+  // Save each scenario's HTML once with a size breakdown of its largest blocks.
+  for (const scenario of SCENARIOS) {
+    const html = await (await page.request.get(scenario.url)).text();
+    fs.writeFileSync(path.join(OUT, `page-${scenario.name}.html`), html);
+    const blocks = [];
+    const re = /<(script|style|template|div|nav|ul|section|aside|main)([^>]*)>/giu;
+    let m;
+    while ((m = re.exec(html))) {
+      const tag = m[1].toLowerCase();
+      const close = html.indexOf(`</${tag}>`, re.lastIndex);
+      if (tag !== 'script' && tag !== 'style' && tag !== 'template') continue;
+      if (close < 0) continue;
+      blocks.push({ tag, attrs: m[2].trim().slice(0, 120), bytes: close - re.lastIndex });
+    }
+    const ids = [...html.matchAll(/id="([^"]+)"/gu)].length;
+    fs.writeFileSync(path.join(OUT, `page-${scenario.name}.json`), JSON.stringify({
+      bytes: html.length, ids, blocks: blocks.sort((a, b) => b.bytes - a.bytes).slice(0, 25),
+    }, null, 1));
+  }
   const cdp = await context.newCDPSession(page);
   for (const pass of PASSES) {
     for (const scenario of SCENARIOS) {

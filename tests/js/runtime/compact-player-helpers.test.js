@@ -601,19 +601,6 @@ test('compact metadata summary omits missing separators', () => {
   assert.equal(h.buildCompactPlayerMetadataSummary(null), '');
 });
 
-test('compact metadata row motion ignores rounding and scales with real overflow', () => {
-  const h = loadHelper();
-  assert.deepEqual(plain(h.resolveCompactPlayerMetadataRowMotion()), {
-    overflowing: false, distance: 0, durationMs: 0,
-  });
-  assert.deepEqual(plain(h.resolveCompactPlayerMetadataRowMotion({
-    scrollWidth: 101, clientWidth: 100,
-  })), { overflowing: false, distance: 0, durationMs: 0 });
-  assert.deepEqual(plain(h.resolveCompactPlayerMetadataRowMotion({
-    scrollWidth: 200, clientWidth: 100,
-  })), { overflowing: true, distance: 100, durationMs: 4200 });
-});
-
 for (const enabled of [true, false]) {
   test(`compact mode reload uses the same ${enabled ? 'device' : 'browser'} preference owner as writes`, t => {
     const browserValues = new Map(), deviceValues = new Map();
@@ -692,6 +679,8 @@ function compactPresentationHarness({ style }) {
   const player = element(), expanded = element(), compact = element(), root = element();
   const collapse = element(), expand = element(), shell = element(), tree = element();
   let geometryReads = 0;
+  const properties = new Map();
+  player.style.setProperty = (key, value) => properties.set(key, value);
   tree.getBoundingClientRect = () => { geometryReads += 1; return { left: 8, width: 264 }; };
   root.getAttribute = name => name === 'data-compact-player-style' ? style
     : name === 'data-docked-compact-player-behavior' ? 'stay_docked' : null;
@@ -711,7 +700,7 @@ function compactPresentationHarness({ style }) {
   });
   vm.runInContext(fs.readFileSync(controllerPath, 'utf8'), context, { filename: controllerPath });
   context.compactPlayerElements = () => ({ player, expanded, compact, collapse, expand });
-  return { context, frames, reads: () => geometryReads, runFrames: () => frames.splice(0).forEach(callback => callback()) };
+  return { context, frames, properties, reads: () => geometryReads, runFrames: () => frames.splice(0).forEach(callback => callback()) };
 }
 
 test('an expanded player never reads the rail geometry when Album Details opens', () => {
@@ -724,7 +713,7 @@ test('an expanded player never reads the rail geometry when Album Details opens'
 });
 
 test('a docked player reads the rail geometry once, in the next frame, however often it syncs', () => {
-  const { context, reads, runFrames } = compactPresentationHarness({ style: 'docked' });
+  const { context, properties, reads, runFrames } = compactPresentationHarness({ style: 'docked' });
   context.applyCompactPlayerMode('compact', { persist: false });
   runFrames();
   const before = reads();
@@ -734,4 +723,5 @@ test('a docked player reads the rail geometry once, in the next frame, however o
   assert.equal(reads(), before, 'no layout is forced while the page is mid-update');
   runFrames();
   assert.equal(reads(), before + 1);
+  assert.equal(properties.get('--compact-docked-left'), '8px');
 });

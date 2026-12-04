@@ -12,6 +12,7 @@ import {
   CoverLookupActions,
   GalleryActions,
   GlobalPlayerActions,
+  LibrarySettingsActions,
   LibraryFilesystemWatcherActions,
   NavigationPanelActions,
   ScanPageActions,
@@ -34,6 +35,7 @@ import {
   CoverLookup,
   GalleryPage,
   GlobalPlayer,
+  LibrarySettings,
   LibraryWatchStatus,
   NavigationPanel,
   ScanPage,
@@ -51,6 +53,7 @@ import {
 } from '../poms/index.js';
 import { installContextRequestInterceptionGuard } from './requestInterceptionGuard.js';
 import { createManagedAppLifecycle } from '../helpers/managedAppLifecycle.js';
+import { LibraryRootsActions } from '../actions/libraryRootsActions.js';
 import { observeNonLoopbackHttpRequests } from '../helpers/thirdPartyRequestEvidence.js';
 import { observePlaybackPcmTraffic } from '../helpers/gaplessPlaybackHelpers.js';
 import { observeLastfmJourneyRequests } from '../actions/trackModalActions.js';
@@ -59,6 +62,9 @@ import { createWorkerAuthentication } from '../../../scripts/playwright-worker-a
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
 import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
+
+export const PHONE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+
 
 // What a playback ownership case drives and observes on one page.
 function playbackPageActions(page, testInfo) {
@@ -405,13 +411,17 @@ export const test = base.extend({
     try {
       await use({
         // [browser]: a browser the case launched itself (one it can kill); [tabOf]: a session whose browser
-        // context, already guarded, gets another tab.
-        async create({ userAgent, browser = fixtureBrowser, tabOf = null } = {}) {
+        // context, already guarded, gets another tab. [phone] emulates a real phone browser: phone user agent,
+        // touch and a phone-sized screen. [deviceScaleFactor] sets the context's ratio, for a browser launched at
+        // that real device scale.
+        async create({ userAgent, browser = fixtureBrowser, tabOf = null, phone = false, deviceScaleFactor = null } = {}) {
           const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
           const context = tabOf ? tabOf.context : await browser.newContext({
             baseURL: configuredBaseUrl,
             ...(userAgent ? { userAgent } : {}),
-            viewport: testInfo.project.use?.viewport || { width: 1440, height: 960 },
+            ...(phone ? { userAgent: PHONE_USER_AGENT, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } : {}),
+            ...(deviceScaleFactor ? { deviceScaleFactor } : {}),
+            viewport: phone ? { width: 390, height: 844 } : testInfo.project.use?.viewport || { width: 1440, height: 960 },
             storageState: authenticateFreshBrowserSession ? storageState : withArtistTreePreference(
               { cookies: [], origins: [] }, configuredBaseUrl, initialArtistTreeFolded,
             ),
@@ -434,6 +444,7 @@ export const test = base.extend({
               productionViewObserver,
               restoreInterceptionGuard,
               galleryActions: new GalleryActions(new GalleryPage(page, testInfo)),
+              artistPageSettingsActions: new ArtistPageSettingsActions(new ArtistPageSettings(page, testInfo)),
               coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo)),
               searchToolbarActions: new SearchToolbarActions(new SearchToolbar(page, testInfo)),
               tagEditorActions: new TagEditorActions(new TagEditor(page, testInfo)),
@@ -608,6 +619,36 @@ export const test = base.extend({
     }
   },
 
+  // A browser launched at a real device scale (Chrome's --force-device-scale-factor), signed in as the other
+  // sessions are, as the component seam fixture does. An emulated fractional deviceScaleFactor lays boxes out on
+  // whole CSS pixels and then scales them, so no line can sit on whole device pixels; a real scale lays them out
+  // on device pixels, as a 125% display does.
+  nativeDeviceScaleSession: async ({ playwright, browserName, channel, launchOptions, headless, freshBrowserSession }, use, testInfo) => {
+    const browsers = [];
+    try {
+      await use({
+        async create(deviceScaleFactor) {
+          const browser = await playwright[browserName].launch({
+            ...launchOptions, channel, headless,
+            args: [...(launchOptions?.args || []), `--force-device-scale-factor=${deviceScaleFactor}`],
+          });
+          browsers.push(browser);
+          const session = await freshBrowserSession.create({ browser, deviceScaleFactor });
+          return {
+            ...session,
+            settingsModalAppBarActions: new SettingsModalAppBarActions(new SettingsModalAppBar(session.page, testInfo)),
+            utilityTabBarActions: new UtilityTabBarActions(new UtilityTabBar(session.page, testInfo)),
+            utilityProblematicFilesActions: new UtilityProblematicFilesActions(new UtilityProblematicFilesTab(session.page, testInfo)),
+            utilityLogHistoryActions: new UtilityLogHistoryActions(new UtilityLogHistoryTab(session.page, testInfo)),
+            utilityIntegrationsActions: new UtilityIntegrationsActions(new UtilityIntegrationsTab(session.page, testInfo)),
+          };
+        },
+      });
+    } finally {
+      await Promise.allSettled(browsers.map(browser => browser.close()));
+    }
+  },
+
   lastfmProviderFixture: async ({}, use, testInfo) => {
     await controlLastfmProvider(testInfo, 'reset');
     try {
@@ -689,8 +730,20 @@ export const test = base.extend({
     await use(new GlobalPlayerActions(new GlobalPlayer(page, testInfo)));
   },
 
+  librarySettingsActions: async ({ page }, use, testInfo) => {
+    await use(new LibrarySettingsActions(new LibrarySettings(page, testInfo)));
+  },
+
   libraryFilesystemWatcherActions: async ({ page }, use, testInfo) => {
     await use(new LibraryFilesystemWatcherActions(new LibraryWatchStatus(page, testInfo)));
+  },
+
+  libraryRootsActions: async ({
+    page, appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
+  }, use) => {
+    await use(new LibraryRootsActions(page, {
+      appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityIntegrationsActions,
+    }));
   },
 
   navigationPanelActions: async ({ page }, use, testInfo) => {

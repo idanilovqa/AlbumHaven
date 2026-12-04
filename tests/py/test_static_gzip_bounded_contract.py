@@ -1,5 +1,8 @@
 """The static gzip warm-up compresses the app's own assets once per process."""
 
+import threading
+from types import SimpleNamespace
+
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
@@ -16,7 +19,9 @@ def test_static_gzip_warmup_contract_compresses_once_per_process_however_often_i
                 target(*args)
         return _Inline()
 
-    monkeypatch.setattr(compressed_static_files.threading, "Thread", run_inline)
+    # Only this module's threads run inline: patching threading.Thread itself would also run a background
+    # executor's first worker loop on the test thread, where the contract's quiesce then waits forever.
+    monkeypatch.setattr(compressed_static_files, "threading", SimpleNamespace(Thread=run_inline, Lock=threading.Lock))
 
     def run(requests: int) -> OperationCounts:
         root = tmp_path / f"static-{requests}"

@@ -5,9 +5,9 @@ const { PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
 const { validatePerformanceChangeImpact } = require('./performance-change-impact.cjs');
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 
-const EXPECTED_TARGET_COUNT = 29;
-const EXPECTED_CASE_COUNT = 60;
-const PERFORMANCE_ARTIFACT_SLOT_COUNT = 17;
+const EXPECTED_TARGET_COUNT = 35;
+const EXPECTED_CASE_COUNT = 69;
+const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({
   evidenceMode: 'retained-cohorts',
@@ -25,8 +25,8 @@ const CALIBRATION_POLICY = Object.freeze({
   exceptionsRequireOwnerApproval: true,
 });
 const SHARD_DEFINITIONS = Object.freeze([
-  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration' },
-  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history' },
+  { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
+  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
@@ -116,9 +116,8 @@ function validateRegistry(errors, contract, runnerModule, testDataMatrix) {
     if (target.fixtureScale !== runnerScale) {
       errors.push(`performance target ${target.name} fixtureScale disagrees with its runner scale preset`);
     }
-    if (target.calibrationState === 'uncalibrated' && target.blocking !== false) {
-      errors.push(`uncalibrated performance target ${target.name} must remain nonblocking`);
-    }
+    // Owner-approved (2026-11-29): every performance target blocks the pipeline on a hard-fail.
+    if (target.blocking !== true) errors.push(`performance target ${target.name} must be blocking`);
   }
   const runnerTargets = runnerModule?.PERFORMANCE_TARGETS || {}; if (JSON.stringify(Object.keys(runnerTargets).filter((name) => names.includes(name))) !== JSON.stringify(names)) errors.push('performance runner registry disagrees with reviewed target contract'); const defaultNames = runnerModule?._private?.listDefaultPerformanceTargets?.().map((target) => target.aliasNames?.[0] || target.specPath) || []; if (JSON.stringify(defaultNames.filter((name) => names.includes(name))) !== JSON.stringify(names)) errors.push('performance runner default group disagrees with reviewed target contract'); const ownedKeys = cases.map(caseKey);
   for (const entry of cases) {

@@ -39,6 +39,7 @@ export class TrackModal extends BasePage {
     this.discTotals = this.dialog.locator('.album-track-table__disc-total');
     this.coverImage = page.locator(this.coverImageSelector);
     this.detailedCoverImage = page.locator(this.detailedCoverImageSelector);
+    this.artQualityAlert = page.locator(this.artQualityAlertSelector);
     this.coverPlaceholder = page.locator(this.coverPlaceholderSelector);
     this.missingArtbox = page.locator(this.missingArtboxSelector);
     this.playButtons = page.locator(this.playButtonSelector);
@@ -50,7 +51,11 @@ export class TrackModal extends BasePage {
     this.fastCoverFetchButton = page.locator(this.fastCoverFetchButtonSelector);
     this.releaseTabs = page.locator('#track-modal-tabs [data-track-tab-index]');
     this.duplicateSourceTabs = page.locator('#track-modal-duplicate-tabs [data-track-duplicate-source-index]');
+    this.duplicateWarning = page.locator('#track-modal-duplicate-warning [data-on-page-alert]');
+    // The duplicate-files alert's numbered folder buttons; each names its folder in its tooltip.
+    this.duplicateFolderButtons = page.locator('#track-modal-duplicate-warning .track-modal-duplicate-folder');
     this.editTagsButton = page.getByRole('button', { name: 'Edit album tags', exact: true });
+    this.editTagsIcon = this.editTagsButton.locator('.album-details-header__action-icon');
     this.coverLightboxButton = page.locator(this.coverLightboxButtonSelector);
     this.lightbox = page.locator(this.lightboxSelector);
     this.lightboxLoading = page.locator(this.lightboxLoadingSelector);
@@ -64,6 +69,11 @@ export class TrackModal extends BasePage {
     this.headerActions = this.dialog.locator('.album-details-header__actions .action-button');
     this.missingAlert = this.dialog.locator('[data-on-page-alert="error"]');
     this.removeMissingAlbumButton = this.dialog.locator('[data-remove-missing-album="1"]');
+    this.rescanMissingAlbumButton = this.dialog.getByRole('button', { name: 'Re-scan', exact: true });
+    this.missingAlertMessage = this.missingAlert.locator('.on-page-alert__message');
+    this.rescanFoundAlert = this.dialog.locator('#track-modal-missing-warning [data-on-page-alert="success"]');
+    this.rescanFoundMessage = this.rescanFoundAlert.locator('.on-page-alert__message');
+    this.searchMatchDisc = this.dialog.locator('[data-disc-search-match="true"]');
     this.artbox = this.dialog.locator('#track-modal-cover .album-artbox');
     this.artboxOverlay = this.artbox.locator('.album-artbox__overlay');
     this.artboxCoverTools = this.artbox.locator('.track-modal-cover-tool');
@@ -74,6 +84,29 @@ export class TrackModal extends BasePage {
     this.missingEditButton = this.dialog.getByRole('button', { name: 'Edit album tags unavailable while album is missing' });
     this.missingFolderButton = this.dialog.getByRole('button', { name: 'Open album folder unavailable while album is missing' });
     this.appConfirmDialog = new AppConfirmDialog(page);
+    this.folderButton = this.dialog.locator('#track-modal-folder');
+    this.mobilePageTitle = this.albumSurface.locator('#mobile-page-title');
+    // The album cover's artbox and the optional second artbox beside it.
+    this.mainCoverShell = page.locator('#track-modal-cover .track-modal-cover-shell:not(.track-modal-additional-artbox)');
+    this.additionalCoverShell = page.locator('#track-modal-cover .track-modal-additional-artbox');
+  }
+
+  coverShellArtbox(shell) { return shell.locator('.album-artbox'); }
+  coverShellLookupButton(shell) { return shell.locator('[data-open-track-modal-cover-lookup="1"]'); }
+  coverShellAdditionalArtboxButton(shell) { return shell.locator('[data-open-additional-artbox="1"]'); }
+  coverShellCoverButton(shell) { return shell.locator('.track-modal-cover-button'); }
+  coverShellImage(shell) { return shell.locator('img').first(); }
+
+  /** Samples the decoded image's centre-left pixel: 'loading' until decoded, else 'booklet' for solid red art. */
+  async readCoverImageTone(image) {
+    // parity-check: allow-read-only-measurement-evaluate -- sample the decoded Album Details artwork's color
+    return image.evaluate((node) => {
+      if (!node.complete || !node.naturalWidth) return 'loading';
+      const context = new OffscreenCanvas(4, 4).getContext('2d');
+      context.drawImage(node, 0, 0, 4, 4);
+      const [red, green, blue] = context.getImageData(1, 1, 1, 1).data;
+      return red > 180 && green < 80 && blue < 80 ? 'booklet' : `other:${red},${green},${blue}`;
+    });
   }
 
   get dialogSelector() {
@@ -96,6 +129,82 @@ export class TrackModal extends BasePage {
     return '#track-modal-title';
   }
 
+  /** One click on the dimmed backdrop beside the dialog. */
+  async clickBackdropOnce() {
+    await this.dialog.click({ position: { x: 6, y: 6 } });
+  }
+
+  /** The open Album Details header: its height, the Close button's box, and whether the title is clipped with an ellipsis. */
+  async readHeaderGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the rendered Album Details header and its Close button
+    return this.page.evaluate((selectors) => {
+      const box = (node) => {
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
+      };
+      const title = document.querySelector(selectors.title);
+      const titleStyle = getComputedStyle(title);
+      const titleText = document.createRange();
+      titleText.selectNodeContents(title);
+      return {
+        header: box(title.closest(selectors.header)),
+        dialog: box(document.querySelector(selectors.dialogBox)),
+        close: box(document.querySelector(selectors.close)),
+        title: {
+          clipped: title.scrollWidth > title.clientWidth,
+          ellipsis: titleStyle.textOverflow,
+          lineBoxes: new Set([...titleText.getClientRects()].filter((rect) => rect.width > 0)
+            .map((rect) => Math.round(rect.top))).size,
+        },
+      };
+    }, {
+      header: 'header, .track-modal-header',
+      dialogBox: '#track-modal .track-modal-dialog',
+      close: this.closeButtonSelector,
+      title: this.titleSelector,
+    });
+  }
+
+  // Records, on every frame until the open dialog has loaded, its header layout and whether details were loading.
+  async startAlbumDetailsLayoutFrameObservation() {
+    const handle = await this.page.evaluateHandle((selectors) => {
+      const frames = [];
+      const read = () => {
+        const dialog = document.querySelector(selectors.openDialog);
+        const header = dialog?.querySelector(selectors.headerWithinDialog);
+        const subtitle = document.querySelector(selectors.subtitle)?.textContent?.trim() || '';
+        if (dialog) {
+          const entry = `${header?.getAttribute('data-album-details-layout') || 'none'}|${subtitle === 'Loading album details...' ? 'loading' : 'loaded'}`;
+          if (frames.at(-1) !== entry) frames.push(entry);
+        }
+        if (!(dialog && frames.at(-1)?.endsWith('|loaded')) && frames.length < 50) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { frames };
+    }, {
+      openDialog: '#track-modal:not([hidden]) .track-modal-dialog',
+      headerWithinDialog: ':scope > .track-modal-header > .album-details-header',
+      subtitle: '#track-modal-subtitle',
+    });
+    return {
+      finish: async () => {
+        // parity-check: allow-read-only-measurement-evaluate -- read the recorded header-layout frames
+        const frames = await handle.evaluate((observation) => [...observation.frames]);
+        await handle.dispose();
+        return frames;
+      },
+    };
+  }
+
+  async readPlayingRowVisualState(row) {
+    // parity-check: allow-read-only-measurement-evaluate -- inspect the rendered playing outline and pseudo-element animation
+    return row.evaluate((element, spectrumSelector) => ({
+      outlineColor: getComputedStyle(element).outlineColor,
+      beforeAnimation: getComputedStyle(element.querySelector(spectrumSelector), '::before').animationName,
+      afterAnimation: getComputedStyle(element.querySelector(spectrumSelector), '::after').animationName,
+    }), '.album-track-table__spectrum');
+  }
+
   async readCanonicalAlbumIdentity() {
     // parity-check: allow-read-only-measurement-evaluate -- read semantic album identity across the approved header layouts
     return this.header.evaluate(header => {
@@ -108,9 +217,9 @@ export class TrackModal extends BasePage {
     });
   }
 
-  async readExactAlbumDetailsSnapshot() {
+  async readExactAlbumDetailsSnapshot(options = {}) {
     // parity-check: allow-read-only-measurement-evaluate -- one atomic rendered album-details observation
-    return this.dialog.evaluate((dialog) => {
+    return this.dialog.evaluate((dialog, selectors) => {
       const header = dialog.querySelector('.album-details-header');
       const primary = header?.querySelector('.album-details-header__primary')?.textContent.trim() || '';
       const values = Array.from(
@@ -124,7 +233,7 @@ export class TrackModal extends BasePage {
           ? [primary, values[0]].filter(Boolean).join(' • ')
           : primary);
       const rows = Array.from(dialog.querySelectorAll('[data-track-row-path]'));
-      return {
+      const snapshot = {
         title,
         trackRowCount: rows.length,
         trackTitles: rows.map((row) => String(
@@ -137,7 +246,45 @@ export class TrackModal extends BasePage {
           return Number.parseInt(text.replace(/\.$/u, ''), 10);
         }),
       };
-    });
+      if (!selectors) return snapshot;
+      const visible = (element) => Boolean(element && !element.hidden
+        && element.getBoundingClientRect().width > 0
+        && element.getBoundingClientRect().height > 0
+        && getComputedStyle(element).visibility !== 'hidden');
+      const text = (selector) => String(document.querySelector(selector)?.textContent || '').trim();
+      const coverLoaded = Array.from(document.querySelectorAll(selectors.coverImage)).some(
+        (image) => image instanceof HTMLImageElement && visible(image)
+          && image.complete && image.naturalWidth > 0,
+      );
+      const coverPlaceholderVisible = visible(document.querySelector(selectors.coverPlaceholder))
+        || visible(document.querySelector(selectors.missingArtbox));
+      return {
+        ...snapshot,
+        visible: visible(dialog),
+        loading: Boolean(dialog.querySelector('.track-modal-loading-row')),
+        summary: {
+          title: text(selectors.title),
+          subtitle: dialog.classList.contains('is-mobile-page')
+            ? String(dialog.closest('.shell-main-surface')?.querySelector('#mobile-page-summary')?.textContent || '').trim()
+            : text(selectors.subtitle),
+          footer: text(selectors.footer),
+          total: String(dialog.querySelector('.album-track-table__total')?.textContent || '').trim(),
+          playButtons: document.querySelectorAll(selectors.playButtons).length,
+          trackRows: rows.length,
+          coverLoaded,
+          coverPlaceholderVisible,
+          coverReady: coverLoaded || coverPlaceholderVisible,
+        },
+      };
+    }, options.includeSummary ? {
+      title: this.titleSelector,
+      subtitle: this.subtitleSelector,
+      footer: this.footerSelector,
+      playButtons: this.playButtonSelector,
+      coverImage: this.detailedCoverImageSelector,
+      coverPlaceholder: this.coverPlaceholderSelector,
+      missingArtbox: this.missingArtboxSelector,
+    } : null);
   }
 
   async startVisibleContentObservation() {
@@ -147,6 +294,7 @@ export class TrackModal extends BasePage {
         if (dialog.hidden || getComputedStyle(dialog).display === 'none') return;
         samples.push({
           phase,
+          observedAt: Date.now(),
           title: String(dialog.querySelector('#track-modal-title')?.textContent || '').trim(),
           subtitle: String(dialog.querySelector('#track-modal-subtitle')?.textContent || '').trim(),
           loading: Boolean(dialog.querySelector('.track-modal-loading-row')),
@@ -197,6 +345,47 @@ export class TrackModal extends BasePage {
 
   get detailedCoverImageSelector() {
     return this.coverImageSelector;
+  }
+
+  get artQualityAlertSelector() {
+    return '#track-modal .album-details-art-quality-alert';
+  }
+
+  // COV-009: records, in every painted frame, whether Album Details shows the poor-art alert and which cover it shows.
+  async startArtQualityAlertObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- record the rendered Album Details alert per frame.
+    return this.page.evaluateHandle((selectors) => {
+      let running = true;
+      const observation = { samples: [], stop: () => { running = false; } };
+      const frame = () => {
+        if (!running) return;
+        const alert = document.querySelector(selectors.alert);
+        const image = document.querySelector(selectors.cover);
+        const entry = {
+          alert: Boolean(alert && alert.getClientRects().length),
+          coverSrc: String(image?.getAttribute('data-production-cover-src') || image?.getAttribute('src') || ''),
+        };
+        const previous = observation.samples.at(-1);
+        if (!previous || previous.alert !== entry.alert || previous.coverSrc !== entry.coverSrc) {
+          observation.samples.push(entry);
+        }
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return observation;
+    }, { alert: this.artQualityAlertSelector, cover: this.detailedCoverImageSelector });
+  }
+
+  async finishArtQualityAlertObservation(handle) {
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- stop and read the Album Details alert frames.
+      return await handle.evaluate((observation) => {
+        observation.stop();
+        return observation.samples;
+      });
+    } finally {
+      await handle.dispose();
+    }
   }
 
   get coverPlaceholderSelector() {
@@ -316,7 +505,7 @@ export class TrackModal extends BasePage {
       .filter(Boolean);
     return {
       headers: normalize(await this.discHeaders.allTextContents()),
-      totals: normalize(await this.albumTrackTable.total.locator(':scope > *').allTextContents()),
+      totals: normalize(await this.albumTrackTable.summaryLines.allTextContents()),
     };
   }
 
@@ -447,6 +636,44 @@ export class TrackModal extends BasePage {
         playerCenterCoveredByLightbox: Boolean(topmost?.closest('#image-lightbox')),
       };
     }, this.globalPlayerSelector);
+  }
+
+  toastWithText(text) {
+    return this.page.locator('#toast-layer .toast', { hasText: text });
+  }
+
+  // The search-matched CD and its first matched rows: where they sit, and what is painted over them.
+  async readSearchMatchDiscPlacement({ rows = 2 } = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- read-only layout geometry and hit-testing of the matched CD
+    return this.searchMatchDisc.evaluate((disc, rowCount) => {
+      let scroller = disc.parentElement;
+      while (scroller && !(/(auto|scroll)/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight)) {
+        scroller = scroller.parentElement;
+      }
+      const heading = disc.querySelector('.album-track-table__disc-heading');
+      const box = node => node.getBoundingClientRect();
+      const uncovered = (node) => {
+        const rect = box(node);
+        return [rect.top + 1, rect.top + rect.height / 2, rect.bottom - 1]
+          .every(y => node.contains(document.elementFromPoint(rect.left + Math.min(24, rect.width / 2), y)));
+      };
+      const view = box(scroller);
+      return {
+        scrollTop: scroller.scrollTop,
+        maxScrollTop: scroller.scrollHeight - scroller.clientHeight,
+        viewTop: view.top,
+        viewBottom: view.bottom,
+        headingText: heading.textContent.trim(),
+        headingTop: box(heading).top,
+        headingUncovered: uncovered(heading),
+        rows: [...disc.querySelectorAll('[data-track-search-match="true"]')].slice(0, rowCount).map(row => ({
+          title: row.querySelector('.album-track-table__title')?.textContent.trim() || '',
+          top: box(row).top,
+          bottom: box(row).bottom,
+          uncovered: uncovered(row),
+        })),
+      };
+    }, rows);
   }
 
   async readDetailedCoverImageCheckpoint() {

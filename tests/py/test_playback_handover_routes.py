@@ -67,11 +67,11 @@ def handover_app(playback_app, monkeypatch):  # noqa: F811
     return playback_app
 
 
-def press(app):
+def press(app, *, stays_connected=True):
     return run_asgi_request_async(app, "PUT", "/playback/state", json_body={
         "protocol": 1, "state": "playing", "clientId": TAKER, "clientSurface": "private_web",
         "takeover": True, "confirm": True,
-    })
+    }, stays_connected=stays_connected)
 
 
 def test_play_here_starts_where_the_holder_says_not_where_it_last_saved(handover_app):
@@ -92,6 +92,26 @@ def test_play_here_starts_where_the_holder_says_not_where_it_last_saved(handover
             assert Claims.replaced[0]["observed"]["digest"] == b"held"
             assert await holder.receive_json() == {"type": "handover-done", "requestId": asked["requestId"],
                                                    "takenOver": True}
+
+    asyncio.run(scenario())
+
+
+# Hosted FTC-PLAYBACK-TAKEOVER-006 under full CPU load: Play here was read after the browser had stopped
+# waiting; its late grant silenced the holder for a taker that never sounded.
+def test_a_play_here_whose_browser_stopped_waiting_is_refused_and_the_holder_plays_on(handover_app):
+    async def scenario():
+        async with websocket_session(handover_app, f"/playback/pcm?client_id={HOLDER}") as holder:
+            pressing = asyncio.create_task(press(handover_app, stays_connected=False))
+            asked = await holder.receive_json()
+            await holder.send_json({"type": "handover-wanted", "requestId": asked["requestId"]})
+            assert await holder.receive_json() == {"type": "handover-stop", "requestId": asked["requestId"]}
+            await holder.send_json({"type": "handover-answer", "requestId": asked["requestId"],
+                                    "claimToken": "holder-token", "track": SOUNDING, "position": PLACE})
+            status, _, _ = await pressing
+            assert status == 409
+            assert Claims.replaced == []
+            assert await holder.receive_json() == {"type": "handover-done", "requestId": asked["requestId"],
+                                                   "takenOver": False}
 
     asyncio.run(scenario())
 

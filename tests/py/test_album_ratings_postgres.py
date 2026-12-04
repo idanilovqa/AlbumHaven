@@ -403,6 +403,24 @@ def _disc_write_operations(connection: FakeConnection) -> list[tuple[str, object
     ]
 
 
+def _album(key, album_rating, discs):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        key=key,
+        album_rating=album_rating,
+        tracks=[
+            SimpleNamespace(
+                disc_number=disc if isinstance(disc, int) else None,
+                disc_number_raw=disc if isinstance(disc, str) else None,
+                album_rating=rating,
+            )
+            for disc, ratings in discs.items()
+            for rating in ratings
+        ],
+    )
+
+
 def test_tag_disc_rating_candidates_take_only_consistent_differing_discs(ratings_module):
     albums = [
         _album("all the wars", 5, {"1/2": [5, 5], "2/2": [8, 8]}),

@@ -6,11 +6,15 @@ Reusing a TLS connection must never turn into caching actors, grants or sessions
 from __future__ import annotations
 
 import atexit
+import contextvars
+import logging
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
-from threading import Condition, Lock, get_ident
-from time import perf_counter
+from contextlib import ExitStack, contextmanager
+from threading import Condition, Lock, Thread, get_ident
+from time import monotonic, perf_counter, sleep
 from weakref import WeakSet
+
+from music_app.services import foreground_requests
 
 try:  # Keep schema-independent tooling importable.
     from psycopg import Connection, Cursor, OperationalError, ServerCursor
@@ -24,6 +28,7 @@ except ImportError:  # pragma: no cover
     PoolTimeout = TimeoutError
     dict_row = None
 
+_LOGGER = logging.getLogger(__name__)
 _pools = {}
 _lock = Lock()
 # The pool connects in the background and retries a failed attempt, so against an unreachable
@@ -95,11 +100,36 @@ _held: dict[int, int] = {}
 # The default workload carries every request-path repository; the others keep their small pools.
 _DEFAULT_WORKLOAD_MAX_SIZE = 8
 _MAX_SIZE = 4
-# Gallery and search reads keep one connection open: a fresh backend spends 0.4-2.7 s planning the
-# search query, so a search after an idle spell would otherwise pay that again (owner, 11-19). The pool
-# starts cold and keeps that connection only after one succeeded, so an unreachable database never
-# leaves a reconnect loop behind (shutdown waits on it).
-_WARM_WORKLOADS = frozenset({"browse"})
+# The request-path pools keep this many connections open (11-25): opening one costs 75-210 ms and a fresh
+# backend spends 0.4-2.7 s planning the search query, so the first request after a start or an idle spell
+# paid both. Each pool starts cold and keeps its minimum only after a connection succeeded, so an
+# unreachable database never leaves a reconnect loop behind (shutdown waits on it).
+POOL_MIN_CONNECTIONS = 2
+# The warm request pools, by workload and nesting depth: gallery and search; Cover Look Up and the other
+# request repositories; every response naming covers; Cover Look Up's local images; every response naming
+# tracks.
+_WARM_POOLS = (
+    ("browse", 0), ("default", 0), ("cover-references", 0), ("cover_inventory", 0), ("track-references", 0),
+)
+# A user's save is warm too: on cold backends the first save after a start took 2-3 times as long as the next
+# (FTC-TAGS-032P). It holds its intent lock's session lease throughout, so after its first reads it leases one
+# level deeper. One connection each: a backend stays slower until it has run a save's writes once, and
+# consecutive saves reuse the one the last save warmed. The session lease's connection is never reused, but one
+# stands open for it. Background work stays cold.
+_SAVE_POOLS = (("session", 0), ("save", 0), ("save", 1), ("browse", 1))
+# Connections above the minimum close after this long unused.
+_MAX_IDLE_SECONDS = 120
+# A connection last lent this long ago is checked with one empty round trip before it is lent again, so one
+# the server dropped while it sat idle is replaced instead of failing its request.
+_IDLE_CHECK_SECONDS = 30.0
+# Each workload's first-request statements, run on every connection its warm pool opens: by the start-up
+# warm-up, and once it sits idle for a connection the pool opens later (a replacement or a spare).
+_connection_warmers: dict[tuple[str, str], Callable[[Callable[..., object]], None]] = {}
+# One connection warms at a time across every pool, and never beside a request (11-28): warm-up reads running
+# beside the first selected-artist request after a start pushed it past its budget.
+_warm_up_lock = Lock()
+# How long the start-up warm-up waits for requests to finish before it leaves the rest cold.
+_FOREGROUND_WAIT_SECONDS = 30.0
 # What a borrower can change on the connection object. The pool's own reset only rolls back, so each
 # checkout restores these (none needs a round trip): one caller's autocommit must never turn the next
 # caller's transaction into separate commits.
@@ -120,6 +150,22 @@ _SESSION_WORKLOAD = "session"
 # An edit holds its session lease through the media writes, so session leases need the request
 # pool's headroom or a fifth concurrent save would wait for the first.
 _LARGE_WORKLOADS = frozenset({"default", _SESSION_WORKLOAD})
+# A user's save leases its default-workload connections from a pool of its own (6.5, 11-23, row B3), so
+# publications and browse reads holding every request connection never make a save wait or fail.
+_SAVE_WORKLOAD = "save"
+_SAVE_WORKLOAD_MAX_SIZE = 2
+_user_save = contextvars.ContextVar("album_haven_user_save", default=False)
+
+
+@contextmanager
+def user_save_connections():
+    """While active (in this context and the thread-pool calls it makes), default-workload leases come
+    from the save workload."""
+    token = _user_save.set(True)
+    try:
+        yield
+    finally:
+        _user_save.reset(token)
 
 
 def _observe_pool_lease(
@@ -158,21 +204,26 @@ def pooled_connection(
         raise RuntimeError("Postgres pool workload is required.")
     if ConnectionPool is None:
         raise RuntimeError("psycopg pool support is required; install the application requirements.")
+    if normalized_workload == "default" and _user_save.get():
+        normalized_workload = _SAVE_WORKLOAD
     depth = _held.get(get_ident(), 0)
-    pool_key = (database_url, normalized_workload) if depth == 0 else (database_url, normalized_workload, depth)
+    pool_key = _pool_key(database_url, normalized_workload, depth)
+    warm_minimum = _warm_minimum(normalized_workload, depth)
     with _lock:
         pool = _pools.get(pool_key)
         if pool is None:
             connect_state = _connect_states[pool_key] = _ConnectState()
+            warmer_key = (database_url, normalized_workload) if warm_minimum else None
             pool = ConnectionPool(
                 conninfo=database_url,
                 connection_class=_state_recording_connection_class(connect_state),
                 min_size=0,
-                max_size=_DEFAULT_WORKLOAD_MAX_SIZE if depth == 0 and normalized_workload in _LARGE_WORKLOADS else _MAX_SIZE,
+                max_size=_pool_max_size(normalized_workload, depth),
                 max_waiting=32,
-                timeout=30, max_idle=120,
+                timeout=30, max_idle=_MAX_IDLE_SECONDS,
                 max_lifetime=0 if normalized_workload == _SESSION_WORKLOAD else 600,
-                check=_restore_session_defaults,
+                configure=lambda connection: _configure_new_connection(connection, pool_key, warmer_key),
+                check=_prepare_loan,
                 reconnect_timeout=_RECONNECT_GIVE_UP_SECONDS,
                 kwargs={"row_factory": dict_row, "connect_timeout": 15},
                 open=True,
@@ -199,14 +250,56 @@ def pooled_connection(
         timeout_seconds=timeout_seconds,
         workload=normalized_workload,
         lease_observer=lease_observer,
-        keep_warm=depth == 0 and normalized_workload in _WARM_WORKLOADS,
+        warm_minimum=warm_minimum,
     )
+
+
+def _pool_key(database_url: str, workload: str, depth: int) -> tuple:
+    return (database_url, workload) if depth == 0 else (database_url, workload, depth)
+
+
+def _warm_minimum(workload: str, depth: int) -> int:
+    if (workload, depth) in _SAVE_POOLS:
+        return 1
+    return POOL_MIN_CONNECTIONS if (workload, depth) in _WARM_POOLS else 0
+
+
+def _pool_max_size(workload: str, depth: int) -> int:
+    if depth == 0 and workload == _SAVE_WORKLOAD:
+        return _SAVE_WORKLOAD_MAX_SIZE
+    return _DEFAULT_WORKLOAD_MAX_SIZE if depth == 0 and workload in _LARGE_WORKLOADS else _MAX_SIZE
 
 
 def _restore_session_defaults(connection) -> None:
     for name, default in _SESSION_DEFAULTS:
         if getattr(connection, name) != default:
             setattr(connection, name, default)
+
+
+def _prepare_loan(connection) -> None:
+    now = monotonic()
+    if now - getattr(connection, "_album_haven_lent_at", now) >= _IDLE_CHECK_SECONDS:
+        ConnectionPool.check_connection(connection)  # raising makes the pool discard and replace it
+    connection._album_haven_lent_at = now
+    _restore_session_defaults(connection)
+
+
+def _configure_new_connection(connection, pool_key, warmer_key) -> None:
+    # Never here: warming while the pool opens a connection keeps it from the request that may want it. A
+    # connection the pool opened later (a replacement, a spare) is warmed once it sits idle.
+    warm = _connection_warmers.get(warmer_key)
+    if warm is not None:
+        Thread(target=_warm_pool_later, args=(pool_key, warm), name="albumhaven-postgres-rewarm", daemon=True).start()
+
+
+def _warm_pool_later(pool_key, warm) -> None:
+    pool = _pools.get(pool_key)
+    if pool is None:
+        return
+    try:
+        _warm_idle_connections(pool, warm)
+    except Exception as error:  # the pool closed meanwhile
+        _LOGGER.debug("Postgres connection warm-up stopped: %s", error)
 
 
 def _state_recording_connection_class(connect_state: _ConnectState):
@@ -236,7 +329,7 @@ def _lease_connection(
     timeout_seconds: float | None,
     workload: str,
     lease_observer: Callable[[Mapping[str, object]], None] | None,
-    keep_warm: bool = False,
+    warm_minimum: int = 0,
 ):
     wait_started = perf_counter()
     acquired = False
@@ -252,8 +345,8 @@ def _lease_connection(
             acquired = True
             holder = get_ident()
             _held[holder] = _held.get(holder, 0) + 1
-            if keep_warm and pool.min_size == 0:
-                pool.resize(1, pool.max_size)
+            if pool.min_size < warm_minimum:
+                pool.resize(warm_minimum, pool.max_size)
             _observe_pool_lease(
                 lease_observer,
                 "acquired",
@@ -357,16 +450,122 @@ def session_connection(database_url: str) -> _LeasedConnection:
     return _LeasedConnection(database_url, _SESSION_WORKLOAD)
 
 
-def prewarm_connection_pool(database_url: str) -> None:
-    for workload in ("default", "browse"):
-        with pooled_connection(database_url, workload=workload):
-            pass
+class _BorrowedConnection:
+    """A warm-up's connection, used like a `psycopg.connect()` one: leaving `with` or closing only rolls back."""
+
+    def __init__(self, connection):
+        object.__setattr__(self, "_connection", connection)
+
+    def __getattr__(self, name: str):
+        return getattr(self._connection, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(self._connection, name, value)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc_info):
+        self._connection.rollback()
+
+    def close(self) -> None:
+        self._connection.rollback()
+
+
+class _WarmUpYielded(Exception):
+    """A request arrived: the warm-up's remaining reads on this connection are skipped."""
+
+
+def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) -> None:
+    """Run `warm` on this connection in read-only transactions, then leave it as a request expects it. Each
+    read asks for its connection; once a request is in flight none is handed out and the connection stays
+    unwarmed, so no warm-up read starts beside a request."""
+    yielded = False
+
+    def connect(*_args, **_kwargs):
+        nonlocal yielded
+        if yielded or foreground_requests.busy():
+            yielded = True
+            raise _WarmUpYielded("a request is in flight")
+        return _BorrowedConnection(connection)
+
+    try:
+        connection.read_only = True
+        warm(connect)
+        if not yielded:
+            connection._album_haven_warmed = True
+    except _WarmUpYielded:
+        pass
+    except Exception:
+        _LOGGER.warning("Postgres connection warm-up failed", exc_info=True)
+    finally:
+        connection.rollback()
+        _restore_session_defaults(connection)
+
+
+def prewarm_connection_pool(
+    database_url: str,
+    warmers: Mapping[str, Callable[[Callable[..., object]], None]] | None = None,
+) -> None:
+    """Open every request-path pool to its warm minimum and run each workload's first-request statements on
+    every connection it keeps, so the first request after a start neither connects nor plans cold. A warmer
+    is called with a `connect(database_url)` to hand the repositories it reads through. Connections warm
+    one at a time, and only while no request is in flight; one still busy after a while stays cold."""
+    for workload, warm in (warmers or {}).items():
+        _connection_warmers[(database_url, workload)] = warm
+    for workload, depth in (*_WARM_POOLS, *_SAVE_POOLS):
+        # Holding a lease of each level above, as a nested caller does: proves the database reachable and
+        # keeps the minimum.
+        with ExitStack() as leases:
+            for _level in range(depth + 1):
+                leases.enter_context(pooled_connection(database_url, workload=workload))
+        warm = _connection_warmers.get((database_url, workload))
+        if warm is None:
+            continue
+        pool = _pools[_pool_key(database_url, workload, depth)]
+        # A borrower waiting on the minimum's last connection would make the pool open one more.
+        deadline = monotonic() + pool.timeout
+        while pool.get_stats().get("pool_available", 0) < pool.min_size and monotonic() < deadline:
+            sleep(0.01)
+        if not _warm_idle_connections(pool, warm):
+            return
+
+
+def _warm_idle_connections(pool, warm) -> bool:
+    """Warm each of the pool's connections that has not run its warm-up, borrowing one idle connection at a
+    time while no request is in flight. False when requests stayed in flight too long."""
+    warmed = set()
+    # The pool lends its oldest idle connection and takes a returned one last, so borrowing one at a time
+    # visits each in turn; a connection lent or still opening is waited for briefly, a few times.
+    for _ in range(3 * pool.max_size):
+        stats = pool.get_stats()
+        if len(warmed) >= stats.get("pool_size", 0):
+            return True
+        if not foreground_requests.wait_until_idle(_FOREGROUND_WAIT_SECONDS):
+            return False
+        if not stats.get("pool_available"):
+            sleep(0.05)
+            continue
+        with _warm_up_lock:
+            try:
+                connection = pool.getconn(timeout=1.0)
+            except PoolTimeout:  # a request took it meanwhile
+                continue
+            try:
+                if not getattr(connection, "_album_haven_warmed", False):
+                    _warm_connection(connection, warm)
+                if getattr(connection, "_album_haven_warmed", False):
+                    warmed.add(id(connection))
+            finally:
+                pool.putconn(connection)
+    return True
 
 
 def close_pools() -> None:
     with _lock:
         pools = list(_pools.values())
         _pools.clear()
+        _connection_warmers.clear()
     for pool in pools:
         pool.close()
 

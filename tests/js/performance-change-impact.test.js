@@ -39,13 +39,21 @@ test('sensitive browse, sidebar, modal, status, and mobile changes select their 
     ['music_app/services/compressed_static_files.py', ['app-open-all-artists', 'artist-tree-scroll-navigation', 'utility-problematic-files', 'problematic-files-focused']],
     ['music_app/static/js/app-copy.js', ['app-open-all-artists', 'artist-tree-scroll-navigation']],
     ['music_app/services/http_compression.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
-    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
-    ['music_app/static/js/runtime/virtual-artist-grid.js', ['all-artists', 'selected-artist', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-artwork-diversity']],
+    // Every HTML document render reads the account's layout preferences.
+    ['music_app/services/client_layout_preferences.py', ['app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-source-switch']],
+    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup', 'loose-tracks-open', 'search-during-scan']],
+    ['music_app/static/js/runtime/cover-lookup-modal-and-drawer.js', ['cover-lookup']],
+    ['music_app/services/cover_lookup_runtime.py', ['cover-lookup']],
+    ['music_app/services/album_release_candidates.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
+    ['music_app/static/js/runtime/virtual-artist-grid.js', ['all-artists', 'selected-artist', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-artwork-diversity', 'gallery-source-switch']],
     ['music_app/static/js/runtime/bootstrap-init.js', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity']],
     ['music_app/static/js/runtime/track-modal-lightbox-helpers.js', ['selected-artist', 'all-artists', 'gapless-playback', 'utility-problematic-files', 'problematic-files-focused']],
     ['music_app/static/js/runtime/status-ui-helpers.js', ['idle-memory', 'selected-artist', 'artist-tree-scroll-navigation']],
     ['music_app/static/css/mobile-layout.css', ['selected-artist', 'all-artists', 'artist-tree-scroll-navigation']],
     ['music_app/static/js/runtime/discovery-center-navigation.js', ['search-browse', 'all-artists', 'app-open-all-artists', 'artist-tree-scroll-navigation']],
+    // Shared Postgres pool policy and the first-request warm-up reach every save and every browse, search and
+    // Cover Look Up read.
+    ['music_app/services/postgres_connections.py', ['edit-tags-split-merge', 'edit-tags-api-consecutive', 'all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup']],
   ];
   for (const [changedPath, expectedTargets] of cases) {
     assert.deepEqual(resolveRequiredPerformanceTargets(contract, [changedPath]), expectedTargets, changedPath);
@@ -63,7 +71,13 @@ test('multiple sensitive changes deduplicate required targets in reviewed contra
     'music_app/static/js/runtime/status-ui-helpers.js',
     'music_app/static/js/runtime/notification-ui-helpers.js',
     'music_app/static/js/runtime/tag-editor-and-optimistic-updates.js',
-  ]), ['idle-memory', 'selected-artist', 'artist-tree-scroll-navigation']);
+  ]), [
+    'idle-memory',
+    'selected-artist',
+    'artist-tree-scroll-navigation',
+    'edit-tags-split-merge',
+    'edit-tags-api-consecutive',
+  ]);
 });
 
 test('focused CI automatically includes required performance targets and shards', () => {
@@ -74,7 +88,7 @@ test('focused CI automatically includes required performance targets and shards'
   }, ['music_app/static/js/runtime/virtual-artist-grid.js'], contract);
   assert.deepEqual(result.focusedPerformanceTargets, [
     'scan-cached', 'all-artists', 'selected-artist', 'app-open-all-artists', 'artist-tree-scroll-navigation',
-    'gallery-artwork-diversity',
+    'gallery-artwork-diversity', 'gallery-source-switch',
   ]);
   assert.deepEqual(result.focusedPerformanceShards, [
     'synthetic-large-library', 'synthetic-production-library', 'scan-library', 'gallery-artwork-diversity',
@@ -143,10 +157,9 @@ test('Problematic Files dependencies require both real-app performance targets',
     'music_app/static/js/runtime/utility-loaders-and-cover-lookup.js',
     'music_app/static/js/runtime/problematic-files-virtual-list.js',
     'music_app/static/js/runtime/problem-exclusion-mutations.js',
-    'music_app/static/js/utilities/problematic-tab.js',
-    'music_app/static/js/utilities/shell.js',
     'music_app/static/js/runtime/utility-list-builders.js',
     'music_app/static/js/runtime/utility-renderers-and-actions.js',
+    'music_app/static/js/runtime/bootstrap-utility-event-handlers.js',
     'music_app/static/js/runtime/track-modal-lightbox-helpers.js',
     'music_app/static/css/runtime/utilities.css',
     'tests/e2e/helpers/utilityPerformanceHelpers.js',
@@ -174,7 +187,7 @@ test('agent guidance requires all PF performance layers without weakening the bu
   for (const required of ['test_problematic_physical_files_postgres.py', 'test_api_read_asgi_routes.py',
     'utility-problematic-load-diagnostics.test.js', 'problematicFilesVirtualFocus.spec.js',
     'functional-shards.json']) assert.ok(checks.includes(required), required);
-  assert.match(guidance, /1000 ms.*200 ms/);
+  assert.match(guidance, /Utilities 500 ms target plus 200 ms\s+grace \(700 ms ceiling\); focused 1000 ms plus 200 ms grace/);
   assert.match(checks, /skipped test does not satisfy/);
 });
 

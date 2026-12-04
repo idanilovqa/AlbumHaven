@@ -1,0 +1,49 @@
+"""0312: an old full writer's publication is journaled and never trusted without a foreground inventory rebuild."""
+import pytest
+from psycopg.types.json import Jsonb
+
+from tests.py.test_multidestination_tag_edit_postgres import multi_destination_library
+from tests.py.test_postgres_structural_tag_edit import _CommitSuppressingConnection
+
+
+@pytest.mark.parametrize('publication', ['complete', 'journal_gap'])
+def test_background_replay_refuses_an_old_full_writers_publication(multi_destination_library, monkeypatch, publication):
+    """Builds that write the library row's relation_views copy are unsupported after 0312 (owner, 2026-11-29).
+    Their publication carries no evidence the replay can trust: it keeps the journal and every published row."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services.cache import serialize_relation_views
+
+    fixture = multi_destination_library
+    connection = fixture['connection']
+    wrapped = _CommitSuppressingConnection(connection)
+    library_id = fixture['library_id']
+    previous_fingerprint = connection.execute('select source_fingerprint from library.local_relation_projection_state where library_id=%s', (library_id,)).fetchone()[0]
+    previous_headers = connection.execute('select scope_key,source_generation,revision from library.gallery_membership_headers where library_id=%s order by scope_key', (library_id,)).fetchall()
+    previous_legacy = connection.execute('select library.local_relation_compatibility_views(%s)', (library_id,)).fetchone()[0]
+    connection.execute("""update library.local_artists set name=name || ' legacy'
+        where id=(select artist_id from library.local_albums where id=%s)""", (fixture['albums']['Original'],))
+    rows = wrapped.execute(relations.load_relation_source_rows_sql()).fetchall()
+    from music_app.services.relation_projection_builder import LEGACY_ALIAS_POLICY
+    views = relations.build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY)
+    metadata = relations.build_ready_relation_projection_metadata(
+        relations.relation_source_fingerprint(rows), reason='legacy_full_writer', duration_ms=0, source_row_count=len(rows))
+    cache = connection.execute("select metadata->'scan_cache' from library.libraries where id=%s", (library_id,)).fetchone()[0]
+    stamp = float(cache.get('relations_last_built') or 0) + 1
+    cache.update(relation_views=serialize_relation_views(views), relations_last_built=stamp, relation_projection=metadata)
+    wrapped.execute("""update library.libraries set metadata=jsonb_set(metadata,'{scan_cache}',%s::jsonb) where id=%s""",
+                    (Jsonb(cache), library_id))
+    if publication == 'journal_gap':
+        connection.execute('update library.local_relation_dirty_albums set first_gallery_generation=first_gallery_generation+1 where library_id=%s', (library_id,))
+    connection.commit()
+    journal = connection.execute('select album_id,first_gallery_generation from library.local_relation_dirty_albums where library_id=%s order by album_id', (library_id,)).fetchall()
+    assert any(row[0] == -1 for row in journal)
+    # Only the scoped loader may run; the full-inventory one is forbidden.
+    monkeypatch.setattr(relations, 'load_relation_source_rows_sql',
+                        lambda: pytest.fail('Background replay must not reload the full inventory'))
+    with pytest.raises(RuntimeError, match='[Ll]egacy publication|baseline is unavailable'):
+        scoped.ensure_pending_relation_projection_ready(fixture['config'])
+    assert connection.execute('select album_id,first_gallery_generation from library.local_relation_dirty_albums where library_id=%s order by album_id', (library_id,)).fetchall() == journal
+    assert connection.execute('select source_fingerprint from library.local_relation_projection_state where library_id=%s', (library_id,)).fetchone()[0] == previous_fingerprint
+    assert connection.execute('select scope_key,source_generation,revision from library.gallery_membership_headers where library_id=%s order by scope_key', (library_id,)).fetchall() == previous_headers
+    assert connection.execute('select library.local_relation_compatibility_views(%s)', (library_id,)).fetchone()[0] == previous_legacy

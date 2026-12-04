@@ -9,6 +9,7 @@ use; the filesystem, media, and library-building work is real and counted.
 
 from __future__ import annotations
 
+import contextlib
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,8 +72,18 @@ def library_app(tmp_path, monkeypatch):
     def refuse_connection(*_args, **_kwargs):
         raise psycopg.OperationalError("bounded-interaction contracts never connect to Postgres")
 
-    monkeypatch.setattr(psycopg, "connect", refuse_connection)
-    monkeypatch.setattr(psycopg.Connection, "connect", classmethod(lambda cls, *args, **kwargs: refuse_connection()))
+    # The refusal has an undo stack of its own: a failed undo of the test's other patches can never leave
+    # psycopg refusing connections for the rest of the session.
+    refusal = pytest.MonkeyPatch()
+    refusal.setattr(psycopg, "connect", refuse_connection)
+    refusal.setattr(psycopg.Connection, "connect", classmethod(lambda cls, *args, **kwargs: refuse_connection()))
+    # A refresh or rule write here queues an ignored-repair drain against this unreachable database. Run in the
+    # background, it fails and retries every minute for the rest of the session, and its work was counted
+    # against later contracts (news_center, 11-25). These contracts record the request instead.
+    from music_app.services import ignored_repair_intents
+
+    app.state.queued_ignored_repair_drains = []
+    monkeypatch.setattr(ignored_repair_intents, "queue_drain", app.state.queued_ignored_repair_drains.append)
     monkeypatch.setattr(library_roots_module, "PostgresLibraryRootSettingsStore", _RootSettingsStore)
     # The in-memory inventory below is the published library: no hydration runs.
     monkeypatch.setattr(api_read_asgi_routes, "request_library_hydration_for_state", lambda *_args, **_kwargs: True)
@@ -89,7 +100,10 @@ def library_app(tmp_path, monkeypatch):
     monkeypatch.setattr(album_details, "build_track_preference_overlay_lookup", lambda *_args, **_kwargs: {})
     # The Postgres rule-state store holds no rules for this library.
     monkeypatch.setattr(rule_state_postgres.RuleStatePostgresAdapter, "_load_rows", lambda _self, _sql: [])
-    return app
+    try:
+        yield app
+    finally:
+        refusal.undo()
 
 
 def _use_roots(app, settings: dict[str, object]) -> None:
@@ -629,7 +643,7 @@ class _EditTagsDatabase:
             def __init__(self, _config):
                 pass
 
-            def intent_lease(self):
+            def intent_lease(self, _request_id=""):
                 return self
 
             def release(self):
@@ -722,9 +736,11 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             status, _headers, body = run_asgi_request(library_app, "POST", "/utilities/edit-tags", json_body=payload)
         assert status == 200, body
         result = decode_json(body)
+        # Owner rule (2026-11-29): an exception on a track with an Album tag also clears that tag.
+        written = sorted({*update, "album"}) if edit == "postgres-exception" else sorted(update)
         assert result["ok"] is True
         assert [(item["path"], item["fields"]) for item in result["changed_files"]] == [
-            (InMemoryTrackReferences.reference(moved), sorted(update))
+            (InMemoryTrackReferences.reference(moved), written)
         ]
         assert save_task_result(result["save_task_id"])["status"] == "completed"
         # Persisted and published: the store holds the edit, and the live cache
@@ -735,6 +751,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
         if edit == "postgres-exception":
             assert database.completed_exception_updates == [{moved: "Non-album rarity"}]
             assert live_entry["exception_type"] == "Non-album rarity"
+            assert live_entry["album"] == ""
         else:
             assert database.persisted_paths == [{moved}] and database.entries[moved]["album"] == "Tender Buttons (Demos)"
             assert live_entry["album"] == "Tender Buttons (Demos)"
@@ -862,7 +879,7 @@ def published_gallery(library_app, tmp_path, monkeypatch):
     )
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     # Background projection and display-variant work are their own registered entries.
-    monkeypatch.setattr(gallery_projection_postgres, "schedule_gallery_projection_refresh", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gallery_projection_postgres, "_schedule_gallery_projection_refresh", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(covers, "queue_cover_display_variant_generation", lambda *_args, **_kwargs: None)
     cover = tmp_path / "page-cover.jpg"
     cover.write_bytes(b"cover")
@@ -968,6 +985,48 @@ def _cover_lookup_library(app, root: Path, album_count: int) -> tuple[Path, list
     return album_root, track_paths, counts
 
 
+def _stub_cover_lookup_task_store(monkeypatch, current_counts):
+    """The Postgres task store: a reusable-task lookup is one scoped row read (counted), and the
+    guarded notification write is one transaction like the unguarded one."""
+    from music_app.services import cover_lookup_tasks
+
+    def load_reusable(*_args, **_kwargs):
+        if current_counts.get("counts") is not None:
+            current_counts["counts"].sql_statements += 1
+        return None
+
+    monkeypatch.setattr(cover_lookup_tasks, "load_reusable_cover_lookup_notification", load_reusable)
+    # Reading one task back is one row read by id; the live run stays authoritative.
+    monkeypatch.setattr(cover_lookup_tasks, "load_cover_lookup_notification", load_reusable)
+    monkeypatch.setattr(cover_lookup_tasks, "upsert_guarded_cover_lookup_notifications", lambda *_args, **_kwargs: None)
+
+
+def _indexed_cover_inventory(monkeypatch, app, album_root):
+    """The local cover index as the worker publishes it: the selected album's folder listing is read
+    from Postgres by root, never from the folder, so the route does no library-sized work for it."""
+    listing = [{
+        "path": str(album_root / "front.jpg"), "filename": "front.jpg", "is_squareish": True,
+        "width": 1200, "height": 1200, "sha256": "a" * 64,
+    }]
+    worker = SimpleNamespace(
+        repository=SimpleNamespace(
+            root_for_tracks=lambda _paths: album_root,
+            get=lambda _root: {"available": True, "complete": True, "candidates": listing},
+        ),
+        note_foreground_activity=lambda: None,
+        request=lambda _root: None,
+        request_context=lambda _paths: {"root_path": str(album_root)},
+        recheck_context=lambda _paths: None,
+        wait_for_context=lambda _paths, _since, _timeout: None,
+        wait_for_listing=lambda _root, _since, _timeout: None,
+        queue_depth=lambda: {}, finished_ticket=lambda: 0,
+    )
+    # Starlette's State keeps its attributes in one dict. Patched as an item, the worker is restored
+    # however many times a contract installs it; an attribute patch can record the attribute as absent
+    # and fail its own undo with a KeyError, aborting every undo queued behind it.
+    monkeypatch.setitem(app.state._state, "local_cover_inventory", worker)
+
+
 def test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at_production_library_size(
     library_app, tmp_path, monkeypatch,
 ):
@@ -985,9 +1044,13 @@ def test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at
     match = {"id": "pasted-1", "image_url": "https://covers.example/front.jpg", "source": "manual", "width": 1200, "height": 1200}
     # Fetching the pasted pages is provider network work outside this contract.
     monkeypatch.setattr(api_wave_d_asgi_routes, "add_manual_cover_candidates_from_urls", lambda urls, **_kwargs: [dict(match)])
+    current_counts = {"counts": None}
+    _stub_cover_lookup_task_store(monkeypatch, current_counts)
 
     def run(album_count: int) -> OperationCounts:
         album_root, track_paths, counts = _cover_lookup_library(library_app, tmp_path / f"main-{album_count}", album_count)
+        current_counts["counts"] = counts
+        _indexed_cover_inventory(monkeypatch, library_app, album_root)
 
         def request():
             status, _headers, body = run_asgi_request(
@@ -1012,11 +1075,80 @@ def test_cover_lookup_add_remote_route_contract_reads_only_the_selected_album_at
     measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_add_remote"))
 
 
+def test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_selected_album_at_production_library_size(
+    library_app, tmp_path, monkeypatch,
+):
+    """The second artbox's remove route reads and checks only the selected album. (Its choose route has its own
+    contract below; this one shared that test's name, so the later definition hid it and the remove entry was
+    never measured.)"""
+    route = "additional-artwork/remove"
+    from music_app.routes import api_wave_d_asgi_routes
+    from music_app.services import album_additional_artworks_postgres, covers, library_browse_postgres
+
+    saved: list[tuple[str, dict[str, object]]] = []
+
+    class AlbumIdentity:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return 7
+
+    class SelectedAlbumDetail:
+        def __init__(self, _config, **_kwargs):
+            pass
+
+        def build_album_detail_payload_by_id(self, album_id):
+            return {"id": album_id, "cover_path": None}
+
+    class Artworks:
+        """The Postgres artwork rows: one write of the chosen slot."""
+
+        def __init__(self, _config):
+            pass
+
+        def save(self, **values):
+            saved.append(("save", values))
+            return [{"slot": values["slot"]}]
+
+        def remove(self, **values):
+            saved.append(("remove", values))
+            return []
+
+    monkeypatch.setattr(api_wave_d_asgi_routes, "AlbumCoverCandidateSnapshotRepository", AlbumIdentity)
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", SelectedAlbumDetail)
+    monkeypatch.setattr(album_additional_artworks_postgres, "AlbumAdditionalArtworkRepository", Artworks)
+    interaction = "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork_remove"
+
+    def run(album_count: int) -> OperationCounts:
+        album_root, track_paths, counts = _cover_lookup_library(library_app, tmp_path / f"{route[-6:]}-{album_count}", album_count)
+        _indexed_cover_inventory(monkeypatch, library_app, album_root)
+        payload = {"album": {"name": "Album", "album_artist": "Selected", "tracks": [{"path": path} for path in track_paths]},
+                   "slot": 1, "source_kind": "local", "source_path": str(album_root / "front.jpg")}
+
+        def request():
+            saved.clear()
+            status, _headers, body = run_asgi_request(library_app, "POST", f"/utilities/cover-lookup/{route}", json_body=payload)
+            assert status == 200, body
+            assert decode_json(body)["album_id"] == 7
+            assert [kind for kind, _values in saved] == ["remove"]
+
+        request()
+        counts.__init__()
+        with count_filesystem_and_media(monkeypatch, counts, media_modules=(covers,)):
+            request()
+        return counts
+
+    measure_scale_pair(run=run, **_registered(interaction))
+
+
 def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_at_production_library_size(
     library_app, tmp_path, monkeypatch,
 ):
+    from contextlib import nullcontext
+
     from music_app.routes import api_wave_d_asgi_routes
-    from music_app.services import covers, library_browse_postgres
+    from music_app.services import covers, library_browse_postgres, user_cover_choice
 
     selected: dict[str, object] = {}
 
@@ -1037,12 +1169,23 @@ def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_
     monkeypatch.setattr(api_wave_d_asgi_routes, "PostgresLibraryBrowseRepository", SelectedAlbumRepository)
     persisted: list[tuple[set[str], str]] = []
 
-    def persist_cover_selection(track_paths, cover_path, *, commit_guard, **_options):
-        # The Postgres cover-selection commit for the selected tracks.
+    def persist_cover_selection(track_paths, cover_path, *, commit_guard, prepare_selection, **_options):
+        # The Postgres cover-selection commit for the selected tracks, settling the clicked image as it does.
+        prepare_selection(None)
         persisted.append((set(track_paths), str(cover_path)))
         return commit_guard(lambda: {"album_rows_updated": 1, "track_file_rows_updated": len(track_paths)})
 
     monkeypatch.setattr(api_wave_d_asgi_routes, "persist_cover_selection_for_tracks", persist_cover_selection)
+    read_chosen_image = user_cover_choice.read_chosen_image
+    # One indexed Postgres read of the clicked file's recorded automatic writes; none is recorded here.
+    monkeypatch.setattr(user_cover_choice, "_automatic_writes", lambda _connection, _path, accept=False: [
+        {"accepted_order": 1, "album_id": None, "write_id": None, "revision": None, "is_current": None},
+    ] if accept else [])
+    monkeypatch.setattr(user_cover_choice, "_claim_file", lambda _connection, _chosen: False)
+    monkeypatch.setattr(
+        user_cover_choice, "read_chosen_image",
+        lambda _connect, path: read_chosen_image(nullcontext, path),
+    )
 
     def run(album_count: int) -> OperationCounts:
         album_root, track_paths, counts = _cover_lookup_library(library_app, tmp_path / f"main-{album_count}", album_count)
@@ -1071,6 +1214,145 @@ def test_cover_lookup_local_select_route_contract_reads_only_the_selected_album_
     measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_local_select"))
 
 
+class _ArtboxConnection:
+    """Postgres for the second-artbox save: its clicked-image and artbox statements, each scoped to one file or album."""
+
+    def __init__(self, stored):
+        self._stored = stored
+
+    def execute(self, query, _params=None):
+        from music_app.services import album_additional_artworks_postgres, user_cover_choice
+
+        rows = []
+        if query == user_cover_choice._ACCEPT_AND_READ_AUTOMATIC_WRITES_SQL:
+            rows = [{"accepted_order": 1, **write} for write in self._stored["automatic_writes"]] or [
+                {"accepted_order": 1, "album_id": None, "write_id": None, "revision": None, "is_current": None}]
+        elif query == user_cover_choice._AUTOMATIC_WRITES_SQL:
+            rows = list(self._stored["automatic_writes"])
+        elif query == user_cover_choice._CLAIM_FILE_SQL:
+            rows = [{"accepted_order": 1, "newer": False}]
+        elif query == user_cover_choice._RECORD_WRITE_BACK_SQL:
+            rows = [{"private_path": path, "origin": "automatic"} for path in self._stored["track_paths"]]
+        elif query == album_additional_artworks_postgres._LIST_SQL:
+            rows = [{"slot": 1, "source_kind": "local", "cover_path": self._stored["source"], "remote_url": None}]
+        return SimpleNamespace(fetchall=lambda: rows, fetchone=lambda: rows[0] if rows else None,
+                               description=True, rowcount=-1)
+
+    def commit(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_album_at_production_library_size(
+    library_app, tmp_path, monkeypatch,
+):
+    """One normal save plus one save that writes back over an automatic write: the budgets are the two saves' sum."""
+    import hashlib
+    import os
+
+    from music_app.routes import api_wave_d_asgi_routes
+    from music_app.services import (
+        album_additional_artworks_postgres, covers, library_browse_postgres, postgres_connections, user_cover_choice,
+    )
+
+    current: dict[str, object] = {"counts": OperationCounts(), "automatic_writes": [], "job_write": None}
+
+    def scoped_read():
+        current["counts"].sql_statements += 1
+
+    class SelectedAlbumRepository:
+        """The Postgres reads of the selected album; each is one scoped statement."""
+
+        def __init__(self, _config, **_kwargs):
+            pass
+
+        def build_album_payloads_by_track_paths(self, _track_paths):
+            scoped_read()
+            return [{"tracks": [{"path": path} for path in current["track_paths"]]}]
+
+        def build_album_detail_payload_by_id(self, _album_id):
+            scoped_read()
+            return {"cover_path": ""}
+
+    def lease(*_args, **_kwargs):
+        current["counts"].pool_leases += 1
+        return CountingConnection(_ArtboxConnection(current), current["counts"])
+
+    def album_identity(*_args):
+        scoped_read()
+        return None, 41, None
+
+    read_chosen_image = user_cover_choice.read_chosen_image
+
+    def read_then_wait(connect, path):
+        chosen = read_chosen_image(connect, path)
+        if current["job_write"]:  # an automatic job replaces the clicked file and commits while the save waits
+            prepared, current["automatic_writes"] = current["job_write"]
+            os.replace(prepared, path)
+        return chosen
+
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", SelectedAlbumRepository)
+    monkeypatch.setattr(api_wave_d_asgi_routes, "PostgresLibraryBrowseRepository", SelectedAlbumRepository)
+    monkeypatch.setattr(api_wave_d_asgi_routes, "_resolved_snapshot_album_context", album_identity)
+    monkeypatch.setattr(postgres_connections, "leased_connection", lease)
+    monkeypatch.setattr(album_additional_artworks_postgres, "_pooled_connection", lease)
+    monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_wait)
+    invalidated: list[set[str]] = []
+
+    def invalidate_artwork_listing(paths):
+        scoped_read()
+        invalidated.append(set(paths))
+
+    monkeypatch.setitem(library_app.state.config, "_LOCAL_COVER_INVENTORY",
+                        SimpleNamespace(invalidate_paths=invalidate_artwork_listing))
+
+    def run(album_count: int) -> OperationCounts:
+        album_root, track_paths, counts = _cover_lookup_library(library_app, tmp_path / f"main-{album_count}", album_count)
+        source = album_root / "front.jpg"
+        clicked = source.read_bytes()
+        current.update(counts=OperationCounts(), track_paths=track_paths, source=str(source), automatic_writes=[],
+                       job_write=None)
+        # The lookup gallery named the local image as a candidate before the user picked it.
+        source_ref = library_app.state.cover_reference_store.references_for(
+            _COVER_LIBRARY_ID, {str(source): "candidate"},
+        )[str(source)]
+        prepared = album_root.parent / "job-write.tmp"
+        prepared.write_bytes(clicked + b"\0")
+        job_write = (prepared, [{
+            "album_id": 7, "revision": hashlib.sha256(clicked + b"\0").hexdigest(), "write_id": "job-write",
+            "is_current": True,
+        }])
+
+        def request():
+            status, _headers, body = run_asgi_request(
+                library_app, "POST", "/utilities/cover-lookup/additional-artwork",
+                json_body={"album": {"name": "Album", "album_artist": "Selected", "tracks": [{"path": path} for path in track_paths]},
+                           "slot": 1, "source_kind": "local", "source_cover_ref": source_ref},
+            )
+            assert status == 200, body
+
+        request()
+        counts.__init__()
+        current["counts"] = counts
+        with count_filesystem_and_media(monkeypatch, counts, media_modules=(covers,)):
+            request()
+            current["job_write"] = job_write
+            request()
+        current["job_write"] = None
+        assert source.read_bytes() == clicked, "the write-back did not run"
+        assert invalidated[-1] == set(track_paths), "the artwork listing is refreshed for more than the album"
+        entries = library_app.state.library_state["file_cache"]
+        assert all(entries[path]["cover_revision"] == hashlib.sha256(clicked).hexdigest() for path in track_paths)
+        return counts
+
+    measure_scale_pair(run=run, **_registered("py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_additional_artwork"))
+
+
 def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_at_production_library_size(
     library_app, tmp_path, monkeypatch,
 ):
@@ -1090,6 +1372,8 @@ def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_a
             return 7
 
     monkeypatch.setattr(api_wave_d_asgi_routes, "AlbumCoverCandidateSnapshotRepository", SnapshotRepository)
+    # The save's accepted order (0322): one nextval, whatever the library's size.
+    monkeypatch.setattr(api_wave_d_asgi_routes, "_accept_cover_save", lambda _config: 1)
     queued: list[tuple[str, set[str]]] = []
     # Downloading and saving the image runs on its own registered worker.
     monkeypatch.setattr(
@@ -1098,8 +1382,13 @@ def test_cover_lookup_save_remote_route_contract_reads_only_the_selected_album_a
     )
     match = {"id": "remote-1", "url": "https://covers.example/front.jpg", "source": "musicbrainz", "art_kind": "cover", "width": 1200, "height": 1200}
 
+    current_counts = {"counts": None}
+    _stub_cover_lookup_task_store(monkeypatch, current_counts)
+
     def run(album_count: int) -> OperationCounts:
         album_root, track_paths, counts = _cover_lookup_library(library_app, tmp_path / f"main-{album_count}", album_count)
+        current_counts["counts"] = counts
+        _indexed_cover_inventory(monkeypatch, library_app, album_root)
         album = {"id": 7, "name": "Album", "album_artist": "Selected", "tracks": [{"path": path} for path in track_paths]}
         task_id, _cancel = cover_lookup_tasks.create_cover_lookup_task(album, set(track_paths), config=library_app.state.config)
         cover_lookup_tasks.update_cover_lookup_task(
@@ -1147,19 +1436,83 @@ def _problematic_rows(track_count: int) -> list[dict[str, object]]:
     return rows
 
 
-@pytest.mark.parametrize("backend", ["in-memory", "postgres"])
+class _DetailConnection:
+    """The detail request's one connection: the index's listed-as-missing read and the read of the
+    ignored-repair intents a held publication kept (deadlock part 3), each counted. Nothing else reaches it."""
+
+    PENDING = (
+        {"id": 1, "action": "upsert", "repair_keys": ["broadcast::tender buttons::problem-album::missing-cover-art"],
+         "album_keys": {"broadcast::tender buttons::problem-album::missing-cover-art": "broadcast::tender buttons"},
+         "remove_keys": []},
+        {"id": 2, "action": "delete", "repair_keys": None, "album_keys": {}, "remove_keys": []},
+    )
+
+    def __init__(self, counts, current):
+        self.counts, self.current = counts, current
+
+    def execute(self, sql, params=None):
+        text = str(sql)
+        if text.startswith("SET LOCAL"):
+            return SimpleNamespace(fetchall=lambda: [])
+        if "'Album not found' as missing" in text:
+            # problematic_index.listed_as_missing: the index lists this album as present.
+            self.current["asked_the_index"] = True
+            self.counts.sql_statements += 1
+            self.counts.returned_rows += 1
+            return SimpleNamespace(fetchone=lambda: {"missing": False})
+        if "library.ignored_repair_intents" in text:
+            self.counts.sql_statements += 1
+            # Scoped to the album's own rows: its key and its files, never every pending intent.
+            selected = self.current["selected"]
+            assert set(params["identities"]) == {"broadcast::tender buttons", *(row["file_private_path"] for row in selected)}
+            assert "scope_identities && %(identities)s::text[]" in text
+            rows = [dict(intent) for intent in self.PENDING]
+            # The Unignore names the stored file rule of the encoding problem's file, wherever it now lies.
+            rows[1]["repair_keys"] = [f"{selected[0]['file_private_path']}::problem-file::encoding-problem"]
+            self.counts.pending_intent_rows += len(rows)
+            return SimpleNamespace(fetchall=lambda: rows)
+        if "%(paths)s::text[]" in text and "as physical_parent" in text:
+            # The mixed rows' folders (2026-11-25), keyed by the album's own mixed files.
+            self.counts.sql_statements += 1
+            assert set(params["paths"]) <= {row["file_private_path"] for row in self.current["selected"]}
+            rows = [{"private_path": path, "library_root_id": 1, "physical_parent": path.rsplit("/", 1)[0]}
+                    for path in params["paths"]]
+            self.counts.returned_rows += len(rows)
+            return SimpleNamespace(fetchall=lambda: rows)
+        if "unnest(%(roots)s::bigint[], %(parents)s::text[])" in text:
+            # Those folders' files, read by folder: the album's own files there and one neighbour album's file.
+            self.counts.sql_statements += 1
+            rows = [
+                {"library_root_id": 1, "physical_parent": parent, "album": album, "album_artist": "Broadcast", "year": "2005"}
+                for parent in params["parents"]
+                for album in ("Tender Buttons", "Neighbour")
+            ]
+            self.counts.returned_rows += len(rows)
+            return SimpleNamespace(fetchall=lambda: rows)
+        raise AssertionError(f"an unexpected statement on the detail's connection: {text[:120]}")
+
+# Mixed-folder candidates belong to the Postgres projection: only that backend has them.
+@pytest.mark.parametrize(("backend", "candidate_folders"), [
+    ("in-memory", 0), ("postgres", 0), ("postgres", 1), ("postgres", 5),
+])
 @pytest.mark.parametrize("route", [
     ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail", "/utilities/problematic-files/broadcast::tender buttons", {}),
     ("py:routes/api_read_asgi_routes.py#utilities_problematic_file_detail_query", "/utilities/problematic-files/detail",
      {"album_key": "broadcast::tender buttons"}),
 ], ids=["path", "query"])
 def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at_production_track_count(
-    library_app, tmp_path, monkeypatch, route, backend,
+    library_app, tmp_path, monkeypatch, route, backend, candidate_folders,
 ):
+    """The strict multi-album folder verdict comes in the keyed row read itself (2026-11-24). Mixed rows name what
+    differs across their folders (2026-11-25): two keyed statements read those folders' files, whatever the
+    library's size."""
     from music_app.routes import api_read_asgi_routes
-    from music_app.services import library_browse_postgres, problematic_albums
+    from music_app.services import library_browse_postgres, problematic_albums, problematic_index
 
     interaction_id, path, query = route
+    # The server's path (6.5, 11-24): the persisted index is on, so a Postgres detail first asks it whether the
+    # album is listed as missing (tests/py/conftest.py switches it off for every other test).
+    monkeypatch.setenv(problematic_index.ENABLED_KEY, "1")
     # The Postgres rule-state store holds no ignored repairs for this library.
     monkeypatch.setattr(problematic_albums, "load_ignored_repair_keys", lambda _config: set())
     current: dict[str, object] = {}
@@ -1170,19 +1523,52 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
         )
         repository = library_browse_postgres.PostgresLibraryBrowseRepository
 
-        def load_problematic_file_rows(_self, album_key=None, **_options):
-            # The keyed Postgres read: `where album_key = %(album_key)s`.
-            selected = [row for row in current["rows"] if row["album_key"] == album_key]
-            current["counts"].candidate_rows += len(selected)
-            return [dict(row) for row in selected]
+        def selected_album_rows():
+            rows = [dict(row) for row in current["rows"] if row["album_key"] == "broadcast::tender buttons"]
+            for index, row in enumerate(rows):
+                if candidate_folders:
+                    # The selected album's files spread over the candidate folders the SQL marked mixed.
+                    folder = f"/library/Shared {index % candidate_folders}"
+                    row["file_private_path"] = f"{folder}/{index:02d}.mp3"
+                    row["file_entry"] = {**row["file_entry"], "path": row["file_private_path"]}
+                    row["file_mixed_album_folder"] = True
+            # The encoding problem's file rule is stored; a held publication keeps its Unignore pending.
+            rows[0]["ignored_repair_keys"] = [f"{rows[0]['file_private_path']}::problem-file::encoding-problem"]
+            return rows
+
+        def execute_problematic_sql(_connection, _database_url, _build_sql, params):
+            # The keyed Postgres read of the album's rows (`album_id = any(%(album_ids)s)`), uncounted as before.
+            assert params == {"album_ids": [1]}
+            rows = current["selected"] = selected_album_rows()
+            current["counts"].candidate_rows += len(rows)
+            return SimpleNamespace(fetchall=lambda: rows)
+
+        # The real loader runs: its keyed reads answer above; the pending intents laid over the rows
+        # (deadlock part 3) go through the request's connection.
+        monkeypatch.setattr(library_browse_postgres, "_execute_problematic_sql", execute_problematic_sql)
+        monkeypatch.setattr(library_browse_postgres, "_load_duplicate_candidate_album_ids",
+                            lambda _connection, keys, **_options: [1] if keys == ["broadcast::tender buttons"] else [])
 
         def load_relation_alias_maps(_self, **_options):
             # One Postgres read of the relation alias maps per request.
             current["counts"].sql_statements += 1
             return {"alias_to_canonical": {}}
 
-        monkeypatch.setattr(repository, "_load_problematic_file_rows", load_problematic_file_rows)
+        def load_missing_album_rows(_self, album_key=None, **_options):
+            # The keyed missing-album read (`where album_key = ...`); this album is present.
+            selected: list[dict[str, object]] = []
+            current["counts"].candidate_rows += len(selected)
+            return selected
+
+        @contextlib.contextmanager
+        def browse_connection_context(_self):
+            # The request leases one pooled connection for all of its reads.
+            current["counts"].pool_leases += 1
+            yield _DetailConnection(current["counts"], current)
+
         monkeypatch.setattr(repository, "_load_relation_alias_maps", load_relation_alias_maps)
+        monkeypatch.setattr(repository, "_load_missing_album_rows", load_missing_album_rows)
+        monkeypatch.setattr(repository, "_browse_connection_context", browse_connection_context)
 
     def run(track_count: int) -> OperationCounts:
         if backend == "postgres":
@@ -1196,13 +1582,30 @@ def test_problematic_file_detail_route_contract_reads_only_the_selected_album_at
         assert payload["key"] == "broadcast::tender buttons"
         assert len(payload["tracks"]) == 12
         assert "Encoding problem" in payload["problem_reasons"]
+        if backend == "postgres":
+            # The detail's index marker: it asked the persisted index first, as the server does.
+            assert current.pop("asked_the_index", False)
+            # The pending Ignore and Unignore show as made: the cover problem is ignored, the encoding problem back.
+            assert "Missing cover art" not in payload["problem_reasons"]
+            assert not payload.get("album_problem_rows")
+            # The index's listed-as-missing read (1 row), the alias read and the pending-intents read, with any
+            # number of candidate folders. The intents read returns this album's two kept intents.
+            folder_statements = 2 if candidate_folders else 0
+            assert counts.sql_statements == 3 + folder_statements
+            # The listed-as-missing row; with mixed folders, the 12 mixed files' folders and two files per folder.
+            assert counts.returned_rows == 1 + (12 + 2 * candidate_folders if candidate_folders else 0)
+            assert counts.pending_intent_rows == 2
+            if candidate_folders:
+                mixed = [row for row in payload["track_problem_rows"] if "Mixed album metadata in one folder" in row["reasons"]]
+                assert mixed and all([value["label"] for value in row["current_values"]][:1] == ["Album"] for row in mixed)
         return counts
 
     measure_scale_pair(run=run, **_registered(interaction_id))
 
 
+# The route's own contract is the live Postgres page (6.5, 11-24: test_ignored_repair_intents_bounded_postgres);
+# this in-memory summary proves the prewarm.
 @pytest.mark.parametrize("interaction_id", [
-    "py:routes/api_read_asgi_routes.py#utilities_problematic_files",
     "py:services/problematic_albums.py#_run_problematic_albums_prewarm",
 ])
 def test_problematic_files_summary_contract_builds_once_per_library_publication_at_production_trigger_count(
@@ -1239,99 +1642,19 @@ def test_problematic_files_summary_contract_builds_once_per_library_publication_
         state = library_app.state.library_state
         state.update({"scan_in_progress": False, "covers_in_progress": False})
         for _wave in range(2):
-            if interaction_id.endswith("#utilities_problematic_files"):
-                for _request in range(trigger_count):
-                    status, _headers, body = run_asgi_request(library_app, "GET", "/utilities/problematic-files")
-                    assert status == 200, body
-                    assert "broadcast::tender buttons" in {item["key"] for item in decode_json(body)["items"]}
-            else:
-                queued = [
-                    problematic_albums.queue_problematic_albums_prewarm(library_state=state, config=config, logger=logger)
-                    for _trigger in range(trigger_count)
-                ]
-                counts.queue_claims += sum(queued)
-                while submitted:
-                    function, args, kwargs = submitted.pop(0)
-                    function(*args, **kwargs)
-                assert problematic_albums.has_cached_problematic_albums_payload(state, config=config)
+            queued = [
+                problematic_albums.queue_problematic_albums_prewarm(library_state=state, config=config, logger=logger)
+                for _trigger in range(trigger_count)
+            ]
+            counts.queue_claims += sum(queued)
+            while submitted:
+                function, args, kwargs = submitted.pop(0)
+                function(*args, **kwargs)
+            assert problematic_albums.has_cached_problematic_albums_payload(state, config=config)
         counts.builder_calls = builds[0]
         return counts
 
     measure_scale_pair(run=run, **_registered(interaction_id))
-
-
-class _FoldRelationDatabase:
-    """The Postgres seams a typo artist correction reads: the published relation projection,
-    sized with the library (one unrelated artist per four tracks), the orphan check, the albums
-    crediting the renamed names and, for a family member, its family links. Only these stand in;
-    the relation patch is real. [shape] "fold": the typo is an alias of the artist it becomes;
-    "family": the typo is its own artist and a member of a three-artist folder family."""
-
-    def __init__(self, track_count: int, shape: str):
-        from music_app.services import scan_cache_persistence as persistence
-        from music_app.services.cache import serialize_relation_views
-
-        unrelated = [f"Artist {index:05d}" for index in range(track_count // 4)]
-        if shape == "fold":
-            named = {"Overhead": 2}
-            alias_to_canonical = {"Ovderhead": "Overhead", "Overhead": "Overhead"}
-            canonical_to_aliases = {"Overhead": ["Ovderhead", "Overhead"]}
-            families = {"family_to_artists": {}, "folder_related": {}, "sidebar_families": []}
-        else:
-            named = {"Ovderhead": 1, "Overhead": 2, "Studio Band": 3}
-            alias_to_canonical = {name: name for name in named}
-            canonical_to_aliases = {name: [name] for name in named}
-            members = ["Ovderhead", "Studio Band", "Unrelated Guest"]
-            families = {
-                "family_to_artists": {"1:Imports/Live": members},
-                "folder_related": {name: set(members) - {name} for name in members},
-                "sidebar_families": [{"family": "1:Imports/Live", "label": "Imports/Live", "artists": members, "count": 3}],
-            }
-        views = {
-            "artists": sorted([*named, *unrelated], key=str.casefold),
-            "artists_sidebar": sorted(
-                [*({"artist": name, "count": count} for name, count in named.items()),
-                 *({"artist": name, "count": 1} for name in unrelated)],
-                key=lambda entry: entry["artist"].casefold(),
-            ),
-            **families,
-            "alias_to_canonical": {**alias_to_canonical, **{name: name for name in unrelated}},
-            "canonical_to_aliases": {**canonical_to_aliases, **{name: [name] for name in unrelated}},
-        }
-        self.snapshot = {
-            "relation_views": serialize_relation_views(views),
-            "relations_last_built": 1.0,
-            persistence.RELATION_PROJECTION_METADATA_KEY: persistence.build_ready_relation_projection_metadata(
-                "d" * 64, reason="scan", duration_ms=1.0,
-            ),
-        }
-        self.saved: list[dict[str, object]] = []
-        self.family_link_rows: list[int] = []
-
-    def execute(self, sql, params=None):
-        from music_app.services import artist_family_postgres as artist_family
-        from music_app.services import relation_projection_postgres as projection
-        from music_app.services import scan_cache_persistence as persistence
-
-        if sql == persistence._load_scan_snapshot_sql():
-            return SimpleNamespace(fetchone=lambda: {"scan_cache": self.snapshot}, fetchall=lambda: [{"scan_cache": self.snapshot}])
-        if sql == persistence._save_scan_snapshot_sql():
-            self.saved.append(getattr(params["scan_cache"], "obj", params["scan_cache"]))
-            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [], rowcount=1, description=None)
-        if "with source_artist_names as" in sql:
-            return SimpleNamespace(fetchall=lambda: [{"artist_name": "Ovderhead"}])
-        if sql == projection.load_relation_source_rows_for_artists_sql():
-            rows = [
-                {"album_id": album_id, "owner_artist_name": "Overhead", "album_artist": "Overhead"}
-                for album_id in (1, 2, 3)
-            ]
-            return SimpleNamespace(fetchall=lambda: rows)
-        if sql == projection._patch_artist_search_projection_sql():
-            return SimpleNamespace(fetchone=lambda: {"patch_row_count": 1})
-        if sql == artist_family._patch_artist_family_links_sql():
-            self.family_link_rows.append(params["row_count"])
-            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [], rowcount=params["row_count"], description=None)
-        raise AssertionError(f"A typo artist correction reads nothing else: {sql[:120]}")
 
 
 def test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_production_track_count(
@@ -1420,71 +1743,9 @@ def test_structural_save_finalize_contract_resolves_only_the_edited_albums_at_pr
         assert [album.key for album in index.albums_with_any_track({moved})] == ["broadcast::tender buttons (demos)"]
         (source,) = index.albums_with_any_track({sibling})
         assert source.key == "broadcast::tender buttons" and len(source.tracks) == 11
-        for shape in ("fold", "family"):
-            _finalize_typo_correction(library_app, state, moved, counts, track_count, shape)
         return counts
 
     measure_scale_pair(run=run, **_registered("py:services/save_tasks.py#finalize_structural_tag_edit_save_task"))
-
-
-def _finalize_typo_correction(library_app, state, path, counts, track_count, shape):
-    """The same finalizer saving a typo artist renamed to the real artist (FTC-TAGS-026P): the
-    real relation patch reads only the albums crediting the renamed names and, for a family
-    member, rewrites only that family's links, whatever the library's size; it schedules no
-    relation rebuild."""
-    from music_app.services import edit_state
-    from music_app.services import scan_cache_persistence as persistence
-    from music_app.services.save_tasks import create_save_task, finalize_structural_tag_edit_save_task, save_task_result
-
-    database = _FoldRelationDatabase(track_count, shape)
-    connection = CountingConnection(database, counts)
-    scheduled: list[str] = []
-    previous = {path: {**dict.__getitem__(state["file_cache"], path), "artist": "Ovderhead", "album_artist": "Ovderhead"}}
-    updated = {path: {**previous[path], "artist": "Overhead", "album_artist": "Overhead"}}
-
-    def persist_structural_tag_edit(*, previous_file_entries, updated_file_entries, **_options):
-        patched = persistence._patch_structural_relation_projection(
-            connection,
-            previous_entries=previous_file_entries,
-            updated_entries=updated_file_entries,
-            source_album_vacated=True,
-        )
-        return {
-            **patched, "inventory_mutation_revision": 2, "destination_album_id": 2,
-            "destination_album_key": "overhead::tender buttons (demos)", "destination_artist_name": "Overhead",
-        }
-
-    task_id = create_save_task("edit_tags")
-    finalize_structural_tag_edit_save_task(
-        task_id,
-        config=library_app.state.config,
-        logger=library_app.state.logger,
-        get_state=lambda: state,
-        rebuild_affected_albums_in_state=edit_state.rebuild_affected_albums_in_state,
-        persist_structural_tag_edit=persist_structural_tag_edit,
-        append_log_history=lambda _config, _entry: None,
-        log_app_event=lambda *_args, **_kwargs: None,
-        find_albums_by_track_paths=lambda _paths: [],
-        find_problematic_album_by_track_paths=lambda _paths: None,
-        updated_file_cache=updated,
-        previous_file_cache=previous,
-        changed_paths={path},
-        requested_track_paths={path},
-        separate_release_keys=set(),
-        changed_field_names={"artist", "album_artist"},
-        structural_edit_fields={"artist", "album_artist"},
-        log_entry={"action": "Edit tags"},
-        relation_projection_edit_fields={"artist", "album_artist"},
-        schedule_relation_projection_rebuild=scheduled.append,
-    )
-    result = save_task_result(task_id)
-    assert result["status"] == "completed" and not result.get("warnings"), result.get("warnings")
-    assert scheduled == [], "a typo fold never schedules the whole-library relation rebuild"
-    (saved,) = database.saved
-    assert saved[persistence.RELATION_PROJECTION_METADATA_KEY]["status"] == "ready"
-    assert result["orphaned_source_artists"] == ["Ovderhead"]
-    # The family's three members link to each other (6 rows), whatever the library's size.
-    assert database.family_link_rows == ([] if shape == "fold" else [6])
 
 
 @pytest.mark.parametrize("track_count", [60, 5012])

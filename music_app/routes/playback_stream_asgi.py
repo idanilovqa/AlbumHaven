@@ -814,6 +814,8 @@ class _PlaybackPcmConnection:
         return receive_task.result()
 
     async def _handle_control(self, control: dict[str, Any]) -> bool:
+        # Anything it sends says its client is there: Play here waits for a slow holder's word.
+        self._registry.handover.spoke(self.send_event)
         command_type = control.get("type")
         if command_type in ("probe", "open"):
             raw_path = control.get("path")

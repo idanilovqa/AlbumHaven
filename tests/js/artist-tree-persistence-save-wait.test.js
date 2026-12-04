@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 test('Artist Tree persistence scenario awaits each server save before reloading', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../e2e/specs/artistTreePersistence.spec.js'), 'utf8')
-    .replace(/^import .*;\s*/u, '');
+    .replace(/^import .*;\s*/gmu, '');
   let scenario;
   let folded = false;
   let pending = false;
@@ -28,7 +28,7 @@ test('Artist Tree persistence scenario awaits each server save before reloading'
       await new Promise(resolve => { saveGates.push({ folded, release: () => { pending = false; resolve(); } }); });
     },
   });
-  vm.runInNewContext(source, { expect, test: (_name, _options, fn) => { scenario = fn; } });
+  vm.runInNewContext(source, { expect, test: (name, _options, fn) => { if (name.startsWith('FTC-ARTIST-TREE-002')) scenario = fn; } });
   const running = scenario({
     galleryActions: { goto: async () => {}, waitForGalleryReady: async () => {} },
     navigationPanelActions: {

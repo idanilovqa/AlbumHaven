@@ -268,14 +268,23 @@ test('FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Al
       await expect(utilityAppearanceActions.utilityAppearanceTab.documentRoot)
         .toHaveAttribute('data-album-details-layout', layout);
       await settingsModalAppBarActions.closeSettings();
+      // A fresh document has no cached details, so the album opens through its loading state.
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
 
       await searchToolbarActions.search(MULTI_DISC_ALBUM, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(MULTI_DISC_ALBUM);
       await galleryActions.waitForAlbumVisible(MULTI_DISC_ALBUM);
       await expect(galleryActions.galleryPage.albumCard.coverImageByAlbumName(MULTI_DISC_ALBUM))
         .toHaveCSS('object-fit', 'fill');
+      // INT-040 (owner, 11-09): the album shows the chosen layout from its first frame, including while its
+      // details load (a fresh document has none cached), never the previous layout.
+      const layoutFrameObservation = await trackModalActions.trackModal.startAlbumDetailsLayoutFrameObservation();
       await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
       await trackModalActions.waitForReady();
+      const layoutFrames = await layoutFrameObservation.finish();
+      expect(layoutFrames.length, JSON.stringify(layoutFrames)).toBeGreaterThan(0);
+      expect(layoutFrames.every((frame) => frame.startsWith(`${layout}|`)), JSON.stringify(layoutFrames)).toBe(true);
       await expect(trackModalActions.trackModal.coverImage).toHaveCSS('object-fit', 'fill');
       await expect(trackModalActions.trackModal.header).toHaveAttribute('data-album-details-layout', layout);
       await expect(trackModalActions.trackModal.headerActions).toHaveCount(3);
@@ -295,13 +304,16 @@ test('FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Al
       // parity-check: allow-read-only-measurement-evaluate -- inspect pointer feedback without confusing it with the keyboard-only focus outline
       await expect.poll(async () => editAction.evaluate((button, restingBackground) => {
         const style = getComputedStyle(button);
+        // An outline is drawn only with a style, a width and a visible color; the color alone defaults to the text.
+        const outlineDrawn = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0
+          && style.outlineColor !== 'rgba(0, 0, 0, 0)';
         return {
-          outline: style.outlineColor,
+          outline: outlineDrawn ? `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}` : 'none',
           borderVisible: style.borderColor !== 'rgba(0, 0, 0, 0)',
           backgroundChanged: style.backgroundColor !== restingBackground,
         };
       }, restingBackground)).toEqual({
-        outline: 'rgba(0, 0, 0, 0)',
+        outline: 'none',
         borderVisible: !outlinesOff,
         backgroundChanged: true,
       });
@@ -494,12 +506,7 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     const playback = await playbackEvidence.waitForTrackPlaybackEvidence({ after: playbackMark, path: selected.path });
     expect(playback.nonZeroSamples).toBeGreaterThan(0);
     expect(playback.renderedFrameDelta).toBeGreaterThan(0);
-    // parity-check: allow-read-only-measurement-evaluate -- inspect the rendered playing outline and pseudo-element animation
-    const visualState = await playingRow.evaluate((row) => ({
-      outlineColor: getComputedStyle(row).outlineColor,
-      beforeAnimation: getComputedStyle(row, '::before').animationName,
-      afterAnimation: getComputedStyle(row, '::after').animationName,
-    }));
+    const visualState = await trackModalActions.trackModal.readPlayingRowVisualState(playingRow);
     expect(visualState.outlineColor).not.toBe('rgb(128, 128, 128)');
     expect(visualState.beforeAnimation).toContain('album-track-perimeter-spectrum');
     expect(visualState.afterAnimation).toContain('album-track-perimeter-spectrum');
@@ -537,8 +544,10 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     expect(await trackModalActions.trackModal.albumTrackTable.readRunningAnimationCount()).toBe(0);
     // Retain the original combined disabled-setting and reduced-motion check.
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    // parity-check: allow-read-only-measurement-evaluate -- reduced motion must remove moving spectra while preserving the real row
-    expect(await playingRow.evaluate((row) => getComputedStyle(row, '::before').display)).toBe('none');
+    // Reduced motion removes the moving spectra while the real row stays.
+    for (const spectrum of await trackModalActions.trackModal.albumTrackTable.readPlayingSpectra()) {
+      expect(spectrum.display).toBe('none');
+    }
   });
 
   await stepLogger.step('Honor OS reduced motion independently while the saved animation setting is enabled', async () => {

@@ -8,6 +8,7 @@ import {
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
 
+// Owner-approved (2026-12-01, "slightly increase"): 1000 ms target, 400 ms grace, 1400 ms ceiling.
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
   'gallery-artwork-diversity.firstVisibleDecodedMs',
 );
@@ -40,6 +41,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
   const traffic = { pending: 0, started: 0, finished: 0, failed: 0, galleryPages: 0 };
   let firstVisibleDecodedTiming = null;
   let firstVisibleDecodedError = null;
+  let firstVisibleDecodedPhases = null;
   let slowestWindowRecoveryTiming = null;
   let origin = null;
   const onRequest = request => {
@@ -240,7 +242,51 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       performance.now() - firstVisibleDecodedStartedAt,
       FIRST_VISIBLE_DECODED_BUDGET,
     );
-    if (SOAK_MODE && firstVisibleDecodedError) {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own navigation and resource timings
+    firstVisibleDecodedPhases = await page.evaluate(async () => {
+      const nav = performance.getEntriesByType('navigation')[0];
+      // The page's long frames since navigation (buffered): what held its main thread, script or style and layout.
+      const longFrames = await new Promise((resolve) => {
+        if (!PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+          resolve(null);
+          return;
+        }
+        const frames = [];
+        const observer = new PerformanceObserver((list) => frames.push(...list.getEntries()));
+        observer.observe({ type: 'long-animation-frame', buffered: true });
+        setTimeout(() => {
+          frames.push(...observer.takeRecords());
+          observer.disconnect();
+          resolve(frames);
+        }, 50);
+      });
+      const at = (value) => Math.round(Number(value) || 0);
+      const resources = performance.getEntriesByType('resource');
+      const lastEnd = (filter) => at(Math.max(0, ...resources.filter(filter).map((entry) => entry.responseEnd)));
+      const bundle = resources.find((entry) => entry.name.includes('/static/js/runtime-bundle.js'));
+      const covers = resources.filter((entry) => new URL(entry.name).pathname.startsWith('/cover/'));
+      return {
+        responseStart: at(nav?.responseStart), responseEnd: at(nav?.responseEnd),
+        domInteractive: at(nav?.domInteractive), domContentLoaded: at(nav?.domContentLoadedEventEnd),
+        staticRequests: resources.filter((entry) => new URL(entry.name).pathname.startsWith('/static/')).length,
+        lastStylesheetEnd: lastEnd((entry) => entry.initiatorType === 'link' && entry.name.includes('.css')),
+        // The parser-blocking scripts: a late end here is the server, a late domInteractive without one the browser.
+        blockingScriptsEnd: lastEnd((entry) => /\/static\/js\/(return-place|client-layout-bootstrap)\.js/.test(entry.name)),
+        bundleEnd: at(bundle?.responseEnd),
+        firstCoverRequest: at(Math.min(...covers.map((entry) => entry.startTime))),
+        now: at(performance.now()),
+        longFrames: longFrames && longFrames.slice(0, 12).map((frame) => ({
+          start: at(frame.startTime), duration: at(frame.duration), blocking: at(frame.blockingDuration),
+          styleAndLayout: frame.styleAndLayoutStart ? at(frame.startTime + frame.duration - frame.styleAndLayoutStart) : 0,
+          scripts: frame.scripts.slice(0, 4).map((script) => ({
+            source: `${script.invokerType}:${String(script.sourceURL || script.invoker || '').replace(/^.*\/static\//, '')}`,
+            duration: at(script.duration), forcedLayout: at(script.forcedStyleAndLayoutDuration),
+          })),
+        })),
+      };
+    });
+    console.log(`First visible decoded artwork phases: ${JSON.stringify(firstVisibleDecodedPhases)}`);
+    if (firstVisibleDecodedError) {
       expectTimingBudgetOutcome(
         expect,
         firstVisibleDecodedTiming,
@@ -302,20 +348,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       slowestWindowRecoveryTiming,
     ));
     expect(baseline.window.decodedCards.length).toBeGreaterThan(0);
-    // TODO(E3): make decoded-cover budgets blocking in PR mode after the storage/worker A/B removes the known slow windows.
-    if (SOAK_MODE) {
-      expectTimingBudgetOutcome(expect, firstVisibleDecodedTiming, 'First visible decoded gallery artwork');
-      expectTimingBudgetOutcome(expect, slowestWindowRecoveryTiming, 'Slowest decoded gallery window');
-    } else {
-      console.log(`DIAGNOSTIC ONLY: ${formatTimingBudgetOutcome(
-        'First visible decoded gallery artwork',
-        firstVisibleDecodedTiming,
-      )}`);
-      console.log(`DIAGNOSTIC ONLY: ${formatTimingBudgetOutcome(
-        'Slowest decoded gallery window',
-        slowestWindowRecoveryTiming,
-      )}`);
-    }
+    // Owner-approved (2026-11-29): every performance target blocks on a hard-fail, in PR mode as in soak mode.
+    expectTimingBudgetOutcome(expect, firstVisibleDecodedTiming, 'First visible decoded gallery artwork');
+    expectTimingBudgetOutcome(expect, slowestWindowRecoveryTiming, 'Slowest decoded gallery window');
   } finally {
     page.off('request', onRequest);
     page.off('response', onResponse);
@@ -329,10 +364,10 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     try {
       await testInfo.attach('gallery-memory-diagnostic', {
         body: Buffer.from(JSON.stringify({
-          firstVisibleCoverReadinessGated: SOAK_MODE, windowRecoveryBudgetGated: SOAK_MODE,
+          firstVisibleCoverReadinessGated: true, windowRecoveryBudgetGated: true,
           memoryBoundsGated: true, forcedGarbageCollection: false,
           soakMode: SOAK_MODE, traversalSteps: TRAVERSAL_STEPS, traversalCycles: TRAVERSAL_CYCLES,
-          firstVisibleDecodedTiming, slowestWindowRecoveryTiming, coverRecoveryTimings,
+          firstVisibleDecodedTiming, firstVisibleDecodedPhases, slowestWindowRecoveryTiming, coverRecoveryTimings,
           unavailableMetrics: ['renderer-private-bytes: no reliable page PID mapping',
             'decoded-image-bytes', 'detached-DOM-node-count', 'observer-count'],
           cardCoverageScope: 'cumulative visible section-key plus card-key occurrences, including no-art; repeat visits count once; distinct album keys and retained occurrences are separate telemetry',

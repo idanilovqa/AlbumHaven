@@ -60,16 +60,26 @@
         : originalFetch(input, init);
     }
     if (url.origin !== window.location.origin) return originalFetch(input, init);
-    const csrfToken = readSessionCsrfCookie();
-    if (!csrfToken) {
-      return fetchSameOrigin(input, init);
-    }
-    const headers = new Headers(requestInit?.headers || input?.headers || undefined);
-    headers.set('X-Album-Haven-CSRF', csrfToken);
-    return fetchSameOrigin(input, {
-      ...(requestInit || {}),
-      credentials: requestInit?.credentials ?? input?.credentials ?? 'same-origin',
-      headers,
+    const send = () => {
+      const csrfToken = readSessionCsrfCookie();
+      if (!csrfToken) return fetchSameOrigin(input, init);
+      const headers = new Headers(requestInit?.headers || input?.headers || undefined);
+      headers.set('X-Album-Haven-CSRF', csrfToken);
+      return fetchSameOrigin(input, {
+        ...(requestInit || {}),
+        credentials: requestInit?.credentials ?? input?.credentials ?? 'same-origin',
+        headers,
+      });
+    };
+    // Owner (11-09): writes failed now and then when the page's token was missing or out of date. The server
+    // refuses such a write before any work and sends the session's current token, so it is retried once.
+    // A Request input or a streamed body cannot be sent twice.
+    const replayable = !(typeof Request === 'function' && input instanceof Request)
+      && !(typeof ReadableStream === 'function' && requestInit?.body instanceof ReadableStream);
+    return send().then(async (response) => {
+      if (!replayable || response?.status !== 403 || typeof response.clone !== 'function') return response;
+      const detail = await response.clone().json().then((data) => data?.detail, () => null);
+      return detail === 'CSRF validation failed.' ? send() : response;
     });
   };
 })();
@@ -172,6 +182,10 @@ const appBootstrap = (() => {
   const cloneInitialView = (value) => ({
     ...defaultInitialView,
     ...(isObject(value) ? value : {}),
+    version_rules_loaded: {
+      ignored: value?.version_rules_loaded?.ignored ?? Array.isArray(value?.ignored_version_keys),
+      manual: value?.version_rules_loaded?.manual ?? isObject(value?.manual_version_links),
+    },
   });
 
   const cloneBootstrap = (value) => ({
@@ -300,8 +314,11 @@ const startupMetrics = (() => {
   return {
     markOnce,
     schedulePaintMark,
+    advanceInitialRefresh(value) {
+      window.AlbumHavenStartupProgress?.show(value);
+    },
     markInitialRender(view = {}) {
-      window.AlbumHavenStartupProgress?.show(75);
+      this.advanceInitialRefresh(70);
       markOnce('runtime_boot_complete', {
         query: String(view.query || ''),
         selectedArtist: String(view.selected_artist || ''),
@@ -318,20 +335,23 @@ const startupMetrics = (() => {
     beginInitialRefresh() {
       if (bootState.initialRefreshStarted) return;
       bootState.initialRefreshStarted = true;
+      this.advanceInitialRefresh(65);
       markOnce('initial_refresh_started');
       publishSnapshot();
     },
     completeVisibleInitialRefresh(view = {}, detail = {}) {
       if (bootState.initialVisibleRefreshCompleted) return;
       bootState.initialVisibleRefreshCompleted = true;
-      window.AlbumHavenStartupProgress?.finish();
       const extraDetail = detail && typeof detail === 'object' ? detail : {};
-      schedulePaintMark('initial_visible_refresh_complete', () => ({
-        artistCount: Number(view.artist_count || 0),
-        albumCount: Number(view.album_count || 0),
-        partialView: Boolean(view.initial_view_partial),
-        hydrationTier: String(extraDetail.hydrationTier || view.payload_tier || 'full'),
-      }));
+      schedulePaintMark('initial_visible_refresh_complete', () => {
+        window.AlbumHavenStartupProgress?.finish();
+        return {
+          artistCount: Number(view.artist_count || 0),
+          albumCount: Number(view.album_count || 0),
+          partialView: Boolean(view.initial_view_partial),
+          hydrationTier: String(extraDetail.hydrationTier || view.payload_tier || 'full'),
+        };
+      });
       publishSnapshot();
     },
     completeInitialRefresh(view = {}) {
@@ -1314,16 +1334,31 @@ function normalizeViewPayload(payload, fallbackView = null) {
       cloneRuntimeArray(source.visible_library_categories, base.visible_library_categories),
       base.visible_library_categories,
     ),
+    // A view without a query describes no search: the cleared search's context (its auto-picked artist) must not
+    // outlive it in a payload that leaves the field out.
     search_context: normalizeRuntimeSearchContext(
       source.search_context,
       Object.prototype.hasOwnProperty.call(source, 'search_context')
+        || !normalizeRuntimeString(source.query, base.query).trim()
         ? null
         : base.search_context,
     ),
-    ignored_version_keys: cloneRuntimeArray(source.ignored_version_keys, base.ignored_version_keys),
+    ignored_version_keys: cloneRuntimeArray(
+      source.version_rules_loaded?.ignored === false && base.version_rules_loaded?.ignored === true
+        ? undefined : source.ignored_version_keys, base.ignored_version_keys,
+    ),
+    version_rules_loaded: {
+      ignored: (source.version_rules_loaded?.ignored ?? Array.isArray(source.ignored_version_keys))
+        || base.version_rules_loaded?.ignored === true,
+      manual: (source.version_rules_loaded?.manual ?? isRuntimePlainObject(source.manual_version_links))
+        || base.version_rules_loaded?.manual === true,
+    },
     non_album_tracks: cloneRuntimeArray(source.non_album_tracks, base.non_album_tracks),
     non_album_exception_values: cloneRuntimeArray(source.non_album_exception_values, base.non_album_exception_values),
-    manual_version_links: cloneRuntimeObject(source.manual_version_links, base.manual_version_links),
+    manual_version_links: cloneRuntimeObject(
+      source.version_rules_loaded?.manual === false && base.version_rules_loaded?.manual === true
+        ? undefined : source.manual_version_links, base.manual_version_links,
+    ),
     query: normalizeRuntimeString(source.query, base.query),
     selected_artist: normalizeRuntimeString(
       isPlaylistSurface ? '' : source.selected_artist,
@@ -1891,6 +1926,18 @@ function applyViewPayload(payload, options = {}) {
     nextView.library_non_album_tracks = previousView.library_non_album_tracks;
     nextView.non_album_tracks_deferred = false;
   }
+  // The artist's loose-track count (carried with the view) stays answered for its scope, and nothing asks
+  // it again after a same-scope view response: a count of 0 keeps the artist's empty list complete.
+  if (
+    sameNonAlbumScope
+    && nextView.non_album_tracks_deferred
+    && Number(nextView.non_album_track_count) === 0
+    && typeof hasHydratedArtistNonAlbumAvailability === 'function'
+    && hasHydratedArtistNonAlbumAvailability(nextView)
+  ) {
+    nextView.non_album_tracks = [];
+    nextView.non_album_tracks_deferred = false;
+  }
   if (nextView.gallery_page && !options.rootGalleryContinuation && !nextPayload?.gallery_page_scope) {
     // Source hydration may retain the navigation URL. Continuations must follow
     // the actual loaded page scope, not those retained browser parameters.
@@ -1928,7 +1975,14 @@ function applyViewPayload(payload, options = {}) {
       cacheState.relatedFilterBaseQuery = String(nextView.query || '');
     }
   }
-  return commitViewPayload(previousView, nextView, options);
+  const committed = commitViewPayload(previousView, nextView, options);
+  // Owner (2026-11-23): saves still finishing (files written, the library catching up) keep showing their
+  // values after any load, as at the Save. A commit of a view they are already laid over says so
+  // (`overlayPendingTagEdits: false`): laying them again would re-enter the overlay that made it.
+  if (options.overlayPendingTagEdits !== false && typeof window !== 'undefined') {
+    window.AlbumHavenPendingTagEdits?.overlayCurrentView?.();
+  }
+  return committed;
 }
 
 // Mounts a normalized view and reconciles the browse state that follows it.
@@ -1965,6 +2019,8 @@ function commitViewPayload(previousView, nextView, options = {}) {
     }
   }
   state.view = nextView;
+  // A different artist (or none) leaves the deferred loose-track count and list it was waiting for.
+  if (selectionChanged && typeof cancelDeferredNonAlbumRetries === 'function') cancelDeferredNonAlbumRetries();
   if (typeof syncGalleryMainStateFromView === 'function') syncGalleryMainStateFromView(previousView, nextView);
   if (options.completePageEntryBrowseContext) {
     state.ui.pageEntryBrowseContextPending = false;
@@ -2035,12 +2091,22 @@ function commitRootGalleryContinuation({ mergedLastGroup = null, appendedGroups 
 function mergeViewPayload(patch, options = {}) {
   const baseView = normalizeViewPayload(state.view);
   const nextPatch = isRuntimePlainObject(patch) ? patch : {};
-  return applyViewPayload({ ...baseView, ...nextPatch }, options);
+  return applyViewPayload({
+    ...baseView,
+    ...nextPatch,
+    version_rules_loaded: {
+      ignored: Array.isArray(nextPatch.ignored_version_keys) || baseView.version_rules_loaded.ignored,
+      manual: isRuntimePlainObject(nextPatch.manual_version_links) || baseView.version_rules_loaded.manual,
+    },
+  }, options);
 }
 
 function applyStatusPayload(payload, fallbackStatus = null) {
   const nextStatus = normalizeStatusPayload(payload, fallbackStatus || state.status);
   state.status = nextStatus;
+  if (typeof syncLooseTracksPartialNote === 'function') syncLooseTracksPartialNote();
+  if (typeof syncLooseTracksPreparationNote === 'function') syncLooseTracksPreparationNote();
+  if (typeof syncOpenLooseTracksToInventory === 'function') syncOpenLooseTracksToInventory();
   const loopCreateAllowed = nextStatus.allowed_actions?.['library.loops.create'] === true;
   const loopCreateCapabilityChanged = state.loopCreateAllowed !== loopCreateAllowed;
   state.loopCreateAllowed = loopCreateAllowed;
@@ -2460,7 +2526,7 @@ function buildUrl(view) {
   if (resolvedSurface === 'home') {
     return '/';
   }
-  if (resolvedSurface === 'playlists' || resolvedSurface === 'albums') {
+  if (resolvedSurface === 'playlists') {
     params.set('surface', resolvedSurface);
   }
   appendPlaylistStateParams(params, view, resolvedSurface);
@@ -2485,7 +2551,26 @@ function buildUrl(view) {
   if (view.primary_filter_active) params.set('primary_filter', '1');
   appendSearchFilterParams(params, view.search_filters);
   const qs = params.toString();
-  return `/${qs ? `?${qs}` : ''}`;
+  const pathname = resolvedSurface === 'albums' ? '/albums' : '/';
+  return `${pathname}${qs ? `?${qs}` : ''}`;
+}
+
+// BUGFIX-04: the top artist of a search is the server's pick for that query, not a request. Refreshing
+// it by name returns that artist's albums only and loses the search's other matches, so a refresh asks
+// for the same search and names the pick to keep (an edit can change which owner ranks first).
+// Family filters belong to that artist and keep it.
+function viewForSearchRefresh(view) {
+  const query = String(view?.query || '').trim();
+  const searchContext = view?.search_context || {};
+  const committedQuery = String(searchContext.committed_query ?? query).trim();
+  if (
+    !query
+    || committedQuery !== query
+    || String(searchContext.selected_artist_source || '').trim() !== 'auto_top_match'
+    || view.primary_filter_active
+    || (view.related_filter_artists || []).length
+  ) return view;
+  return { ...view, selected_artist: '', search_kept_artist: view.selected_artist };
 }
 
 function buildApiUrl(view, options = {}) {
@@ -2506,6 +2591,7 @@ function buildApiUrl(view, options = {}) {
   appendPlaylistStateParams(params, view, resolvedSurface);
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
+  else if (view.query && view.search_kept_artist) params.set('keep_artist', view.search_kept_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
   const galleryScope = requestedSources ? 'all' : view.gallery_scope;
   if (galleryScope) params.set('gallery_scope', galleryScope);
@@ -2539,6 +2625,8 @@ function buildApiUrl(view, options = {}) {
     params.set('payload_tier', String(options.payloadTier).trim());
   } else if (resolvedSurface === 'albums' && view.selected_artist && !view.query && !options.rootSidebar) {
     params.set('payload_tier', 'gallery_summary');
+    // The artist's own loose tracks arrive with its gallery, in the same request.
+    params.set('include_non_album', '1');
   } else if (
     options.rootFullPayload
     && resolvedSurface === 'albums'
@@ -2547,6 +2635,10 @@ function buildApiUrl(view, options = {}) {
   ) {
     params.set('payload_tier', 'full');
   }
+  if (resolvedSurface === 'albums' && view.selected_artist && !view.query
+      && !view.all_artists_active && !options.rootSidebar && options.payloadTier !== 'sidebar') {
+    params.set('include_non_album', '1');
+  }
   const qs = params.toString();
   return `/view-data${qs ? `?${qs}` : ''}`;
 }
@@ -2554,7 +2646,7 @@ function buildApiUrl(view, options = {}) {
 function parseUrlStateFromUrl(url, baseOrigin) {
   const u = new URL(url, baseOrigin);
   return {
-    surface_request: u.searchParams.get('surface') || '',
+    surface_request: u.pathname === '/albums' ? 'albums' : u.searchParams.get('surface') || '',
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
@@ -2829,11 +2921,8 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
-  {
-    class: 'preference', area: 'localStorage', name: 'albumhaven.coverLookup.interruptionNotices.v1',
-    bound: { limit: 'COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT', file: 'runtime/cover-lookup-modal-and-drawer.js' },
-  },
-  // One key per interrupted task, which earlier versions never removed: only cleared now.
+  // One key per interrupted task, which earlier versions never removed: the notice is now the card's own
+  // (cover-lookup-modal-and-drawer.js), and these are only cleared.
   { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-app-copy-' },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-gallery-previews-' },
@@ -3049,9 +3138,12 @@ function showAppFormDialog(options = {}) {
     finally { submitting = false; syncSubmit(); }
   };
   title.textContent = options.title || 'Settings'; content.innerHTML = options.contentHtml || ''; error.textContent = '';
+  const description = get('description');
+  if (description) { description.textContent = options.description || ''; description.hidden = !options.description; }
   submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); cancel.textContent = options.cancelLabel || 'Cancel';
-  submit.hidden = options.mode === 'reading'; cancel.hidden = false;
-  if (options.mode === 'reading') { cancel.textContent = 'Close'; modal.classList?.add('app-form-reading'); }
+  // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
+  submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
+  if (options.mode === 'reading') modal.classList?.add('app-form-reading');
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {
@@ -3064,7 +3156,10 @@ function showAppFormDialog(options = {}) {
       const joinedTop = searchRect ? searchRect.bottom - 1 : rect.bottom + 4;
       const boundary = boundaryElement?.getBoundingClientRect();
       const left = Math.max(8, Math.min(window.innerWidth - 16, Number(boundary?.left || 0) + 8));
-      const right = Math.max(left + 1, Math.min(window.innerWidth - 8, Number(boundary?.right || window.innerWidth) - 8));
+      // A panel joined to a search field reaches at least its trigger's right edge, so it continues the trigger's
+      // ring instead of ending inside it (a phone's dialog inset is narrower than the field's).
+      const right = Math.max(left + 1, Math.min(window.innerWidth - 8,
+        Math.max(Number(boundary?.right || window.innerWidth) - 8, searchField ? rect.right : 0)));
       const pageBottom = boundaryElement?.closest?.('.is-mobile-page')
         ? document.querySelector('.global-player')?.getBoundingClientRect().top || window.innerHeight
         : boundary?.bottom || window.innerHeight;
@@ -3094,10 +3189,12 @@ function showAppFormDialog(options = {}) {
   }
   if (typeof bindOverlayPointerOrigin === 'function') bindOverlayPointerOrigin(modal);
   listen(cancel, 'click', () => finish(null)); listen(submit, 'click', apply);
+  const closeButton = get('close');
+  if (closeButton) listen(closeButton, 'click', () => finish(null));
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => !node.disabled && !node.hidden);
+    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -3501,7 +3598,8 @@ function shouldShowLibraryLoader(view, status = {}, options = {}) {
   if (pendingViewTransition) {
     return true;
   }
-  if (hasSearch && emptyView) {
+  // A search whose only matches are loose tracks found them: it is not "Nothing found" (they show in Loose Tracks).
+  if (hasSearch && emptyView && !options.looseSearchMatches) {
     return true;
   }
   if (sidebarOnlyRootPreview && awaitingInitialDataRefresh) {
@@ -3539,7 +3637,12 @@ function shouldRunImmediateStartupHydration(view, bootstrap = {}) {
     bootstrap?.scanInProgress
     || bootstrap?.relationsInProgress
   );
-  return !startupWorkActive || !isEffectivelyEmptyView(view);
+  // A cold scan's empty library waits for scan completion, but a pasted search
+  // or artist URL renders an empty shell that only its hydration can fill.
+  const requestsSpecificView = Boolean(
+    String(view?.query || '').trim() || String(view?.selected_artist || '').trim()
+  );
+  return !startupWorkActive || requestsSpecificView || !isEffectivelyEmptyView(view);
 }
 
 function deepCloneJson(value) {
@@ -3594,6 +3697,20 @@ function formatDurationCompact(totalSeconds) {
     return `${minutes}m ${String(secs).padStart(2, '0')}s`;
   }
   return `${secs}s`;
+}
+
+
+// Step 4's count: artists for a relations refresh, steps for the automatic artist-relations setup.
+function relationsProgressDetail(data = {}) {
+  const unit = data.relations_source === 'setup' ? 'steps' : 'artists';
+  return `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} ${unit}`;
+}
+
+// The automatic artist-relations setup runs on its own, never as a scan's relations step (whose earlier steps
+// are complete): the page's other steps are not part of it.
+function isRelationsOnlyRun(data = {}) {
+  return Boolean(data.relations_in_progress && data.relations_source === 'setup'
+    && !data.scan_in_progress && !data.covers_in_progress);
 }
 
 
@@ -3670,7 +3787,9 @@ function buildLoaderStatusLines(data, options = {}) {
   if (data.relations_in_progress && String(data.scan_phase || '').trim().toLowerCase() !== 'finalizing') {
     lines.push({
       title: data.relations_phase || 'Building artist families',
-      detail: `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} artists (${data.relations_source || 'local'})`,
+      detail: data.relations_source === 'setup'
+        ? `${data.relations_phase} · ${relationsProgressDetail(data)}`
+        : `${relationsProgressDetail(data)} (${data.relations_source || 'local'})`,
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
@@ -3754,6 +3873,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
     const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path || data.scan_current_file);
+    const standaloneRelationRefresh = scanPhase === 'finalizing' && !data.relations_in_progress;
+    if (standaloneRelationRefresh) parts.push('Refreshing artist relationships');
     if (scanPhase === 'discovering') {
       parts.push('Discovering music files');
       parts.push(`Found so far: ${scanTotal}`);
@@ -3775,7 +3896,7 @@ function buildStatusIndicatorTitleParts(data = {}) {
       if (data.scan_current_path || data.scan_current_file) {
         parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
-    } else {
+    } else if (!standaloneRelationRefresh) {
       parts.push('Preparing library scan');
       parts.push('Discovering music files before progress is available');
     }
@@ -4164,19 +4285,22 @@ function notificationSurfaceIsHidden(node) {
   return Boolean(node?.hidden || node?.closest?.('[hidden], [inert], [aria-hidden="true"]'));
 }
 
-// The open modal's controls a notification must not cover. Each control the modal renders joins
-// the set at once; an IntersectionObserver then keeps only those on screen as the modal scrolls, so
-// a placement frame reads them instead of every control of a long modal list.
-let modalControlWatch = null;
+// Every open modal's controls a notification must not cover (stacked modals included). Each control
+// a modal renders joins its set at once; an IntersectionObserver then keeps only those on screen as
+// the modal scrolls, so a placement frame reads them instead of every control of a long modal list.
+const modalControlWatches = new Map();
 
-function releaseModalControls() {
-  modalControlWatch?.disconnect();
-  modalControlWatch = null;
+function releaseModalControls(keep = null) {
+  for (const [modal, watch] of modalControlWatches) {
+    if (keep?.has(modal)) continue;
+    watch.disconnect();
+    modalControlWatches.delete(modal);
+  }
 }
 
 function watchModalControls(modal) {
-  if (modalControlWatch?.modal === modal) return modalControlWatch.controls;
-  releaseModalControls();
+  const existing = modalControlWatches.get(modal);
+  if (existing) return existing.controls;
   const controls = new Set();
   const onScreen = new IntersectionObserver((entries) => {
     entries.forEach(({ target, isIntersecting }) => {
@@ -4201,17 +4325,19 @@ function watchModalControls(modal) {
     childList: true, subtree: true,
     attributes: true, attributeFilter: ['tabindex', 'role', 'href', 'type', 'contenteditable', 'data-loop-range-surface'],
   });
-  modalControlWatch = { modal, controls, disconnect() { onScreen.disconnect(); rendering.disconnect(); } };
+  modalControlWatches.set(modal, { controls, disconnect() { onScreen.disconnect(); rendering.disconnect(); } });
   return controls;
 }
 
 function getNotificationCollisionNodes() {
   const surfaces = Array.from(document.querySelectorAll?.(NOTIFICATION_COLLISION_SURFACE_SELECTOR) || []);
   const fixed = surfaces.filter(node => !isNotificationModalSurface(node) && !notificationSurfaceIsHidden(node));
-  const activeModal = surfaces.filter(node => isNotificationModalSurface(node) && !notificationSurfaceIsHidden(node)).at(-1);
-  if (!activeModal) releaseModalControls();
-  else fixed.push(...Array.from(watchModalControls(activeModal))
-    .filter(node => !notificationSurfaceIsHidden(node) && !node.matches?.(':disabled')));
+  const modals = surfaces.filter(node => isNotificationModalSurface(node) && !notificationSurfaceIsHidden(node));
+  releaseModalControls(new Set(modals));
+  for (const modal of modals) {
+    fixed.push(...Array.from(watchModalControls(modal))
+      .filter(node => !notificationSurfaceIsHidden(node) && !node.matches?.(':disabled')));
+  }
   return fixed;
 }
 
@@ -4770,7 +4896,7 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
     : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
   const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
   let html = showAllArtistsLink ? renderItem({
-    label: 'All artists', href: '/?surface=albums', key: 'all-artists', count: artistCount,
+    label: 'All artists', href: '/albums', key: 'all-artists', count: artistCount,
     selected: allArtistsActive, attributes: { 'data-nav': '1', 'data-sidebar-all-artists': '1' },
   }) : '';
   if (virtualWindow.virtualized && virtualWindow.before > 0) {
@@ -4917,7 +5043,8 @@ function buildAlertIconHtml(severity) {
 function buildSmallAlertAttributes(attributes = {}) {
   if (!attributes || typeof attributes !== 'object') return '';
   return Object.entries(attributes).map(([name, value]) => {
-    const allowed = /^(?:aria-label|data-open-musicbrainz-artist-problem)$/.test(name);
+    // The Gallery card's source badges open their album and stay out of the Tab order.
+    const allowed = /^(?:aria-label|tabindex|data-open-musicbrainz-artist-problem|data-open-tracklist|data-album-key|data-album-version-key|data-album)$/.test(name);
     if (!allowed || value == null || value === false) return '';
     return ` ${name}="${escapeAlertHtml(value)}"`;
   }).join('');
@@ -4928,13 +5055,25 @@ function buildSmallAlertHtml(config = {}) {
   const message = String(config.message || '').trim();
   const className = String(config.className || '').trim();
   const interactive = config.interactive === true;
-  const classes = `small-alert small-alert--${severity}${className ? ` ${escapeAlertHtml(className)}` : ''}`;
+  // A tone recolors the edge for a domain meaning while preserving the shared alert behavior.
+  const tone = ['hoard', 'new_arrivals'].includes(String(config.tone || '')) ? String(config.tone) : '';
+  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${config.presentation === 'badge' ? ' small-alert--badge' : ''}`;
+  const classes = `small-alert small-alert--${severity}${toneClass}${className ? ` ${escapeAlertHtml(className)}` : ''}`;
   const attributes = buildSmallAlertAttributes(config.attributes);
-  const content = `<span class="small-alert__icon">${buildAlertIconHtml(severity)}</span><span class="small-alert__text">${escapeAlertHtml(message)}</span>`;
+  const iconHtml = String(config.iconHtml || '') || buildAlertIconHtml(severity);
+  // dismiss: { ariaLabel, attributes } — owner (2026-11-17): the alert's own close X, inside it and shown only
+  // while it is expanded. A button alert cannot hold another button, so only a plain alert can be dismissed.
+  const dismissHtml = config.dismiss && !interactive && typeof ButtonComponent !== 'undefined'
+    ? ButtonComponent.renderActionButton({
+      icon: 'close', presentation: 'bare', className: 'small-alert__dismiss',
+      ariaLabel: String(config.dismiss.ariaLabel || 'Dismiss'), attributes: config.dismiss.attributes || {},
+    })
+    : '';
+  const content = `<span class="small-alert__icon">${iconHtml}</span><span class="small-alert__text">${escapeAlertHtml(message)}</span>${dismissHtml}`;
   if (interactive) {
     return `<button class="${classes}" type="button"${attributes} data-small-alert="${severity}">${content}</button>`;
   }
-  const focusable = config.focusable === true ? ' tabindex="0"' : '';
+  const focusable = config.focusable === true || dismissHtml ? ' tabindex="0"' : '';
   return `<span class="${classes}" role="status" aria-label="${escapeAlertHtml(message)}" data-small-alert="${severity}"${focusable}>${content}</span>`;
 }
 
@@ -4979,7 +5118,12 @@ function buildOnPageAlertHtml(config = {}) {
   const severity = normalizeAlertSeverity(config.severity);
   const title = String(config.title || '').trim();
   const message = String(config.message || '').trim();
-  const className = String(config.className || '').trim();
+  const className = [
+    config.actionsPlacement === 'inline' ? 'on-page-alert--inline-actions' : '',
+    config.flat === true ? 'on-page-alert--flat' : '',
+    String(config.className || '').trim(),
+  ]
+    .filter(Boolean).join(' ');
   const actionsHtml = String(config.actionsHtml || '');
   const role = config.role === 'status' ? 'status' : 'alert';
   const messageId = config.messageId ? ` id="${escapeAlertHtml(String(config.messageId))}"` : '';
@@ -5000,6 +5144,19 @@ if (typeof window !== 'undefined') {
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { normalizeAlertSeverity, buildSmallAlertHtml, buildAlertLabelHtml, buildOnPageAlertHtml, buildStatusBadgeHtml };
+}
+
+function toggleSmallAlertBadge(event) {
+  if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+  const badge = event.target?.closest?.('.small-alert--badge');
+  document.querySelectorAll('.small-alert--badge.is-expanded').forEach((node) => { if (node !== badge) node.classList.remove('is-expanded'); });
+  if (!badge || badge.closest('[data-badges-fixed]')) return;
+  if (event.type === 'keydown') event.preventDefault();
+  badge.classList.toggle('is-expanded');
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('click', toggleSmallAlertBadge);
+  document.addEventListener('keydown', toggleSmallAlertBadge);
 }
 
 // END js/runtime/alert-components.js
@@ -5048,16 +5205,23 @@ function buildMissingAlbumMarkHtml() {
 
 function buildAlbumArtboxHtml(config = {}) {
   const requestedState = String(config.state || '').trim().toLowerCase();
-  const state = ['ready', 'loading', 'empty', 'missing', 'offline'].includes(requestedState)
+  const state = ['ready', 'loading', 'empty', 'missing', 'add', 'offline'].includes(requestedState)
     ? requestedState
     : 'empty';
   const label = String(config.label || 'Album artwork').trim();
   const coverHtml = String(config.coverHtml || '');
   const overlayHtml = String(config.overlayHtml || '');
   const actionHtml = String(config.actionHtml || '');
+  // "add" invites the user to fill an empty artbox; it is the artbox's own action, not a page control.
+  const addAttributes = Object.entries(config.addAttributes || {})
+    .filter(([name]) => /^data-[a-z0-9-]+$/.test(name))
+    .map(([name, value]) => ` ${name}="${escapeHtml(value)}"`)
+    .join('');
   // offline: the OfflineNotice cloud, for art the server could not be reached for.
   const content = state === 'offline'
     ? `<span class="album-artbox__offline-mark">${buildOfflineCloudHtml()}</span>`
+    : state === 'add'
+    ? `<button type="button" class="album-artbox__add"${addAttributes}><span class="album-artbox__add-plus" aria-hidden="true">+</span><span>${escapeHtml(config.addLabel || 'Add art')}</span></button>`
     : state === 'missing' || state === 'empty'
     ? buildMissingAlbumMarkHtml()
     : (coverHtml || (state === 'loading'
@@ -5085,9 +5249,11 @@ function buildUtilityAlbumArtbox(album, {
 
 function handleUtilityAlbumArtboxError(image) {
   if (!image) return;
-  const fallback = String(image.getAttribute('data-remote-cover-url') || '').trim();
-  if (fallback && image.dataset.remoteCoverTried !== '1') {
+  const remoteUrl = String(image.getAttribute('data-remote-cover-url') || '').trim();
+  if (remoteUrl && image.dataset.remoteCoverTried !== '1') {
     image.dataset.remoteCoverTried = '1';
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    const fallback = buildRemoteCoverLookupImageUrl(remoteUrl);
     image.src = fallback;
     const trigger = image.closest('[data-open-lightbox]');
     trigger?.setAttribute('data-cover-src', fallback);
@@ -5102,6 +5268,399 @@ function handleUtilityAlbumArtboxError(image) {
 }
 
 // END js/runtime/album-artbox.js
+
+// BEGIN js/runtime/album-additional-artbox.js
+
+/* Album Details second artbox (slot 1): one extra user-chosen artwork under the album cover.
+   Slot 0 stays the album cover. The artbox always holds art: an empty "Add art" box exists only
+   until Album Details closes. Both artboxes use the same Cover Look Up. */
+const ALBUM_ADDITIONAL_ARTBOX_SLOT = 1;
+const albumAdditionalArtboxState = { pendingAlbumKey: '' };
+
+function getCurrentAlbumDetailsRelease() {
+  return state.modalReleases?.[state.modalReleaseIndex] || null;
+}
+
+// UI-14 (owner): Cover Look Up may hold another copy of the album (gallery card, notification), so the
+// Album Details release that carries the saved artworks answers for it.
+function getAlbumAdditionalArtwork(album) {
+  const findArtwork = (source) => (
+    Array.isArray(source?.additional_artworks)
+      ? source.additional_artworks.find((artwork) => Number(artwork?.slot) === ALBUM_ADDITIONAL_ARTBOX_SLOT)
+      : null
+  );
+  const direct = findArtwork(album);
+  if (direct) return direct;
+  const stableAlbumId = (source) => {
+    const albumId = Number(source?.album_id || source?.id || 0);
+    return Number.isSafeInteger(albumId) && albumId > 0 ? albumId : 0;
+  };
+  const identityAliases = (source) => {
+    return [
+      source?.key,
+      source?.album_ref,
+      source?.request_key,
+      source?.identity_key,
+      typeof getAlbumRequestKey === 'function' ? getAlbumRequestKey(source) : '',
+    ].map((value) => String(value || '').trim()).filter(Boolean);
+  };
+  const releases = state.modalReleases || [];
+  const albumId = stableAlbumId(album);
+  const stableSource = albumId
+    ? releases.find((release) => stableAlbumId(release) === albumId && findArtwork(release))
+    : null;
+  const aliases = new Set(identityAliases(album));
+  const source = stableSource || releases.find((release) => (
+    findArtwork(release) && identityAliases(release).some((value) => aliases.has(value))
+  ));
+  return findArtwork(source) || null;
+}
+
+// Cover URL helpers take an album-shaped source; give it its own identity so the album's
+// optimistic main-cover state never leaks into the second artbox.
+function buildAdditionalArtworkCoverSource(album, artwork) {
+  return {
+    key: `${album?.key || ''}::artbox-${ALBUM_ADDITIONAL_ARTBOX_SLOT}`,
+    name: album?.name || '',
+    album_artist: album?.album_artist || '',
+    tracks: [],
+    cover_ref: artwork?.cover_ref || '',
+    remote_cover_url: artwork?.remote_cover_url || '',
+    remote_cover_source: 'artbox',
+  };
+}
+
+function buildAlbumAdditionalArtboxHtml(album) {
+  const albumName = String(album?.name || 'Album');
+  const artwork = getAlbumAdditionalArtwork(album);
+  if (artwork) {
+    const source = buildAdditionalArtworkCoverSource(album, artwork);
+    const label = `Second artbox for ${albumName}`;
+    const preview = buildAlbumDisplayCoverUrl(source);
+    const full = (typeof buildAlbumLightboxCoverUrl === 'function' && buildAlbumLightboxCoverUrl(source)) || preview;
+    // UI-14 (owner): like the first artbox, a click opens the full-size art; Cover Look Up and the quick cover
+    // search are the hover tools.
+    const toolsHtml = `${ButtonComponent.renderActionButton({
+      icon: 'search', ariaLabel: `Cover Art Look Up for the ${label.toLowerCase()}`, title: 'Cover Art Look Up',
+      className: 'track-modal-cover-tool is-lookup', attributes: { 'data-open-additional-artbox': '1' },
+    })}${ButtonComponent.renderActionButton({
+      icon: 'bolt', ariaLabel: `Search covers for the ${label.toLowerCase()}`, title: 'Quick cover search',
+      className: 'track-modal-cover-tool is-fast-fetch', attributes: { 'data-additional-artbox-quick-search': '1' },
+    })}`;
+    return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${buildAlbumArtboxHtml({
+      state: 'ready',
+      label,
+      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(full)}" data-cover-preview-src="${escapeHtml(preview)}" data-cover-alt="${escapeHtml(label)}" aria-label="${escapeHtml(`Enlarge ${label}`)}"><img src="${escapeHtml(preview)}" alt="${escapeHtml(label)}" decoding="async"></button>`,
+      overlayHtml: toolsHtml,
+    })}</div>`;
+  }
+  if (albumAdditionalArtboxState.pendingAlbumKey && albumAdditionalArtboxState.pendingAlbumKey === String(album?.key || '')) {
+    return `<div class="track-modal-cover-shell track-modal-additional-artbox" data-artbox-slot="${ALBUM_ADDITIONAL_ARTBOX_SLOT}">${buildAlbumArtboxHtml({
+      state: 'add',
+      label: `Add art to a second artbox for ${albumName}`,
+      addLabel: 'Add art',
+      addAttributes: { 'data-open-additional-artbox': '1' },
+    })}</div>`;
+  }
+  return '';
+}
+
+function renderAlbumAdditionalArtbox(coverElement, album) {
+  if (!coverElement?.querySelectorAll) return;
+  coverElement.querySelectorAll('.track-modal-additional-artbox').forEach((node) => node.remove());
+  const html = buildAlbumAdditionalArtboxHtml(album);
+  if (html) coverElement.insertAdjacentHTML('beforeend', html);
+}
+
+function rerenderCurrentAlbumDetails() {
+  const release = getCurrentAlbumDetailsRelease();
+  if (release && typeof renderTrackModalRelease === 'function') renderTrackModalRelease(release);
+}
+
+function showAlbumArtboxContextMenu(x, y, slot) {
+  const album = getCurrentAlbumDetailsRelease();
+  if (!album) return false;
+  const items = [];
+  if (slot === ALBUM_ADDITIONAL_ARTBOX_SLOT) {
+    items.push('<button type="button" class="album-card-context-menu-item" data-album-card-action="remove-artbox">Remove artbox</button>');
+  } else if (
+    albumHasDisplayCover(album)
+    && !getAlbumAdditionalArtwork(album)
+    && albumAdditionalArtboxState.pendingAlbumKey !== String(album.key || '')
+  ) {
+    items.push('<button type="button" class="album-card-context-menu-item" data-album-card-action="add-artbox">Add another artbox</button>');
+  }
+  if (!items.length) return false;
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.albumKey = String(album.key || '');
+  menu.dataset.menuKind = 'artbox';
+  menu.innerHTML = items.join('');
+  menu.hidden = false;
+  placePointerMenu(menu, x, y);
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideAlbumCardContextMenu);
+  return true;
+}
+
+function beginAlbumAdditionalArtbox() {
+  const album = getCurrentAlbumDetailsRelease();
+  if (!album || !albumHasDisplayCover(album) || getAlbumAdditionalArtwork(album)) return;
+  albumAdditionalArtboxState.pendingAlbumKey = String(album.key || '');
+  rerenderCurrentAlbumDetails();
+}
+
+function clearPendingAlbumAdditionalArtbox() {
+  albumAdditionalArtboxState.pendingAlbumKey = '';
+}
+
+function openAlbumAdditionalArtboxLookup() {
+  const album = getCurrentAlbumDetailsRelease();
+  if (album) void openCoverLookupModal(album, { artboxSlot: ALBUM_ADDITIONAL_ARTBOX_SLOT });
+}
+
+// Quick cover search for the second artbox: its Cover Look Up opens and runs a fresh search right away.
+async function quickSearchAlbumAdditionalArtbox() {
+  const album = getCurrentAlbumDetailsRelease();
+  if (!album) return;
+  await openCoverLookupModal(album, { artboxSlot: ALBUM_ADDITIONAL_ARTBOX_SLOT });
+  if (state.coverLookup?.modal?.artboxSlot === ALBUM_ADDITIONAL_ARTBOX_SLOT) startCoverLookupForAlbum(state.coverLookup.modal.album);
+}
+
+function applyAlbumAdditionalArtworks(albumKey, artworks) {
+  const key = String(albumKey || '');
+  const list = Array.isArray(artworks) ? artworks : [];
+  let updatedRelease = null;
+  for (const release of state.modalReleases || []) {
+    if (String(release?.key || '') === key) {
+      release.additional_artworks = list;
+      updatedRelease ||= release;
+    }
+  }
+  if (updatedRelease && typeof cacheHydratedTrackModalAlbum === 'function') {
+    cacheHydratedTrackModalAlbum(key, updatedRelease);
+  }
+  if (getAlbumAdditionalArtwork({ additional_artworks: list }) && albumAdditionalArtboxState.pendingAlbumKey === key) {
+    clearPendingAlbumAdditionalArtbox();
+  }
+  if (String(getCurrentAlbumDetailsRelease()?.key || '') === key) rerenderCurrentAlbumDetails();
+}
+
+async function postAlbumAdditionalArtwork(url, body) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'The artbox could not be updated.');
+  return data;
+}
+
+async function removeAlbumAdditionalArtbox() {
+  const album = getCurrentAlbumDetailsRelease();
+  if (!album) return;
+  if (!getAlbumAdditionalArtwork(album)) {
+    clearPendingAlbumAdditionalArtbox();
+    rerenderCurrentAlbumDetails();
+    return;
+  }
+  // Owner (11-09): removing the artbox is immediate; the server confirms in the background, and a refusal puts
+  // the art back with its error.
+  const previous = Array.isArray(album.additional_artworks) ? album.additional_artworks : [];
+  applyAlbumAdditionalArtworks(album.key, previous.filter((artwork) => Number(artwork?.slot) !== ALBUM_ADDITIONAL_ARTBOX_SLOT));
+  void postAlbumAdditionalArtwork('/utilities/cover-lookup/additional-artwork/remove', {
+    album, slot: ALBUM_ADDITIONAL_ARTBOX_SLOT,
+  }).then((data) => applyAlbumAdditionalArtworks(album.key, data.additional_artworks)).catch((error) => {
+    applyAlbumAdditionalArtworks(album.key, previous);
+    showToast(error.message, 'error', 3200);
+  });
+}
+
+// Covers reach the client as opaque references: one file has one reference, compared exactly.
+function sameCoverRef(left, right) {
+  const normalize = (value) => String(value || '').trim();
+  return Boolean(normalize(left)) && normalize(left) === normalize(right);
+}
+
+// Cover Look Up opened for the second artbox: the first artbox's art cannot be chosen again.
+function isCoverLookupItemInFirstArtbox(item, kind) {
+  const modal = state.coverLookup?.modal;
+  if (!modal?.artboxSlot) return false;
+  const album = modal.album || {};
+  if (kind === 'saved-remote') return true;
+  if (kind === 'local') {
+    return sameCoverRef(album.cover_ref, item?.candidate_cover_ref);
+  }
+  if (kind === 'remote') {
+    const urls = [album.remote_cover_url, album.remote_cover_thumbnail_url]
+      .map((value) => String(value || '').trim()).filter(Boolean);
+    return urls.includes(String(item?.url || '').trim());
+  }
+  return false;
+}
+
+async function saveAdditionalArtworkFromLookup() {
+  const modal = state.coverLookup.modal;
+  const album = modal.album;
+  const remote = modal.selectedRemoteId
+    ? (modal.possibleMatches || []).find((candidate) => String(candidate?.id || '') === String(modal.selectedRemoteId))
+    : null;
+  const selection = remote
+    ? { source_kind: 'remote', remote_url: String(remote.url || '') }
+    : (hasPendingLocalCoverSelection() ? { source_kind: 'local', source_cover_ref: modal.pendingLocalRef } : null);
+  if (album && !selection && modal.artboxCleared) {
+    // Saved with nothing selected: the second artbox is emptied, freeing its art for the album cover.
+    await removeAlbumAdditionalArtbox();
+    closeCoverLookupModal();
+    return;
+  }
+  if (!album || !selection) return;
+  modal.saving = true;
+  syncCoverLookupSaveButton();
+  try {
+    const data = await postAlbumAdditionalArtwork('/utilities/cover-lookup/additional-artwork', {
+      album, slot: modal.artboxSlot, ...selection,
+    });
+    applyAlbumAdditionalArtworks(album.key, data.additional_artworks);
+    closeCoverLookupModal();
+  } catch (error) {
+    showToast(error.message, 'error', 3200);
+  } finally {
+    modal.saving = false;
+    syncCoverLookupSaveButton();
+  }
+}
+
+// UI-14 (owner): the second artbox's Cover Look Up starts with its saved remote art selected (a blue frame);
+// clicking that art deselects it, so Save empties the artbox.
+function isSecondArtboxSavedRemote(candidate) {
+  const modal = state.coverLookup?.modal;
+  if (!modal?.artboxSlot) return false;
+  const url = String(getAlbumAdditionalArtwork(modal.album)?.remote_cover_url || '').trim();
+  return Boolean(url) && [candidate?.url, candidate?.thumbnail_url].map((value) => String(value || '').trim()).includes(url);
+}
+
+function isSecondArtboxSavedRemoteActive(candidate) {
+  const modal = state.coverLookup?.modal;
+  return Boolean(modal) && !modal.artboxCleared && !modal.selectedRemoteId && !modal.pendingLocalRef
+    && !modal.pendingPastedImageId && isSecondArtboxSavedRemote(candidate);
+}
+
+// UI-14 (owner): in the album cover's Cover Look Up, the art in the second artbox is dimmed and cannot be chosen.
+function isCoverLookupItemInSecondArtbox(item, kind) {
+  const modal = state.coverLookup?.modal;
+  if (!modal || modal.artboxSlot) return false;
+  const artwork = getAlbumAdditionalArtwork(modal.album);
+  if (!artwork) return false;
+  if (kind === 'local') {
+    return sameCoverRef(artwork.cover_ref, item?.candidate_cover_ref);
+  }
+  if (kind === 'remote') {
+    const url = String(artwork.remote_url || artwork.remote_cover_url || '').trim();
+    return Boolean(url) && [item?.url, item?.thumbnail_url].map((value) => String(value || '').trim()).includes(url);
+  }
+  return false;
+}
+
+// UI-14 (owner): neither artbox can take the other's picture, even from another source or size: choosing the
+// second artbox's picture as the album cover would otherwise replace it and empty the second artbox. A 64-bit
+// difference hash (dHash) of each preview is computed as it loads (a 9x8 grey downscale, well under a
+// millisecond) and compared with the other artbox's; a near-identical picture is dimmed and cannot be chosen.
+// Previews are same-origin (local covers and the remote-image proxy), so they are readable.
+// The dHash compares brightness gradients only, so two flat or near-flat pictures of different colors hash
+// alike; their average colors must also be close for the pictures to count as the same.
+const ARTBOX_DUPLICATE_MAX_DISTANCE = 6;
+const ARTBOX_DUPLICATE_MAX_COLOR_DELTA = 24;
+const artboxPictureHashes = new Map();
+
+function computeImageDHash(image) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 9;
+  canvas.height = 8;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(image, 0, 0, 9, 8);
+  let pixels;
+  try { pixels = context.getImageData(0, 0, 9, 8).data; } catch (_error) { return null; }
+  const grey = (x, y) => { const i = (y * 9 + x) * 4; return pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114; };
+  let bits = '';
+  for (let y = 0; y < 8; y += 1) for (let x = 0; x < 8; x += 1) bits += grey(x, y) > grey(x + 1, y) ? '1' : '0';
+  const mean = [0, 1, 2].map((channel) => {
+    let total = 0;
+    for (let index = channel; index < pixels.length; index += 4) total += pixels[index];
+    return total / (pixels.length / 4);
+  });
+  return { bits, mean };
+}
+
+function dHashDistance(left, right) {
+  let distance = 0;
+  for (let index = 0; index < 64; index += 1) if (left[index] !== right[index]) distance += 1;
+  return distance;
+}
+
+function isSameArtboxPicture(left, right) {
+  return dHashDistance(left.bits, right.bits) <= ARTBOX_DUPLICATE_MAX_DISTANCE
+    && left.mean.every((value, channel) => Math.abs(value - right.mean[channel]) <= ARTBOX_DUPLICATE_MAX_COLOR_DELTA);
+}
+
+function hashArtboxPicture(url) {
+  if (!url) return Promise.resolve(null);
+  if (!artboxPictureHashes.has(url)) {
+    artboxPictureHashes.set(url, new Promise((resolve) => {
+      const image = new Image();
+      image.decoding = 'async';
+      image.onload = () => resolve(computeImageDHash(image));
+      image.onerror = () => resolve(null);
+      image.src = url;
+    }));
+  }
+  return artboxPictureHashes.get(url);
+}
+
+function hashLoadedPreview(image) {
+  const url = image.currentSrc || image.src;
+  if (!url) return Promise.resolve(null);
+  if (!artboxPictureHashes.has(url) && image.complete && image.naturalWidth > 0) {
+    artboxPictureHashes.set(url, Promise.resolve(computeImageDHash(image)));
+  }
+  return artboxPictureHashes.has(url)
+    ? artboxPictureHashes.get(url)
+    : new Promise((resolve) => image.addEventListener('load', () => resolve(hashLoadedPreview(image)), { once: true }));
+}
+
+function getOtherArtboxPicture(modal) {
+  if (modal.artboxSlot) return { url: buildAlbumDisplayCoverUrl(modal.album), label: 'Same picture as the album cover' };
+  const artwork = getAlbumAdditionalArtwork(modal.album);
+  return artwork
+    ? { url: buildAlbumDisplayCoverUrl(buildAdditionalArtworkCoverSource(modal.album, artwork)), label: 'Same picture as the second artbox' }
+    : null;
+}
+
+function markOtherArtboxDuplicatePictures(body) {
+  const modal = state.coverLookup?.modal;
+  if (!body?.querySelectorAll || !modal?.album || typeof buildAlbumDisplayCoverUrl !== 'function') return;
+  const other = getOtherArtboxPicture(modal);
+  if (!other?.url) return;
+  void hashArtboxPicture(other.url).then((coverHash) => {
+    if (!coverHash) return;
+    body.querySelectorAll('.cover-lookup-art-card:not(.is-disabled) .cover-lookup-art-preview img').forEach((image) => {
+      void hashLoadedPreview(image).then((hash) => {
+        if (!hash || !isSameArtboxPicture(hash, coverHash)) return;
+        const card = image.closest('.cover-lookup-art-card');
+        if (!card || !card.isConnected || card.classList.contains('is-active')) return;
+        card.classList.add('is-disabled');
+        card.setAttribute('aria-disabled', 'true');
+        card.setAttribute('role', 'group');
+        card.removeAttribute('tabindex');
+        ['data-select-local-cover', 'data-select-remote-cover', 'data-select-pasted-cover'].forEach((name) => card.removeAttribute(name));
+        const label = card.querySelector('.cover-lookup-art-action-label');
+        if (label) label.textContent = other.label;
+      });
+    });
+  });
+}
+
+// END js/runtime/album-additional-artbox.js
 
 // BEGIN js/runtime/gallery-main-components.js
 
@@ -5132,7 +5691,7 @@ function galleryCountryName(country) {
   try { return galleryCountryNames.of(value.toUpperCase()) || value; } catch { return value; }
 }
 
-// Country and genre pills only; the album count follows the artist name.
+// The first item is the highest-voted genre; the server projection is ranked.
 // An artist matched under another name shows its MusicBrainz name. Display only: the
 // tag changes only through an approved tag edit.
 function galleryArtistDisplayName(artist, artistMusicBrainz = null) {
@@ -5141,24 +5700,48 @@ function galleryArtistDisplayName(artist, artistMusicBrainz = null) {
   return credited && canonical ? canonical : String(artist || '');
 }
 
-function buildGalleryArtistMetadataHtml(artistMusicBrainz = null) {
-  const projection = artistMusicBrainz && typeof artistMusicBrainz === 'object'
-    ? artistMusicBrainz
-    : {};
-  const country = galleryCountryName(projection.country);
-  const genres = (Array.isArray(projection.genres) ? projection.genres : [])
+function galleryArtistCountryPillHtml(artistMusicBrainz) {
+  const country = galleryCountryName(artistMusicBrainz?.country);
+  return country ? `<span class="ui-metadata-pill ui-metadata-pill--country">${escapeHtml(country)}</span>` : '';
+}
+
+function galleryArtistGenrePillsHtml(artistMusicBrainz) {
+  return (Array.isArray(artistMusicBrainz?.genres) ? artistMusicBrainz.genres : [])
     .map((genre) => String(genre || '').trim())
     .filter(Boolean)
-    .slice(0, 3);
-  const countryHtml = country
-    ? `<span class="ui-metadata-pill ui-metadata-pill--country">${escapeHtml(country)}</span>`
-    : '';
-  const genreHtml = genres.map((genre) => (
-    genre === 'Genre unavailable'
-      ? '<span class="ui-metadata-pill ui-metadata-pill--genre ui-metadata-pill--genre-unavailable">Genre unavailable</span>'
-      : `<span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span>`
-  )).join('');
-  return `${countryHtml}${genreHtml}`;
+    .map((genre) => (
+      genre === 'Genre unavailable'
+        ? '<span class="ui-metadata-pill ui-metadata-pill--genre ui-metadata-pill--genre-unavailable">Genre unavailable</span>'
+        : `<span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span>`
+    ));
+}
+
+// The gallery bar wraps each pill for its header fit.
+function buildGalleryArtistMetadataHtml(artistMusicBrainz = null) {
+  const pill = galleryArtistCountryPillHtml(artistMusicBrainz);
+  return pill ? `<span class="gallery-bar__artist-country">${pill}</span>` : '';
+}
+
+function buildGalleryArtistGenresHtml(artistMusicBrainz = null) {
+  return galleryArtistGenrePillsHtml(artistMusicBrainz)
+    .map((pill) => `<span class="gallery-bar__artist-genre">${pill}</span>`).join('');
+}
+
+// The Artist info panel shows bare pills: the country, then at most three genres.
+function buildGalleryArtistInfoMetadataHtml(artistMusicBrainz = null) {
+  return galleryArtistCountryPillHtml(artistMusicBrainz)
+    + galleryArtistGenrePillsHtml(artistMusicBrainz).slice(0, 3).join('');
+}
+
+function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
+  const genreHtml = buildGalleryArtistGenresHtml(artistMusicBrainz);
+  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${genreHtml}</span>`;
+}
+
+// The phone header's second line: the count and only the top genre (the country sits on the name's line).
+function buildGalleryArtistMobileSummaryHtml(albumCount, artistMusicBrainz = null) {
+  const [topGenre = ''] = galleryArtistGenrePillsHtml(artistMusicBrainz);
+  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
 
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
@@ -5291,11 +5874,11 @@ function buildGalleryArtistStatusHtml(config = {}) {
 const LIBRARY_SOURCE_MARKERS = Object.freeze({
   hoard: Object.freeze({
     label: 'Hoard',
-    drawing: '<path d="M5 22v-7A10 10 0 0 1 15 5h18a10 10 0 0 1 10 10v7H5Zm1 0v19h36V22M5 18h38M13 6v12m22-12v12M13 23v17m22-17v17M8 41v3m32-3v3"/><rect x="19" y="21" width="10" height="13" rx="2"/><path d="M21 21v-3a3 3 0 0 1 6 0v3M24 26v3"/><path d="M9 12h.1M39 12h.1M9 28h.1M39 28h.1M9 35h.1M39 35h.1"/>',
+    drawing: '<path d="M6 23v-7A10 10 0 0 1 16 6h16a10 10 0 0 1 10 10v7M6 23v18h36V23M6 23h15m6 0h15"/><rect x="21" y="19" width="6" height="11" rx="1"/>',
   }),
   new_arrivals: Object.freeze({
     label: 'New Arrivals',
-    drawing: '<path d="M17 14a9 9 0 0 1 8-4h11a9 9 0 0 1 9 9v15H27V19a9 9 0 0 0-9-9M27 34h-9M30 34v12m3-12v12M34 15V2h7v4h-7"/><circle cx="16" cy="26" r="11"/><circle cx="16" cy="26" r="3"/><path d="M17 18a8 8 0 0 1 7 7M17 21a5 5 0 0 1 4 4M8 33l-6 5q8 3 16-1"/><path d="m8 5 1.2 3.8L13 10l-3.8 1.2L8 15l-1.2-3.8L3 10l3.8-1.2Z" fill="currentColor" stroke="none"/>',
+    drawing: '<path d="M8 30V18A10 10 0 0 1 18 8h16a10 10 0 0 1 10 10v12H8ZM18 8a10 10 0 0 1 10 10v12M8 30 3 40h20l5-10M34 30v14M36 18V3h8v8h-8"/>',
   }),
 });
 
@@ -5325,11 +5908,21 @@ function buildLibrarySourceGlyphHtml(category) {
 }
 
 function buildAlbumSourceMarkerItemsHtml(categories = []) {
+  // INT-040: on mobile the sources are colorful icon badges on the album art, never printed names.
+  const presentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
   return normalizeLibrarySourceCategories(categories)
     .filter((category) => LIBRARY_SOURCE_MARKERS[category])
     .map((category) => {
       const marker = LIBRARY_SOURCE_MARKERS[category];
-      return `<span class="album-details-source-marker album-details-source-marker--${category}" role="img" aria-label="${marker.label}" title="${marker.label}">${buildLibrarySourceGlyphHtml(category)}</span>`;
+      return buildSmallAlertHtml({
+        severity: 'info',
+        tone: category,
+        message: marker.label,
+        iconHtml: buildLibrarySourceGlyphHtml(category),
+        className: `album-details-source-marker album-details-source-marker--${category}`,
+        focusable: true,
+        presentation,
+      });
     })
     .join('');
 }
@@ -5358,6 +5951,32 @@ function buildFilterPillHtml(config = {}) {
   return `<button class="ui-filter-pill${config.className ? ` ${escapeHtml(config.className)}` : ''}${selected ? ' is-active' : ''}${config.modifierClassName ? ` ${escapeHtml(config.modifierClassName)}` : ''}" type="button" title="${escapeHtml(config.title || label)}" aria-label="${escapeHtml(config.ariaLabel || label)}" aria-pressed="${selected ? 'true' : 'false'}"${dataAttributes}${config.draggable === false ? ' draggable="false"' : ''}><span class="${partClass('marker')}" aria-hidden="true"></span>${artwork ? `<span class="${partClass('artwork')}" aria-hidden="true">${artwork}</span>` : ''}<span class="${partClass('label')}">${escapeHtml(label)}</span>${count}</button>`;
 }
 
+function buildGalleryBarContentsHtml(config = {}) {
+  const pageHeading = config.pageHeading === true;
+  const titleHtml = Object.hasOwn(config, 'titleHtml')
+    ? String(config.titleHtml || '')
+    : escapeHtml(config.title || '');
+  const summaryHtml = Object.hasOwn(config, 'summaryHtml')
+    ? String(config.summaryHtml || '')
+    : escapeHtml(config.summary || '');
+  const titleId = config.titleId ? ` id="${escapeHtml(config.titleId)}"` : '';
+  const summaryId = config.summaryId ? ` id="${escapeHtml(config.summaryId)}"` : '';
+  const summaryLive = config.summaryLive ? ` aria-live="${escapeHtml(config.summaryLive)}"` : '';
+  const title = pageHeading
+    ? `<h1 class="gallery-bar__title"${titleId}>${titleHtml}</h1>`
+    : `<div class="gallery-bar__title"${titleId}>${titleHtml}</div>`;
+  const summary = config.showSummary === false
+    ? ''
+    : `${pageHeading ? '<p' : '<span'} class="gallery-bar__summary"${summaryId}${summaryLive}${config.dynamicContext ? ' data-gallery-context-summary' : ''}>${summaryHtml}${pageHeading ? '</p>' : '</span>'}`;
+  const mobileSummary = config.dynamicContext
+    ? `<span class="gallery-bar__artist-mobile-summary" data-gallery-context-mobile-summary${config.mobileSummaryHidden ? ' hidden' : ''}>${String(config.mobileSummaryHtml || '')}</span>`
+    : '';
+  const actionClasses = ['gallery-bar__actions', String(config.actionsClassName || '').trim()].filter(Boolean).join(' ');
+  const actionId = config.actionsId ? ` id="${escapeHtml(config.actionsId)}"` : '';
+  const actionHidden = config.actionsHidden ? ' hidden' : '';
+  return `${String(config.leadingHtml || '')}<div class="gallery-bar__context">${title}${mobileSummary}${summary}</div><div class="${actionClasses}"${actionId}${actionHidden}>${String(config.actionsHtml || '')}</div>`;
+}
+
 function buildGalleryBarHtml(config = {}) {
   const isSingleArtist = config.contextKind === 'single-artist';
   const isArtist = config.contextKind === 'artist' || isSingleArtist;
@@ -5368,14 +5987,24 @@ function buildGalleryBarHtml(config = {}) {
   const summary = isArtist
     ? galleryMainPlural(config.albumCount, 'album')
     : `${galleryMainPlural(config.artistCount, 'artist')} · ${galleryMainPlural(config.albumCount, 'album')}`;
-  const pills = isArtist ? buildGalleryArtistMetadataHtml(config.artist_musicbrainz) : '';
   const info = isArtist ? `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.artist || '')}" aria-label="Information about ${escapeHtml(config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>` : '';
-  return `<div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name>${escapeHtml(title)}</span>${info}<span class="gallery-bar__artist-divider gallery-divider__line" data-gallery-context-artist-divider hidden></span><span class="gallery-bar__artist-total" data-gallery-context-inline-total${isArtist ? '' : ' hidden'}>${isArtist ? escapeHtml(summary) : ''}</span></div><span class="gallery-bar__summary" data-gallery-context-summary${isArtist ? ' hidden' : ''}>${isArtist ? '' : escapeHtml(summary)}</span><span class="gallery-bar__artist-metadata" data-gallery-context-metadata${isArtist ? '' : ' hidden'}>${pills}</span></div>
-    <div class="gallery-bar__actions">
+  const pills = isArtist ? buildGalleryArtistMetadataHtml(config.artist_musicbrainz) : '';
+  const summaryHtml = isArtist ? buildGalleryArtistSummaryHtml(config.albumCount, config.artist_musicbrainz) : escapeHtml(summary);
+  const mobileSummaryHtml = isArtist
+    ? buildGalleryArtistMobileSummaryHtml(config.albumCount, config.artist_musicbrainz)
+    : '';
+  const actionsHtml = `
       <button class="gallery-action-button" type="button" data-gallery-bar-action="artist-family" aria-label="Artist Family" aria-controls="artist-family-panel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 19c.5-3.5 2.2-5.2 5-5.2s4.5 1.7 5 5.2M14 14.5c3.5-.8 5.8.8 6.5 4.5"/></svg></button>
       <div class="gallery-view-cluster unfolding-action-button" id="gallery-view-cluster-options" data-gallery-view-cluster><button class="gallery-view-choice action-button unfolding-action-button__action" type="button" tabindex="-1" data-gallery-view-choice="list" aria-label="Rows" title="Rows"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M9 3v7M9 14v7"/></svg></button><button class="gallery-view-choice action-button unfolding-action-button__action" type="button" tabindex="-1" data-gallery-view-choice="covers" aria-label="No info" title="No info"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m5 17 5-5 3 3 2-2 4 4"/></svg></button><button class="gallery-view-choice action-button unfolding-action-button__action is-active" type="button" data-gallery-bar-action="view" data-gallery-view-choice="cards" aria-label="Cards" title="Cards" aria-controls="gallery-view-cluster-options" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15h18M7 18h6"/></svg></button></div>
-      <button class="gallery-action-button" type="button" data-gallery-bar-action="album-types" aria-label="Album types" aria-controls="gallery-album-types-menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 1.5-1.94l8-2A2 2 0 0 1 14 4v1"/><path d="M8 20H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1"/><rect x="8" y="8" width="14" height="14" rx="2"/><path fill="currentColor" fill-rule="evenodd" stroke="none" d="M19 15a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-3 0a1 1 0 1 0-2 0 1 1 0 0 0 2 0Z"/></svg></button>
-    </div>`;
+      <button class="gallery-action-button" type="button" data-gallery-bar-action="album-types" aria-label="Album types" aria-controls="gallery-album-types-menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 1.5-1.94l8-2A2 2 0 0 1 14 4v1"/><path d="M8 20H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1"/><rect x="8" y="8" width="14" height="14" rx="2"/><path fill="currentColor" fill-rule="evenodd" stroke="none" d="M19 15a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-3 0a1 1 0 1 0-2 0 1 1 0 0 0 2 0Z"/></svg></button>`;
+  return buildGalleryBarContentsHtml({
+    titleHtml: `<span data-gallery-context-name>${escapeHtml(title)}</span>${info}<span class="gallery-bar__artist-metadata" data-gallery-context-metadata${isArtist ? '' : ' hidden'}>${pills}</span><span class="gallery-bar__artist-divider gallery-divider__line" data-gallery-context-artist-divider hidden></span><span class="gallery-bar__artist-total" data-gallery-context-inline-total hidden></span>`,
+    summaryHtml,
+    mobileSummaryHtml,
+    mobileSummaryHidden: !isArtist,
+    dynamicContext: true,
+    actionsHtml,
+  });
 }
 
 function buildArtistFamilyPanelHtml(config = {}) {
@@ -5387,8 +6016,8 @@ function buildArtistFamilyPanelHtml(config = {}) {
   return `<aside class="artist-family-panel" data-artist-family-panel aria-label="${escapeHtml(config.title || 'Artist Family')}" aria-hidden="true" hidden><header><div class="artist-family-panel__heading"><div class="artist-family-panel__title-row"><h2 data-gallery-family-panel-title title="${escapeHtml(config.title || 'Artist Family')}">${escapeHtml(config.title || 'Artist Family')}</h2><span aria-hidden="true">•</span><span data-gallery-family-panel-total>${escapeHtml(config.albumTotal || '')}</span></div><p>Select or unselect an artist to update Gallery.</p></div></header><div class="artist-family-panel__combine-row">${combineSwitch}</div><div class="artist-family-panel__body gallery-scrollbar">${String(config.bodyHtml || '')}</div></aside>`;
 }
 
-function buildGalleryEmptySelectionHtml() {
-  return '<div class="gallery-empty-selection" data-gallery-empty-selection role="status">Select at least one artist in Artist Family.</div>';
+function buildGalleryEmptySelectionHtml(message = 'Select at least one artist in Artist Family.') {
+  return `<div class="gallery-empty-selection" data-gallery-empty-selection role="status">${escapeHtml(message)}</div>`;
 }
 
 // An artist shown with no albums in the selected sources (owner, 2026-12-01): Show all sources
@@ -5426,12 +6055,14 @@ function buildGalleryRatingHtml(config = {}) {
 
 function buildGalleryCardInfoHtml(config = {}) {
   const count = Math.max(0, Number(config.trackCount || 0));
-  const metadata = [config.artist, config.year].map(value => String(value ?? '').trim()).filter(Boolean).join(' · ');
+  const artist = String(config.artist ?? '').trim();
+  const year = String(config.year ?? '').trim();
+  const metadata = `${artist ? `<span class="gallery-card__artist"><span data-gallery-metadata-text>${escapeHtml(artist)}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
   const statusHtml = `${String(config.sourceActionsHtml || '')}${String(config.ratingHtml || '')}`;
   const title = config.openAttributes
-    ? `<button class="album-open-trigger album-title-button" type="button" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
+    ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row"><div class="album-subtitle"><span data-gallery-metadata-text>${escapeHtml(metadata)}</span></div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row"><div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }
 
 // END js/runtime/gallery-main-components.js
@@ -5439,6 +6070,16 @@ function buildGalleryCardInfoHtml(config = {}) {
 // BEGIN js/runtime/gallery-main-state.js
 
 const GALLERY_RELEASE_TYPES = ['studio', 'ep', 'live', 'demo', 'compilation', 'single'];
+const GALLERY_RELEASE_TYPE_LABELS = Object.freeze({ studio: 'Studio', ep: 'EP', live: 'Live', demo: 'Demo', compilation: 'Compilation', single: 'Single' });
+// Section titles for an artist's own releases when split albums are shown separately.
+const GALLERY_RELEASE_TYPE_SECTION_TITLES = Object.freeze({ studio: 'Studio Albums', ep: 'EPs', live: 'Live Albums', demo: 'Demos', compilation: 'Compilations', single: 'Singles' });
+// Split Albums switch positions, left to right.
+const GALLERY_SPLIT_ALBUM_MODES = ['hide', 'separate', 'show'];
+const GALLERY_SPLIT_ALBUM_LABELS = Object.freeze({ hide: 'Hide Split Albums', separate: 'Separate Split Albums', show: 'Show Split Albums' });
+
+function normalizeGallerySplitAlbumsMode(value) {
+  return GALLERY_SPLIT_ALBUM_MODES.includes(value) ? value : 'show';
+}
 const GALLERY_TRIAL_ARTIST_IMAGES = Object.freeze({
   'Neal Morse': 'https://commons.wikimedia.org/wiki/Special:Redirect/file/Neal_Morse2.jpg?width=480',
   'Devin Townsend': 'https://commons.wikimedia.org/wiki/Special:Redirect/file/Devin_Townsend_(cropped).jpg?width=480',
@@ -5451,7 +6092,7 @@ function createGalleryMainState(overrides = {}) {
     sources: { main_library: true, new_arrivals: true, hoard: true, ...(overrides.sources || {}) },
     albumTypes: Array.isArray(overrides.albumTypes) ? overrides.albumTypes.slice() : ['studio', 'ep', 'compilation'],
     showFeaturedOn: overrides.showFeaturedOn !== false,
-    showSplitAlbums: overrides.showSplitAlbums !== false,
+    splitAlbums: normalizeGallerySplitAlbumsMode(overrides.splitAlbums),
     view: normalizeGalleryView(overrides.view),
     familyArtists: Array.isArray(overrides.familyArtists) ? overrides.familyArtists.slice() : [],
   };
@@ -5481,8 +6122,8 @@ function reduceGalleryMainState(current, action = {}) {
     next.sources = { main_library: true, new_arrivals: true, hoard: true };
   } else if (action.type === 'toggle-featured-on') {
     next.showFeaturedOn = !next.showFeaturedOn;
-  } else if (action.type === 'toggle-split-albums') {
-    next.showSplitAlbums = !next.showSplitAlbums;
+  } else if (action.type === 'set-split-albums') {
+    next.splitAlbums = normalizeGallerySplitAlbumsMode(action.mode);
   } else if (action.type === 'set-view') {
     next.view = normalizeGalleryView(action.view);
   } else if (action.type === 'toggle-family-artist') {
@@ -5568,7 +6209,7 @@ function filterGalleryModel({ groups = [], filterState = createGalleryMainState(
       resolveGalleryAlbumSources(album).some((source) => filterState.sources?.[source] !== false)
       && selectedTypes.has(classifyGalleryReleaseType(album))
       && (filterState.showFeaturedOn !== false || String(album.artist_relationship || '').trim().toLowerCase() !== 'featured')
-      && (filterState.showSplitAlbums !== false || !isGallerySplitAlbum(album))
+      && (filterState.splitAlbums !== 'hide' || !isGallerySplitAlbum(album))
     ));
     return albums.length ? [{ ...group, albums }] : [];
   });
@@ -5589,8 +6230,30 @@ function activeGallerySourceCategories(mainState) {
   return ['main_library', 'new_arrivals', 'hoard'].filter(source => mainState.sources?.[source] !== false);
 }
 
+// The address bar carries the Sources selection, so Back, Forward and reload return to it.
+function gallerySourcesLocationHref(href, mainState) {
+  const url = new URL(href);
+  url.searchParams.delete('category');
+  activeGallerySourceCategories(mainState).forEach((source) => url.searchParams.append('category', source));
+  return url.href === new URL(href).href ? null : url.href;
+}
+
+// Owner (2026-11-29): New Arrivals alone, loaded and holding no album, says so.
+function galleryEmptySourcesMessage({ mainState, view = {}, albumCount = 0, hydrationPending = false } = {}) {
+  const active = activeGallerySourceCategories(mainState);
+  if (!active.length) return 'Select at least one of the sources to see the Library';
+  if (active.length !== 1 || active[0] !== 'new_arrivals' || albumCount > 0 || hydrationPending) return '';
+  if (String(view.query || '').trim() || String(view.selected_artist || '').trim()) return '';
+  const loaded = view.loaded_library_categories || view.visible_library_categories || [];
+  return loaded.includes('new_arrivals') ? 'No new arrivals.' : '';
+}
+
 function gallerySourceScopesEqual(left = [], right = []) {
   return left.length === right.length && left.every(source => right.includes(source));
+}
+
+function gallerySourceScopeKey(categories = []) {
+  return [...new Set(categories)].sort().join('|');
 }
 
 function withActiveGallerySources(view, mainState) {
@@ -5670,7 +6333,7 @@ function resolveGalleryBarContext(config = {}) {
     : summaryContext;
 }
 
-function resolveGallerySummaryTotals(view, mountedTotals, filterState, groups) {
+function resolveGallerySummaryTotals(view, mountedTotals, filterState, groups, sourceTotalsByScope = {}) {
   if (view.selected_artist) return mountedTotals;
   let rootTotals = mountedTotals;
   if (Array.isArray(groups)) {
@@ -5684,12 +6347,23 @@ function resolveGallerySummaryTotals(view, mountedTotals, filterState, groups) {
     rootTotals = { ...mountedTotals, albumCount: keys.size + unkeyedCount };
   }
   if (view.query) return rootTotals;
-  if (filterState && (
+  // Counting mounted albums is exact only for a complete view that holds every chosen
+  // source; otherwise the true totals arrive with the source request.
+  const loadedSources = view.loaded_library_categories || view.visible_library_categories || ['main_library', 'new_arrivals', 'hoard'];
+  const activeSources = filterState ? activeGallerySourceCategories(filterState) : [];
+  const hasNonSourceFilters = Boolean(filterState && (
     filterState.familySelectionExplicit || filterState.familyArtists?.length
     || filterState.albumTypes?.length !== 3
     || !filterState.albumTypes.includes('studio') || !filterState.albumTypes.includes('ep') || !filterState.albumTypes.includes('compilation')
     || filterState.showFeaturedOn === false
-    || filterState.showSplitAlbums === false
+    || filterState.splitAlbums === 'hide'
+  ));
+  if (!hasNonSourceFilters && activeSources.length
+    && !gallerySourceScopesEqual(activeSources, loadedSources)) {
+    const cached = sourceTotalsByScope[gallerySourceScopeKey(activeSources)];
+    return cached || rootTotals;
+  }
+  if (filterState && (hasNonSourceFilters
     || !gallerySourceScopesEqual(activeGallerySourceCategories(filterState),
       view.loaded_library_categories || view.visible_library_categories || ['main_library', 'new_arrivals', 'hoard'])
   )) return rootTotals;
@@ -5712,7 +6386,26 @@ function buildGalleryCardHtml(config = {}) {
   const sourceGradient = sourceCategories.length
     ? `conic-gradient(${sourceCategories.map((category, index) => `${sourceColors[category]} ${index * 100 / sourceCategories.length}% ${(index + 1) * 100 / sourceCategories.length}%`).join(', ')})`
     : 'none';
-  const sourceAction = (category, label, glyphHtml) => `<button class="ui-button ui-button--small gallery-source-action gallery-source-action--${category}" type="button" aria-label="${label}" ${openAttributes}>${glyphHtml}<span>${label}</span></button>`;
+  // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action. Owner (round 12):
+  // they are the Album Details source badge, the shared SmallAlert, at its size and roundness on every layout.
+  const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  const sourceAction = (category, label, glyphHtml) => buildSmallAlertHtml({
+    severity: category === 'duplicate' ? 'warning' : 'info',
+    tone: category,
+    message: label,
+    iconHtml: glyphHtml,
+    className: `gallery-source-action gallery-source-action--${category}`,
+    interactive: true,
+    presentation: badgePresentation,
+    attributes: {
+      'aria-label': label,
+      tabindex: '-1',
+      'data-open-tracklist': '1',
+      'data-album-key': config.albumKey || '',
+      'data-album-version-key': config.albumVersionKey || '',
+      'data-album': config.albumFallback || '',
+    },
+  });
   const sourceActions = [
     sourceCategories.includes('hoard') ? sourceAction('hoard', 'Hoard', buildLibrarySourceGlyphHtml('hoard')) : '',
     sourceCategories.includes('new_arrivals') ? sourceAction('new_arrivals', 'New Arrivals', buildLibrarySourceGlyphHtml('new_arrivals')) : '',
@@ -5725,8 +6418,8 @@ function buildGalleryCardHtml(config = {}) {
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
         ${String(config.artboxHtml || '')}
       </button>
-      ${duplicateAction ? `<div class="gallery-card__source-overlay">${duplicateAction}</div>` : ''}
-      ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork">${sourceActions}</div>` : ''}
+      ${duplicateAction ? `<div class="gallery-card__source-overlay" data-badges-fixed>${duplicateAction}</div>` : ''}
+      ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork" data-badges-fixed>${sourceActions}</div>` : ''}
       ${releaseYear ? `<span class="gallery-card__hover-year" aria-hidden="true">${escapeHtml(releaseYear)}</span>` : ''}
       ${displayMode === 'covers'
         ? `<span class="gallery-card__focus-title">${escapeHtml(config.title || '')}</span>`
@@ -5734,7 +6427,7 @@ function buildGalleryCardHtml(config = {}) {
             ...config,
             openAttributes,
             sourceActionsHtml: sourceActions
-            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details">${sourceActions}</div>`
+            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details" data-badges-fixed>${sourceActions}</div>`
               : '',
           })}
     </section>
@@ -5758,10 +6451,9 @@ function syncGalleryCardMetadataMotion(root) {
         const text = rows.get(row);
         if (!text) continue;
         if (!row.isConnected) { observer.unobserve(row); observer.unobserve(text); rows.delete(row); texts.delete(text); continue; }
-        const motion = !reduced.matches ? resolveCompactPlayerMetadataRowMotion({ clientWidth: row.clientWidth, scrollWidth: text.scrollWidth }) : { overflowing: false, distance: 0, durationMs: 0 };
+        const motion = !reduced.matches ? resolveRunningLineMotion({ clientWidth: row.clientWidth, scrollWidth: text.scrollWidth }) : { overflowing: false, distance: 0, durationMs: 0 };
         row.classList.toggle('is-card-text-overflowing', motion.overflowing);
-        row.style.setProperty('--card-text-distance', `${motion.distance}px`);
-        row.style.setProperty('--card-text-duration', `${motion.durationMs}ms`);
+        applyRunningLineMotion(row, motion);
       }
       dirty.clear();
     };
@@ -5831,19 +6523,12 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const titleId = escapeHtml(config.titleId || 'track-modal-title');
   const subtitleId = escapeHtml(config.subtitleId || 'track-modal-subtitle');
   const actionHtml = String(config.actionsHtml || '');
-  const qualityAlertHtml = config.poorArtQuality === true
-    ? buildSmallAlertHtml({
-      severity: 'warning',
-      message: 'Poor art quality',
-      className: 'album-details-header__quality-alert',
-      focusable: true,
-    })
-    : '';
+  const leadingHtml = String(config.leadingHtml || '');
   if (variant === 'copy') {
     const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
     const eyebrow = escapeHtml(config.eyebrow || '');
-    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>` : ''}<div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${title}</h3>${qualityAlertHtml}</div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
+    return `<header class="album-details-header" data-album-details-layout="classic_bar" data-album-details-variant="copy"><div class="album-details-header__identity"><div class="album-details-header__copy">${eyebrow ? `<div class="album-details-header__eyebrow">${eyebrow}</div>` : ''}<div class="album-details-header__primary-row">${leadingHtml}<h3 class="album-details-header__primary" id="${titleId}">${title}</h3></div><div class="album-details-header__secondary" id="${subtitleId}">${subtitle}</div></div></div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}</header>`;
   }
   const artist = escapeHtml(config.artist || '');
   const album = escapeHtml(config.album || 'Album');
@@ -5855,7 +6540,8 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
     const missingClass = label.toLowerCase() === 'missing' ? ' album-details-header__tag--missing' : '';
     return `<span class="album-details-header__tag${missingClass}">${escapeHtml(label)}</span>`;
   });
-  const tagHtml = tagParts.join('');
+  const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
+  const tagHtml = sourceMarkersHtml + tagParts.join('');
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const secondaryValues = layout === 'editorial_canvas'
@@ -5864,23 +6550,64 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryParts = secondaryValues
     .filter((part) => part.value)
     .map((part) => `<span${part.releaseType ? ' class="album-details-header__release-type"' : ''}>${part.value}</span>`);
-  const secondaryHtml = [...secondaryParts, ...tagParts].join('<span aria-hidden="true">•</span>');
+  const secondaryHtml = [...secondaryParts, sourceMarkersHtml, ...tagParts].join('');
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
-  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3>${qualityAlertHtml}</div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+  return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}">${primary}</h3></div>${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+}
+
+// UI-ARTQ: the poor-art warning sits on the album art's top-right corner (desktop) or the album page
+// body's top-right corner (mobile), never in the header. Collapsed it is the icon; hover or focus
+// expands it leftward to its full text. The Album page setting hides it (data-album-art-quality-alert).
+function renderAlbumArtQualityAlert(coverElement, album) {
+  const page = coverElement?.closest?.('#track-modal');
+  page?.querySelectorAll?.('.album-details-art-quality-alert').forEach((node) => node.remove());
+  // Owner (11-17): an album opened from Problematic Files carries its reasons, not the Album Details flag.
+  const poorArt = album?.poor_art_quality === true
+    || (Array.isArray(album?.problem_reasons) && album.problem_reasons.includes('Poor art quality'));
+  if (!poorArt || !coverElement) return;
+  const mobile = Boolean(page?.classList?.contains('is-mobile-page'))
+    && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  const host = mobile ? coverElement.closest('.track-modal-body') : coverElement.querySelector('.track-modal-cover-shell');
+  host?.insertAdjacentHTML('beforeend', buildSmallAlertHtml({
+    severity: 'warning',
+    message: 'Poor art quality',
+    className: 'album-details-art-quality-alert',
+    focusable: true,
+  }));
+}
+
+const ALBUM_SERVICE_LINK_PROVIDERS = Object.freeze({
+  discogs: Object.freeze({ label: 'Discogs', host: /(^|\.)discogs\.com$/, icon: '/static/images/icons/service-discogs.png' }),
+  musicbrainz: Object.freeze({ label: 'MusicBrainz', host: /(^|\.)musicbrainz\.org$/, icon: '/static/images/icons/service-musicbrainz.png' }),
+});
+
+// Known release pages under the album art. Only HTTPS pages on each service's own host render.
+function buildAlbumServiceLinksHtml(links = []) {
+  const items = (Array.isArray(links) ? links : []).map((link) => {
+    const provider = ALBUM_SERVICE_LINK_PROVIDERS[String(link?.provider || '')];
+    let url = null;
+    try { url = new URL(String(link?.url || '')); } catch { url = null; }
+    if (!provider || !url || url.protocol !== 'https:' || !provider.host.test(url.hostname)) return '';
+    return `<a class="album-details-service-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="${provider.icon}" alt="" width="16" height="16"><span class="album-details-service-link__label">${provider.label}</span></a>`;
+  }).filter(Boolean);
+  return items.length ? `<div class="album-details-service-links" aria-label="Release pages">${items.join('')}</div>` : '';
 }
 
 function buildAlbumDetailsHeaderActionsHtml(config = {}) {
   const missing = Boolean(config.missing);
+  const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
+  const canOpenFolder = !capabilities || capabilities.allows('library.files.open_location');
   const editLabel = missing ? 'Edit album tags unavailable while album is missing' : 'Edit album tags';
   const folderLabel = missing ? 'Open album folder unavailable while album is missing' : 'Open album in File Explorer';
   const editAttributes = { id: 'track-modal-edit-tags' };
   const folderAttributes = { id: 'track-modal-folder' };
   if (!missing) {
     editAttributes['data-open-track-modal-editor'] = '1';
-    folderAttributes['data-open-track-modal-folder'] = '1';
+    if (canOpenFolder) folderAttributes['data-open-track-modal-folder'] = '1';
   }
   return [
     ButtonComponent.renderActionButton({
+      presentation: 'bare',
       ariaLabel: editLabel,
       title: editLabel,
       disabled: missing,
@@ -5888,15 +6615,17 @@ function buildAlbumDetailsHeaderActionsHtml(config = {}) {
       iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit',
       attributes: editAttributes,
     }),
-    ButtonComponent.renderActionButton({
+    canOpenFolder ? ButtonComponent.renderActionButton({
+      presentation: 'bare',
       ariaLabel: folderLabel,
       title: folderLabel,
       disabled: missing,
       className: 'track-modal-folder album-details-header__action',
       iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder',
       attributes: folderAttributes,
-    }),
+    }) : '',
     ButtonComponent.renderActionButton({
+      presentation: 'bare',
       ariaLabel: 'Close tracklist',
       className: 'track-modal-close album-details-header__action',
       iconClass: 'album-details-header__action-icon album-details-header__action-icon--close',
@@ -5906,38 +6635,76 @@ function buildAlbumDetailsHeaderActionsHtml(config = {}) {
 }
 
 function buildLooseTracksHeaderActionsHtml() {
-  return [
-    ButtonComponent.renderActionButton({
-      ariaLabel: 'Edit tags',
-      title: 'Edit tags',
-      className: 'track-modal-edit-tags album-details-header__action',
-      iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit',
-      attributes: { id: 'non-album-modal-edit-tags', 'data-open-non-album-tag-editor': '1' },
-    }),
-    ButtonComponent.renderActionButton({
-      ariaLabel: 'Close loose tracks',
-      className: 'album-details-header__action',
-      iconClass: 'album-details-header__action-icon album-details-header__action-icon--close',
-      attributes: { id: 'non-album-modal-close', 'data-close-non-album-modal': '1' },
-    }),
-  ].join('');
+  return ButtonComponent.renderActionButton({
+    presentation: 'bare',
+    ariaLabel: 'Edit tags',
+    title: 'Edit tags',
+    className: 'track-modal-edit-tags album-details-header__action',
+    iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit',
+    attributes: { id: 'non-album-modal-edit-tags', 'data-open-non-album-tag-editor': '1' },
+  });
 }
 
+function buildLooseTracksPageHeaderHtml(config = {}) {
+  return buildGalleryBarContentsHtml({
+    pageHeading: true,
+    leadingHtml: config.leadingHtml,
+    title: 'Loose Tracks',
+    titleId: 'non-album-modal-title',
+    summary: config.subtitle,
+    summaryId: 'non-album-modal-subtitle',
+    actionsHtml: config.actionsHtml,
+  });
+}
+
+const MISSING_ALBUM_REASON_TEXT = {
+  deleted: 'The files of this album were deleted from disk.',
+  unreachable: 'The drive or network share holding this album cannot be reached. It returns on its own once the drive is reachable again.',
+};
+
 function buildMissingAlbumDetailsHtml(config = {}) {
-  const albumKey = escapeHtml(config.albumKey || '');
-  const removeButton = config.canRemove
-    ? `<button class="button ui-button ui-button--primary ui-button--medium on-page-alert__remove" type="button" data-remove-missing-album="1" data-album-key="${albumKey}"><span class="ui-button__content">Remove from library</span></button>`
+  const rescanButton = config.canRemove
+    ? ButtonComponent.renderButton({
+      label: 'Re-scan',
+      size: 'small',
+      disabled: config.rescanRunning === true,
+      attributes: {
+        'data-rescan-missing-album': '1',
+        'data-album-key': config.albumKey || '',
+        ...(config.rescanRunning === true ? { 'aria-busy': 'true' } : {}),
+      },
+    })
     : '';
-  const keepButton = '<button class="button ui-button ui-button--secondary ui-button--medium" type="button" data-close-track-modal="1"><span class="ui-button__content">Keep as missing</span></button>';
-  const message = config.canRemove
-    ? 'This album cannot be found under the current libraries. Its library entry is still saved.'
-    : 'This album cannot be found under the current libraries. Ask an owner or administrator to remove it.';
+  const removeButton = config.canRemove
+    ? ButtonComponent.renderButton({ label: 'Remove from library', variant: 'primary', size: 'small', className: 'on-page-alert__remove', attributes: { 'data-remove-missing-album': '1', 'data-album-key': config.albumKey || '' } })
+    : '';
+  // A kept album is the user's: it is never removed automatically once its files are deleted.
+  const keepButton = ButtonComponent.renderButton({
+    label: 'Keep as missing',
+    size: 'small',
+    attributes: config.canRemove
+      ? { 'data-keep-missing-album': '1', 'data-album-key': config.albumKey || '' }
+      : { 'data-close-track-modal': '1' },
+  });
+  const reason = MISSING_ALBUM_REASON_TEXT[config.reason] || 'This album cannot be found under the current libraries.';
+  // A Re-scan's answer replaces the stored reason until the alert is closed.
+  const rescanMessage = String(config.rescanMessage || '').trim();
+  const message = rescanMessage || (config.canRemove
+    ? `${reason} Its library entry is still saved.`
+    : `${reason} Ask an owner or administrator to remove it.`);
   return buildOnPageAlertHtml({
     severity: 'error',
     title: 'Album details unavailable',
     message,
-    actionsHtml: `${removeButton}${keepButton}`,
+    className: rescanMessage ? 'missing-album-rescan-result' : '',
+    // Remove from library is the right-most action (owner, 2026-11-25).
+    actionsHtml: `${rescanButton}${keepButton}${removeButton}`,
   });
+}
+
+// A Re-scan that found the album says so where the missing alert stood.
+function buildMissingAlbumRescanFoundHtml(message) {
+  return buildOnPageAlertHtml({ severity: 'success', message, role: 'status', className: 'missing-album-rescan-result' });
 }
 
 /* Inline album metadata and the pinned Gallery Bar never own visible identity
@@ -5968,10 +6735,9 @@ function syncMobileAlbumComposition(album) {
   let overview = body.querySelector('.mobile-album-overview');
   let identity = body.querySelector('.mobile-album-identity');
   let rail = overview?.querySelector(':scope > .mobile-album-overview__rail');
-  const mobileHeader = document.getElementById('mobile-page-header');
-  const freshSourceMarkers = cover.querySelector(':scope > .album-details-cover-source-markers');
+  const freshSourceMarkers = overlay.querySelector('.album-details-header .album-details-cover-source-markers');
   const retainedSourceMarkers = overview?.querySelector('.album-details-cover-source-markers')
-    || mobileHeader?.querySelector(':scope > .album-details-cover-source-markers');
+    || cover.querySelector('.track-modal-cover-shell > .album-details-cover-source-markers');
   if (freshSourceMarkers && retainedSourceMarkers && freshSourceMarkers !== retainedSourceMarkers) {
     retainedSourceMarkers.remove();
   }
@@ -5994,9 +6760,13 @@ function syncMobileAlbumComposition(album) {
   // Classic/desktop keeps the copy outside its retired overview; reattach on return.
   if (inline && identity.parentElement !== overview) overview.appendChild(identity);
   if (sourceMarkers) {
-    if (inline && rail) rail.appendChild(sourceMarkers);
-    else if (mobile && mobileHeader) mobileHeader.appendChild(sourceMarkers);
-    else cover.appendChild(sourceMarkers);
+    // INT-040 (owner, 11-08 evening): web shows the sources on the art (on hover) in every layout; on a phone
+    // Compact and Large cover pin them inside the art's bottom-left corner (Compact's never expand), and
+    // Centered cover keeps them beside the art, under Back.
+    const artHost = cover.querySelector('.track-modal-cover-shell');
+    const host = mobile && layout === 'editorial_canvas' ? rail : artHost;
+    if (host) host.appendChild(sourceMarkers);
+    sourceMarkers.toggleAttribute('data-badges-fixed', mobile && layout === 'stacked_bar');
   }
   if (identity) {
     identity.hidden = !inline;
@@ -6008,7 +6778,6 @@ function syncMobileAlbumComposition(album) {
         title: album.display_name || album.name || 'Album',
         eyebrow: centered ? [artist, album.display_year || album.year].filter(Boolean).join(' • ') : artist,
         subtitle: centered ? '' : [album.display_year || album.year, album.total_duration_display].filter(Boolean).join(' • '),
-        poorArtQuality: album.poor_art_quality === true,
       });
       // B has exactly two visible lines. Keep the shared header builder unchanged.
       identity.querySelector('.album-details-header__secondary').hidden = centered;
@@ -6115,6 +6884,7 @@ const state = {
     pendingStartupHydrationFollowup: null,
     pendingViewTransition: false,
     pendingViewTransitionRequestId: 0,
+    pendingViewTransitionKeepsGalleryBar: false,
     activeViewPayloadReady: false,
     pendingSearchCommitTimer: 0,
     recentSearchQueries: [],
@@ -6195,11 +6965,13 @@ const state = {
     relatedFilterDefaultPrimaryGroups: [],
     relatedFilterDefaultFamilyGroups: [],
     mainGalleryVisibleCategories: ['main_library', 'hoard', 'new_arrivals'],
+    sourceTotalsByScope: {},
   },
   utility: {
     activeTab: 'problematic-files',
     problematicFiles: [],
     problematicLoadError: '',
+    problematicIndexing: null,
     libraryWatchHealthProblems: [],
     selectedProblematicKey: '',
     pendingRepairKey: '',
@@ -6217,6 +6989,7 @@ const state = {
     repairDragClearOnClick: false,
     repairSuppressClick: false,
     deferProblematicAutoSelection: false,
+    problematicSelectionCleared: false,
     separateReleaseSelections: {},
     searchQuery: '',
     selectedProblemFilters: [],
@@ -6232,6 +7005,22 @@ const state = {
     loadPromise: null,
     completeLoadPromise: null,
     problematicFilesComplete: false,
+      problematicHasMore: false,
+      problematicNextCursor: '',
+      problematicPageLoadPromise: null,
+      problematicArtistItems: [],
+      problematicArtistHasMore: true,
+      problematicArtistNextCursor: '',
+      problematicArtistLoadPromise: null,
+      problematicServerSearchItems: [],
+      problematicServerSearchRequestToken: 0,
+      problematicServerSearchPendingQuery: '',
+      problematicServerSearchSettledQuery: '',
+      problematicServerSearchHasMore: false,
+      problematicServerSearchNextCursor: '',
+      problematicServerSearchLoadPromise: null,
+      problematicServerSearchCache: {},
+    completeProblemReasonTypes: [],
     detailLoadPromises: {},
     problematicDiagnostics: {
       summaryLoad: null,
@@ -6242,6 +7031,7 @@ const state = {
     rules: [],
     selectedRuleKey: 'version-exceptions',
     rulesLoaded: false,
+    rulesLoadFailed: false,
     rulesLoading: false,
     rulesLoadPromise: null,
       loops: [],
@@ -6440,7 +7230,6 @@ const state = {
       pendingPastedImageId: '',
       selectedRemoteId: '',
       possibleMatches: [],
-      currentReleases: [],
       candidateSnapshot: null,
       candidateGeneration: '',
       activeLocalSelectionRef: '',
@@ -6461,17 +7250,6 @@ const state = {
   modalReleases: [],
   modalReleaseIndex: 0,
   modalDuplicateSourceIndices: {},
-  modalVersionContextMenu: {
-    albumKey: '',
-    x: 0,
-    y: 0,
-    visible: false,
-  },
-  versionPicker: {
-    album: null,
-    selectedTargetKey: '',
-    saving: false,
-  },
 };
 
 const ALBUM_MENU_LOG_PREFIX = '[AlbumHaven][AlbumContextMenu]';
@@ -6589,6 +7367,33 @@ function restoreSidebarFocus(sidebarList, focusIdentity) {
 }
 
 
+let searchPendingRailFallback = null;
+// NEW-005: a running search hides the stale tree until its results render.
+function setRailTreesPending(rail, pending) {
+  rail?.querySelectorAll?.('.navigation-tree').forEach((tree) => window.NavigationTree?.setPending?.(tree, pending));
+}
+function releaseSearchPendingRail() {
+  if (searchPendingRailFallback !== null) clearTimeout(searchPendingRailFallback);
+  searchPendingRailFallback = null;
+  const rail = document.getElementById('shell-navigation-rail');
+  rail?.removeAttribute?.('data-search-pending');
+  rail?.setAttribute?.('aria-busy', 'false');
+  setRailTreesPending(rail, false);
+}
+function holdSearchPendingRail(searching) {
+  const rail = document.getElementById('shell-navigation-rail');
+  if (searching) {
+    if (searchPendingRailFallback !== null) clearTimeout(searchPendingRailFallback);
+    searchPendingRailFallback = null;
+    rail?.setAttribute?.('data-search-pending', '');
+    rail?.setAttribute?.('aria-busy', 'true');
+    setRailTreesPending(rail, true);
+  } else if (rail?.hasAttribute?.('data-search-pending') && searchPendingRailFallback === null) {
+    // renderSidebar releases it with the new tree; a search whose tree needs no re-render releases it shortly.
+    searchPendingRailFallback = setTimeout(releaseSearchPendingRail, 1000);
+  }
+}
+
 function renderSidebar() {
   const el = document.getElementById('sidebar-list');
   const v = state.view;
@@ -6603,7 +7408,9 @@ function renderSidebar() {
     pendingSidebarSelectedArtist
     || Boolean(state.ui.pendingSidebarAllArtistsActive)
   );
-  const effectiveView = state.ui.scanPageReturnContext
+  // A scan page or library-wide Loose Tracks is the page: no tree row is the current selection.
+  const selectionSuppressed = Boolean(state.ui.scanPageReturnContext || state.ui.looseTracksNavigationActive);
+  const effectiveView = selectionSuppressed
     ? {
       ...v,
       selected_artist: '',
@@ -6620,7 +7427,7 @@ function renderSidebar() {
     ? resolveViewSurface(effectiveView)
     : String(effectiveView?.surface?.active || '').trim().toLowerCase();
   const effectiveAllArtistsActive = Boolean(
-    !state.ui.scanPageReturnContext
+    !selectionSuppressed
     && effectiveSurface === 'albums'
     && (
       effectiveView.all_artists_active
@@ -6665,6 +7472,7 @@ function renderSidebar() {
     : v.show_all_artists_sidebar_link !== false;
   el.albumHavenActiveSidebarLink = el.querySelector('.artist-link.active');
   ensureSidebarVirtualScrollListeners(el);
+  if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
   scheduleBrowserAnimationFrame(() => {
     const activeLink = el.querySelector('.artist-link.active');
     if (activeLink instanceof HTMLElement) {
@@ -6672,6 +7480,10 @@ function renderSidebar() {
       const activeRect = activeLink.getBoundingClientRect();
       // Folded trees have zero-size rows; keep the reveal for their visible layout.
       if (el.hidden || !(activeRect.width > 0) || !(activeRect.height > 0)) return;
+      // A closed phone drawer still lays out its rows off-screen, and later renders can reset that
+      // scroll. Keep the reveal for openArtistsDrawer (MOBILE-EMPTY-SEARCH, FTC-MOBILE-HOME-006).
+      if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()
+        && !state.ui.artistsDrawerOpen) return;
       const pendingRevealArtist = String(state.ui.pendingSidebarRevealArtist || '');
       if (pendingRevealArtist && pendingRevealArtist === String(state.view.selected_artist || '')) {
         const containerRect = scrollContainer.getBoundingClientRect();
@@ -6726,6 +7538,9 @@ function resolveLibraryScanPhaseStates(data = {}) {
     return { discover: 'inactive', metadata: 'inactive', relations: 'inactive',
       covers: data.covers_in_progress ? 'current' : data.covers_outcome === 'completed' ? 'complete' : 'future' };
   }
+  if (isRelationsOnlyRun(data)) {
+    return { discover: 'inactive', metadata: 'inactive', covers: 'inactive', relations: 'current' };
+  }
   let currentStage = '';
   if (data.relations_in_progress || (data.scan_in_progress && phase === 'finalizing')) currentStage = 'relations';
   else if (data.covers_in_progress) currentStage = 'covers';
@@ -6752,18 +7567,20 @@ let detachedGalleryBarParent = null;
 let detachedGalleryBarNextSibling = null;
 
 function buildLibraryStatusBarHtml() {
-  return `<section class="gallery-bar gallery-bar--scan" id="library-status-gallery-bar" data-gallery-bar data-gallery-bar-instance="library-status" aria-label="Library Status Page controls">
-    <div class="gallery-bar__context">
-      ${ButtonComponent.renderActionButton({ icon: 'back', presentation: 'bare', ariaLabel: 'Back to previous library view', className: 'gallery-action-button library-loader-back-button', attributes: { id: 'library-loader-back-button', 'data-close-scan-page': '1' } })}
-      <div class="library-scan-gallery-copy">
-        <div class="gallery-bar__title"><span>Library State</span></div>
-        <span class="gallery-bar__summary" id="library-scan-gallery-summary" aria-live="polite">Preparing status...</span>
-      </div>
-    </div>
-    <div class="gallery-bar__actions library-loader-actions" id="library-loader-actions" hidden>
+  return `<section class="gallery-bar page-gallery-bar gallery-bar--scan" id="library-status-gallery-bar" data-gallery-bar data-gallery-bar-instance="library-status" data-gallery-bar-layout="mobile-primary" aria-label="Library Status Page controls">
+    ${buildGalleryBarContentsHtml({
+      leadingHtml: ButtonComponent.renderActionButton({ icon: 'back', presentation: 'bare', ariaLabel: 'Back to previous library view', className: 'gallery-action-button library-loader-back-button page-gallery-bar__back', attributes: { id: 'library-loader-back-button', 'data-close-scan-page': '1' } }),
+      titleHtml: '<span>Library State</span>',
+      summary: 'Preparing status...',
+      summaryId: 'library-scan-gallery-summary',
+      summaryLive: 'polite',
+      actionsClassName: 'library-loader-actions',
+      actionsId: 'library-loader-actions',
+      actionsHidden: true,
+      actionsHtml: `
       <button class="button ui-button ui-button--secondary ui-button--medium library-loader-browse-button" type="button" id="library-loader-browse-button" data-browse-scanned-library="1" hidden>Browse Library</button>
-      <button class="button ui-button ui-button--quiet ui-button--medium library-loader-cancel-button" type="button" id="library-loader-cancel-button" data-cancel-library-scan="1" hidden>Cancel Scan</button>
-    </div>
+      <button class="button ui-button ui-button--quiet ui-button--medium library-loader-cancel-button" type="button" id="library-loader-cancel-button" data-cancel-library-scan="1" hidden>Cancel Scan</button>`,
+    })}
   </section>`;
 }
 
@@ -6830,6 +7647,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     forceScanPageVisible: forcedScanPageVisible,
     awaitingInitialDataRefresh: state.awaitingInitialDataRefresh,
     pendingViewTransition,
+    looseSearchMatches: typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true }),
   });
   const finalizingActiveScan = scanPageVisible
     && Boolean(data.scan_in_progress)
@@ -6850,12 +7668,21 @@ function renderLibraryLoader(data = {}, options = {}) {
   setDomPropertyIfChanged(loader, 'hidden', !shouldShow);
   loader.classList?.toggle('is-scan-page', scanPageVisible);
   loader.classList?.toggle('is-searching', searching);
+  // NEW-005 (owner): while a search runs, the side panel never shows the previous search's tree (leaving Loose
+  // Tracks briefly showed the old selected artist). The tree shows again once it has rendered the new results.
+  holdSearchPendingRail(searching);
   document.getElementById('shell-main-surface')?.classList.toggle('has-library-loader', shouldShow);
+  // SMALL-12: a source switch that loads its albums keeps the Gallery header, already showing the new count.
+  document.querySelector?.('[data-gallery-bar-instance="gallery"]')?.toggleAttribute('data-kept-over-library-loader',
+    shouldShow && pendingViewTransition && state.ui.pendingViewTransitionKeepsGalleryBar === true && !scanPageVisible);
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const galleryWasHidden = scroll.hidden;
   setDomPropertyIfChanged(scroll, 'hidden', shouldShow);
-  if (galleryWasHidden && !shouldShow && scroll.clientWidth > 0 && typeof virtualGrid !== 'undefined') {
-    virtualGrid.onResize();
+  if (galleryWasHidden && !shouldShow) {
+    if (scroll.clientWidth > 0 && typeof virtualGrid !== 'undefined') virtualGrid.onResize();
+    // The gallery bar keeps its context while the gallery is hidden; the reveal leaves scrollTop
+    // unchanged, so no scroll event resolves it for the view rendered meanwhile.
+    if (typeof updateGalleryMainScrollContext === 'function') updateGalleryMainScrollContext();
   }
   setDomPropertyIfChanged(backButton, 'hidden', false);
   setDomPropertyIfChanged(phaseGuide, 'hidden', !scanPageVisible);
@@ -6888,7 +7715,10 @@ function renderLibraryLoader(data = {}, options = {}) {
   );
   if (!shouldShow) return;
 
-  if (hasSearch && !pendingViewTransition && !scanPageVisible) {
+  // A search whose loose tracks are still being looked up is still searching: a loose-only match opens Loose Tracks.
+  const looseTracksSearchPending = hasSearch && !pendingViewTransition && !scanPageVisible
+    && typeof isLibraryLooseTracksSearchPending === 'function' && isLibraryLooseTracksSearchPending();
+  if (hasSearch && !pendingViewTransition && !scanPageVisible && !looseTracksSearchPending) {
     spinner.hidden = true;
     title.textContent = 'Nothing found';
     status.textContent = 'No artists, albums, or tracks matched your search.';
@@ -6899,7 +7729,7 @@ function renderLibraryLoader(data = {}, options = {}) {
     return;
   }
 
-  if (searching) {
+  if (searching || looseTracksSearchPending) {
     spinner.hidden = false;
     title.textContent = 'Searching';
     status.textContent = '';
@@ -6919,7 +7749,8 @@ function renderLibraryLoader(data = {}, options = {}) {
   title.textContent = ready
     ? 'Your local library is ready.'
     : (scanPageVisible && (Boolean(data.scan_in_progress) || relBusy || coverBusy)
-      ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers') : 'Scanning the library')
+      ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
+        : isRelationsOnlyRun(data) ? 'Refreshing artist relations' : 'Scanning the library')
       : (lines[0]?.title || 'Loading library'));
   status.textContent = lines[0]?.detail || 'Preparing scan...';
   if (scanSummary) scanSummary.textContent = status.textContent;
@@ -6938,8 +7769,10 @@ function renderLibraryLoader(data = {}, options = {}) {
         item.classList.remove('is-complete');
       } else if (stage === 'covers' && (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished'))) {
         detail = buildCoverProgressDetail(data);
+      } else if (stage !== 'relations' && isRelationsOnlyRun(data)) {
+        detail = 'Not needed for this relations update';
       } else if (stage === 'relations' && data.relations_in_progress) {
-        detail = `${Number(data.relations_processed || 0)} of ${Number(data.relations_total || 0)} artists`;
+        detail = relationsProgressDetail(data);
       } else if (stage === 'discover' && data.scan_in_progress && stateName === 'current') {
         detail = `${Number(data.scan_total || 0)} files found`;
       } else if (stage === 'metadata' && data.scan_in_progress && stateName === 'current') {
@@ -7048,16 +7881,67 @@ function applyLocalRelatedArtistFilter(nextRelatedArtists, options = {}) {
 
 // BEGIN js/runtime/trigger-anchor.js
 
-function getTriggerAnchorGeometry(anchor, surface) {
-  const edge = surface.bottom <= anchor.top ? 'bottom' : 'top';
+function getTriggerAnchorEdge(anchor, surface) {
+  return surface.bottom <= anchor.top ? 'bottom' : 'top';
+}
+
+// The open trigger's outline is a 2px ring on its border box. The panel continues
+// it with a 2px side line on a shared side (`side-*`, in the panel's padding-box
+// coordinates) and with its joining line (the panel's ::after box) elsewhere, which
+// stays open across the trigger's interior (`left`, `width`, `right`, in that line box).
+// `reach` runs the trigger's ring from its padding box to that line, so both lines
+// end on the same pixel row. `frame` holds the trigger's (`anchor`) and panel's
+// (`surface`) border widths, the panel's line-box insets (`line`) and the device
+// pixel ratio (`scale`).
+//
+// Every edge lands on a whole device pixel, whatever the ratio or a trigger's
+// fractional width: the line is 2px rounded to device pixels (`line`), the ring's
+// box is the trigger's border box rounded to device pixels (`inset-*`, from the
+// trigger's padding box), and the joining line's box is moved onto device pixels
+// (`line-shift-*`). A rasterised edge between device pixels would blend the line
+// into its neighbours.
+function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
+  const border = (owner, side) => frame[owner]?.[side] || 0;
+  const line = { left: -1, right: -1, top: 0, bottom: 0, ...frame.line };
+  const scale = frame.scale > 0 ? frame.scale : 1;
+  const snap = value => Math.round(value * scale) / scale;
+  const thickness = Math.max(1, Math.round(2 * scale)) / scale;
+  const edge = getTriggerAnchorEdge(anchor, surface);
+  const alignedLeft = Math.abs(anchor.left - surface.left) <= 2;
+  const alignedRight = Math.abs(surface.right - anchor.right) <= 2;
+  const ring = { left: snap(anchor.left), right: snap(anchor.right), top: snap(anchor.top), bottom: snap(anchor.bottom) };
+  const lineLeft = surface.left + border('surface', 'left') + line.left;
+  const lineRight = surface.right - border('surface', 'right') - line.right;
+  // On a shared side the joining line starts at the ring's outer edge, even when the panel sits a fraction off it.
+  const lineBox = {
+    left: alignedLeft ? ring.left : snap(lineLeft),
+    right: alignedRight ? ring.right : snap(lineRight),
+  };
+  // The joining line's near edge: its top below the trigger, its bottom above it.
+  const lineEdge = edge === 'top'
+    ? surface.top + border('surface', 'top') + line.top
+    : surface.bottom - border('surface', 'bottom') - line.bottom;
   return {
     edge,
-    side: Math.abs(anchor.left - surface.left) <= 2 ? 'left'
-      : Math.abs(surface.right - anchor.right) <= 2 ? 'right' : 'none',
-    left: Math.max(0, anchor.left - surface.left),
-    right: Math.max(0, surface.right - anchor.right),
-    width: anchor.width,
+    side: alignedLeft && alignedRight ? 'none'
+      : alignedLeft ? 'left' : alignedRight ? 'right' : 'none',
+    line: thickness,
+    left: Math.max(0, ring.left + thickness - lineBox.left),
+    right: Math.max(0, lineBox.right - (ring.right - thickness)),
+    width: ring.right - ring.left - 2 * thickness,
     gap: Math.max(0, edge === 'top' ? surface.top - anchor.bottom : anchor.top - surface.bottom),
+    reach: edge === 'top'
+      ? snap(lineEdge) - (anchor.bottom - border('anchor', 'bottom'))
+      : anchor.top + border('anchor', 'top') - snap(lineEdge),
+    'side-left': ring.left - (surface.left + border('surface', 'left')),
+    'side-right': surface.right - border('surface', 'right') - ring.right,
+    'line-shift-left': lineBox.left - lineLeft,
+    'line-shift-right': lineRight - lineBox.right,
+    'line-shift-y': snap(lineEdge) - lineEdge,
+    'inset-left': ring.left - (anchor.left + border('anchor', 'left')),
+    'inset-right': anchor.right - border('anchor', 'right') - ring.right,
+    'inset-top': ring.top - (anchor.top + border('anchor', 'top')),
+    'inset-bottom': anchor.bottom - border('anchor', 'bottom') - ring.bottom,
   };
 }
 
@@ -7092,9 +7976,16 @@ function clearTriggerAnchor(surface) {
   binding.observer?.disconnect();
  binding.resizeObserver?.disconnect();
  binding.anchor.classList.remove('trigger-anchor-open');
+ binding.visualAnchor?.classList.remove('trigger-anchor-open');
  surface.classList.remove('trigger-anchor-surface');
  delete binding.anchor.dataset.triggerAnchorEdge;
  delete binding.anchor.dataset.triggerAnchorContext;
+ if (binding.visualAnchor && binding.visualAnchor !== binding.anchor) {
+   delete binding.visualAnchor.dataset.triggerAnchorEdge;
+   delete binding.visualAnchor.dataset.triggerAnchorContext;
+   binding.visualAnchor.style.removeProperty?.('--trigger-anchor-background');
+   binding.visualAnchor.style.removeProperty?.('--trigger-anchor-gap');
+ }
  delete surface.dataset.triggerAnchorContext;
  delete surface.dataset.triggerAnchorEdge;
   delete surface.dataset.triggerAnchorSide;
@@ -7106,6 +7997,10 @@ function clearTriggerAnchor(surface) {
 
 function syncTriggerAnchor(surface, anchor) {
   if (!surface?.getBoundingClientRect || !anchor?.getBoundingClientRect || surface.hidden) return;
+  // A text field cannot draw the joined outline (no pseudo-elements); the shared
+  // dropdown component's control draws it around the field instead.
+  const visualAnchor = anchor.matches?.('input, select, textarea')
+    ? anchor.closest?.('.ui-dropdown-control') || anchor : anchor;
   const previous = triggerAnchorBindings.get(surface);
   if (previous && previous.anchor !== anchor) clearTriggerAnchor(surface);
   const contextOwner = anchor.closest?.('.trigger-anchor-surface, .shell-main-surface, .settings-outlet');
@@ -7114,6 +8009,7 @@ function syncTriggerAnchor(surface, anchor) {
   const contextChanged = surface.dataset.triggerAnchorContext !== anchorContext;
   if (contextChanged) surface.dataset.triggerAnchorContext = anchorContext;
   if (anchor.dataset.triggerAnchorContext !== anchorContext) anchor.dataset.triggerAnchorContext = anchorContext;
+  if (visualAnchor.dataset.triggerAnchorContext !== anchorContext) visualAnchor.dataset.triggerAnchorContext = anchorContext;
   activateTriggerSurface(surface, () => {
     surface.hidden = true;
     anchor.setAttribute?.('aria-expanded', 'false');
@@ -7133,7 +8029,32 @@ function syncTriggerAnchor(surface, anchor) {
     bounds = { left: bounds.left - transform.m41, right: bounds.right - transform.m41,
       top: bounds.top - transform.m42, bottom: bounds.bottom - transform.m42 };
   }
-  const geometry = getTriggerAnchorGeometry(anchor.getBoundingClientRect(), bounds);
+  const anchorBounds = visualAnchor.getBoundingClientRect();
+  // The joining line's box depends on the edge, so the edge is applied before it is read.
+  const edge = getTriggerAnchorEdge(anchorBounds, bounds);
+  if (surface.dataset.triggerAnchorEdge !== edge) surface.dataset.triggerAnchorEdge = edge;
+  const anchorStyle = globalThis.getComputedStyle?.(visualAnchor);
+  const lineStyle = globalThis.getComputedStyle?.(surface, '::after');
+  // Lengths keyed by side, from the style properties `properties` names per side.
+  const lengths = (style, properties) => {
+    const values = {};
+    for (const [side, property] of Object.entries(properties)) {
+      const value = Number.parseFloat(style?.[property]);
+      if (Number.isFinite(value)) values[side] = value;
+    }
+    return values;
+  };
+  const borderWidths = { top: 'borderTopWidth', right: 'borderRightWidth', bottom: 'borderBottomWidth', left: 'borderLeftWidth' };
+  const anchorBorders = lengths(anchorStyle, borderWidths);
+  // The line box's computed sides include the device-pixel shift this sync wrote last time.
+  const line = lengths(lineStyle, { top: 'top', right: 'right', bottom: 'bottom', left: 'left' });
+  for (const side of ['left', 'right']) {
+    if (side in line) line[side] -= Number.parseFloat(surface.style.getPropertyValue?.(`--trigger-anchor-line-shift-${side}`)) || 0;
+  }
+  const geometry = getTriggerAnchorGeometry(anchorBounds, bounds, {
+    anchor: anchorBorders, surface: lengths(surfaceStyle, borderWidths), line,
+    scale: globalThis.devicePixelRatio,
+  });
   const renderedBackground = surfaceStyle?.backgroundColor?.trim();
   const surfaceBackground = renderedBackground
     && renderedBackground !== 'transparent'
@@ -7144,20 +8065,29 @@ function syncTriggerAnchor(surface, anchor) {
     : surfaceStyle?.getPropertyValue?.('--trigger-anchor-background')?.trim();
   if (surfaceBackground) {
     surface.style.setProperty('--trigger-anchor-background', surfaceBackground);
-    anchor.style.setProperty('--trigger-anchor-background', surfaceBackground);
+    visualAnchor.style.setProperty('--trigger-anchor-background', surfaceBackground);
   }
   if (anchor.matches?.('.search-field-button')) {
     if (surface.dataset.triggerAnchorSearch !== 'true') surface.dataset.triggerAnchorSearch = 'true';
   }
   else delete surface.dataset.triggerAnchorSearch;
-  if (!anchor.classList.contains('trigger-anchor-open')) anchor.classList.add('trigger-anchor-open');
- if (surface.dataset.triggerAnchorEdge !== geometry.edge) surface.dataset.triggerAnchorEdge = geometry.edge;
+  if (!visualAnchor.classList.contains('trigger-anchor-open')) visualAnchor.classList.add('trigger-anchor-open');
   if (surface.dataset.triggerAnchorSide !== geometry.side) surface.dataset.triggerAnchorSide = geometry.side;
-  if (anchor.dataset.triggerAnchorEdge !== geometry.edge) anchor.dataset.triggerAnchorEdge = geometry.edge;
-  for (const name of ['left', 'right', 'width', 'gap']) {
-    surface.style.setProperty(`--trigger-anchor-${name}`, `${geometry[name]}px`);
+  if (visualAnchor.dataset.triggerAnchorEdge !== geometry.edge) visualAnchor.dataset.triggerAnchorEdge = geometry.edge;
+  // Scroll and resize resynchronize often; only changed geometry is written.
+  const write = (element, name, length) => {
+    const value = `${length}px`;
+    if (element.style.getPropertyValue?.(`--trigger-anchor-${name}`) !== value) {
+      element.style.setProperty(`--trigger-anchor-${name}`, value);
+    }
+  };
+  for (const name of ['line', 'left', 'right', 'width', 'gap', 'side-left', 'side-right', 'line-shift-left', 'line-shift-right', 'line-shift-y']) {
+    write(surface, name, geometry[name]);
   }
-  anchor.style.setProperty('--trigger-anchor-gap', `${geometry.gap}px`);
+  // The trigger's ring sits on its border box, on device pixels, and reaches the panel's joining line.
+  write(visualAnchor, 'line', geometry.line);
+  write(visualAnchor, 'gap', geometry.reach);
+  for (const side of Object.keys(borderWidths)) write(visualAnchor, `inset-${side}`, geometry[`inset-${side}`]);
   if (previous?.anchor === anchor) return;
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => {
     if (surface.hidden || surface.getAttribute('aria-hidden') === 'true') clearTriggerAnchor(surface);
@@ -7169,9 +8099,10 @@ function syncTriggerAnchor(surface, anchor) {
     if (surface.hidden) { clearTriggerAnchor(surface); return; }
     syncTriggerAnchor(surface, anchor);
   }) : null;
-  triggerAnchorBindings.set(surface, { anchor, observer, resizeObserver });
+  triggerAnchorBindings.set(surface, { anchor, visualAnchor, observer, resizeObserver });
   if (resizeObserver) {
     resizeObserver.observe(anchor);
+    if (visualAnchor !== anchor) resizeObserver.observe(visualAnchor);
     resizeObserver.observe(surface);
     if (anchor.parentElement) resizeObserver.observe(anchor.parentElement);
   }
@@ -7212,10 +8143,23 @@ function installPanelSelectionBoundary() {
   if (panelSelectionBoundaryInstalled) return;
   panelSelectionBoundaryInstalled = true;
   let origin = null;
+  let originMarked = false;
   let gestureOrigin = null;
+  // The marker classes restyle the whole document (their rules reach every
+  // element), so they wait for a drag: a plain click never pays two full style
+  // passes (~100 ms each on a long Loose Tracks list).
+  const markOrigin = () => {
+    if (!origin || originMarked) return;
+    originMarked = true;
+    origin.classList.add('panel-selection-origin');
+    document.documentElement.classList.add('panel-text-selection-active');
+  };
   const release = () => {
-    origin?.classList.remove('panel-selection-origin');
-    document.documentElement.classList.remove('panel-text-selection-active');
+    if (originMarked) {
+      origin?.classList.remove('panel-selection-origin');
+      document.documentElement.classList.remove('panel-text-selection-active');
+    }
+    originMarked = false;
     origin = null;
   };
   const confine = () => {
@@ -7226,11 +8170,10 @@ function installPanelSelectionBoundary() {
     if (event.pointerType === 'touch') { gestureOrigin = null; return; }
     gestureOrigin = event.button === 0 ? event.target.closest?.('.trigger-anchor-surface, .artist-info-overlay, [role="dialog"], [role="menu"]') : null;
     origin = event.button === 0 ? event.target.closest?.('.artist-info-overlay, .trigger-anchor-surface, .album-track-table, [role=dialog]') : null;
-    if (origin) {
-      origin.classList.add('panel-selection-origin');
-      document.documentElement.classList.add('panel-text-selection-active');
-    }
   }, true);
+  document.addEventListener('pointermove', event => {
+    if (origin && !originMarked && (event.buttons & 1)) markOrigin();
+  }, { capture: true, passive: true });
   // A click generated by releasing a drag outside its starting surface is not
   // an outside-click dismissal or an activation of the background underneath.
   document.addEventListener('click', event => {
@@ -7264,6 +8207,7 @@ globalThis.document?.addEventListener?.('album-haven:surface-opening', event => 
 
 // The existing surface/modal owners remain authoritative. This adapter only
 // reserves a real backdrop gesture before any target or document handler sees it.
+const MOBILE_DISMISSIBLE_SURFACE_SELECTOR = '.shell-navigation-rail, .mobile-settings-drawer, .artist-family-panel, .gallery-anchored-menu';
 function getDismissibleForegroundSurface() {
   const modal = typeof getTopmostOpenModal === 'function' ? getTopmostOpenModal() : null;
   const isBackdrop = target => Boolean(modal && target === modal)
@@ -7273,7 +8217,18 @@ function getDismissibleForegroundSurface() {
   const anchor = owner && (triggerAnchorBindings.get(owner.surface)?.anchor || owner.anchor);
   if (owner && !owner.surface.hidden && (!modal || modal === owner.surface
       || modal.contains(owner.surface) || (anchor && modal.contains(anchor)))) {
-    return { surface: owner.surface, anchor, isBackdrop, dismiss() {
+    // On mobile a gallery tap outside an open side panel or dropdown only
+    // closes it; it must never also select or frame the album underneath.
+    // Always-visible surfaces (such as the view switcher) keep normal taps.
+    const mobileGalleryTapDismisses = !modal && typeof usesMobilePageLayout === 'function'
+      && usesMobilePageLayout()
+      && Boolean(owner.surface.matches?.(MOBILE_DISMISSIBLE_SURFACE_SELECTOR)
+        || owner.surface.classList?.contains('trigger-anchor-surface'));
+    return { surface: owner.surface, anchor,
+      isBackdrop: mobileGalleryTapDismisses
+        ? target => isBackdrop(target) || Boolean(target?.closest?.('#albums-scroll'))
+        : isBackdrop,
+      dismiss() {
       if (activeTriggerSurface !== owner) return;
       owner.close();
       if (anchor?.isConnected) anchor.focus?.({ preventScroll: true });
@@ -7351,11 +8306,6 @@ function createAnchoredSurfaceController() {
   };
 }
 
-function shouldDismissArtistInfoOverlay(config = {}) {
-  if (config.reason === 'scroll') return !config.scrollInsideOverlay;
-  return ['outside-pointer', 'escape', 'repeat-anchor'].includes(config.reason);
-}
-
 function observeArtistFamilyPanelBounds({ panel, player } = {}) {
   if (!panel || !player) return { disconnect() {} };
   const update = () => {
@@ -7400,13 +8350,12 @@ function observeArtistFamilyPanelBounds({ panel, player } = {}) {
 function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
   if (!surface || !anchor?.getBoundingClientRect) return;
   if (surface.matches?.('.artist-info-overlay') && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
-    ['top', 'left', 'right', 'max-width'].forEach(name => surface.style.removeProperty(name));
+    ['top', 'left', 'right', 'max-width', '--artist-info-panel-max-height', '--artist-info-body-max-height']
+      .forEach(name => surface.style.removeProperty(name));
     return;
   }
   const rect = anchor.getBoundingClientRect();
   surface.dataset.anchorEnvelope = align;
-  surface.style.setProperty?.('--gallery-anchor-width', `${Math.round(rect.width)}px`);
-  surface.style.setProperty?.('--gallery-anchor-height', `${Math.round(rect.height)}px`);
   surface.style.top = `${Math.round(rect.bottom - 1)}px`;
   if (align === 'left') {
     const galleryLeft = document.querySelector('[data-gallery-bar]')?.getBoundingClientRect().left ?? rect.left;
@@ -7421,6 +8370,135 @@ function positionGalleryAnchoredSurface(surface, anchor, align = 'right') {
   if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(surface, anchor);
 }
 
+function resolveCurrentGalleryAnchor(anchor, sectionKey = '') {
+  if (!anchor || anchor.isConnected !== false) return anchor;
+  const resolvedSectionKey = sectionKey
+    || anchor.closest?.('[data-virtual-section-key]')?.dataset.virtualSectionKey;
+  if (!resolvedSectionKey) return anchor;
+  const section = Array.from(document.querySelectorAll?.('[data-virtual-section-key]') || [])
+    .find(candidate => candidate.dataset.virtualSectionKey === resolvedSectionKey);
+  return section?.querySelector?.('[data-artist-info-trigger]') || anchor;
+}
+
+function resolveVisibleGalleryArtistInfoAnchor(active, scroll) {
+  if (!active?.key?.startsWith?.('artist:')) return active?.anchor || null;
+  const artist = active.key.slice('artist:'.length);
+  const resolved = resolveCurrentGalleryAnchor(active.anchor, active.anchorSectionKey);
+  const candidates = [resolved, ...Array.from(document.querySelectorAll?.('[data-artist-info-trigger]') || [])]
+    .filter((candidate, index, all) => all.indexOf(candidate) === index
+      && String(candidate?.dataset?.artist || '') === artist
+      && isGalleryArtistInfoAnchorVisible(candidate, scroll));
+  return candidates.find(candidate => candidate.closest?.('.family-artist-header'))
+    || candidates[0]
+    || null;
+}
+
+function isGalleryAnchorVisible(anchor, scroll) {
+  if (!anchor || anchor.isConnected === false) return false;
+  const bounds = anchor?.getBoundingClientRect?.();
+  if (!bounds) return false;
+  const viewport = scroll?.getBoundingClientRect?.();
+  const top = Number(viewport?.top || 0);
+  const windowBottom = Number(window.innerHeight);
+  const bottom = Math.min(
+    Number(viewport?.bottom || (Number.isFinite(windowBottom) ? windowBottom : Number.POSITIVE_INFINITY)),
+    Number.isFinite(windowBottom) ? windowBottom : Number.POSITIVE_INFINITY,
+  );
+  return Number(bounds.bottom) > top && Number(bounds.top) < bottom;
+}
+
+function isGalleryArtistInfoAnchorVisible(anchor, scroll) {
+  if (anchor?.closest?.('[data-gallery-bar-instance="gallery"]')) {
+    const bounds = anchor.getBoundingClientRect?.();
+    return Boolean(bounds) && Number(bounds.bottom) > 0 && Number(bounds.top) < window.innerHeight
+      && galleryArtistSectionsRemainInView(anchor.dataset?.artist, scroll);
+  }
+  return isGalleryAnchorVisible(anchor, scroll);
+}
+
+// The header keeps naming an artist until the next label is completely hidden, by which time
+// that artist's albums can all be gone. Its header "i" then no longer stands for anything on
+// screen. Without rendered sections (no dividers) the header alone decides.
+function galleryArtistSectionsRemainInView(artist, scroll) {
+  const sections = artist && scroll?.querySelectorAll
+    ? Array.from(scroll.querySelectorAll(`[data-scroll-artist="${cssEscape(artist)}"]`))
+      .map(label => label.closest?.('.artist-section') || label)
+    : [];
+  if (!sections.length) return true;
+  const viewportTop = Number(scroll.getBoundingClientRect?.().top || 0);
+  return sections.some(section => Number(section.getBoundingClientRect?.().bottom) > viewportTop);
+}
+
+function constrainGalleryArtistInfoSurface(surface, anchor, viewportBottom) {
+  const body = surface?.querySelector?.('.artist-info-overlay__body');
+  const header = surface?.querySelector?.(':scope > header');
+  const anchorBounds = anchor?.getBoundingClientRect?.();
+  if (!body || !header || !anchorBounds || !Number.isFinite(viewportBottom)) return;
+  const panelHeight = Math.max(0, Math.floor(viewportBottom - Number(anchorBounds.bottom)));
+  surface.style.setProperty?.('--artist-info-panel-max-height', `${panelHeight}px`);
+  const bodyStyle = typeof getComputedStyle === 'function' ? getComputedStyle(body) : null;
+  const bodyChrome = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+    .reduce((total, property) => total + (parseFloat(bodyStyle?.[property]) || 0), 0);
+  const available = viewportBottom - Number(anchorBounds.bottom)
+    - Number(header.getBoundingClientRect?.().height || 0) - bodyChrome - 2;
+  surface.style.setProperty?.('--artist-info-body-max-height', `${Math.max(0, Math.floor(available))}px`);
+}
+
+// The artist info panel ends above a visible player.
+function getGalleryArtistInfoViewportBottom() {
+  const player = document.querySelector('[data-shell-slot="bottom_player"]');
+  const playerBounds = player?.getBoundingClientRect?.();
+  return player && !player.hidden && Number(playerBounds?.height || 0) > 0
+    ? Math.min(window.innerHeight, Number(playerBounds.top))
+    : window.innerHeight;
+}
+
+function revealGalleryArtistInfoSurface(surface, anchor) {
+  if (!surface?.matches?.('.artist-info-overlay')
+      || (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) return 0;
+  const scroll = document.getElementById('albums-scroll');
+  if (!scroll) return 0;
+  const viewportBottom = getGalleryArtistInfoViewportBottom();
+  surface.style?.removeProperty?.('--artist-info-panel-max-height');
+  surface.style?.removeProperty?.('--artist-info-body-max-height');
+  const requiredOffset = Math.max(0, Math.ceil(Number(surface.getBoundingClientRect?.().bottom || 0) - viewportBottom));
+  const anchorBounds = anchor?.getBoundingClientRect?.();
+  const scrollBounds = scroll.getBoundingClientRect?.();
+  const maximumOffset = anchorBounds && scrollBounds
+    ? Math.max(0, Math.floor(Number(anchorBounds.top) - Number(scrollBounds.top)))
+    : requiredOffset;
+  const offset = Math.min(requiredOffset, maximumOffset);
+  if (!offset) {
+    scroll.style?.removeProperty?.('--artist-info-reveal-space');
+    if (Number(surface.getBoundingClientRect?.().bottom || 0) > viewportBottom) {
+      constrainGalleryArtistInfoSurface(surface, anchor, viewportBottom);
+    }
+    return 0;
+  }
+  const currentRevealSpace = parseFloat(scroll.style?.getPropertyValue?.('--artist-info-reveal-space')) || 0;
+  const remainingScroll = Math.max(0,
+    Number(scroll.scrollHeight || 0) - Number(scroll.clientHeight || 0)
+    - Number(scroll.scrollTop || 0) - currentRevealSpace);
+  const revealSpace = Math.max(0, offset - remainingScroll);
+  if (revealSpace) scroll.style?.setProperty?.('--artist-info-reveal-space', `${Math.ceil(revealSpace)}px`);
+  else scroll.style?.removeProperty?.('--artist-info-reveal-space');
+  scroll.scrollTop += offset;
+  // The scroll event this reveal causes is not the user moving the gallery: it keeps the open-time fit.
+  const opening = galleryMainSurfaceController?.current?.();
+  if (opening?.surface === surface) opening.revealScrollTop = scroll.scrollTop;
+  positionGalleryAnchoredSurface(surface, anchor, 'left');
+  requestAnimationFrame(() => {
+    const active = galleryMainSurfaceController?.current?.();
+    const currentAnchor = resolveCurrentGalleryAnchor(anchor, active?.anchorSectionKey);
+    if (active?.surface === surface) active.anchor = currentAnchor;
+    positionGalleryAnchoredSurface(surface, currentAnchor, 'left');
+    if (Number(surface.getBoundingClientRect?.().bottom || 0) > viewportBottom) {
+      constrainGalleryArtistInfoSurface(surface, currentAnchor, viewportBottom);
+    }
+  });
+  return offset;
+}
+
 function positionArtistFamilyPanelEnvelope(panel, anchor) {
   if (!panel || !anchor?.getBoundingClientRect) return;
   const rect = anchor.getBoundingClientRect();
@@ -7428,12 +8506,7 @@ function positionArtistFamilyPanelEnvelope(panel, anchor) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   const panelTop = mobile ? rect.bottom - 1 : bar?.getBoundingClientRect?.().bottom;
   if (Number.isFinite(panelTop)) panel.style.top = `${Math.round(panelTop)}px`;
-  const top = Number.isFinite(panelTop) ? panelTop : panel.getBoundingClientRect?.().top;
-  panel.style.setProperty?.('--gallery-anchor-gap', `${Math.max(0, Math.round((top || rect.bottom) - rect.bottom))}px`);
   panel.dataset.anchorEnvelope = 'right';
-  panel.style.setProperty?.('--gallery-anchor-width', `${Math.round(rect.width)}px`);
-  panel.style.setProperty?.('--gallery-anchor-height', `${Math.round(rect.height)}px`);
-  panel.style.setProperty?.('--gallery-anchor-right', `${Math.max(0, Math.round(window.innerWidth - rect.right))}px`);
   if (typeof syncTriggerAnchor === 'function') syncTriggerAnchor(panel, anchor);
   galleryFamilyPanelObserver?.refresh?.();
 }
@@ -7628,6 +8701,109 @@ function ensureGalleryMainState() {
   return state.gallery.mainState;
 }
 
+function cacheGallerySourceTotals(categories, payload) {
+  if (typeof state === 'undefined' || !state?.gallery) return false;
+  const artistCount = Number(payload?.artist_count ?? payload?.artistCount);
+  const albumCount = Number(payload?.album_count ?? payload?.albumCount);
+  if (!Number.isFinite(artistCount) || !Number.isFinite(albumCount)) return false;
+  state.gallery.sourceTotalsByScope ||= {};
+  state.gallery.sourceTotalsByScope[gallerySourceScopeKey(categories)] = { artistCount, albumCount };
+  return true;
+}
+
+function cacheCurrentGallerySourceTotals() {
+  if (typeof state === 'undefined' || !state?.view) return false;
+  const categories = state.view.loaded_library_categories || state.view.visible_library_categories;
+  if (!Array.isArray(categories)) return false;
+  return cacheGallerySourceTotals(categories, state.view);
+}
+
+// While a source combination's totals are not yet published, ask again after 1 s, doubling to 4 s, six times at most.
+const PENDING_SOURCE_TOTALS_RETRY_DELAYS_MS = [1000, 2000, 4000, 4000, 4000, 4000];
+let pendingSourceTotalsRetry = null;
+
+// One armed retry. Only a retry continues the bounded wait at one inventory revision; a new revision starts it again.
+function schedulePendingSourceTotalsRetry(revision) {
+  if (pendingSourceTotalsRetry?.timer) return;
+  const attempt = pendingSourceTotalsRetry?.revision === revision ? pendingSourceTotalsRetry.attempt + 1 : 0;
+  const delay = PENDING_SOURCE_TOTALS_RETRY_DELAYS_MS[attempt];
+  if (delay === undefined) return;
+  const entry = { revision, attempt, timer: 0 };
+  entry.timer = scheduleBrowserTimeout(() => {
+    entry.timer = 0;
+    return prefetchGallerySourceTotalsForAllScopes();
+  }, delay);
+  pendingSourceTotalsRetry = entry;
+}
+
+function settlePendingSourceTotalsRetry() {
+  if (pendingSourceTotalsRetry?.timer && typeof clearBrowserTimeout === 'function') {
+    clearBrowserTimeout(pendingSourceTotalsRetry.timer);
+  }
+  pendingSourceTotalsRetry = null;
+}
+
+async function prefetchGallerySourceTotalsForAllScopes() {
+  if (typeof state === 'undefined' || !state?.gallery || !state?.view
+    || typeof fetch !== 'function') return false;
+  const currentRevision = Number(
+    state.status?.inventory_mutation_revision ?? state.view?.inventory_mutation_revision ?? 0,
+  );
+  if (Number.isSafeInteger(state.gallery.sourceTotalsRevision)
+    && state.gallery.sourceTotalsRevision !== currentRevision) {
+    state.gallery.sourceTotalsByScope = {};
+  }
+  cacheCurrentGallerySourceTotals();
+  const expectedKeys = [
+    '', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+    'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals',
+  ];
+  if (state.gallery.sourceTotalsRevision === currentRevision
+    && expectedKeys.every(key => state.gallery.sourceTotalsByScope?.[key])) return true;
+  if (state.gallery.pendingSourceTotalsRequest) return state.gallery.pendingSourceTotalsRequest;
+  const request = (async () => {
+    try {
+      const response = await fetch('/home-data?source_totals=1', {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return false;
+      const payload = await response.json();
+      const received = payload?.source_totals_by_scope;
+      const pending = (Array.isArray(payload?.pending_source_scopes) ? payload.pending_source_scopes : []).map(String);
+      const responseRevision = Number(payload?.inventory_mutation_revision);
+      const latestRevision = Number(
+        state.status?.inventory_mutation_revision ?? state.view?.inventory_mutation_revision ?? 0,
+      );
+      if (!Number.isSafeInteger(responseRevision) || responseRevision !== latestRevision
+        || !received || !expectedKeys.every((key) => {
+        const total = received[key];
+        return pending.includes(key) || (Number.isFinite(Number(total?.artist_count))
+          && Number.isFinite(Number(total?.album_count)));
+      })) return false;
+      // A pending scope keeps the current counts until its totals are published; then the final numbers show.
+      state.gallery.sourceTotalsByScope = Object.fromEntries(expectedKeys
+        .filter(key => !pending.includes(key))
+        .map((key) => [key, {
+          artistCount: Number(received[key].artist_count),
+          albumCount: Number(received[key].album_count),
+        }]));
+      state.gallery.sourceTotalsRevision = responseRevision;
+      applyGallerySourceTotalsSummary();
+      if (pending.length) schedulePendingSourceTotalsRetry(responseRevision);
+      else settlePendingSourceTotalsRetry();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (state.gallery.pendingSourceTotalsRequest === request) {
+        state.gallery.pendingSourceTotalsRequest = null;
+      }
+    }
+  })();
+  state.gallery.pendingSourceTotalsRequest = request;
+  return request;
+}
+
 function syncGalleryMainStateFromView(previousView = {}, nextView = {}) {
   const mainState = ensureGalleryMainState();
   const selectionChanged = String(previousView.selected_artist || '') !== String(nextView.selected_artist || '');
@@ -7710,8 +8886,15 @@ function closeGalleryMainSurface(returnFocus = true, { immediate = false, reason
   const active = galleryMainSurfaceController?.current?.();
   if (!active) return false;
   active.closedReason = reason;
+  if (!immediate && active.surface.classList?.contains?.('is-mobile-artist-dialog') && typeof runBottomSheetExit === 'function'
+      && runBottomSheetExit(active.surface, () => {
+        if (galleryMainSurfaceController.current?.() === active) closeGalleryMainSurface(returnFocus, { immediate: true, reason });
+      }, { backdrop: document.querySelector?.('.mobile-artist-info-backdrop') })) return true;
   const slidingPanel = active.surface.matches?.('.artist-family-panel, .mobile-settings-drawer') === true;
-  if (active.surface.matches?.('.artist-info-overlay') && typeof syncMobileArtistInfoDialog === 'function') syncMobileArtistInfoDialog(active.surface, false);
+  if (active.surface.matches?.('.artist-info-overlay')) {
+    document.getElementById('albums-scroll')?.style?.removeProperty?.('--artist-info-reveal-space');
+    if (typeof syncMobileArtistInfoDialog === 'function') syncMobileArtistInfoDialog(active.surface, false);
+  }
   if (active.key === 'search-suggestions' && state.ui) {
     state.ui.recentSearchPopoverOpen = false;
     state.ui.recentSearchActiveIndex = -1;
@@ -7769,10 +8952,10 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(surface, () => {
     if (galleryMainSurfaceController.current()?.surface === surface) closeGalleryMainSurface(false);
   }, { anchor });
-  const scroll = key.startsWith('artist:') ? document.getElementById('albums-scroll') : null;
   galleryMainSurfaceController.activate({ key, anchor, surface,
+    anchorSectionKey: anchor.closest?.('[data-virtual-section-key]')?.dataset.virtualSectionKey || null,
     familyContextKey: key === 'artist-family' ? getGalleryFamilyContextKey() : null,
-    openingScrollPosition: scroll ? { top: scroll.scrollTop, left: scroll.scrollLeft } : null });
+    openingQuery: String((typeof state === 'undefined' ? '' : state.view?.query) || '').trim() });
   anchor.setAttribute('aria-expanded', 'true');
   surface.hidden = false;
   if (surface.matches?.('.artist-family-panel, .mobile-settings-drawer')) {
@@ -7783,7 +8966,10 @@ function openGalleryMainSurface(key, anchor, surface, align = 'right') {
   surface.setAttribute?.('aria-hidden', 'false');
   if (surface.matches?.('.mobile-settings-drawer')) {
     surface.style.top = `${Math.max(0, Math.round(document.querySelector('#app-shell .app-bar').getBoundingClientRect().bottom))}px`;
-  } else if (surface.matches?.('.gallery-anchored-menu, .artist-info-overlay')) positionGalleryAnchoredSurface(surface, anchor, align);
+  } else if (surface.matches?.('.gallery-anchored-menu, .artist-info-overlay')) {
+    positionGalleryAnchoredSurface(surface, anchor, align);
+    if (surface.matches?.('.artist-info-overlay')) revealGalleryArtistInfoSurface(surface, anchor);
+  }
   if (surface.matches?.('.artist-family-panel')) positionArtistFamilyPanelEnvelope(surface, anchor);
   if (surface.matches?.('.artist-info-overlay') && typeof syncMobileArtistInfoDialog === 'function') syncMobileArtistInfoDialog(surface, true);
   if (shouldFocusGalleryMainSurface(key)) focusGalleryMainSurface(surface);
@@ -7815,7 +9001,8 @@ function updateGalleryMainControls() {
   if (!hasSelectedArtist && galleryMainSurfaceController?.current?.()?.key === 'artist-family') {
     closeGalleryMainSurface(false);
   }
-  if (galleryMainSurfaceController?.current?.()?.key === 'album-types'
+  // The compact family count is independent of the deferred track payload.
+  if (hasSelectedArtist || String(state.view.query || '').trim() || galleryMainSurfaceController?.current?.()?.key === 'album-types'
       || document.getElementById?.('gallery-album-types-menu')?.hidden === false) {
     hydrateDeferredNonAlbumTracksForAlbumTypes();
   }
@@ -7832,8 +9019,18 @@ function updateGalleryMainControls() {
     button.setAttribute('aria-pressed', mainState.showFeaturedOn === false ? 'false' : 'true');
     button.disabled = false;
   });
-  document.querySelectorAll('[data-gallery-split-albums]').forEach((button) => {
-    button.setAttribute('aria-pressed', mainState.showSplitAlbums === false ? 'false' : 'true');
+  const splitMode = mainState.splitAlbums;
+  // Shown only when the discography in view has a split album, or a non-default position needs undoing.
+  const hasSplitAlbums = splitMode !== 'show' || [state.view.primary_artist_groups, state.view.family_artist_groups, state.view.artist_groups]
+    .some((groups) => (Array.isArray(groups) ? groups : []).some((group) => (group?.albums || []).some((album) => isGallerySplitAlbum(album))));
+  document.querySelectorAll('[data-gallery-split-albums]').forEach((control) => {
+    const position = GALLERY_SPLIT_ALBUM_MODES.indexOf(splitMode);
+    control.hidden = !hasSplitAlbums;
+    control.dataset.switchPosition = String(position);
+    control.setAttribute('aria-valuenow', String(position));
+    control.setAttribute('aria-valuetext', GALLERY_SPLIT_ALBUM_LABELS[splitMode]);
+    const label = control.querySelector?.('[data-gallery-split-albums-label]');
+    if (label) label.textContent = GALLERY_SPLIT_ALBUM_LABELS[splitMode];
   });
   document.querySelectorAll('[data-gallery-view-choice]').forEach((button) => {
     button.classList.toggle('is-active', button.dataset.galleryViewChoice === mainState.view);
@@ -7850,12 +9047,49 @@ function updateGalleryMainControls() {
     button.disabled = !preferenceArtist;
   });
   document.querySelectorAll('[data-open-non-album-tracks]').forEach((button) => {
-    const enabled = Boolean(button.dataset.libraryWide === '1' && state.view?.non_album_tracks_deferred) || getVisibleNonAlbumTracks({
-      libraryWide: button.dataset.libraryWide === '1',
-    }).length > 0;
+    // Library-wide Loose Tracks is a navigation destination: always pressable (an empty library shows its empty state).
+    const libraryWide = button.dataset.libraryWide === '1';
+    const selectedArtist = String(state.view?.selected_artist || '').trim();
+    const explicitArtist = Boolean(selectedArtist)
+      && String(state.view?.search_context?.selected_artist_source || '').trim() !== 'auto_top_match';
+    if (!libraryWide) {
+      button.hidden = !explicitArtist;
+      if (button.hidden) {
+        button.disabled = true;
+        button.setAttribute('aria-disabled', 'true');
+        button.dataset.searchMatch = 'false';
+        button.setAttribute('aria-description', '');
+        return;
+      }
+    }
+    const pendingArtist = String(state.ui?.pendingSidebarSelectedArtist || '').trim();
+    const artistSelectionPending = Boolean(pendingArtist && pendingArtist !== selectedArtist);
+    const artistFamily = !libraryWide && selectedArtist;
+    const familyCountReady = artistFamily
+      && !artistSelectionPending
+      && typeof hasHydratedArtistNonAlbumAvailability === 'function'
+      && hasHydratedArtistNonAlbumAvailability();
+    const scopePending = libraryWide
+      ? !hasHydratedLibraryNonAlbumTracks()
+      : Boolean(state.view?.non_album_tracks_deferred);
+    const enabled = libraryWide || (artistFamily
+      ? familyCountReady && Number(state.view.non_album_track_count) > 0
+      : scopePending || getVisibleNonAlbumTracks({ libraryWide }).length > 0);
     button.disabled = !enabled;
     button.setAttribute('aria-disabled', enabled ? 'false' : 'true');
+    const matches = !artistFamily
+      && typeof hasNonAlbumSearchMatches === 'function'
+      && hasNonAlbumSearchMatches({ libraryWide: libraryWide || !selectedArtist });
+    button.dataset.searchMatch = String(Boolean(matches));
+    button.setAttribute('aria-description', matches ? 'Contains tracks matching your search' : '');
   });
+  // On a phone, Loose Tracks is a tab of the Artists panel; it carries the same search dot.
+  const mobileLooseTracks = document.querySelector('.mobile-artists-mode-button[data-navigation-mode="collections"]');
+  if (mobileLooseTracks) {
+    const matches = typeof hasNonAlbumSearchMatches === 'function' && hasNonAlbumSearchMatches({ libraryWide: true });
+    mobileLooseTracks.dataset.searchMatch = String(Boolean(matches));
+    mobileLooseTracks.setAttribute('aria-description', matches ? 'Contains tracks matching your search' : '');
+  }
   const viewCluster = document.querySelector('[data-gallery-view-cluster]');
   if (viewCluster) {
     viewCluster.querySelectorAll('[data-gallery-view-choice]').forEach(button => {
@@ -7879,10 +9113,26 @@ function updateGalleryMainControls() {
 }
 
 function hydrateDeferredNonAlbumTracksForAlbumTypes() {
-  if (!state.view?.non_album_tracks_deferred || typeof hydrateDeferredNonAlbumTracks !== 'function') return;
-  void hydrateDeferredNonAlbumTracks({ libraryWide: true }).catch(error => {
-    console.warn('[AlbumHaven][Gallery] Failed to load non-album tracks.', error);
-  });
+  const searching = Boolean(String(state.view?.query || '').trim());
+  const artistSelected = Boolean(String(state.view.selected_artist || '').trim());
+  const warn = error => console.warn('[AlbumHaven][Gallery] Failed to load non-album tracks.', error);
+  if (artistSelected) {
+    if (typeof hydrateArtistNonAlbumAvailability === 'function') {
+      void hydrateArtistNonAlbumAvailability().catch(warn);
+    }
+  }
+  if (artistSelected && !searching) {
+    return;
+  }
+  if ((!state.view?.non_album_tracks_deferred && !searching) || typeof hydrateDeferredNonAlbumTracks !== 'function') return;
+  void hydrateDeferredNonAlbumTracks({ libraryWide: searching || !artistSelected }).catch(warn);
+  // A search probes library-wide loose tracks for its match indicator; the open menu's artist
+  // button still needs that artist's own loose tracks to know whether it has any.
+  const menuOpen = galleryMainSurfaceController?.current?.()?.key === 'album-types'
+    || document.getElementById?.('gallery-album-types-menu')?.hidden === false;
+  if (searching && artistSelected && menuOpen && state.view.non_album_tracks_deferred) {
+    void hydrateDeferredNonAlbumTracks({ libraryWide: false }).catch(warn);
+  }
 }
 
 function buildGalleryFamilyPanelBody() {
@@ -7953,13 +9203,7 @@ function renderGalleryFamilyPanelBody(panelBody, html) {
 function syncGalleryBarSearchVisibility() {
   const bar = document.querySelector?.('[data-gallery-bar-instance="gallery"]');
   if (!bar) return;
-  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) { bar.hidden = false; return; }
-  const draftQuery = String(state.ui?.searchDraftQuery || '').trim();
-  const committedQuery = String(state.view?.query || '').trim();
-  const selectedArtist = String(state.view?.selected_artist || '').trim();
-  bar.hidden = selectedArtist
-    ? Boolean(draftQuery) && draftQuery !== committedQuery
-    : Boolean(draftQuery || committedQuery);
+  bar.hidden = false;
 }
 
 // Scroll-independent bar inputs from the last full chrome update, keyed by the
@@ -8043,10 +9287,16 @@ function findGalleryMainContextSection(threshold) {
   return null;
 }
 
+// A hidden gallery (a mobile page covers it) reads scrollTop 0; its bar keeps the context it had
+// until the gallery shows again and its scroll position resolves the context.
+function isGalleryScrollHidden(scroll) {
+  return scroll.getClientRects?.().length === 0;
+}
+
 function updateGalleryMainScrollContext() {
   const bar = document.querySelector('[data-gallery-bar-instance="gallery"]');
   const scroll = document.getElementById('albums-scroll');
-  if (!bar || !scroll) return;
+  if (!bar || !scroll || isGalleryScrollHidden(scroll)) return;
   if (!galleryMainChromeInputs || !galleryMainChromeTokenMatches(galleryMainChromeInputs.token)) {
     updateGalleryMainChrome();
     return;
@@ -8060,6 +9310,12 @@ function updateGalleryMainScrollContext() {
 }
 
 function updateGalleryMainChrome() {
+  // A new search replaces the artist an open info panel describes; the panel stays open within its own search.
+  const activeSurface = galleryMainSurfaceController?.current?.();
+  if (activeSurface?.surface?.matches?.('.artist-info-overlay')
+      && (activeSurface.openingQuery ?? '') !== String(state.view.query || '').trim()) {
+    closeGalleryMainSurface(false);
+  }
   const bar = document.querySelector('[data-gallery-bar-instance="gallery"]');
   const scroll = document.getElementById('albums-scroll');
   if (!bar || !scroll) return;
@@ -8069,6 +9325,7 @@ function updateGalleryMainChrome() {
   const primaryArtist = String(state.view.selected_artist || '').trim();
   const sections = getGalleryMainContextSections();
   const hasFamily = hasGalleryArtistFamily();
+  cacheCurrentGallerySourceTotals();
   // Without a selected artist the summary counts distinct loaded albums; those
   // counts are kept so a root page append can extend them.
   const loadedTotals = primaryArtist
@@ -8076,7 +9333,13 @@ function updateGalleryMainChrome() {
     : countGalleryLoadedAlbums({ artistCount: 0, albumKeys: new Map(), unkeyedCount: 0 }, model.groups, 1);
   const summaryTotals = loadedTotals
     ? resolveGalleryLoadedSummaryTotals(loadedTotals)
-    : resolveGallerySummaryTotals(state.view, model.totals, state.gallery.mainState, model.groups);
+    : resolveGallerySummaryTotals(
+      state.view,
+      model.totals,
+      state.gallery.mainState,
+      model.groups,
+      state.gallery.sourceTotalsByScope,
+    );
   const contextInputs = {
     primaryArtist,
     artistCount: summaryTotals.artistCount,
@@ -8085,7 +9348,9 @@ function updateGalleryMainChrome() {
     artist_musicbrainz: model.groups.find((group) => galleryMainGroupArtist(group) === primaryArtist)?.artist_musicbrainz || null,
   };
   galleryMainChromeInputs = { token: galleryMainChromeToken(), context: contextInputs, loadedTotals };
-  renderGalleryMainContext(bar, resolveGalleryBarContext({ ...contextInputs, scrollTop: scroll.scrollTop, groups: sections }));
+  if (!isGalleryScrollHidden(scroll)) {
+    renderGalleryMainContext(bar, resolveGalleryBarContext({ ...contextInputs, scrollTop: scroll.scrollTop, groups: sections }));
+  }
   updateGalleryFamilyPanelChrome(primaryArtist);
 }
 
@@ -8110,7 +9375,23 @@ function resolveGalleryLoadedSummaryTotals(loadedTotals) {
   return resolveGallerySummaryTotals(state.view, {
     artistCount: loadedTotals.artistCount,
     albumCount: loadedTotals.albumKeys.size + loadedTotals.unkeyedCount,
-  }, state.gallery.mainState);
+  }, state.gallery.mainState, undefined, state.gallery.sourceTotalsByScope);
+}
+
+// Background source totals change only the bar's summary numbers, so they never re-filter,
+// re-count or redraw the gallery chrome. While a foreground view request (a search) is in
+// flight they leave the bar alone: its response's chrome update reads the cached totals.
+function applyGallerySourceTotalsSummary() {
+  const inputs = galleryMainChromeInputs;
+  if (!inputs?.loadedTotals || !isGalleryMainChromeCurrent()) return;
+  if (state.busy) {
+    galleryMainChromeInputs = null;
+    return;
+  }
+  const { artistCount, albumCount } = resolveGalleryLoadedSummaryTotals(inputs.loadedTotals);
+  if (artistCount === inputs.context.artistCount && albumCount === inputs.context.albumCount) return;
+  inputs.context = { ...inputs.context, artistCount, albumCount };
+  updateGalleryMainScrollContext();
 }
 
 function isGalleryMainChromeCurrent() {
@@ -8146,6 +9427,7 @@ function renderGalleryMainContext(bar, context) {
   const name = bar.querySelector('[data-gallery-context-name]');
   const summary = bar.querySelector('[data-gallery-context-summary]');
   const metadata = bar.querySelector('[data-gallery-context-metadata]');
+  const mobileSummary = bar.querySelector('[data-gallery-context-mobile-summary]');
   const oldInfo = bar.querySelector('[data-artist-info-trigger]');
   const inlineDivider = bar.querySelector('[data-gallery-context-artist-divider]');
   const inlineTotal = bar.querySelector('[data-gallery-context-inline-total]');
@@ -8155,6 +9437,10 @@ function renderGalleryMainContext(bar, context) {
   if (metadata) {
     metadata.hidden = true;
     metadata.innerHTML = '';
+  }
+  if (mobileSummary) {
+    mobileSummary.hidden = true;
+    mobileSummary.innerHTML = '';
   }
   if (inlineDivider) inlineDivider.hidden = true;
   if (inlineTotal) {
@@ -8167,20 +9453,20 @@ function renderGalleryMainContext(bar, context) {
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
-    summary.textContent = `${galleryMainPlural(context.artistCount, 'artist')} · ${galleryMainPlural(context.albumCount, 'album')}`;
+    summary.textContent = context.artistCount == null || context.albumCount == null
+      ? ''
+      : `${galleryMainPlural(context.artistCount, 'artist')} · ${galleryMainPlural(context.albumCount, 'album')}`;
     oldInfo?.remove();
   } else {
-    // Artist: "Name (i) • N albums" on the title line, the pills on the second line.
     name.textContent = galleryArtistDisplayName(context.artist, context.artist_musicbrainz);
-    summary.hidden = true;
-    summary.textContent = '';
-    if (inlineTotal) {
-      inlineTotal.hidden = false;
-      inlineTotal.textContent = galleryMainPlural(context.albumCount, 'album');
-    }
+    summary.innerHTML = buildGalleryArtistSummaryHtml(context.albumCount, context.artist_musicbrainz);
     if (metadata) {
       metadata.hidden = false;
       metadata.innerHTML = buildGalleryArtistMetadataHtml(context.artist_musicbrainz);
+    }
+    if (mobileSummary) {
+      mobileSummary.hidden = false;
+      mobileSummary.innerHTML = buildGalleryArtistMobileSummaryHtml(context.albumCount, context.artist_musicbrainz);
     }
     if (!oldInfo) name.insertAdjacentHTML('afterend', `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(context.artist)}" aria-label="Information about ${escapeHtml(context.artist)}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`);
     else {
@@ -8188,6 +9474,7 @@ function renderGalleryMainContext(bar, context) {
       oldInfo.setAttribute('aria-label', `Information about ${context.artist}`);
     }
   }
+  syncGalleryBarNameFit(bar, name);
   // A view the server could not be reached for has no counts to give, only its name.
   if (state.ui?.galleryUnreachable) {
     summary.hidden = true;
@@ -8234,14 +9521,39 @@ function positionGalleryFamilyPanel(bar) {
   }
 }
 
-function transitionGalleryMain(action) {
+function transitionGalleryMain(action, options = {}) {
+  cacheCurrentGallerySourceTotals();
   const previousView = ensureGalleryMainState().view;
   const nextState = applyGalleryClientTransition({ state: state.gallery.mainState, action, location: window.location, history: window.history });
   // Loose-track payloads have no per-track source provenance. Refresh their
   // authoritative scope on both hide and show; scope mismatch blocks stale edits.
   const sourcesChanged = action.type === 'toggle-source' || action.type === 'show-all-sources';
   const hydrationCategories = sourcesChanged ? activeGallerySourceCategories(nextState) : null;
+  if (hydrationCategories) {
+    state.gallery.pendingSourceHydrationCategories = hydrationCategories;
+  }
+  const sourceTotalsCurrent = state.gallery.sourceTotalsRevision === Number(
+    state.status?.inventory_mutation_revision ?? state.view?.inventory_mutation_revision ?? 0,
+  );
+  if (sourcesChanged && options.sourceTotalsResolved !== true
+    && (!sourceTotalsCurrent
+      || !state.gallery.sourceTotalsByScope?.[gallerySourceScopeKey(hydrationCategories)])) {
+    return Promise.resolve(prefetchGallerySourceTotalsForAllScopes())
+      .then((resolved) => {
+        if (resolved) return transitionGalleryMain(action, { sourceTotalsResolved: true });
+        if (gallerySourceScopesEqual(
+          state.gallery.pendingSourceHydrationCategories,
+          hydrationCategories,
+        )) state.gallery.pendingSourceHydrationCategories = null;
+        return false;
+      });
+  }
   state.gallery.mainState = nextState;
+  if (hydrationCategories && gallerySourceScopesEqual(
+    state.gallery.pendingSourceHydrationCategories,
+    hydrationCategories,
+  )) state.gallery.pendingSourceHydrationCategories = null;
+  if (sourcesChanged) prefetchGallerySourceTotalsForAllScopes();
   if (action.type === 'set-view') {
     state.view.gallery_display_mode = nextState.view;
     persistCurrentGalleryDisplayPreferences(state.view);
@@ -8251,6 +9563,9 @@ function transitionGalleryMain(action) {
     // A tree a tree click kept lists the old sources; the refresh below brings the scoped one.
     state.gallery.sidebarArtistsOverride = null;
     state.gallery.sidebarShowAllArtistsOverride = null;
+    const sourcesHref = window.location?.href && typeof window.history?.pushState === 'function'
+      ? gallerySourcesLocationHref(window.location.href, nextState) : null;
+    if (sourcesHref) window.history.pushState(window.history.state, '', sourcesHref);
   }
   if (previousView !== state.gallery.mainState.view && virtualGrid) virtualGrid.lastKey = '';
   renderArtistGroups({ preserveScroll: true, preserveAbsoluteScroll: previousView === nextState.view });
@@ -8269,7 +9584,10 @@ function transitionGalleryMain(action) {
       preserveSidebarState: false,
       revealSidebarSelection: true,
       preserveGalleryBrowseLocationState: true,
-      skipPendingViewTransition: true,
+      // Loaded albums may not cover the new sources; load instead of flashing an empty Library.
+      showViewTransition: getFilteredGalleryMainModel().totals.albumCount === 0,
+      transitionDetail: 'Loading the selected sources...',
+      keepGalleryBar: true,
     });
   }
 }
@@ -8305,6 +9623,7 @@ function buildGalleryArtistIdentitiesHtml(artistMusicBrainz) {
 }
 
 function renderGalleryArtistInfo(anchor) {
+  if (!anchor) return null;
   const artist = String(anchor.dataset.artist || '').trim();
   const group = findGalleryMainGroup(artist) || {};
   const overlay = document.querySelector('[data-artist-info-overlay]');
@@ -8314,7 +9633,7 @@ function renderGalleryArtistInfo(anchor) {
   // The text always ends with the full-page control; it stays disabled until artist pages exist.
   const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">${GALLERY_ARTIST_FULL_PAGE_LABEL}</button>`;
   const links = buildGalleryArtistExternalLinksHtml(group.artist_musicbrainz, artist);
-  const metadata = buildGalleryArtistMetadataHtml(group.artist_musicbrainz);
+  const metadata = buildGalleryArtistInfoMetadataHtml(group.artist_musicbrainz);
   // Matched under another name ("3 Crows" on Chris Buck): the MusicBrainz name is the
   // title, and the tag is named beside the links (display only).
   const displayName = galleryArtistDisplayName(artist, group.artist_musicbrainz);
@@ -8403,6 +9722,25 @@ function openGalleryArtistInfo(anchor) {
   if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
 }
 
+// A click or drag release on the track picks the nearest position; elsewhere on the row it steps right, wrapping.
+// Owner (11-08): every click, on the knob, the track or the label, moves to the next position in the cycle
+// Show -> Separate -> Hide -> Show, so three clicks visit every position once.
+function resolveSplitAlbumsSwitchMode() {
+  const current = Math.max(0, GALLERY_SPLIT_ALBUM_MODES.indexOf(ensureGalleryMainState().splitAlbums));
+  return GALLERY_SPLIT_ALBUM_MODES[(current + GALLERY_SPLIT_ALBUM_MODES.length - 1) % GALLERY_SPLIT_ALBUM_MODES.length];
+}
+
+function handleSplitAlbumsSwitchKeydown(event) {
+  if (!event.target?.closest?.('[data-gallery-split-albums]')) return false;
+  const current = GALLERY_SPLIT_ALBUM_MODES.indexOf(ensureGalleryMainState().splitAlbums);
+  const next = { ArrowLeft: current - 1, ArrowDown: current - 1, ArrowRight: current + 1, ArrowUp: current + 1, Home: 0, End: 2 }[event.key];
+  if (next === undefined) return false;
+  event.preventDefault();
+  const mode = GALLERY_SPLIT_ALBUM_MODES[Math.min(2, Math.max(0, next))];
+  if (mode !== GALLERY_SPLIT_ALBUM_MODES[current]) transitionGalleryMain({ type: 'set-split-albums', mode });
+  return true;
+}
+
 function handleGalleryMainClick(event) {
   if (event.target.closest?.('[data-close-mobile-artist-info]')) { event.preventDefault(); closeGalleryMainSurface(true); return true; }
   const source = event.target.closest?.('[data-gallery-source]');
@@ -8411,7 +9749,11 @@ function handleGalleryMainClick(event) {
   const featuredOn = event.target.closest?.('[data-gallery-featured-on]');
   if (featuredOn) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-featured-on' }); return true; }
   const splitAlbums = event.target.closest?.('[data-gallery-split-albums]');
-  if (splitAlbums) { event.preventDefault(); transitionGalleryMain({ type: 'toggle-split-albums' }); return true; }
+  if (splitAlbums) {
+    event.preventDefault();
+    transitionGalleryMain({ type: 'set-split-albums', mode: resolveSplitAlbumsSwitchMode() });
+    return true;
+  }
   const type = event.target.closest?.('[data-gallery-album-type]');
   if (type) { event.preventDefault(); return true; }
   const familyArtist = event.target.closest?.('[data-gallery-family-artist]');
@@ -8437,12 +9779,45 @@ function handleGalleryMainClick(event) {
     hydrateDeferredNonAlbumTracksForAlbumTypes();
     return true;
   }
+  // A mode button only shows its tree (owner rule); a page opens when an item of that tree is chosen.
+  const navigationMode = event.target.closest?.('[data-navigation-mode]');
+  if (navigationMode) {
+    event.preventDefault();
+    showLibraryNavigationTree(navigationMode.dataset.navigationMode === 'collections' ? 'collections' : 'artists');
+    return true;
+  }
   const nonAlbum = event.target.closest?.('[data-open-non-album-tracks]');
   if (nonAlbum) {
     event.preventDefault();
-    if (!nonAlbum.disabled && nonAlbum.getAttribute('aria-disabled') !== 'true') {
-      openNonAlbumModal({ libraryWide: nonAlbum.dataset.libraryWide === '1' });
+    const libraryWide = nonAlbum.dataset.libraryWide === '1';
+    const explicitArtist = Boolean(String(state.view?.selected_artist || '').trim())
+      && String(state.view?.search_context?.selected_artist_source || '').trim() !== 'auto_top_match';
+    if (!libraryWide && !explicitArtist) return true;
+    if (nonAlbum.disabled || nonAlbum.getAttribute('aria-disabled') === 'true') return true;
+    const open = () => {
+      openNonAlbumModal({
+        libraryWide,
+      });
+      // Choosing the tree item is the navigation: the phone drawer gives way to the page.
+      if (libraryWide && typeof closeArtistsDrawer === 'function' && typeof usesMobilePageLayout === 'function'
+        && usesMobilePageLayout()) closeArtistsDrawer();
+    };
+    const availabilityCurrent = libraryWide || (
+      typeof hasHydratedArtistNonAlbumAvailability === 'function' && hasHydratedArtistNonAlbumAvailability()
+    );
+    if (availabilityCurrent) {
+      if (libraryWide || Number(state.view?.non_album_track_count) > 0) open();
+      return true;
     }
+    // The enabled item's count was answered for an earlier inventory revision (a save or the status poll moved
+    // it): the click is never dropped. The count is read again for the current revision, then the page opens.
+    const artist = String(state.view?.selected_artist || '').trim();
+    Promise.resolve(typeof hydrateArtistNonAlbumAvailability === 'function' ? hydrateArtistNonAlbumAvailability() : 0)
+      .then((count) => {
+        if (Number(count) > 0 && String(state.view?.selected_artist || '').trim() === artist) open();
+        else if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+      })
+      .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read the loose track count.', error));
     return true;
   }
   if (event.target.closest?.('[data-gallery-customize-preview]')) { event.preventDefault(); return true; }
@@ -8454,6 +9829,7 @@ function handleGalleryMainClick(event) {
 function initGalleryMain() {
   if (typeof installPanelSelectionBoundary === 'function') installPanelSelectionBoundary();
   ensureGalleryMainState();
+  prefetchGallerySourceTotalsForAllScopes();
   galleryMainSurfaceController = createAnchoredSurfaceController();
   const panel = document.querySelector('[data-artist-family-panel]');
   const player = document.querySelector('[data-shell-slot="bottom_player"]');
@@ -8461,17 +9837,62 @@ function initGalleryMain() {
   galleryFamilyPanelObserver = observeArtistFamilyPanelBounds({ panel, player });
   const scroll = document.getElementById('albums-scroll');
   scroll?.addEventListener('scroll', () => {
-    const active = galleryMainSurfaceController?.current?.();
-    if (active?.key?.startsWith?.('artist:') && active.surface.getAttribute?.('aria-modal') !== 'true' && active.openingScrollPosition
-        && (scroll.scrollTop !== active.openingScrollPosition.top
-          || scroll.scrollLeft !== active.openingScrollPosition.left)) closeGalleryMainSurface(false, { reason: 'gallery-scroll' });
     if (galleryMainScrollFrame) return;
-    galleryMainScrollFrame = requestAnimationFrame(() => { galleryMainScrollFrame = 0; updateGalleryMainScrollContext(); });
+    galleryMainScrollFrame = requestAnimationFrame(() => {
+      galleryMainScrollFrame = 0;
+      // Scrolling only moves the bar's context; the full chrome update stays with view changes.
+      updateGalleryMainScrollContext();
+      const settled = galleryMainSurfaceController?.current?.();
+      if (settled?.key?.startsWith?.('artist:') && settled.surface.getAttribute?.('aria-modal') !== 'true') {
+        const previousAnchor = settled.anchor;
+        const artist = String(settled.key).slice('artist:'.length);
+        const nextAnchor = resolveVisibleGalleryArtistInfoAnchor(settled, scroll);
+        if (nextAnchor !== previousAnchor && String(nextAnchor?.dataset?.artist || '') === artist
+            && isGalleryArtistInfoAnchorVisible(nextAnchor, scroll)) {
+          previousAnchor?.setAttribute?.('aria-expanded', 'false');
+          nextAnchor.setAttribute?.('aria-expanded', 'true');
+          settled.anchor = nextAnchor;
+        }
+        if (String(settled.anchor?.dataset?.artist || '') === artist
+            && isGalleryArtistInfoAnchorVisible(settled.anchor, scroll)) {
+          // A panel following its divider "i" may pass behind the player, except on the reveal's
+          // own scroll. The header "i" does not move, so a panel it owns keeps fitting above the player.
+          const followsGallery = !settled.anchor.closest?.('[data-gallery-bar-instance="gallery"]');
+          if (!followsGallery || settled.revealScrollTop !== scroll.scrollTop) {
+            settled.revealScrollTop = null;
+            settled.surface.style?.removeProperty?.('--artist-info-panel-max-height');
+            settled.surface.style?.removeProperty?.('--artist-info-body-max-height');
+          }
+          positionGalleryAnchoredSurface(settled.surface, settled.anchor, 'left');
+          const viewportBottom = getGalleryArtistInfoViewportBottom();
+          if (!followsGallery && Number(settled.surface.getBoundingClientRect?.().bottom || 0) > viewportBottom) {
+            constrainGalleryArtistInfoSurface(settled.surface, settled.anchor, viewportBottom);
+          }
+        } else {
+          closeGalleryMainSurface(false);
+        }
+      }
+    });
   }, { passive: true });
+  window.addEventListener('album-haven:artist-tree-settled', updateGalleryMainChrome);
   window.addEventListener('resize', () => {
     updateGalleryMainChrome();
     const active = galleryMainSurfaceController?.current?.();
+    if (active?.surface?.matches?.('.artist-info-overlay')
+        && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) {
+      const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
+      if (!anchor) {
+        closeGalleryMainSurface(false);
+        return;
+      }
+      if (anchor !== active.anchor) {
+        active.anchor?.setAttribute?.('aria-expanded', 'false');
+        anchor.setAttribute?.('aria-expanded', 'true');
+        active.anchor = anchor;
+      }
+    }
     if (active?.surface?.matches?.('.gallery-anchored-menu, .artist-info-overlay')) positionGalleryAnchoredSurface(active.surface, active.anchor, active.key.startsWith('artist:') ? 'left' : 'right');
+    if (active?.surface?.matches?.('.artist-info-overlay')) revealGalleryArtistInfoSurface(active.surface, active.anchor);
     if (active?.surface?.matches?.('.artist-family-panel')) positionArtistFamilyPanelEnvelope(active.surface, active.anchor);
     if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
   });
@@ -8538,6 +9959,7 @@ function initGalleryMain() {
     }, true);
   }
   document.addEventListener('keydown', (event) => {
+    if (handleSplitAlbumsSwitchKeydown(event)) return;
     if (event.key === 'Escape' && galleryMainSurfaceController?.current?.()) {
       event.preventDefault();
       closeGalleryMainSurface(true);
@@ -8565,7 +9987,92 @@ function createGalleryFamilyPaintController(toggle) {
   };
 }
 
+// Non-artist mobile contexts may wrap long names. Artist headers first move controls
+// to the metadata row, then ellipsize only when the full title row still cannot fit.
+// Measure only when visible title content or window width changes, never on every scroll frame.
+function syncGalleryBarNameFit(bar, name) {
+  if (!bar?.classList || !name) return;
+  // A header painted before it is laid out (width 0) measures again once it has its size.
+  if (!bar.galleryNameFitObserver && typeof ResizeObserver === 'function') {
+    bar.galleryNameFitObserver = new ResizeObserver(() => {
+      const currentName = bar.querySelector?.('[data-gallery-context-name]');
+      if (currentName) syncGalleryBarNameFit(bar, currentName);
+    });
+    bar.galleryNameFitObserver.observe(bar);
+    // A button that appears later narrows the labels' line without resizing the bar.
+    const actions = bar.querySelector?.('.gallery-bar__actions');
+    if (actions) bar.galleryNameFitObserver.observe(actions);
+  }
+  // A hidden bar (a mobile page covers the gallery) has nothing to measure; its fitted rows stay
+  // as they were so the gallery is not shown with a shorter bar for a frame.
+  if (bar.getClientRects?.().length === 0) return;
+  const contextKind = String(bar.dataset.galleryContextKind || '');
+  const metadata = bar.querySelector?.('[data-gallery-context-metadata]')?.textContent || '';
+  const summary = bar.querySelector?.('[data-gallery-context-summary]')?.textContent || '';
+  const key = `${name.textContent}|${metadata}|${summary}|${window.innerWidth}|${bar.clientWidth}|${bar.querySelector?.('.gallery-bar__actions')?.clientWidth || 0}|${bar.querySelector?.('[data-artist-info-trigger]') ? 1 : 0}|${contextKind}`;
+  if (bar.dataset.galleryNameFitKey === key) return;
+  bar.dataset.galleryNameFitKey = key;
+  bar.classList.remove('is-name-wrapping');
+  bar.classList.remove('is-controls-below');
+  if (contextKind === 'artist' || contextKind === 'single-artist') {
+    if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-controls-below');
+    const fittedLabels = '.gallery-bar__summary .gallery-bar__artist-genre, '
+      + '[data-gallery-context-mobile-summary] :is(.gallery-bar__artist-country, .gallery-bar__artist-genre)';
+    Array.from(bar.querySelectorAll?.(fittedLabels) || []).forEach((pill) => { pill.hidden = false; });
+    // Owner (MOBILE-SETTINGS-HEADER 6, 2026-11-22): on every width a label that does not fit before the
+    // line's end is dropped whole, with every label after it; none is ever cut.
+    [
+      bar.querySelector?.('.gallery-bar__summary .gallery-bar__artist-genres'),
+      bar.querySelector?.('[data-gallery-context-mobile-summary]'),
+    ].filter((container) => container?.getClientRects?.().length).forEach((container) => {
+      const right = container.getBoundingClientRect().right;
+      let overflowed = false;
+      container.querySelectorAll('.gallery-bar__artist-country, .gallery-bar__artist-genre').forEach((pill) => {
+        overflowed = overflowed || pill.getBoundingClientRect().right > right + 1;
+        pill.hidden = overflowed;
+      });
+    });
+    return;
+  }
+  if (Number(window.innerWidth) > 900) return;
+  if (name.scrollWidth > name.clientWidth + 1) bar.classList.add('is-name-wrapping');
+}
+
 // END js/runtime/gallery-main-interactions.js
+
+// BEGIN js/runtime/running-line.js
+
+/* RunningLine: the one timing contract for text that pans when it overflows its row.
+   Every surface (player, compact player, gallery cards, track credits) measures with
+   resolveRunningLineMotion, sets --running-line-distance / --running-line-duration on the row
+   (applyRunningLineMotion), and animates its text with the shared `running-line-pan` keyframes
+   in base-layout.css. Speed is slow enough to read: 12 px/s while moving, holding at each end. */
+const RUNNING_LINE_SPEED_PX_PER_SECOND = 12;
+const RUNNING_LINE_MOVING_SHARE = 0.7; // running-line-pan holds 15% at each end.
+const RUNNING_LINE_MIN_DURATION_MS = 4000;
+
+function resolveRunningLineMotion({ scrollWidth, clientWidth } = {}) {
+  const distance = Math.max(0, Math.ceil((Number(scrollWidth) || 0) - (Number(clientWidth) || 0)));
+  if (distance <= 1) return { overflowing: false, distance: 0, durationMs: 0 };
+  const movingMs = (distance / RUNNING_LINE_SPEED_PX_PER_SECOND) * 1000;
+  return {
+    overflowing: true,
+    distance,
+    durationMs: Math.max(RUNNING_LINE_MIN_DURATION_MS, Math.round(movingMs / RUNNING_LINE_MOVING_SHARE)),
+  };
+}
+
+function applyRunningLineMotion(row, motion) {
+  row.style.setProperty('--running-line-distance', `${motion.distance}px`);
+  row.style.setProperty('--running-line-duration', `${motion.durationMs}ms`);
+}
+
+function clearRunningLineMotion(row) {
+  row.style.removeProperty('--running-line-distance');
+  row.style.removeProperty('--running-line-duration');
+}
+
+// END js/runtime/running-line.js
 
 // BEGIN js/runtime/compact-player-helpers.js
 
@@ -8622,16 +10129,6 @@ function buildCompactPlayerMetadataSummary(track) {
   const album = String(track?.album || '').trim();
   const song = artist && title ? `${artist} - ${title}` : artist || title;
   return song && album ? `${song} / ${album}` : song || album;
-}
-
-function resolveCompactPlayerMetadataRowMotion({ scrollWidth, clientWidth } = {}) {
-  const distance = Math.max(0, Math.ceil((Number(scrollWidth) || 0) - (Number(clientWidth) || 0)));
-  if (distance <= 1) return { overflowing: false, distance: 0, durationMs: 0 };
-  return {
-    overflowing: true,
-    distance,
-    durationMs: Math.max(3200, Math.round(distance * 24 + 1800)),
-  };
 }
 
 function useCompactPlayerRailMode({ style, behavior, artistTreeFolded } = {}) {
@@ -8705,7 +10202,6 @@ if (typeof module !== 'undefined' && module.exports) module.exports = {
   resolveCompactPlayerMotion,
   resolveCompactPlayerMetadataRevealDelay,
   buildCompactPlayerMetadataSummary,
-  resolveCompactPlayerMetadataRowMotion,
   didCompactPlayerDrag,
   clampCompactPlayerPosition,
   createCompactPlayerSessionPosition,
@@ -10506,7 +12002,7 @@ function handleStreamingControl(message) {
     return;
   }
   if (message.type === 'handover-done') {
-    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover();
+    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover(message.takenOver === true);
     return;
   }
   // Another client of this account took playback: what plays is read now, not at the next heartbeat.
@@ -13598,7 +15094,10 @@ function getArtistsDrawerNavigationContentKind(view = state.view || {}) {
 }
 
 function canUseArtistsDrawerForCurrentView() {
-  return getArtistsDrawerNavigationContentKind() === 'artists_sidebar';
+  const contentKind = getArtistsDrawerNavigationContentKind();
+  return contentKind === 'artists_sidebar'
+    || (contentKind === 'custom_collections'
+      && document.getElementById('shell-navigation-rail')?.getAttribute('data-library-navigation-mode') === 'artists');
 }
 
 function isArtistsDrawerMobileViewport() {
@@ -13630,6 +15129,7 @@ function syncArtistsDrawerVisibility() {
     rail.inert = isDrawerVisible && !isOpen;
     const mobileLibraryButton = document.getElementById('mobile-library-button');
     mobileLibraryButton?.setAttribute('aria-expanded', String(isOpen));
+    document.getElementById('mobile-page-library-button')?.setAttribute('aria-expanded', String(isOpen));
     if (isOpen) {
       mobileLibraryButton?.removeAttribute('data-search-results');
       mobileLibraryButton?.removeAttribute('aria-description');
@@ -13764,6 +15264,9 @@ function openArtistsDrawer() {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(rail, () => closeArtistsDrawer({ restoreFocus: false }), { anchor: document.getElementById('mobile-library-button') || document.getElementById('artists-drawer-button') });
   state.ui.artistsDrawerOpen = true;
   syncArtistsDrawerVisibility();
+  // REC-007 / MOBILE-EMPTY-SEARCH: a selection the closed drawer could not reveal (an empty search kept
+  // the band) is centred once the drawer lays out, as the unfolded desktop tree does.
+  if (state.ui.pendingSidebarRevealArtist && typeof renderSidebar === 'function') renderSidebar();
   document.querySelector?.('#artist-tree-expanded [data-close-artists-drawer]')?.focus?.({ preventScroll: true });
   return true;
 }
@@ -13790,6 +15293,8 @@ function handleArtistsDrawerClick(event) {
   const foldButton = event.target.closest('[data-toggle-artist-tree-fold="1"]');
   if (foldButton) {
     event.preventDefault();
+    if (foldButton === document.getElementById('artist-tree-navigation-button')
+      && typeof syncLibraryNavigationMode === 'function') syncLibraryNavigationMode('artists');
     toggleArtistTreeFold();
     return true;
   }
@@ -13817,6 +15322,12 @@ function handleArtistsDrawerClick(event) {
 
   const { button, rail } = getArtistsDrawerElements();
   if (rail?.contains?.(event.target) || button?.contains?.(event.target)) {
+    return false;
+  }
+  // The app bar stays visible above the drawer: its controls (the logo's Home, Search, Settings) close the
+  // drawer and still do their own job. Only a tap on the dimmed background is consumed (SMALL-19).
+  if (event.target.closest('.app-bar a, .app-bar button')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 
@@ -13870,6 +15381,7 @@ function attachAccountMenu(component, options = {}) {
     position();
     const items = enabledItems();
     if (focusItem) (last ? items[items.length - 1] : items[0])?.focus({ preventScroll: true });
+    options?.onOpen?.(menu);
   };
   on(globalThis, 'resize', () => {
     if (!menu.hidden) position();
@@ -13944,7 +15456,8 @@ function attachAccountMenu(component, options = {}) {
 
 const VIEWPORT_REFOCUS_SUPPRESSION_GRACE_MS = 400;
 const VIEWPORT_REFOCUS_HOVER_UNLOCK_COUNT = 2;
-const VIEWPORT_REFOCUS_EXEMPT_SELECTOR = '.gallery-anchored-menu, .artist-info-overlay, .artist-family-panel, .account-menu-component, .account-menu, .global-player, #track-modal, #utility-modal, #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #repair-confirm-modal, #repair-progress-overlay, #tag-editor-modal, #tag-edit-confirm-modal, #loop-delete-confirm-modal, #image-lightbox, #non-album-modal, #version-picker-modal, #cover-lookup-drawer, #gallery-options-menu, #album-card-context-menu, #artist-tree-context-menu, #status-context-menu, #track-modal-version-context-menu, #recent-search-popover';
+// Library-hosted Settings act on the first tap, like standalone Settings documents (no gallery refocus guard).
+const VIEWPORT_REFOCUS_EXEMPT_SELECTOR = '.settings-host, .gallery-anchored-menu, .artist-info-overlay, .artist-family-panel, .account-menu-component, .account-menu, .global-player, #track-modal, #utility-modal, #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #repair-confirm-modal, #repair-progress-overlay, #tag-editor-modal, #tag-edit-confirm-modal, #loop-delete-confirm-modal, #image-lightbox, #non-album-modal, #cover-lookup-drawer, #gallery-options-menu, #album-card-context-menu, #artist-tree-context-menu, #status-context-menu, #recent-search-popover';
 const VIEWPORT_REFOCUS_INTENT_SELECTOR = '.album-card, [data-album-key], [data-track-path], [data-version-context-key], .artist-link, .album-title-button, .button, .icon-button, .play-track-button, .gallery-options-menu-item, .related-chip, a, button, input, select, textarea, label';
 const COVER_LOOKUP_REFOCUS_GUARDED_SELECTOR = '[data-select-local-cover], [data-select-pasted-cover], [data-select-remote-cover]';
 
@@ -14571,7 +16084,8 @@ function removeFamilyAlbumDuplicatesFromPrimaryGroups(primaryGroups, familyGroup
     const primaryArtist = normalizeArtistPreferenceKey(group?.artist || group?.artist_display);
     const albums = Array.isArray(group?.albums) ? group.albums : [];
     const uniqueAlbums = albums.filter((album) => {
-      if (String(album?.artist_relationship || '').trim().toLowerCase() === 'featured') return true;
+      if (String(album?.artist_relationship || '').trim().toLowerCase() === 'featured'
+        || isGallerySplitAlbum(album)) return true;
       const albumArtist = normalizeArtistPreferenceKey(album?.album_artist || primaryArtist);
       if (!albumArtist || albumArtist === primaryArtist) return true;
       return !familyAlbumKeysByArtist.get(albumArtist)?.has(getDisplayAlbumDeduplicationKey(album));
@@ -14696,6 +16210,20 @@ function splitArtistGroupForDisplay(group) {
     ),
     display_artist_key: canonicalArtist || String(group?.artist_display || ''),
   };
+  const selectedArtist = normalizeArtistPreferenceKey(state.view?.selected_artist);
+  if (
+    canonicalArtist && canonicalArtist === selectedArtist
+    && !looksLikeCombinedArtistName(selectedArtist) && !/\s+\/\s+/.test(selectedArtist)
+  ) {
+    // A guest release's owner credit must not create another artist section.
+    return [{
+      ...defaultGroup,
+      albums: [
+        ...albums.filter((album) => album.artist_relationship !== 'featured'),
+        ...albums.filter((album) => album.artist_relationship === 'featured').sort(compareDisplayGroupAlbums),
+      ],
+    }];
+  }
   // Root membership belongs to the canonical sidebar/page inventory. Raw album
   // credits must not split its headings when a later page adds another credit.
   const canonicalRoot = typeof resolveViewSurface === 'function'
@@ -16301,6 +17829,9 @@ function playbackSoundPermission() {
   const ownership = getPlaybackOwnershipState();
   const claim = ownership.activeClaim;
   if (playingEngine()?.holdsOwnClaim) return { untilMs: 0, forMs: 0 };
+  // A song claimed while Play here elsewhere asked this tab to stop sounds only once that press is over: the
+  // press may already have taken it over (hosted FTC-PLAYBACK-TAKEOVER-006). What sounded when asked fades out.
+  if (ownership.askedToStop && claim?.grantedWhileAsked) return { untilMs: 0, forMs: 0 };
   if (ownership.withoutServer) return ownership.withoutServer.permission;
   if (!holdsPlaybackClaim() || !claim.soundUntilWallMs) return { untilMs: 0, forMs: 0 };
   return { untilMs: claim.soundUntilWallMs, forMs: Math.max(0, claim.soundDeadline - performance.now()) };
@@ -16504,8 +18035,14 @@ function startPlaybackOwnershipHeartbeat() {
   if (ownership.heartbeatTimer || ownership.recoveryPromise) return;
   let checkedAt = Number.NEGATIVE_INFINITY;
   let silentTicks = 0;
+  let askedTicks = 0;
   ownership.heartbeatTimer = setInterval(() => {
     if (ownership.recoveryPromise) return;
+    askedTicks = ownership.askedToStop ? askedTicks + 1 : 0;
+    if (askedTicks >= PLAYBACK_OWNERSHIP_SILENT_TICKS) {
+      askedTicks = 0;
+      void settlePlaybackHandover().catch(() => {});
+    }
     if (ownership.activeClaim && isPlaybackClaimRenewable()) {
       silentTicks = 0;
       void refreshPlaybackOwnershipClaim();
@@ -16629,7 +18166,9 @@ function acceptPlaybackClaim(result, prepared) {
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
-    soundUntilWallMs: result.sentWallMs + PLAYBACK_SOUND_WITHOUT_SERVER_MS };
+    soundUntilWallMs: result.sentWallMs + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
+    // A plain claim granted while Play here elsewhere asked this tab is taken over with the press.
+    grantedWhileAsked: Boolean(ownership.askedToStop) && !result.confirmed };
   // A switch claims the pressed song while the one before still sounds: a handover names that one.
   if (ownership.activeClaim?.path && ownership.activeClaim.path !== claim.path) {
     ownership.previousClaim = ownership.activeClaim;
@@ -17028,6 +18567,7 @@ function playbackToHandOver(starting) {
  */
 function answerPlaybackHandover(requestId) {
   const ownership = getPlaybackOwnershipState();
+  ownership.askedToStop = true;
   const answering = fallSilentAndAnswer(requestId);
   ownership.answering = answering;
   return answering;
@@ -17094,10 +18634,14 @@ async function fallSilentAndAnswer(requestId) {
  * claim. The server says so only once that press is decided, and the press always wins: a song this tab
  * claimed while asked was taken over with it.
  */
-async function settlePlaybackHandover() {
+async function settlePlaybackHandover(takenOver = null) {
   const ownership = getPlaybackOwnershipState();
   if (ownership.answering) await Promise.resolve(ownership.answering).catch(() => {});
+  // The server's word: a song claimed here while asked went to the taker with the press.
+  if (typeof takenOver === 'boolean') endAskedToStop(takenOver);
   const snapshot = await handlePlaybackOwnershipEvent();
+  // Without that word (lost with the socket), only a read of who plays now ends the wait.
+  if (snapshot && ownership.askedToStop) endAskedToStop(!snapshot.is_playing_here);
   const handedOver = ownership.handedOver;
   // No answer says nothing: the heartbeat asks again.
   if (!handedOver || !snapshot) return;
@@ -17115,6 +18659,20 @@ async function settlePlaybackHandover() {
   } else if (typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }
+}
+
+function endAskedToStop(takenOver) {
+  const ownership = getPlaybackOwnershipState();
+  ownership.askedToStop = false;
+  if (!ownership.activeClaim?.grantedWhileAsked) return;
+  if (takenOver) {
+    losePlaybackOwnership('ownership-takeover', false);
+    ownership.blockedReason = 'playing_in_another_tab';
+    if (typeof updatePlayerUi === 'function') updatePlayerUi();
+    return;
+  }
+  ownership.activeClaim.grantedWhileAsked = false;
+  updatePlaybackSoundPermission();
 }
 
 /**
@@ -17299,41 +18857,92 @@ function initPlaybackOwnershipCoordinator() {
   return menu;
 }
 
+const POINTER_MENU_EDGE_MARGIN_PX = 8;
+
+// A menu opened at the pointer shows whole inside the area above the persistent player: near the
+// bottom (or right) edge it opens above (or left of) the pointer instead, and is clamped on screen.
+// Call it once the menu is shown with its final items, so its own size is measured.
+function placePointerMenu(menu, x, y) {
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  const rect = menu.getBoundingClientRect?.();
+  if (!rect || typeof window === 'undefined') return;
+  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
+  const viewportBottom = Number(window.innerHeight) || rect.bottom;
+  const bottomLimit = Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
+    - POINTER_MENU_EDGE_MARGIN_PX;
+  const rightLimit = (Number(window.innerWidth) || rect.right) - POINTER_MENU_EDGE_MARGIN_PX;
+  const clamp = (value, max) => Math.max(POINTER_MENU_EDGE_MARGIN_PX, Math.min(value, max));
+  const left = x + rect.width > rightLimit ? x - rect.width : x;
+  const top = y + rect.height > bottomLimit ? y - rect.height : y;
+  menu.style.left = `${clamp(left, rightLimit - rect.width)}px`;
+  menu.style.top = `${clamp(top, bottomLimit - rect.height)}px`;
+}
+
 function hideAlbumCardContextMenu() {
   const menu = document.getElementById('album-card-context-menu');
   if (!menu) return;
   menu.hidden = true;
   menu.dataset.albumKey = '';
+  menu.dataset.menuKind = '';
+  menu.albumContext = null;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
 
 function showAlbumCardContextMenu(x, y, album) {
   if (isMobileClient() || usesMobilePageLayout()) { hideAlbumCardContextMenu(); return; }
   const menu = ensureAlbumCardContextMenu();
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
   menu.dataset.albumKey = getAlbumIdentity(album);
+  menu.dataset.menuKind = 'album';
+  menu.albumContext = album || null;
   const albumKey = String(album?.key || '');
   const manualVersionLinks = state.view?.manual_version_links && typeof state.view.manual_version_links === 'object'
     ? state.view.manual_version_links
     : {};
   const isMarkedVersion = Boolean(albumKey && manualVersionLinks[albumKey]);
   const moveActions = getAvailableAlbumMoveActions(album);
-  const canEditTags = Boolean(album?.allowed_actions?.['library.files.edit_tags']);
+  const canEditTags = canEditAlbumTags(album);
+  // Versions grouped under this card (or the card itself, when it is a version) can be separated.
+  const releases = albumKey && typeof getAlbumReleaseSet === 'function' ? getAlbumReleaseSet(album).releases : [];
+  const versions = releases.slice(1).filter((release) => release?.key);
+  const ownVersion = versions.find((release) => String(release.key) === albumKey);
+  const separableReleases = isMarkedVersion ? [] : (ownVersion ? [ownVersion] : versions);
+  const separateItems = separableReleases.map((release) => {
+    const label = separableReleases.length === 1
+      ? 'Separate release'
+      : `Separate release: ${release.tabLabel || release.name || 'Version'}`;
+    return `<button type="button" class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="${escapeHtml(release.key)}">${escapeHtml(label)}</button>`;
+  });
   menu.innerHTML = [
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="open-explorer">Open in File Explorer</button>',
     `<button type="button" class="album-card-context-menu-item" data-album-card-action="edit-tags"${canEditTags ? '' : ' disabled aria-disabled="true"'}>Edit Tags</button>`,
     ...moveActions.map((item) => (
       `<button type="button" class="album-card-context-menu-item" data-album-card-action="${escapeHtml(item.action)}">${escapeHtml(getAlbumMoveActionLabel(item))}</button>`
     )),
-    isMarkedVersion
-      ? '<button type="button" class="album-card-context-menu-item" data-album-card-action="unmark-version">Unmark as a version</button>'
-      : '<button type="button" class="album-card-context-menu-item" data-album-card-action="mark-version">Mark as a version</button>',
+    // INT-007 (owner): an existing link is undone in the same dialog, by deselecting its album.
+    getVersionPickerCandidates(album).length || getLinkedVersionKeys(albumKey).size
+      ? '<button type="button" class="album-card-context-menu-item" data-album-card-action="mark-version">Mark as a version</button>'
+      : '',
+    ...separateItems,
   ].join('');
   menu.hidden = false;
+  placePointerMenu(menu, x, y);
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
+}
+
+// allowed_actions is projected per request, so albums rebuilt in the browser after a tag
+// edit lack it; fall back to the session capability. Missing albums never allow edits.
+function canEditAlbumTags(album) {
+  if (!album || album.inventory_status === 'missing') return false;
+  const allowedActions = album.allowed_actions;
+  if (allowedActions && typeof allowedActions === 'object'
+      && Object.prototype.hasOwnProperty.call(allowedActions, 'library.files.edit_tags')) {
+    return Boolean(allowedActions['library.files.edit_tags']);
+  }
+  const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
+  return Boolean(capabilities?.allows?.('library.files.edit_tags'));
 }
 
 function ensureArtistTreeContextMenu() {
@@ -17358,59 +18967,38 @@ function hideArtistTreeContextMenu() {
 
 function showArtistTreeContextMenu(x, y, artist) {
   const menu = ensureArtistTreeContextMenu();
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
   menu.dataset.artist = String(artist || '');
   menu.hidden = false;
+  placePointerMenu(menu, x, y);
   if (!state.ui?.artistsDrawerOpen && typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideArtistTreeContextMenu);
   }
 }
 
-function ensureVersionPickerModal() {
-  let modal = document.getElementById('version-picker-modal');
-  if (modal) return modal;
-  modal = document.createElement('div');
-  modal.id = 'version-picker-modal';
-  modal.className = 'confirm-modal';
-  modal.hidden = true;
-  modal.innerHTML = `
-    <div class="confirm-modal-dialog version-picker-card" role="dialog" aria-modal="true" aria-labelledby="version-picker-title">
-      <div class="version-picker-header">
-        <h3 id="version-picker-title">Mark As A Version</h3>
-        <button type="button" class="icon-button version-picker-close" data-close-version-picker="1" aria-label="Close version picker">&times;</button>
-      </div>
-      <div class="version-picker-body">
-        <p class="version-picker-description" data-version-picker-description></p>
-        <div class="version-picker-list" data-version-picker-list></div>
-      </div>
-      <div class="confirm-modal-actions version-picker-actions">
-        <button type="button" class="button ui-button ui-button--quiet ui-button--medium version-picker-cancel" data-close-version-picker="1">Cancel</button>
-        <button type="button" class="button version-picker-save" data-save-version-picker="1">Save</button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(modal);
-  bindOverlayPointerOrigin(modal);
-  return modal;
+// Version identity ignores case, accents, punctuation and bracketed edition notes:
+// "Helloween", "Helloween (Remastered 2006)" and "HELLOWEEN [Deluxe]" are one title.
+function normalizeVersionTitle(value) {
+  return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase()
+    .replace(/[([][^)\]]*[)\]]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-function getVersionPickerCandidates(album) {
-  const sourceAlbum = album || state.versionPicker.album;
+// A gallery album lists its credited artists, or none (an empty list): then its album artist names it.
+function versionPickerArtists(album) {
+  const artists = Array.isArray(album?.artists) && album.artists.length ? album.artists : [album?.album_artist];
+  return artists.map((value) => String(value || '').trim()).filter(Boolean);
+}
+
+function getVersionPickerCandidates(sourceAlbum) {
   const sourceKey = String(sourceAlbum?.key || '');
-  const sourceArtists = new Set(
-    (Array.isArray(sourceAlbum?.artists) ? sourceAlbum.artists : [sourceAlbum?.album_artist])
-      .map((value) => String(value || '').trim())
-      .filter(Boolean),
-  );
+  const sourceTitle = normalizeVersionTitle(sourceAlbum?.name);
+  const sourceArtists = new Set(versionPickerArtists(sourceAlbum));
   const seen = new Set();
+  if (!sourceTitle) return [];
   return flattenVisibleAlbums()
     .filter((item) => (
       String(item?.key || '') !== sourceKey
-      && (Array.isArray(item?.artists) ? item.artists : [item?.album_artist])
-        .map((value) => String(value || '').trim())
-        .filter(Boolean)
-        .some((artist) => sourceArtists.has(artist))
+      && normalizeVersionTitle(item?.name) === sourceTitle
+      && versionPickerArtists(item).some((artist) => sourceArtists.has(artist))
     ))
     .filter((item) => {
       const key = String(item?.key || '');
@@ -17421,83 +19009,171 @@ function getVersionPickerCandidates(album) {
     .sort(compareAlbumVariants);
 }
 
-function renderVersionPickerModal() {
-  const modal = ensureVersionPickerModal();
-  const album = state.versionPicker.album;
-  const description = modal.querySelector('[data-version-picker-description]');
-  const list = modal.querySelector('[data-version-picker-list]');
-  const saveButton = modal.querySelector('[data-save-version-picker="1"]');
-  if (!(description instanceof HTMLElement) || !(list instanceof HTMLElement) || !(saveButton instanceof HTMLButtonElement)) return;
-  const candidates = getVersionPickerCandidates(album);
-  description.textContent = album
-    ? `Choose which ${album.album_artist} album should own "${album.name}" as a version.`
-    : '';
-  list.innerHTML = candidates.length
-    ? candidates.map((item) => {
-      const key = String(item.key || '');
-      const selected = key === String(state.versionPicker.selectedTargetKey || '');
-      return `
-        <button class="version-picker-option ${selected ? 'is-active' : ''}" type="button" data-version-picker-target="${escapeHtml(key)}" aria-pressed="${selected ? 'true' : 'false'}">
-          <span class="version-picker-option-cover">
-            ${item.cover_ref
-              ? `<img loading="lazy" decoding="async" src="${buildAlbumDisplayCoverUrl(item)}" alt="">`
-              : '<span class="version-picker-option-cover-placeholder">No cover</span>'}
-          </span>
-          <span class="version-picker-option-meta">
-            <span class="version-picker-option-name">${escapeHtml(item.name || 'Album')}</span>
-            <span class="version-picker-option-subtitle">${escapeHtml(item.year || '')}</span>
-          </span>
-        </button>
-      `;
-    }).join('')
-    : '<div class="version-picker-empty">No other albums from this artist are available in the current view.</div>';
-  saveButton.disabled = state.versionPicker.saving || !state.versionPicker.selectedTargetKey;
-  saveButton.textContent = state.versionPicker.saving ? 'Saving...' : 'Save';
+// Albums already linked as versions of this album (either direction of the {version: album} map).
+function getLinkedVersionKeys(albumKey) {
+  const view = typeof state === 'undefined' ? null : state.view;
+  const links = view?.manual_version_links && typeof view.manual_version_links === 'object'
+    ? view.manual_version_links : {};
+  const key = String(albumKey || '');
+  const linked = new Set();
+  if (!key) return linked;
+  if (links[key]) linked.add(String(links[key]));
+  Object.entries(links).forEach(([version, target]) => { if (String(target) === key) linked.add(String(version)); });
+  return linked;
+}
+
+function buildVersionPickerListHtml(candidates, linkedKeys = new Set()) {
+  if (!candidates.length) return '<div class="version-picker-empty">No other album of this name shares at least half of its tracks.</div>';
+  // INT-007 (owner): an album already marked as a version shows as selected. Each album is the shared wide
+  // navigation-tree item, the same element the split-release choice uses.
+  return candidates.map((item) => {
+    const label = String(item.name || 'Album');
+    const trackCount = Number(item.track_count || (Array.isArray(item.tracks) ? item.tracks.length : 0));
+    return window.NavigationTree.renderItem({
+      variant: 'wide',
+      action: true,
+      key: String(item.key || ''),
+      label,
+      selected: linkedKeys.has(String(item.key || '')),
+      subtitle: [item.album_artist, item.edition].filter(Boolean).join(' · '),
+      year: String(item.year || ''),
+      artworkHtml: buildUtilityAlbumArtbox(item, { label: `Artwork for ${label}` }),
+      count: trackCount ? `${trackCount} ${trackCount === 1 ? 'track' : 'tracks'}` : null,
+      attributes: { 'data-version-picker-target': String(item.key || '') },
+    });
+  }).join('');
+}
+
+// Mark As A Version uses the shared app-form dialog: backdrop click, Escape and Cancel close it.
+// Owner (11-09, INT-007 / UI-11 / UI-VERSION-ROWS): the albums this album already groups with, linked or automatic,
+// start selected, and any number can be selected. The list and selection come from the album's own details:
+// the gallery loads version rules lazily and folds versions into one card, so neither is a reliable source.
+async function loadVersionPickerState(album) {
+  const details = await fetchTrackModalAlbumDetails(album.key, { albumId: album.album_id }).catch(() => null);
+  const albumKey = String(album.key || '');
+  const rules = details?.release_candidate_rules || {};
+  const links = { ...(rules.manual_version_links || {}), ...(state.view?.manual_version_links || {}) };
+  const releaseCandidates = Array.isArray(details?.release_candidates) ? details.release_candidates : null;
+  const releases = getAlbumReleaseSet({ ...album, ...(releaseCandidates ? { release_candidates: releaseCandidates } : {}),
+    release_candidate_rules: { ...rules, manual_version_links: links } }).releases;
+  const current = new Set([
+    ...releases.map((item) => String(item?.key || '')),
+    ...getManualVersionFamilyKeys(albumKey, links),
+  ].filter((key) => key && key !== albumKey));
+  // The server marks whether a same-name album shares at least half of this album's tracks; without details,
+  // the gallery's same-name albums are offered.
+  const galleryOffered = releaseCandidates ? null : new Set(getVersionPickerCandidates(album).map((item) => String(item.key)));
+  // Release candidates are headers only (no cover); the gallery's copy of the same album supplies its artwork.
+  const visible = flattenVisibleAlbums();
+  const galleryAlbum = (key) => state.gallery?.albumIndex?.get?.(key) || visible.find((item) => String(item?.key || '') === key);
+  const byKey = new Map();
+  [...(releaseCandidates || []), ...releases, ...visible].forEach((item) => {
+    const key = String(item?.key || '');
+    if (!key || key === albumKey || byKey.has(key)) return;
+    const offered = releaseCandidates ? item.shares_tracks === true : galleryOffered.has(key);
+    if (offered || current.has(key)) byKey.set(key, { ...(galleryAlbum(key) || {}), ...item });
+  });
+  return { candidates: [...byKey.values()].sort(compareAlbumVariants), current, links };
+}
+
+// Save closes at once (UI-11): the version links are library data, not tag writes, so they apply in the background
+// and the gallery follows without a Loading page.
+function applyVersionPickerChanges(album, { current, links }, selected) {
+  const albumKey = String(album.key || '');
+  const added = [...selected].filter((key) => !current.has(key));
+  const removed = [...current].filter((key) => !selected.has(key));
+  const changes = [
+    ...added.map((key) => () => markAlbumVersion(key, albumKey, { quiet: true })),
+    ...removed.map((key) => {
+      if (links[key]) return () => unmarkAlbumVersion(key, { quiet: true });
+      if (links[albumKey] === key) return () => unmarkAlbumVersion(albumKey, { quiet: true });
+      return () => ignoreAlbumVersion(key, { quiet: true });
+    }),
+  ];
+  // One gallery refresh and one toast for the whole Save; a failed change is named in that toast.
+  void (async () => {
+    const saved = [];
+    const failed = [];
+    for (const change of changes) {
+      try {
+        const message = await change();
+        if (message) saved.push(message);
+      } catch (error) {
+        failed.push(error);
+      }
+    }
+    scheduleVersionGalleryRefresh();
+    if (failed.length) {
+      const reason = failed[0]?.message || 'A version change failed.';
+      showToast(changes.length === 1 ? reason : `${failed.length} of ${changes.length} version changes failed: ${reason}`, 'error', 3200);
+    } else if (saved.length) {
+      showToast(saved.length === 1 ? saved[0] : `${saved.length} version changes saved.`, 'success', 2600);
+    }
+  })();
+  return true;
 }
 
 function openVersionPickerModal(album) {
-  const sourceAlbum = album || null;
-  if (!sourceAlbum) return;
-  state.versionPicker.album = sourceAlbum;
-  state.versionPicker.saving = false;
-  state.versionPicker.selectedTargetKey = '';
-  const modal = ensureVersionPickerModal();
-  renderVersionPickerModal();
-  modal.hidden = false;
-  document.body.classList.add('modal-open');
-}
-
-function closeVersionPickerModal() {
-  const modal = document.getElementById('version-picker-modal');
-  if (!modal) return;
-  modal.hidden = true;
-  state.versionPicker.album = null;
-  state.versionPicker.selectedTargetKey = '';
-  state.versionPicker.saving = false;
-  const trackModalOpen = !document.getElementById('track-modal')?.hidden;
-  const utilityModalOpen = !document.getElementById('utility-modal')?.hidden;
-  const lightboxOpen = !document.getElementById('image-lightbox')?.hidden;
-  if (!trackModalOpen && !utilityModalOpen && !lightboxOpen) {
-    document.body.classList.remove('modal-open');
-  }
+  if (!album) return Promise.resolve(null);
+  const selected = new Set();
+  let pickerState = null;
+  let onPick = null;
+  const sameSelection = () => selected.size === pickerState.current.size
+    && [...selected].every((key) => pickerState.current.has(key));
+  return showAppFormDialog({
+    title: 'Mark As A Version',
+    description: `Select the albums that are versions of ${String(album.name || 'this album')}.`,
+    submitLabel: 'Save',
+    submitEnabled: false,
+    contentHtml: '<nav class="navigation-tree navigation-tree--choice" data-version-picker-list aria-label="Album versions" aria-busy="true"><div class="version-picker-empty">Finding versions…</div></nav>',
+    onMount(content, controls) {
+      void loadVersionPickerState(album).then((loaded) => {
+        const list = content.querySelector?.('[data-version-picker-list]');
+        if (!list) return;
+        pickerState = loaded;
+        loaded.current.forEach((key) => selected.add(key));
+        list.removeAttribute('aria-busy');
+        list.innerHTML = buildVersionPickerListHtml(loaded.candidates, loaded.current);
+      });
+      onPick = (event) => {
+        const option = event.target.closest?.('[data-version-picker-target]');
+        if (!option || !pickerState) return;
+        const key = option.getAttribute('data-version-picker-target') || '';
+        if (selected.has(key)) selected.delete(key); else selected.add(key);
+        window.NavigationTree.setItemSelected(option, selected.has(key));
+        controls.setSubmitEnabled(!sameSelection());
+      };
+      content.addEventListener('click', onPick);
+    },
+    onClose(content) { if (onPick) content.removeEventListener('click', onPick); },
+    onSubmit: () => applyVersionPickerChanges(album, pickerState, selected),
+  });
 }
 
 function getVisibleNonAlbumTracks(options = {}) {
   const view = state.view;
+  // Library-wide Loose Tracks never narrow to the open artist: they are the
+  // whole library's loose tracks for the active sources (and search, when the
+  // search matched loose tracks). The hydrated scope key already encodes both.
+  if (options.libraryWide) {
+    return (hasHydratedLibraryNonAlbumTracks() || hasPartialLibraryNonAlbumTracks())
+      && Array.isArray(view.library_non_album_tracks)
+      ? view.library_non_album_tracks
+      : [];
+  }
   const mainState = state.gallery?.mainState;
   if (mainState) {
-    const activeSources = activeGallerySourceCategories(mainState);
+    const pendingSources = state.gallery?.pendingSourceHydrationCategories;
+    const activeSources = Array.isArray(pendingSources)
+      ? pendingSources
+      : activeGallerySourceCategories(mainState);
     const payloadSources = view.non_album_library_categories
       || view.loaded_library_categories || view.visible_library_categories
       || ['main_library', 'new_arrivals', 'hoard'];
     if (!activeSources.length || !gallerySourceScopesEqual(activeSources, payloadSources)) return [];
   }
-  const tracks = options.libraryWide && Array.isArray(view.library_non_album_tracks)
-    ? view.library_non_album_tracks
-    : Array.isArray(view.non_album_tracks) ? view.non_album_tracks : [];
-  const selectedArtist = options.libraryWide
-    ? ''
-    : String(view.selected_artist || '').trim();
+  const tracks = Array.isArray(view.non_album_tracks) ? view.non_album_tracks : [];
+  const selectedArtist = String(view.selected_artist || '').trim();
   if (!selectedArtist) return tracks;
   const artistKey = (value) => String(value || '').trim().toLocaleLowerCase();
   const artists = new Set([
@@ -17525,13 +19201,310 @@ function getVisibleNonAlbumTracks(options = {}) {
   const artistFolders = new Set([...artists].map(folderKey).filter(Boolean));
   return tracks.filter((track) => (
     artists.has(artistKey(track.album_artist || track.artist))
-    || String(track.display_path || '').split(/[\\/]/).slice(0, -1)
+    || String(track.display_path || track.path || '').split(/[\\/]/).slice(0, -1)
       .some((part) => artistFolders.has(folderKey(part)))
   ));
 }
 
 function getNonAlbumMenuLabel() {
   return state.view.selected_artist ? 'Non-album tracks' : 'Loose tracks';
+}
+
+// The library-wide request is the current browse scope without the open
+// artist or family selection, so every artist page shares one library result.
+// A search keeps its own view request: its loose tracks are query-scoped.
+// A search's library-wide Loose Tracks depend only on these: never on the
+// artist the search auto-selects, so the request can start with the search.
+const LIBRARY_NON_ALBUM_SEARCH_PARAMS = new Set(['surface', 'q', 'gallery_scope', 'category']);
+
+function buildLibraryNonAlbumSearchUrl(sourceUrl) {
+  const source = new URL(sourceUrl, 'http://localhost');
+  const url = new URL(source.pathname, 'http://localhost');
+  for (const [key, value] of source.searchParams.entries()) {
+    if (LIBRARY_NON_ALBUM_SEARCH_PARAMS.has(key)) url.searchParams.append(key, value);
+  }
+  url.searchParams.set('omit_sidebar', '1');
+  url.searchParams.set('include_non_album', '1');
+  url.searchParams.set('include_library_wide_non_album', '1');
+  return url;
+}
+
+let libraryNonAlbumSearchPrefetch = null;
+
+// Started with the search's own view request so the Loose Tracks indicator is
+// not a second round trip after the gallery (it was ~0.5 s on the synthetic
+// library, 1-2 s on the owner's).
+function prefetchLibraryNonAlbumSearch(searchRequestUrl) {
+  const source = new URL(searchRequestUrl, 'http://localhost');
+  if (!String(source.searchParams.get('q') || '').trim() || source.pathname !== '/view-data') return;
+  const url = buildLibraryNonAlbumSearchUrl(source);
+  const key = getDeferredNonAlbumScopeKey(url);
+  if (libraryNonAlbumSearchPrefetch?.key === key) return;
+  const promise = fetchNonAlbumPayload(url);
+  promise.catch(() => {});
+  libraryNonAlbumSearchPrefetch = { key, promise };
+}
+
+function fetchLibraryNonAlbumPayload(url) {
+  const prefetched = libraryNonAlbumSearchPrefetch;
+  if (prefetched?.key === getDeferredNonAlbumScopeKey(url)) {
+    libraryNonAlbumSearchPrefetch = null;
+    return prefetched.promise;
+  }
+  return fetchNonAlbumPayload(url);
+}
+
+function buildLibraryNonAlbumRequestUrl(view = state.view || {}, { withQuery = true } = {}) {
+  const searching = withQuery && Boolean(String(view.query || '').trim());
+  if (searching) return buildLibraryNonAlbumSearchUrl(buildApiUrl(view, { omitSidebar: true }));
+  // Loose Tracks alone: the all-artists view-data response also carried the whole gallery
+  // (67 MB, minutes cold, on a full library) for a few hundred tracks.
+  const url = new URL('/library/loose-tracks', 'http://localhost');
+  (view.visible_library_categories || []).forEach((category) => url.searchParams.append('category', category));
+  if (view.gallery_scope) url.searchParams.set('gallery_scope', view.gallery_scope);
+  const inventoryRevision = Number(state.status?.inventory_mutation_revision);
+  if (Number.isSafeInteger(inventoryRevision)) url.searchParams.set('inventory_revision', String(inventoryRevision));
+  return url;
+}
+
+function buildArtistNonAlbumRequestUrl(view = state.view || {}, { availability = false } = {}) {
+  const url = new URL('/library/loose-tracks', 'http://localhost');
+  url.searchParams.set('artist', String(view.selected_artist || '').trim());
+  (view.visible_library_categories || []).forEach((category) => url.searchParams.append('category', category));
+  if (view.gallery_scope) url.searchParams.set('gallery_scope', view.gallery_scope);
+  const inventoryRevision = Number(state.status?.inventory_mutation_revision);
+  if (Number.isSafeInteger(inventoryRevision)) url.searchParams.set('inventory_revision', String(inventoryRevision));
+  if (availability) url.searchParams.set('availability', '1');
+  return url;
+}
+
+function getLibraryNonAlbumScopeKey(view = state.view || {}) {
+  return getDeferredNonAlbumScopeKey(buildLibraryNonAlbumRequestUrl(view));
+}
+
+function hasHydratedLibraryNonAlbumTracks() {
+  const view = state.view || {};
+  return Boolean(view.library_non_album_tracks_hydrated_scope)
+    && view.library_non_album_tracks_hydrated_scope === getLibraryNonAlbumScopeKey(view);
+}
+
+// A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
+// the gallery must not say "Nothing found" meanwhile (owner, SEARCH-DURING-SCAN 11-29).
+function isLibraryLooseTracksSearchPending(view = state.view || {}) {
+  if (!String(view.query || '').trim()) return false;
+  const scopeKey = getLibraryNonAlbumScopeKey(view);
+  return view.library_non_album_tracks_hydrated_scope !== scopeKey
+    && view.library_non_album_search_probe_scope !== scopeKey
+    // A wait for a store still being prepared that ran out settles the search as well.
+    && !libraryNonAlbumWaitExhausted();
+}
+
+// The gallery's loader shows "Searching" while a search's loose tracks are unknown; each answer that settles them
+// redraws it, or it would spin on under (and after closing) the Loose Tracks page a loose-only match opened.
+function renderLooseTracksSearchSettled() {
+  if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
+}
+
+// While the server still builds Loose Tracks, the rows it stored so far are shown (owner, 2026-11-22).
+function hasPartialLibraryNonAlbumTracks() {
+  const view = state.view || {};
+  return Boolean(view.library_non_album_tracks_partial_scope)
+    && view.library_non_album_tracks_partial_scope === getLibraryNonAlbumScopeKey(view);
+}
+
+// The note under a partial list (owner-approved wording A, 2026-11-22).
+function buildLooseTracksPartialNoteHtml() {
+  return '<div class="utility-empty-state compact" data-loose-tracks-partial-note>'
+    + 'Still indexing loose tracks, so more may appear.</div>';
+}
+
+// A running library scan may add loose tracks too, so the same note shows under any listed Loose Tracks.
+function looseTracksScanRunning() {
+  return Boolean(state.status?.scan_in_progress);
+}
+
+// Each status update keeps the note in step with the scan without re-reading or re-rendering the list.
+function syncLooseTracksPartialNote() {
+  const table = getNonAlbumModalElements().table;
+  if (!table?.querySelector('.album-track-table:not([aria-busy])')) return;
+  const note = table.querySelector('[data-loose-tracks-partial-note]');
+  const wanted = looseTracksScanRunning()
+    || (state.ui?.nonAlbumLibraryWide === true && hasPartialLibraryNonAlbumTracks());
+  if (wanted && !note) table.insertAdjacentHTML('beforeend', buildLooseTracksPartialNoteHtml());
+  else if (!wanted) note?.remove();
+}
+
+// While the one-time Loose Tracks build runs, the page says how far it has come (owner, 2026-11-25). The percent
+// arrives with each status poll; no request of its own asks for it.
+function looseTracksPreparationPercent() {
+  const percent = Number(state.status?.loose_tracks_preparation?.percent);
+  return Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.floor(percent))) : null;
+}
+
+function buildLooseTracksPreparationNoteHtml() {
+  const percent = looseTracksPreparationPercent();
+  return percent === null ? '' : '<div class="utility-empty-state compact" data-loose-tracks-preparation-note>'
+    + `Preparing Loose Tracks… ${percent}%</div>`;
+}
+
+// Each status update moves the note; when the build is done the note goes and an unfinished page asks once.
+function syncLooseTracksPreparationNote() {
+  const { overlay, table } = getNonAlbumModalElements();
+  if (!overlay || overlay.hidden || !table) return;
+  const note = table.querySelector('[data-loose-tracks-preparation-note]');
+  const html = buildLooseTracksPreparationNoteHtml();
+  if (html && note) note.outerHTML = html;
+  else if (html) table.insertAdjacentHTML('afterbegin', html);
+  else if (note) {
+    note.remove();
+    const libraryWide = state.ui?.nonAlbumLibraryWide === true;
+    const unfinished = libraryWide ? !hasHydratedLibraryNonAlbumTracks() : Boolean(state.view?.non_album_tracks_deferred);
+    if (!unfinished) return;
+    settleDeferredNonAlbumRetry(libraryWide ? 'library' : 'artist');
+    openNonAlbumModal({ libraryWide, syncNavigation: false });
+  }
+}
+
+// A watched change (owner LIB-011: a loose track deleted on disk) moves the inventory revision, so the open
+// library-wide page no longer holds its current scope: it asks once for it and repaints, with no reload.
+function syncOpenLooseTracksToInventory() {
+  const { overlay } = getNonAlbumModalElements();
+  if (!overlay || overlay.hidden || state.ui?.nonAlbumLibraryWide !== true) return;
+  if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
+  const view = state.view || {};
+  if (!view.library_non_album_tracks_hydrated_scope || hasHydratedLibraryNonAlbumTracks()) return;
+  hydrateLibraryNonAlbumTracks({ resolveLibrary: true })
+    .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to refresh after a library change.', error));
+}
+
+// The bounded wait ran out with no stored row (owner-approved wording, 2026-11-22).
+const LOOSE_TRACKS_STILL_PREPARING = 'Loose tracks are still being prepared. Open Loose Tracks again in a moment.';
+
+function libraryNonAlbumWaitExhausted() {
+  const retry = deferredNonAlbumRetries.get('library');
+  return Boolean(retry?.exhausted) && retry.scopeKey === getLibraryNonAlbumScopeKey(state.view || {});
+}
+
+// Owner-approved (2026-11-30): a save that moves a track into Loose Tracks can make it problematic (a cleared
+// Album, say), which the row built from the edit cannot know. Each edited loose row reads its current Problematic
+// Files flag per track path, and an open Loose Tracks page shows its "!" slot without a reload.
+async function refreshLooseTrackProblemFlags(paths) {
+  const view = state.view || {};
+  const rowsFor = (path) => [view.non_album_tracks, view.library_non_album_tracks]
+    .flatMap((rows) => (Array.isArray(rows) ? rows : []))
+    .filter((row) => String(row?.path || '') === path);
+  const loosePaths = Array.from(new Set((paths || []).map((path) => String(path || '')).filter(Boolean)))
+    .filter((path) => rowsFor(path).length);
+  if (!loosePaths.length) return false;
+  // The Loose Tracks read gives each row the flag the server reads per track from the Problematic Files index.
+  const url = String(view.selected_artist || '').trim()
+    ? buildArtistNonAlbumRequestUrl(view)
+    : buildLibraryNonAlbumRequestUrl(view, { withQuery: false });
+  const payload = await fetchNonAlbumPayload(url);
+  const fresh = new Map(
+    [...(payload?.non_album_tracks || []), ...(payload?.library_non_album_tracks || [])]
+      .map((track) => [String(track?.path || ''), track]),
+  );
+  let changed = false;
+  loosePaths.forEach((path) => {
+    const answered = fresh.get(path);
+    // A row the answer does not list keeps the flag the server last sent.
+    if (!answered) return;
+    const problematic = Boolean(answered.is_problematic);
+    rowsFor(path).forEach((row) => {
+      const before = Boolean(row.is_problematic);
+      // Recorded even when unchanged: the row now holds the server's flag (see readMissingLooseTrackProblemFlags).
+      row.is_problematic = problematic;
+      row.problem_reasons = problematic && Array.isArray(answered.problem_reasons) ? answered.problem_reasons : [];
+      if (before !== problematic) changed = true;
+    });
+  });
+  const overlay = getNonAlbumModalElements().overlay;
+  if (changed && overlay && !overlay.hidden) {
+    openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
+  }
+  return changed;
+}
+
+// Only the Loose Tracks read names a row's Problematic Files flag; a gallery payload's loose rows carry none
+// (FTC-NON-ALBUM-013: the gallery refresh after a rescan replaced the flagged rows, so the "!" was lost). An
+// opened page whose rows never received the flag reads it once for those rows and repaints.
+function readMissingLooseTrackProblemFlags(tracks) {
+  const paths = (tracks || [])
+    .filter((track) => track && !Object.prototype.hasOwnProperty.call(track, 'is_problematic'))
+    .map((track) => String(track.path || ''))
+    .filter(Boolean);
+  if (!paths.length) return false;
+  void refreshLooseTrackProblemFlags(paths).catch((error) => {
+    console.warn('[AlbumHaven][Loose Tracks] Failed to read the Problematic Files flags.', error);
+  });
+  return true;
+}
+
+// A save queues the Problematic Files index pass for its albums, so the read right after it can still see the
+// old index; the edited loose rows are read again once a status poll reports the index idle.
+const looseProblemFlagsAwaitingIndex = new Set();
+
+function refreshLooseTrackProblemFlagsAfterSave(paths) {
+  (paths || []).forEach((path) => { if (String(path || '')) looseProblemFlagsAwaitingIndex.add(String(path)); });
+  return refreshLooseTrackProblemFlags(paths);
+}
+
+function refreshLooseTrackProblemFlagsOnIndexIdle(status) {
+  if (!looseProblemFlagsAwaitingIndex.size || status?.problematic_index_in_progress === true) return false;
+  const paths = Array.from(looseProblemFlagsAwaitingIndex);
+  looseProblemFlagsAwaitingIndex.clear();
+  void refreshLooseTrackProblemFlags(paths).catch(() => {});
+  return true;
+}
+
+function rerenderOpenLibraryNonAlbumModal() {
+  const overlay = getNonAlbumModalElements().overlay;
+  if (overlay && !overlay.hidden && state.ui?.nonAlbumLibraryWide) {
+    openNonAlbumModal({ libraryWide: true, syncNavigation: false });
+  }
+}
+
+// Owner (11-29): a search whose only matches are loose tracks opens Loose Tracks by itself, at the matching rows,
+// which carry the album tables' search-match highlight. Once per search; a search with albums opens nothing.
+// A search that showed albums stays that search: when a save then leaves it only loose tracks, nothing opens.
+let looseOnlySearchOpenedScope = '';
+let looseOnlySearchWithAlbums = '';
+function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
+  const view = state.view || {};
+  const query = String(view.query || '').trim();
+  if (!query) return;
+  const search = `${Number(state.ui?.gallerySearchGeneration || 0)}:${query}`;
+  if (Number(view.album_count) > 0 || (view.artist_groups || []).some((group) => group?.albums?.length)) {
+    looseOnlySearchWithAlbums = search;
+    return;
+  }
+  if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
+  looseOnlySearchOpenedScope = scopeKey;
+  openNonAlbumModal({ libraryWide: true });
+  // Once every row is in the page (a long list adds its rows over several frames), in the frame after.
+  return whenNonAlbumRowsRendered().then(() => scheduleBrowserAnimationFrame(() => {
+    const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
+    const section = match?.closest('.album-track-table__disc');
+    if (section) revealAlbumTrackTableDisc(section);
+    else match?.scrollIntoView({ block: 'center' });
+  }));
+}
+
+function hasNonAlbumSearchMatches(options = {}) {
+  const view = state.view || {};
+  if (!String(view.query || '').trim()) return false;
+  if (options.libraryWide) {
+    if (hasHydratedLibraryNonAlbumTracks()) {
+      return view.library_non_album_tracks_search_matched === true
+        && getVisibleNonAlbumTracks(options).length > 0;
+    }
+    // Decision A (owner, 2026-11-29): the search answer says whether a loose track matches, so the dot shows
+    // with its first results frame; the Loose Tracks read's own answer replaces it once hydrated.
+    return view.library_non_album_search_match === true;
+  }
+  if (view.non_album_tracks_deferred) return false;
+  return getVisibleNonAlbumTracks(options).length > 0;
 }
 
 let deferredNonAlbumHydrationRequest = null;
@@ -17546,54 +19519,266 @@ function getDeferredNonAlbumScopeKey(url) {
   return `${url.pathname}${query ? `?${query}` : ''}`;
 }
 
-async function hydrateDeferredNonAlbumTracks(options = {}) {
+let libraryNonAlbumHydrationRequest = null;
+let artistNonAlbumAvailabilityRequest = null;
+
+// While the server still prepares loose tracks, ask again after 250 ms, doubling to 2 s, eight times at most.
+const DEFERRED_NON_ALBUM_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 2000, 2000, 2000, 2000];
+const deferredNonAlbumRetries = new Map();
+
+function clearDeferredNonAlbumRetryTimer(entry) {
+  if (entry?.timer && typeof clearBrowserTimeout === 'function') clearBrowserTimeout(entry.timer);
+}
+
+// One armed retry per kind ('artist' or 'library'). Only a retry continues the bounded wait; a new scope or
+// a new ask (reopening Loose Tracks) starts it again.
+function scheduleDeferredNonAlbumRetry(kind, scopeKey, isCurrentScope, retry) {
+  const previous = deferredNonAlbumRetries.get(kind);
+  clearDeferredNonAlbumRetryTimer(previous);
+  const attempt = previous?.scopeKey === scopeKey && previous.retrying ? previous.attempt + 1 : 0;
+  const delay = DEFERRED_NON_ALBUM_RETRY_DELAYS_MS[attempt];
+  if (delay === undefined) {
+    deferredNonAlbumRetries.set(kind, { scopeKey, attempt, timer: 0, exhausted: true });
+    if (kind === 'library') {
+      rerenderOpenLibraryNonAlbumModal();
+      renderLooseTracksSearchSettled();
+    }
+    return;
+  }
+  const entry = { scopeKey, attempt, timer: 0, retrying: false };
+  entry.timer = scheduleBrowserTimeout(() => {
+    entry.timer = 0;
+    if (!isCurrentScope()) {
+      deferredNonAlbumRetries.delete(kind);
+      return undefined;
+    }
+    entry.retrying = true;
+    return retry();
+  }, delay);
+  deferredNonAlbumRetries.set(kind, entry);
+}
+
+function settleDeferredNonAlbumRetry(kind) {
+  clearDeferredNonAlbumRetryTimer(deferredNonAlbumRetries.get(kind));
+  deferredNonAlbumRetries.delete(kind);
+}
+
+// Leaving the view leaves no retry armed.
+function cancelDeferredNonAlbumRetries() {
+  for (const kind of Array.from(deferredNonAlbumRetries.keys())) settleDeferredNonAlbumRetry(kind);
+}
+
+function hasHydratedArtistNonAlbumAvailability(view = state.view || {}) {
+  if (!String(view.selected_artist || '').trim() || !view.non_album_track_count_scope) return false;
+  const current = buildArtistNonAlbumRequestUrl(view, { availability: true });
+  if (view.non_album_track_count_scope === getDeferredNonAlbumScopeKey(current)) return true;
+  // The scope names the revision its answer was for; before the page knows the revision, it still answers.
+  if (current.searchParams.has('inventory_revision')) return false;
+  const answered = new URL(view.non_album_track_count_scope, 'http://localhost');
+  answered.searchParams.delete('inventory_revision');
+  return getDeferredNonAlbumScopeKey(answered) === getDeferredNonAlbumScopeKey(current);
+}
+
+async function fetchNonAlbumPayload(url) {
+  const response = await fetch(`${url.pathname}${url.search}`, {
+    headers: { Accept: 'application/json' },
+  });
+  const payload = await response.json();
+  if (!response.ok || payload?.ok === false) {
+    throw new Error(payload?.error || `Loose tracks request failed: ${response.status}`);
+  }
+  return payload;
+}
+
+function hydrateArtistNonAlbumAvailability() {
   const view = state.view || {};
-  const libraryWide = options.libraryWide === true;
+  const selectedArtist = String(view.selected_artist || '').trim();
+  if (!selectedArtist) return Promise.resolve(0);
+  const url = buildArtistNonAlbumRequestUrl(view, { availability: true });
+  const scopeKey = getDeferredNonAlbumScopeKey(url);
+  if (hasHydratedArtistNonAlbumAvailability(view)) {
+    return Promise.resolve(Number(view.non_album_track_count) || 0);
+  }
+  if (artistNonAlbumAvailabilityRequest?.key === scopeKey) {
+    return artistNonAlbumAvailabilityRequest.promise;
+  }
+  const request = { key: scopeKey, promise: null };
+  request.promise = fetchNonAlbumPayload(url).then((payload) => {
+    const currentScopeKey = getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true }));
+    // An ask sent before the page knew the inventory revision is answered for the revision the server
+    // names: when that is the one now known, the answer is current and is not asked again.
+    const answeredUrl = new URL(url.href);
+    const answeredRevision = Number(payload?.inventory_mutation_revision);
+    if (!url.searchParams.has('inventory_revision') && Number.isSafeInteger(answeredRevision)) {
+      answeredUrl.searchParams.set('inventory_revision', String(answeredRevision));
+    }
+    const answeredScopeKey = getDeferredNonAlbumScopeKey(answeredUrl);
+    if (currentScopeKey !== scopeKey && currentScopeKey !== answeredScopeKey) {
+      // The scope moved while this answer was on its way (the status poll raised the inventory revision):
+      // ask again for the current scope rather than drop the answer with nothing asking again.
+      return artistNonAlbumAvailabilityRequest === request
+        && String(state.view?.selected_artist || '').trim() === selectedArtist
+        ? hydrateArtistNonAlbumAvailability()
+        : Number(state.view?.non_album_track_count) || 0;
+    }
+    state.view.non_album_track_count = Number(payload?.non_album_track_count) || 0;
+    if (payload?.non_album_tracks_deferred) {
+      delete state.view.non_album_track_count_scope;
+      request.deferred = true;
+      return state.view.non_album_track_count;
+    }
+    state.view.non_album_track_count_scope = answeredScopeKey;
+    // An artist with no loose tracks has none to load: its (empty) list is complete.
+    if (state.view.non_album_track_count === 0) {
+      state.view.non_album_tracks = [];
+      state.view.non_album_tracks_deferred = false;
+    }
+    settleDeferredNonAlbumRetry('artist');
+    if (String(state.view.query || '').trim()
+        && getVisibleNonAlbumTracks().length !== state.view.non_album_track_count) {
+      state.view.non_album_tracks_deferred = true;
+    }
+    if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+    return state.view.non_album_track_count;
+  }).finally(() => {
+    if (artistNonAlbumAvailabilityRequest !== request) return;
+    artistNonAlbumAvailabilityRequest = null;
+    if (request.deferred) {
+      scheduleDeferredNonAlbumRetry(
+        'artist', scopeKey,
+        () => getDeferredNonAlbumScopeKey(buildArtistNonAlbumRequestUrl(state.view || {}, { availability: true })) === scopeKey,
+        () => hydrateArtistNonAlbumAvailability().catch((error) => {
+          if (typeof warn === 'function') warn(error);
+        }),
+      );
+    }
+  });
+  artistNonAlbumAvailabilityRequest = request;
+  return request.promise;
+}
+
+function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
+  const view = state.view || {};
+  const scopeKey = getLibraryNonAlbumScopeKey(view);
+  if (view.library_non_album_tracks_hydrated_scope === scopeKey) {
+    return Promise.resolve(view.library_non_album_tracks || []);
+  }
+  // A search that found no loose tracks only resolves the whole library when
+  // Loose Tracks is actually opened; the search indicator never pays for it.
+  if (!resolveLibrary && view.library_non_album_search_probe_scope === scopeKey) return Promise.resolve([]);
+  const requestKey = `${scopeKey}|${resolveLibrary ? 'library' : 'probe'}`;
+  if (libraryNonAlbumHydrationRequest?.key === requestKey) return libraryNonAlbumHydrationRequest.promise;
+  const searching = Boolean(String(view.query || '').trim());
+  const libraryTracks = (payload) => (Array.isArray(payload?.library_non_album_tracks)
+    ? payload.library_non_album_tracks
+    : Array.isArray(payload?.non_album_tracks) ? payload.non_album_tracks : []);
+  const request = { key: requestKey, promise: null };
+  // The scope moved while this answer was on its way (on a reload the inventory revision arrives after the
+  // first ask): ask again for the current scope rather than drop the answer with nothing asking again.
+  const askCurrentScope = () => (libraryNonAlbumHydrationRequest === request
+    ? hydrateLibraryNonAlbumTracks({ resolveLibrary })
+    : state.view?.library_non_album_tracks || []);
+  request.promise = (async () => {
+    const probed = view.library_non_album_search_probe_scope === scopeKey;
+    const payload = probed ? null : await fetchLibraryNonAlbumPayload(buildLibraryNonAlbumRequestUrl(view));
+    let tracks = libraryTracks(payload);
+    const searchMatched = searching && tracks.length > 0;
+    if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
+    if (payload?.non_album_tracks_deferred) {
+      request.deferred = true;
+      return tracks;
+    }
+    if (payload?.non_album_tracks_partial) {
+      // Shown now; the same bounded back-off keeps asking until more rows or the ready list replace them.
+      state.view.library_non_album_tracks = tracks;
+      state.view.library_non_album_tracks_partial_scope = scopeKey;
+      request.deferred = true;
+      if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+      rerenderOpenLibraryNonAlbumModal();
+      return tracks;
+    }
+    if (searching && !searchMatched) {
+      openLooseTracksForLooseOnlySearch(scopeKey, false);
+      state.view.library_non_album_search_probe_scope = scopeKey;
+      state.view.library_non_album_search_match = false;  // the read's answer replaces the search answer's
+      // The search is settled: an empty gallery may now say "Nothing found".
+      renderLooseTracksSearchSettled();
+      if (!resolveLibrary) {
+        if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+        return [];
+      }
+      // A search narrows Loose Tracks only when it found loose tracks.
+      tracks = libraryTracks(await fetchNonAlbumPayload(
+        buildLibraryNonAlbumRequestUrl(view, { withQuery: false }),
+      ));
+      if (getLibraryNonAlbumScopeKey(state.view || {}) !== scopeKey) return askCurrentScope();
+    }
+    state.view.library_non_album_tracks = tracks;
+    state.view.library_non_album_tracks_search_matched = searchMatched;
+    state.view.library_non_album_tracks_hydrated_scope = scopeKey;
+    delete state.view.library_non_album_tracks_partial_scope;
+    settleDeferredNonAlbumRetry('library');
+    if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+    rerenderOpenLibraryNonAlbumModal();
+    if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
+    // After the page opens over it, so a loose-only match never shows a "Nothing found" frame (FTC-LOOSE-OWNER-003).
+    if (searching) renderLooseTracksSearchSettled();
+    return tracks;
+  })().finally(() => {
+    if (libraryNonAlbumHydrationRequest !== request) return;
+    libraryNonAlbumHydrationRequest = null;
+    if (request.deferred) {
+      scheduleDeferredNonAlbumRetry(
+        'library', scopeKey,
+        () => getLibraryNonAlbumScopeKey(state.view || {}) === scopeKey,
+        () => hydrateLibraryNonAlbumTracks({ resolveLibrary }).catch((error) => {
+          if (typeof warn === 'function') warn(error);
+        }),
+      );
+    }
+  });
+  libraryNonAlbumHydrationRequest = request;
+  return request.promise;
+}
+
+async function hydrateDeferredNonAlbumTracks(options = {}) {
+  if (options.libraryWide === true) {
+    return hydrateLibraryNonAlbumTracks({ resolveLibrary: options.resolveLibrary === true });
+  }
+  const view = state.view || {};
   const requestedArtist = String(view.selected_artist || '');
-  const requestUrl = new URL(buildApiUrl(view, { omitSidebar: true }), 'http://localhost');
-  requestUrl.searchParams.set('include_non_album', '1');
+  const familyOnly = Boolean(String(view.selected_artist || '').trim());
+  const requestUrl = familyOnly
+    ? buildArtistNonAlbumRequestUrl(view)
+    : new URL(buildApiUrl(view, { omitSidebar: true }), 'http://localhost');
+  if (!familyOnly) requestUrl.searchParams.set('include_non_album', '1');
   const requestScopeKey = getDeferredNonAlbumScopeKey(requestUrl);
-  if (!view.non_album_tracks_deferred
-      && (!libraryWide || view.library_non_album_tracks_hydrated_scope === requestScopeKey)) {
-    return view.non_album_tracks || [];
-  }
-  if (libraryWide) {
-    requestUrl.searchParams.set('include_library_wide_non_album', '1');
-  }
-  const requestKey = `${requestUrl.pathname}${requestUrl.search}`;
-  const requestIdentity = getDeferredNonAlbumScopeKey(requestUrl);
-  if (deferredNonAlbumHydrationRequest?.key === requestIdentity) {
+  if (!view.non_album_tracks_deferred) return view.non_album_tracks || [];
+  if (deferredNonAlbumHydrationRequest?.key === requestScopeKey) {
     return deferredNonAlbumHydrationRequest.promise;
   }
-  const request = { key: requestIdentity, promise: null };
+  const request = { key: requestScopeKey, promise: null };
   request.promise = (async () => {
-    const response = await fetch(requestKey, {
-      headers: { Accept: 'application/json' },
-    });
-    const payload = await response.json();
-    if (!response.ok || payload?.ok === false) {
-      throw new Error(payload?.error || `Loose tracks request failed: ${response.status}`);
-    }
+    const payload = await fetchNonAlbumPayload(requestUrl);
     const currentView = state.view || {};
-    const currentScopeUrl = new URL(
-      buildApiUrl(currentView, { omitSidebar: true }),
-      'http://localhost',
-    );
-    currentScopeUrl.searchParams.set('include_non_album', '1');
+    const currentFamilyOnly = Boolean(String(currentView.selected_artist || '').trim());
+    const currentScopeUrl = currentFamilyOnly
+      ? buildArtistNonAlbumRequestUrl(currentView)
+      : new URL(buildApiUrl(currentView, { omitSidebar: true }), 'http://localhost');
+    if (!currentFamilyOnly) currentScopeUrl.searchParams.set('include_non_album', '1');
     const currentScopeKey = getDeferredNonAlbumScopeKey(currentScopeUrl);
-    if (String(currentView.selected_artist || '') !== requestedArtist
-        || currentScopeKey !== requestScopeKey) {
+    if (String(currentView.selected_artist || '') !== requestedArtist) {
       return state.view?.non_album_tracks || [];
+    }
+    if (currentScopeKey !== requestScopeKey) {
+      // Same artist, newer scope (the status poll raised the inventory revision): ask again for it.
+      return deferredNonAlbumHydrationRequest === request
+        ? hydrateDeferredNonAlbumTracks(options)
+        : state.view?.non_album_tracks || [];
     }
     state.view.non_album_tracks = Array.isArray(payload.non_album_tracks)
       ? payload.non_album_tracks
       : [];
-    if (libraryWide) {
-      state.view.library_non_album_tracks = Array.isArray(payload.library_non_album_tracks)
-        ? payload.library_non_album_tracks
-        : state.view.non_album_tracks;
-      state.view.library_non_album_tracks_hydrated_scope = requestScopeKey;
-    }
     state.view.non_album_tracks_deferred = false;
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     return state.view.non_album_tracks;
@@ -17606,15 +19791,15 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
   return request.promise;
 }
 
-function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
+function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = buildProblematicAlbumTrackPathIndex()) {
+  const playback = getPlayerPlaybackSnapshot();
   return items.map((item, offset) => {
     const rowIndex = startingIndex + offset + 1;
     const duration = formatTrackDuration(item.duration_seconds);
     const trackPath = String(item.path || '');
-    const playback = getPlayerPlaybackSnapshot();
     const isCurrentTrack = String(state.player.current?.path || '') === trackPath;
     const isActivelyPlaying = isCurrentTrack && !playback.paused && !playback.ended;
-    const problematicAlbum = getProblematicAlbumForTrackPath(trackPath);
+    const problematicAlbum = problematicIndex.get(trackPath) || null;
     const displayPath = String(item.display_path || '').trim();
     const metadataTitle = String(item.title || '').trim();
     const filename = String(item.filename || item.file_name || '').trim();
@@ -17622,13 +19807,15 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       ? metadataTitle
       : filename || 'Unknown track';
     const metadataArtist = String(item.artist || '').trim();
-    const secondaryArtist = metadataArtist && metadataArtist.toLocaleLowerCase() !== 'unknown artist'
+    const knownArtist = metadataArtist && metadataArtist.toLocaleLowerCase() !== 'unknown artist'
       ? metadataArtist
       : '';
+    const yearLabel = String(item.year_label || '').trim();
     return {
       path: trackPath,
       trackId: String(item.track_id || ''),
       fileFormat: String(item.file_format || ''),
+      // Loose Tracks rows lead with the title; artist and year share the quieter second line.
       title,
       playbackTitle: title,
       artist: String(item.artist || ''),
@@ -17639,16 +19826,129 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex) {
       duration,
       originalDuration: duration,
       trackNumber: rowIndex,
-      secondaryArtist,
+      secondaryArtist: [knownArtist, yearLabel && yearLabel !== 'Unknown' ? yearLabel : ''].filter(Boolean).join(' • '),
       displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
       isProblematic: Boolean(problematicAlbum || item.is_problematic),
+      problemReasons: Array.isArray(item.problem_reasons) ? item.problem_reasons : [],
+      isSearchMatch: matchesAlbumTrackSearch(
+        state.view?.query,
+        title,
+        knownArtist,
+        item.album_artist,
+        filename,
+      ),
     };
   });
 }
 
+function formatLooseTrackCount(count) {
+  return `${count} ${count === 1 ? 'track' : 'tracks'}`;
+}
+
+function canReadLibraryPaths() {
+  return window.AlbumHavenCapabilities?.allows?.('library.paths.read') === true;
+}
+
+function buildNonAlbumTrackLoadingMarkup() {
+  return buildAlbumTrackTableHtml({
+    groups: [{ discLabel: 'Loading', loadingRows: 4 }],
+    showPath: canReadLibraryPaths(),
+    collapsibleGroups: true,
+    ariaLabel: 'Loading loose tracks',
+    idPrefix: 'loose-track-loading',
+    density: 'default',
+  });
+}
+
+// Choosing an artist or All artists in the tree leaves the Loose Tracks page, on the desktop page and on a phone
+// (where the drawer's Artists mode button only shows the tree).
+function closeNonAlbumPageOnTreeNavigation(event) {
+  if (event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists]')
+      && document.querySelector('#non-album-modal:not([hidden])')) closeNonAlbumModal();
+}
+
+// Desktop shows Loose Tracks as a page over the gallery in the main surface; mobile uses the mobile page outlet.
+function setNonAlbumPagePresentation(overlay, open, navigationActive = open, syncNavigation = true) {
+  const main = document.getElementById('shell-main-surface');
+  const page = open && main && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())
+    && !overlay.classList.contains('is-mobile-page');
+  overlay.classList.toggle('non-album-modal--page', Boolean(page));
+  if (page && overlay.parentElement !== main) main.appendChild(overlay);
+  // Opening from the Album types menu must not leave that menu over the page.
+  if (page && typeof closeGalleryMainSurface === 'function' && galleryMainSurfaceController?.current?.()) closeGalleryMainSurface(false);
+  if (open) document.addEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
+  else document.removeEventListener('click', closeNonAlbumPageOnTreeNavigation, true);
+  const dialog = overlay.querySelector('.non-album-modal-dialog');
+  if (dialog) {
+    if (page) { dialog.setAttribute('role', 'region'); dialog.removeAttribute('aria-modal'); }
+    else if (!overlay.classList.contains('is-mobile-page')) { dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); }
+  }
+  const libraryWideOpen = Boolean(navigationActive && state.ui.nonAlbumLibraryWide);
+  if (syncNavigation) syncNonAlbumNavigationPresentation(libraryWideOpen, Boolean(page));
+  return Boolean(page);
+}
+
+function syncNonAlbumNavigationPresentation(libraryWideOpen, page) {
+  syncLibraryNavigationMode(libraryWideOpen && !page ? 'collections' : 'artists');
+  if (page && libraryWideOpen) syncCompactLibraryNavigation(true);
+  // While library-wide Loose Tracks is the page, no artist (or All artists) is the tree's selection.
+  if (Boolean(state.ui.looseTracksNavigationActive) === libraryWideOpen) return;
+  state.ui.looseTracksNavigationActive = libraryWideOpen;
+  if (typeof renderSidebar === 'function') renderSidebar();
+}
+
+function syncCompactLibraryNavigation(looseTracks) {
+  const setSelected = (button, selected) => {
+    if (!button) return;
+    if (selected) button.classList.add('is-selected');
+    else button.classList.remove('is-selected');
+    button.setAttribute('aria-pressed', String(selected));
+  };
+  setSelected(document.getElementById('artist-tree-navigation-button'), !looseTracks);
+  document.querySelectorAll('#shell-navigation-compact [data-open-non-album-tracks][data-library-wide="1"]').forEach((button) => {
+    setSelected(button, looseTracks);
+    if (looseTracks) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+}
+
+// Mobile navigation has two explicit modes: Artists and Loose Tracks (the Custom Collections tree).
+// Showing a tree changes neither the page nor the selection (the drawer's mode buttons).
+function showLibraryNavigationTree(mode) {
+  const collections = mode === 'collections';
+  document.querySelectorAll('[data-navigation-mode]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.navigationMode === mode));
+  });
+  const heading = document.getElementById('navigation-tree-heading');
+  if (heading) heading.textContent = collections ? 'Custom Collections' : 'Artists';
+  // The rail carries the mode, so the CSS shows exactly one tree whatever re-renders a tree's own attributes.
+  document.getElementById('shell-navigation-rail')?.setAttribute('data-library-navigation-mode', mode);
+  const collectionsTree = document.getElementById('sidebar-collections');
+  const artistsTree = document.getElementById('sidebar-list');
+  if (collectionsTree) collectionsTree.hidden = !collections;
+  if (artistsTree) artistsTree.hidden = collections;
+}
+
+// The page's navigation: its tree shows and its item is the selection.
+function syncLibraryNavigationMode(mode) {
+  const collections = mode === 'collections';
+  showLibraryNavigationTree(mode);
+  document.getElementById('sidebar-collections')?.querySelectorAll('[data-navigation-tree-item]').forEach((item) => window.NavigationTree?.setItemSelected(item, collections));
+  syncCompactLibraryNavigation(collections);
+}
+
 function buildNonAlbumTrackSectionsMarkup(items) {
+  return planNonAlbumTrackSections(items).html;
+}
+
+// Up to this many rows paint with the page; the rest follow this many per frame, so a library-wide list of
+// ~1,000 rows never builds and lays out in one frozen task (FTC-LOOSE-PERF-001P). Sections, counts and
+// totals are whole from the first paint; only rows arrive later.
+const LOOSE_TRACKS_ROWS_PER_CHUNK = 100;
+
+function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
   const exceptionType = (item) => String(
     Object.prototype.hasOwnProperty.call(item || {}, 'exception_type')
       ? item.exception_type
@@ -17680,6 +19980,9 @@ function buildNonAlbumTrackSectionsMarkup(items) {
     { key: 'other', title: 'Other', exceptionType: '' },
   ];
   let runningIndex = 0;
+  let rowsLeft = firstRows;
+  const later = [];
+  const problematicIndex = buildProblematicAlbumTrackPathIndex();
   const groups = sectionDefinitions.map((section) => {
     const sectionItems = items.filter((item) => (
       exceptionType(item) === section.exceptionType
@@ -17689,21 +19992,77 @@ function buildNonAlbumTrackSectionsMarkup(items) {
       )
     ));
     if (!sectionItems.length) return null;
-    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems, runningIndex);
+    const shown = Math.max(0, Math.min(sectionItems.length, rowsLeft));
+    rowsLeft -= shown;
+    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex);
+    for (let offset = shown; offset < sectionItems.length; offset += LOOSE_TRACKS_ROWS_PER_CHUNK) {
+      later.push({ section: section.key, items: sectionItems.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK),
+        startingIndex: runningIndex + offset, rowOffset: offset });
+    }
     runningIndex += sectionItems.length;
-    return { discLabel: section.title, sectionKey: section.key, tracks };
+    const sectionSeconds = sectionItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
+    return {
+      discLabel: section.title,
+      sectionKey: section.key,
+      tracks,
+      countLabel: formatLooseTrackCount(sectionItems.length),
+      lengthDisplay: formatAlbumDuration(sectionSeconds),
+    };
   }).filter(Boolean);
   const totalSeconds = items.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
-  return buildAlbumTrackTableHtml({
+  const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
+  const config = {
     groups,
-    showPath: true,
+    // Decided over every row, so rows appended later fit the columns the first paint drew.
+    problemColumn: items.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic)),
+    // The server sends display paths only to viewers allowed to read library paths.
+    showPath: items.some((item) => String(item?.display_path || '').trim()),
     forceGroupLabels: true,
     collapsibleGroups: true,
     ariaLabel: 'Loose tracks',
     idPrefix: 'loose-track-table',
+    density: 'default',
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
-  });
+  };
+  return {
+    html: buildAlbumTrackTableHtml(config),
+    config,
+    problematicIndex,
+    later: later.map(({ section, ...chunk }) => ({ ...chunk, groupIndex: groupIndexes.get(section) })),
+  };
+}
+
+// The rows of one later chunk, built when they are added so they show the playback state of that moment.
+function appendNonAlbumTrackChunk(table, plan, chunk) {
+  const tableId = `${plan.config.idPrefix}-tracks-${chunk.groupIndex + 1}`;
+  const section = table.querySelector(`[id="${tableId}"]`);
+  const body = section?.querySelector('.compact-data-table-body');
+  if (!body) return false;
+  section.querySelector('[data-cdt-empty]')?.remove();
+  body.insertAdjacentHTML('beforeend', buildAlbumTrackTableSectionRowsHtml(plan.config, chunk.groupIndex, {
+    tracks: buildNonAlbumTrackRowsMarkup(chunk.items, chunk.startingIndex, plan.problematicIndex),
+    rowOffset: chunk.rowOffset,
+  }));
+  return true;
+}
+
+// The open list's row rendering. A waiter (a search opening Loose Tracks at its match) follows a newer render.
+let nonAlbumRowsRender = null;
+
+function beginNonAlbumRowsRender() {
+  nonAlbumRowsRender?.settle();
+  let settle;
+  const done = new Promise((resolve) => { settle = resolve; });
+  nonAlbumRowsRender = { done, settle };
+  return nonAlbumRowsRender;
+}
+
+async function whenNonAlbumRowsRendered() {
+  for (let render = nonAlbumRowsRender; render; render = nonAlbumRowsRender) {
+    await render.done;
+    if (render === nonAlbumRowsRender) return;
+  }
 }
 
 const LIBRARY_CATEGORY_LABELS = Object.freeze({
@@ -17792,40 +20151,90 @@ function openNonAlbumModal(options = {}) {
   bindOverlayPointerOrigin(els.overlay);
   const libraryWide = options.libraryWide === true;
   state.ui.nonAlbumLibraryWide = libraryWide;
-  const hydrationPending = Boolean(state.view?.non_album_tracks_deferred);
+  const partial = libraryWide && hasPartialLibraryNonAlbumTracks();
+  const hydrationPending = libraryWide
+    ? !hasHydratedLibraryNonAlbumTracks() && !partial
+    : Boolean(state.view?.non_album_tracks_deferred);
   const looseTracks = getVisibleNonAlbumTracks({ libraryWide });
-  const subtitle = !libraryWide && state.view.selected_artist
-    ? `Non-album tracks found in ${state.view.selected_artist} and family artist folders.`
-    : 'Non-album tracks found in the selected library sources.';
+  const scope = !libraryWide && state.view.selected_artist ? ` · ${state.view.selected_artist} and family` : '';
+  const subtitle = hydrationPending
+    ? (libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…')
+    : `${formatLooseTrackCount(looseTracks.length)}${scope}`;
+  const leadingHtml = !libraryWide && state.view.selected_artist
+    ? ButtonComponent.renderActionButton({
+      icon: 'back',
+      presentation: 'bare',
+      ariaLabel: `Back to ${state.view.selected_artist}`,
+      // The shared page Back slot (gallery-main.css): text shifts sideways only, on the Gallery header lines (BUGFIX-09).
+      className: 'non-album-modal-back page-gallery-bar__back',
+      attributes: { 'data-close-non-album-modal': '1' },
+    })
+    : '';
   if (els.header) {
-    els.header.innerHTML = buildAlbumDetailsHeaderHtml({
-      variant: 'copy',
-      title: 'Loose Tracks',
+    els.header.innerHTML = buildLooseTracksPageHeaderHtml({
       subtitle,
-      titleId: 'non-album-modal-title',
-      subtitleId: 'non-album-modal-subtitle',
-      actionsHtml: buildLooseTracksHeaderActionsHtml(),
+      leadingHtml,
+      actionsHtml: looseTracks.length ? buildLooseTracksHeaderActionsHtml() : '',
     });
   }
-  if (typeof presentMobilePage === 'function') presentMobilePage(mobilePageDescriptor('non-album'));
-  els.table.innerHTML = hydrationPending
-    ? '<div class="utility-empty-state">Loading loose tracks…</div>'
-    : looseTracks.length
-      ? buildNonAlbumTrackSectionsMarkup(looseTracks)
-      : '<div class="utility-empty-state">No non-album tracks found in this view.</div>';
-  els.table.querySelectorAll?.('.album-track-table__disc--collapsible').forEach((details) => {
-    const summary = details.querySelector?.('summary');
-    const syncExpanded = () => summary?.setAttribute('aria-expanded', details.open ? 'true' : 'false');
-    syncExpanded();
-    details.addEventListener?.('toggle', syncExpanded);
-  });
+  if (typeof presentMobilePage === 'function') {
+    // A repaint (syncNavigation: false) re-presents the page without moving the navigation selection.
+    presentMobilePage({ ...mobilePageDescriptor('non-album', null, { libraryWide }), subtitle },
+      { syncNavigation: options.syncNavigation !== false });
+  }
+  const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
+  const plan = !hydrationPending && looseTracks.length
+    ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK })
+    : null;
+  const rowsRender = beginNonAlbumRowsRender();
+  els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (waitExhausted
+    ? `<div class="utility-empty-state">${escapeHtml(LOOSE_TRACKS_STILL_PREPARING)}</div>`
+    : hydrationPending
+    ? buildNonAlbumTrackLoadingMarkup()
+    : plan
+      ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
+      : '<div class="utility-empty-state">No non-album tracks found in this view.</div>');
+  const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
+  els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
-  document.body.classList.add('modal-open');
-  attachSharedPlayer();
-  if (hydrationPending) {
-    hydrateDeferredNonAlbumTracks({ libraryWide })
+  if (!hydrationPending) readMissingLooseTrackProblemFlags(looseTracks);
+  if (!setNonAlbumPagePresentation(els.overlay, true, true, options.syncNavigation !== false)
+      && !els.overlay.classList.contains('is-mobile-page')) document.body.classList.add('modal-open');
+  const current = () => !els.overlay.hidden && els.table.dataset.enhancementRevision === enhancementRevision;
+  const finishRows = () => {
+    if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
+    rowsRender.settle();
+  };
+  const later = plan?.later || [];
+  const appendLater = (index) => scheduleBrowserAnimationFrame(() => {
+    if (!current() || !appendNonAlbumTrackChunk(els.table, plan, later[index])) {
+      rowsRender.settle();
+      return;
+    }
+    attachSharedPlayer();
+    if (index + 1 < later.length) appendLater(index + 1);
+    else finishRows();
+  });
+  scheduleBrowserAnimationFrame(() => {
+    scheduleBrowserAnimationFrame(() => {
+      if (!current()) {
+        rowsRender.settle();
+        return;
+      }
+      if (!later.length) finishRows();
+      syncAlbumTrackTableSections(els.table);
+      attachSharedPlayer();
+      if (later.length) appendLater(0);
+    });
+  });
+  // A partial list reopened after leaving (which cancelled its retry) asks once more, then backs off again.
+  // A wait that ran out asks nothing more until the page is opened again (leaving clears it).
+  if ((hydrationPending && !waitExhausted) || (partial && !deferredNonAlbumRetries.has('library'))) {
+    hydrateDeferredNonAlbumTracks({ libraryWide, resolveLibrary: true })
       .then(() => {
-        if (!els.overlay.hidden) openNonAlbumModal(options);
+        // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal; a still-preparing answer
+        // waits for its armed retry instead of asking again at once.
+        if (!els.overlay.hidden && !libraryWide) openNonAlbumModal({ ...options, syncNavigation: false });
       })
       .catch((error) => {
         if (!els.overlay.hidden) {
@@ -17836,7 +20245,7 @@ function openNonAlbumModal(options = {}) {
 }
 
 function openNonAlbumTagEditor() {
-  if (typeof isMobileClient === 'function' && isMobileClient()) return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
   const tracks = getVisibleNonAlbumTracks({
     libraryWide: state.ui?.nonAlbumLibraryWide === true,
   });
@@ -18002,8 +20411,12 @@ function overlayClickStartedOnOverlay(overlay, event) {
 function closeNonAlbumModal() {
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('non-album')) return;
   const els = getNonAlbumModalElements();
+  if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.table);
+  // Leaving Loose Tracks leaves no deferred retry armed.
+  settleDeferredNonAlbumRetry('library');
   if (!els.overlay) return;
   els.overlay.hidden = true;
+  setNonAlbumPagePresentation(els.overlay, false);
   const trackModalOpen = !document.getElementById('track-modal')?.hidden;
   const utilityModalOpen = !document.getElementById('utility-modal')?.hidden;
   const lightboxOpen = !document.getElementById('image-lightbox')?.hidden;
@@ -18268,7 +20681,8 @@ function handleAlbumDisplayCoverImageError(imageElement) {
     : '';
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
-    imageElement.src = remoteFallbackUrl;
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'
@@ -18322,7 +20736,9 @@ function buildCoverUrl(coverRef, options = {}) {
     params.push(`size=${encodeURIComponent(String(Math.round(size)))}`);
   }
   const baseCoverUrl = params.length ? `${coverUrlPath}?${params.join('&')}` : coverUrlPath;
-  let refreshToken = explicitRefreshToken || persistedRevision || coverSessionVersionTokens.get(baseCoverUrl);
+  // A content hash names the exact bytes, so callers showing a known file may prefer it to a refresh stamp.
+  let refreshToken = (options?.preferRevision && persistedRevision)
+    || explicitRefreshToken || persistedRevision || coverSessionVersionTokens.get(baseCoverUrl);
   if (!refreshToken) {
     const processToken = String(
       globalThis.__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__?.bootstrap?.coverCacheToken || '',
@@ -18398,6 +20814,12 @@ function albumHasDisplayCover(album) {
   );
 }
 
+// A cover URL's revision: the saved cover_revision, else the hash the local cover inventory published for the
+// album's current cover file. Only image addresses use the hash; it never identifies a saved art choice.
+function albumCoverUrlRevision(album) {
+  return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
+}
+
 function buildAlbumDisplayCoverUrl(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
@@ -18408,7 +20830,7 @@ function buildAlbumDisplayCoverUrl(album) {
   const canonicalPreviewUrl = String(album?.cover_preview_url || '').trim();
   if (!localCoverRef && canonicalPreviewUrl) return canonicalPreviewUrl;
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    const coverRevision = String(album?.cover_revision || '').trim();
+    const coverRevision = albumCoverUrlRevision(album);
     const rememberedStartupUrls = globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__ instanceof Map
       ? globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__
       : new Map();
@@ -18476,7 +20898,7 @@ function buildAlbumLightboxCoverUrl(album) {
   }
   const localCoverRef = String(album?.cover_ref || '').trim();
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    return buildCoverUrl(localCoverRef, { revision: String(album?.cover_revision || '').trim() });
+    return buildCoverUrl(localCoverRef, { revision: albumCoverUrlRevision(album) });
   }
   if (String(album?.remote_cover_url || '').trim() || String(album?.remote_cover_thumbnail_url || '').trim()) {
     return buildAlbumRemoteCoverUrl(album, { preferThumbnail: false });
@@ -18854,7 +21276,6 @@ function getUtilityModalElements() {
     search: document.getElementById('utility-problematic-search'),
     problemFilterButton: document.getElementById('utility-problem-filter-button'),
     problemFilterMenu: document.getElementById('utility-problem-filter-menu'),
-    problemFilterChips: document.getElementById('utility-problem-filter-chips'),
     list: document.getElementById('utility-problematic-list'),
     detail: document.getElementById('utility-problematic-detail'),
   };
@@ -18898,7 +21319,6 @@ function getNonAlbumModalElements() {
     overlay: document.getElementById('non-album-modal'),
     header: document.getElementById('non-album-modal-header'),
     table: document.getElementById('non-album-modal-table'),
-    close: document.getElementById('non-album-modal-close'),
   };
 }
 
@@ -18930,6 +21350,15 @@ let trackModalCleanupGeneration = 0;
 const trackModalSpeculativePrewarmControllers = new Set();
 const trackModalCoverLoadSuspensionTokens = new Set();
 
+// The newest library revision this page holds: the status poll's, or that of a current view it applied
+// (a save's own view lands before the poll reports its revision).
+function knownInventoryMutationRevision() {
+  return Math.max(
+    Number(state?.status?.inventory_mutation_revision || 0),
+    Number(state?.ui?.appliedViewInventoryMutationRevision || 0),
+  );
+}
+
 function albumRequiresHydration(album) {
   if (!album || typeof album !== 'object') return false;
   if (album.preview_only === true) return true;
@@ -18941,10 +21370,15 @@ function albumRequiresHydration(album) {
 }
 
 function renderTrackModalLoadingState(album) {
-  const els = getTrackModalElements();
+  let els = getTrackModalElements();
   if (!els.overlay || !album) return;
-  const headerParts = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean);
-  els.title.textContent = headerParts.join(' - ');
+  if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
+  if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
+    els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    els = getTrackModalElements();
+  } else {
+    els.title.textContent = [album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
+  }
   els.subtitle.textContent = 'Loading album details...';
   if (els.folder) {
     els.folder.dataset.album = '';
@@ -18973,7 +21407,7 @@ function renderTrackModalLoadingState(album) {
   }
   els.list.innerHTML = `
     <li class="track-modal-loading-row" role="status" aria-live="polite">
-      <span class="library-loader-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--compact library-loader-spinner" aria-hidden="true"></span>
       <span>Loading album details...</span>
     </li>
   `;
@@ -19019,6 +21453,7 @@ if (typeof onServerReachableAgain === 'function') onServerReachableAgain(reloadT
 function clearTrackModalRenderedState() {
   const els = getTrackModalElements();
   if (!els.overlay) return;
+  if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.title) {
     els.title.textContent = '';
   }
@@ -19181,6 +21616,12 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
   });
   liveAliases.forEach((alias) => {
     if (state?.gallery?.albumIndex instanceof Map) {
+      const indexedAlbum = state.gallery.albumIndex.get(alias);
+      if (
+        options.tagEditMutationClaim
+        && trackModalAlbumsShareLogicalRelease(indexedAlbum, resolvedAlbum)
+        && !trackModalAlbumsHaveCompatibleMembership(indexedAlbum, resolvedAlbum)
+      ) return;
       state.gallery.albumIndex.set(alias, resolvedAlbum);
     }
   });
@@ -19197,7 +21638,7 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
       aliases,
       previewAlbumsByAlias,
       trustedAliases,
-      inventoryMutationRevision: Number(state?.status?.inventory_mutation_revision || 0),
+      inventoryMutationRevision: knownInventoryMutationRevision(),
       tagEditMutationClaim: options.tagEditMutationClaim || null,
     },
   );
@@ -19225,16 +21666,20 @@ function cacheHydratedTrackModalAlbum(albumKey, album, options = {}) {
 function invalidateHydratedTrackModalAlbumDetails(albums) {
   const candidates = Array.isArray(albums) ? albums.filter(Boolean) : [];
   if (!candidates.length) return 0;
+  // A cached copy is dropped by itself: following its key would also drop a newer copy of the same album
+  // cached under that key since (FTC-TAGS-009, hosted run 46274284252). Any other album is matched by key.
+  const cachedCandidates = candidates.filter((album) => trackModalHydratedAlbumDetailsLru.has(album));
   const targetAliases = new Set();
   candidates.forEach((album) => {
+    if (trackModalHydratedAlbumDetailsLru.has(album)) return;
     getTrackModalAlbumKeyAliases(getAlbumRequestKey(album), album).forEach((alias) => {
       targetAliases.add(alias);
     });
   });
-  const invalidatedAlbums = new Set(
-    Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias))
-      .filter(Boolean),
-  );
+  const invalidatedAlbums = new Set([
+    ...cachedCandidates,
+    ...Array.from(targetAliases, (alias) => trackModalHydratedAlbumDetails.get(alias)).filter(Boolean),
+  ]);
   invalidatedAlbums.forEach((cachedAlbum) => {
     const cachedEntry = trackModalHydratedAlbumDetailsLru.get(cachedAlbum);
     trackModalHydratedAlbumDetails.forEach((mappedAlbum, alias) => {
@@ -19253,9 +21698,12 @@ function invalidateHydratedTrackModalAlbumDetails(albums) {
   return invalidatedAlbums.size;
 }
 
-function invalidateAllHydratedTrackModalAlbumDetails() {
+// Details fetched once this page already showed `throughRevision` hold that revision's changes and stay.
+function invalidateAllHydratedTrackModalAlbumDetails(throughRevision = Infinity) {
   const cachedAlbums = Array.from(trackModalHydratedAlbumDetailsLru.keys()).filter((album) => {
-    const claim = trackModalHydratedAlbumDetailsLru.get(album)?.tagEditMutationClaim;
+    const entry = trackModalHydratedAlbumDetailsLru.get(album);
+    const claim = entry?.tagEditMutationClaim;
+    if (Number(entry?.inventoryMutationRevision || 0) >= throughRevision) return false;
     return !(claim
       && typeof tagEditViewMutationStillOwnsResources === 'function'
       && tagEditViewMutationStillOwnsResources(claim));
@@ -19312,15 +21760,25 @@ function getCachedHydratedTrackModalAlbum(albumKey) {
   if (cachedAlbum && !albumRequiresHydration(cachedAlbum)) {
     const indexedAlbum = getIndexedAlbum(normalizedAlbumKey);
     const cachedEntry = trackModalHydratedAlbumDetailsLru.get(cachedAlbum);
+    if (Array.isArray(cachedAlbum.release_candidate_family_keys)
+      && typeof getManualVersionFamilyKeys === 'function') {
+      const rules = typeof getAlbumReleaseRules === 'function' ? getAlbumReleaseRules(cachedAlbum) : state.view;
+      const currentFamily = [...getManualVersionFamilyKeys(String(cachedAlbum.key || ''), rules?.manual_version_links || {})].sort();
+      const cachedFamily = [...cachedAlbum.release_candidate_family_keys].map(String).sort();
+      if (JSON.stringify(currentFamily) !== JSON.stringify(cachedFamily)) {
+        invalidateHydratedTrackModalAlbumDetails([cachedAlbum]);
+        return null;
+      }
+    }
     const cachedInventoryRevision = Number(cachedEntry?.inventoryMutationRevision || 0);
-    const currentInventoryRevision = Number(state?.status?.inventory_mutation_revision || 0);
+    const currentInventoryRevision = knownInventoryMutationRevision();
     const pendingMutationOwnsCachedMembership = Boolean(
       cachedEntry?.tagEditMutationClaim
       && typeof tagEditViewMutationStillOwnsResources === 'function'
       && tagEditViewMutationStillOwnsResources(cachedEntry.tagEditMutationClaim)
     );
     if (
-      cachedInventoryRevision !== currentInventoryRevision
+      cachedInventoryRevision < currentInventoryRevision
       && !pendingMutationOwnsCachedMembership
     ) {
       invalidateHydratedTrackModalAlbumDetails([cachedAlbum]);
@@ -19415,11 +21873,14 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
     if (Array.isArray(payload?.current_releases)) error.currentReleases = payload.current_releases;
     throw error;
   }
-  return payload.album;
+  // Owner (2026-11-23): a save still finishing shows its values in the track table too.
+  const pendingTagEdits = typeof window !== 'undefined' ? window.AlbumHavenPendingTagEdits : null;
+  return pendingTagEdits?.overlayAlbumDetails ? pendingTagEdits.overlayAlbumDetails(payload.album) : payload.album;
 }
 
-// A gallery album that is gone was split or merged meanwhile. The refreshed gallery shows every
-// current release as its own card, so the choice is made there, never in a chooser here.
+// The album an open modal shows was split or merged meanwhile. The refreshed gallery shows every
+// current release as its own card, so the choice is made there, never in a chooser here. Only a
+// modal already open on the old album says so (owner, 2026-11-21).
 function closeTrackModalForChangedAlbum() {
   closeTrackModal();
   showToast('This album changed—choose it again in the gallery.', 'info', 4200);
@@ -19444,7 +21905,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
     trackModalSpeculativePrewarmControllers.delete(speculativeController);
     return existingLoad;
   }
-  const requestInventoryRevision = Number(state?.status?.inventory_mutation_revision || 0);
+  const requestInventoryRevision = knownInventoryMutationRevision();
   let load = null;
   load = fetchTrackModalAlbumDetails(normalizedAlbumKey, options)
     .then((album) => {
@@ -19456,7 +21917,7 @@ function loadTrackModalAlbumDetails(albumKey, options = {}) {
         // even before that edit advances the inventory revision.
         return currentAlbum;
       }
-      if (requestInventoryRevision !== Number(state?.status?.inventory_mutation_revision || 0)) {
+      if (requestInventoryRevision !== knownInventoryMutationRevision()) {
         // Release only this request's aliases before joining or starting a load
         // under the current revision. Foreground callers never receive stale data.
         trackModalAlbumDetailsLoads.forEach((mappedLoad, alias) => {
@@ -19532,7 +21993,7 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   const albumVersionKey = getTrackModalAlbumVersionKey(openAlbum);
   // Rows this session edited were rendered optimistically, so they stay until canonical details land.
   const editedLocally = locallyEditedAlbumKeys.has(albumKey);
-  if (!editedLocally) renderTrackModalLoadingState(openAlbum);
+  if (!editedLocally && albumRequiresHydration(openAlbum)) renderTrackModalLoadingState(openAlbum);
   let refreshedAlbum = null;
   let loadError = null;
   try {
@@ -19555,9 +22016,15 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
   if (loadError?.status === 404) {
     const release = await findLocallyEditedSplitRelease(albumKey, openAlbum);
     if (els.overlay.hidden || state.modalReleases?.[state.modalReleaseIndex] !== currentAlbum) return false;
+    if (release) {
+      openTrackModal(release);
+      return true;
+    }
+    // This session's own save rebinds the modal when it completes; a key derived before the server
+    // added a release discriminator (::year::) is not an album that changed elsewhere.
+    if (editedLocally) return false;
     // Otherwise the view that triggered this refresh already shows the current releases.
-    if (release) openTrackModal(release);
-    else closeTrackModalForChangedAlbum();
+    closeTrackModalForChangedAlbum();
     return true;
   }
   if (loadError) throw loadError;
@@ -19651,6 +22118,45 @@ function preloadTrackModalArtwork(album) {
   image.src = source;
 }
 
+// Until a tag edit is saved, the server (and any earlier hydrated copy) still holds the album
+// as it was. The card is what the user sees, so details add the tracks the unsaved edit moved
+// in (the card carries them). A full card also drops tracks the edit moved out; a compact card
+// knows only its additions, so it never removes saved members.
+function overlayPendingTagEditMembership(hydratedAlbum, visibleAlbum) {
+  if (!hydratedAlbum || !visibleAlbum || hydratedAlbum === visibleAlbum
+      || typeof hasPendingTagEditViewMutations !== 'function'
+      || !hasPendingTagEditViewMutations()) return hydratedAlbum;
+  const membership = Array.isArray(visibleAlbum.track_paths)
+    ? new Set(visibleAlbum.track_paths.map((path) => String(path || '')).filter(Boolean))
+    : null;
+  if (!membership?.size) return hydratedAlbum;
+  const hydratedTracks = Array.isArray(hydratedAlbum.tracks) ? hydratedAlbum.tracks : [];
+  const known = new Set(hydratedTracks.map((track) => String(track?.path || '')));
+  const movedIn = (Array.isArray(visibleAlbum.tracks) ? visibleAlbum.tracks : [])
+    .filter((track) => membership.has(String(track?.path || '')) && !known.has(String(track?.path || '')));
+  const kept = visibleAlbum.preview_only === true
+    ? hydratedTracks
+    : hydratedTracks.filter((track) => membership.has(String(track?.path || '')));
+  if (!movedIn.length && kept.length === hydratedTracks.length) return hydratedAlbum;
+  const tracks = [...kept, ...movedIn];
+  if (typeof compareAlbumTracks === 'function') tracks.sort(compareAlbumTracks);
+  const totalDurationSeconds = tracks.reduce((sum, track) => {
+    const duration = Number(track?.duration_seconds || 0);
+    return sum + (Number.isFinite(duration) ? Math.max(0, duration) : 0);
+  }, 0);
+  return {
+    ...hydratedAlbum,
+    tracks,
+    track_paths: tracks.map((track) => String(track?.path || '')).filter(Boolean),
+    track_count: tracks.length,
+    track_count_preview: tracks.length,
+    total_duration_seconds: totalDurationSeconds,
+    ...(typeof formatCanonicalAlbumDuration === 'function'
+      ? { total_duration_display: formatCanonicalAlbumDuration(totalDurationSeconds) }
+      : {}),
+  };
+}
+
 const ALBUM_OPEN_PHASES = ['shell', 'details-requested', 'details-loaded', 'rendered'];
 
 // Named marks for each phase of opening Album Details, so a slow open shows where its time went.
@@ -19674,7 +22180,13 @@ function openTrackModal(album, options = {}) {
   if (typeof clearPendingSelectedArtistReconcile === 'function') {
     clearPendingSelectedArtistReconcile();
   }
-  const albumWithPlaybackContext = attachGalleryPlaybackContextToAlbum(album);
+  let albumWithPlaybackContext = attachGalleryPlaybackContextToAlbum(album);
+  if (!albumRequiresHydration(albumWithPlaybackContext) && typeof flattenVisibleAlbums === 'function') {
+    // An earlier full copy predates an unsaved tag edit; the visible card carries the edit.
+    const requestKey = getAlbumRequestKey(albumWithPlaybackContext);
+    const card = flattenVisibleAlbums().find((candidate) => getAlbumRequestKey(candidate) === requestKey);
+    albumWithPlaybackContext = overlayPendingTagEditMembership(albumWithPlaybackContext, card);
+  }
   if (albumRequiresHydration(albumWithPlaybackContext)) {
     const albumKey = getAlbumRequestKey(albumWithPlaybackContext);
     const loadToken = invalidatePendingTrackModalLoad();
@@ -19693,9 +22205,10 @@ function openTrackModal(album, options = {}) {
       if (loadToken !== state.ui.pendingTrackModalLoadToken) return;
       markAlbumOpenPhase('details-loaded');
       const refreshedAlbum = getIndexedAlbum(albumKey);
-      const resolvedAlbum = (!refreshedAlbum || albumRequiresHydration(refreshedAlbum))
-        ? hydratedAlbum
-        : refreshedAlbum;
+      const resolvedAlbum = overlayPendingTagEditMembership(
+        (!refreshedAlbum || albumRequiresHydration(refreshedAlbum)) ? hydratedAlbum : refreshedAlbum,
+        albumWithPlaybackContext,
+      );
       if (loadToken !== state.ui.pendingTrackModalLoadToken) return;
       if (!resolvedAlbum || albumRequiresHydration(resolvedAlbum) || els.overlay.hidden) return;
       trackModalUnreachableAlbum = null;
@@ -19710,7 +22223,9 @@ function openTrackModal(album, options = {}) {
           openTrackModal(release);
           return;
         }
-        closeTrackModalForChangedAlbum();
+        // Owner (2026-11-21): "This album changed" belongs only to a modal that was already open on
+        // the old identity. A card opened after the change just gives way to the refreshed gallery.
+        closeTrackModal();
         if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
           refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
             console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
@@ -19751,7 +22266,47 @@ function openTrackModal(album, options = {}) {
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
+  revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
+  completeTrackModalTrackRows(albumWithPlaybackContext);
+}
+
+// INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
+// gallery payload small. An album opened from one still renders at once, and its keyed, shared
+// /album-details request adds the rows in place when it answers.
+function completeTrackModalTrackRows(album) {
+  if (Array.isArray(album?.track_rows)) return;
+  const albumKey = String(getAlbumRequestKey(album) || '').trim();
+  // A shared key alone can name several releases: only a copy that carries its own album id asks.
+  const albumId = Number(album?.album_id || album?.id || 0);
+  if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  loadTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
+    const els = getTrackModalElements();
+    const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
+    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+      || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
+    state.modalReleases[state.modalReleaseIndex] = { ...openAlbum, track_rows: details.track_rows };
+    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(els.list, details.track_rows);
+  }).catch((error) => {
+    console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
+  });
+}
+
+// A search that matched a CD name opens Album Details on that CD, once per album and query.
+let revealedTrackModalSearchDisc = '';
+
+function revealTrackModalSearchDisc(albumKey) {
+  const query = String(state.view?.query || '').trim();
+  const revealKey = `${albumKey}\n${query}`;
+  if (!query || revealedTrackModalSearchDisc === revealKey) return;
+  const disc = getTrackModalElements().list?.querySelector('[data-disc-search-match="true"]');
+  if (!disc) return;
+  revealedTrackModalSearchDisc = revealKey;
+  // Align once the album page has laid out, and again after its header settles from that scroll.
+  scheduleBrowserAnimationFrame(() => {
+    revealAlbumTrackTableDisc(disc);
+    scheduleBrowserAnimationFrame(() => revealAlbumTrackTableDisc(disc));
+  });
 }
 
 function getCurrentTrackModalAlbum() {
@@ -19864,7 +22419,10 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
   const album = resolveTrackModalActionAlbum(button);
   if (!album || !(button instanceof HTMLElement)) return album;
   const duplicateSources = Array.isArray(album?.duplicate_sources) ? album.duplicate_sources : [];
-  const sourceIndex = Number(button.getAttribute('data-duplicate-source-index'));
+  const sourceIndexAttribute = String(button.getAttribute('data-duplicate-source-index') || '').trim();
+  const sourceIndex = sourceIndexAttribute
+    ? Number(sourceIndexAttribute)
+    : getTrackModalDuplicateSourceIndex(album, duplicateSources);
   if (!Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= duplicateSources.length) {
     return album;
   }
@@ -20041,8 +22599,13 @@ function closeImageLightbox() {
 }
 
 function closeTrackModal() {
+  // An empty second artbox, or a Re-scan's message, never outlives Album Details.
+  if (typeof clearPendingAlbumAdditionalArtbox === 'function') clearPendingAlbumAdditionalArtbox();
+  if (typeof clearMissingAlbumRescanResult === 'function') clearMissingAlbumRescanResult();
+  revealedTrackModalSearchDisc = '';
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('album')) return;
   const els = getTrackModalElements();
+  if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (!els.overlay) return;
   const cleanupGeneration = ++trackModalCleanupGeneration;
   const coverLoadSuspensionTokens = takeAllGalleryCoverLoadSuspensionTokens();
@@ -20172,7 +22735,6 @@ function dismissForegroundModal(modal) {
     'cover-lookup-modal': () => closeCoverLookupModal(),
     'cover-lookup-delete-confirm-modal': () => closeCoverLookupDeleteConfirm(),
     'non-album-modal': () => closeNonAlbumModal(),
-    'version-picker-modal': () => closeVersionPickerModal(),
   }[modal.id];
   if (close) close();
   else {
@@ -21488,6 +24050,7 @@ function shapeWaveformPeak(value) {
   return peak ** 2.2;
 }
 
+const drawnWaveformCanvases = new WeakSet();
 function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
   if (!canvas) return;
   const width = Math.max(1, canvas.clientWidth || canvas.width || 1);
@@ -21501,6 +24064,7 @@ function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
   }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  drawnWaveformCanvases.add(canvas);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.scale(ratio, ratio);
@@ -21602,7 +24166,8 @@ function drawWaveformOnCanvas(canvas, waveform, progressRatio = 0) {
 function clearWaveformCanvas() {
   const els = getPlayerElements();
   const canvas = els.waveformCanvas;
-  if (!canvas) return;
+  // A canvas nothing has drawn on is already clear; creating its 2D context would only stall startup.
+  if (!canvas || !drawnWaveformCanvases.has(canvas)) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -21718,13 +24283,21 @@ function getProblematicAlbumNavigationOptions(album, selected) {
   const showConverted = !album.has_encoding_repairs || !selected || state.utility.showRepairedDisplay;
   const displayName = getProblematicAlbumDisplayValue(album, 'album', showConverted) || 'Unknown Album';
   const displayArtist = getProblematicAlbumDisplayValue(album, 'album_artist', showConverted) || 'Unknown Artist';
+  const looseTrackFolder = String(album.loose_track_folder_path || '').trim();
+  const subtitle = looseTrackFolder
+    ? [
+        looseTrackFolder,
+        String(album.loose_track_artist || '').trim(),
+        String(album.loose_track_album || '').trim(),
+      ].filter(Boolean).join(' · ')
+    : displayArtist;
   const displayYear = String(album.year || '').trim();
   const artworkSource = buildAlbumDisplayCoverUrl(album);
   const artworkLabel = `Artwork for ${displayName}`;
   const artworkHtml = buildUtilityAlbumArtbox(album, { label: artworkLabel, source: artworkSource });
   return {
       variant: 'wide', action: true, key: album.key, selected, label: displayName,
-      subtitle: displayArtist, year: displayYear, artworkHtml, artworkSource, artworkLabel,
+      subtitle, year: displayYear, artworkHtml, artworkSource, artworkLabel,
       count: album.track_count ?? (Array.isArray(album.tracks) ? album.tracks.length : null), countHidden: true,
       attributes: { 'data-problematic-album-key': album.key },
   };
@@ -21856,6 +24429,8 @@ function formatLogHistoryTimestamp(value) {
 let rootGalleryPageRequest = null;
 const ROOT_GALLERY_PREFETCH_VIEWPORT_COUNT = 8;
 const ROOT_GALLERY_ANCHOR_RECOVERY_REQUEST_LIMIT = 8;
+// How often a running scan's progressively published albums refresh the view.
+const LIVE_SCAN_REFRESH_INTERVAL_MS = 5000;
 // Refetches of a view whose gallery projection was stale, after 3, 6, 12, 24, 48 and 96 seconds.
 const STALE_PROJECTION_VIEW_REFRESH_LIMIT = 6;
 const STALE_PROJECTION_VIEW_REFRESH_BASE_DELAY_MS = 3000;
@@ -21864,10 +24439,11 @@ function isPagedRootGallery(view = state.view) {
   const surface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active || view?.surface_request || 'albums');
+  // A cleared search keeps the page-entry home surface while it shows the root gallery: it pages the same.
   return Boolean(view?.gallery_page
     && !String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
-    && surface === 'albums');
+    && (surface === 'albums' || surface === 'home'));
 }
 
 function isRootGalleryPageRequestLoading() {
@@ -21968,7 +24544,9 @@ function appendRootGalleryPage(artistGroups, galleryPage, renderOptions) {
 }
 
 function buildRootGalleryPageUrl(view) {
-  return buildApiUrl({ ...view, ...(view.gallery_page_scope || {}) });
+  return buildApiUrl({
+    ...view, ...(view.gallery_page_scope || {}), surface: { ...(view.surface || {}), active: 'albums' }, surface_request: 'albums',
+  });
 }
 
 // A root refresh reloads one anchored window around the artist on screen, whatever the scroll
@@ -22015,7 +24593,24 @@ function retainRootGalleryAnchorMetadata(currentPage = {}, nextPage = {}) {
   };
 }
 
+// The startup page holds its first continuation until the browser is idle after the first render,
+// so fetching and appending the next page never competes with the first visible artwork.
+let rootGalleryContinuationHeldForStartup = false;
+function holdRootGalleryContinuationUntilIdle() {
+  rootGalleryContinuationHeldForStartup = true;
+  const release = () => {
+    rootGalleryContinuationHeldForStartup = false;
+    void loadNextRootGalleryPage();
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(release, { timeout: 500 });
+  } else {
+    scheduleBrowserTimeout(release, 0);
+  }
+}
+
 async function loadNextRootGalleryPage() {
+  if (rootGalleryContinuationHeldForStartup) return false;
   const view = state.view;
   const page = view?.gallery_page;
   const scroll = document.getElementById('albums-scroll');
@@ -22118,7 +24713,9 @@ async function loadNextRootGalleryPage() {
       preserveGalleryBrowseLocationState: true,
       rootGalleryContinuation: true,
     });
-    if (restarted) renderView(renderOptions);
+    // A recovered window replaces the loaded artists above it, as a window refresh does: their height stays
+    // as space, holding the scroll, so the albums on screen do not move (FTC-TAGS-050).
+    if (restarted) renderView({ ...renderOptions, holdGalleryScrollTop: true });
     else renderArtistGroups(renderOptions);
     // Fill only the visible buffer, including a short initial page. Rechecking
     // geometry after rendering prevents an idle timer from draining the library.
@@ -22135,6 +24732,28 @@ async function loadNextRootGalleryPage() {
   }
 }
 
+// The last automatic reverse prepend: a prepend must push the viewport down by
+// about its own height. When it does not, the next one re-exposes the top and
+// the chain walks the whole library backwards with no user input.
+let rootGalleryPreviousPrepend = null;
+
+function readRootGalleryUserScrollGeneration() {
+  return typeof virtualGrid === 'undefined'
+    ? null
+    : virtualGrid?.getUserScrollIntentGeneration?.() ?? null;
+}
+
+function rootGalleryPreviousPrependStalled(scroll) {
+  const last = rootGalleryPreviousPrepend;
+  if (!last) return false;
+  if (last.userScrollGeneration !== readRootGalleryUserScrollGeneration()) {
+    rootGalleryPreviousPrepend = null;
+    return false;
+  }
+  const grown = Number(scroll.scrollHeight || 0) - last.scrollHeight;
+  return grown > 0 && Number(scroll.scrollTop || 0) - last.scrollTop < grown / 2;
+}
+
 async function loadPreviousRootGalleryPage() {
   const view = state.view;
   const page = view?.gallery_page;
@@ -22144,7 +24763,8 @@ async function loadPreviousRootGalleryPage() {
     || !scroll || scroll.clientHeight <= 0
     // Space held above the loaded artists is not content: measure from the first loaded artist.
     || scroll.scrollTop - Number(typeof virtualGrid === 'undefined' ? 0 : virtualGrid?.leadingExtent || 0)
-      > scroll.clientHeight * ROOT_GALLERY_PREFETCH_VIEWPORT_COUNT) return false;
+      > scroll.clientHeight * ROOT_GALLERY_PREFETCH_VIEWPORT_COUNT
+    || rootGalleryPreviousPrependStalled(scroll)) return false;
 
   const request = {
     controller: new AbortController(),
@@ -22184,6 +24804,11 @@ async function loadPreviousRootGalleryPage() {
       || data.gallery_page?.previous_cursor === request.cursor) return false;
 
     const currentPage = state.view.gallery_page;
+    rootGalleryPreviousPrepend = {
+      scrollTop: Number(scroll.scrollTop || 0),
+      scrollHeight: Number(scroll.scrollHeight || 0),
+      userScrollGeneration: readRootGalleryUserScrollGeneration(),
+    };
     applyViewPayload({
       ...state.view,
       artist_groups: mergeRootGalleryPageGroups(data.artist_groups, state.view.artist_groups),
@@ -22316,13 +24941,14 @@ function beginPendingViewTransition(requestId, options = {}) {
   state.ui.pendingGallerySearch = options.showSearchProgress === true;
   state.ui.pendingViewTransition = true;
   state.ui.pendingViewTransitionRequestId = Number(requestId || 0);
+  state.ui.pendingViewTransitionKeepsGalleryBar = options.keepGalleryBar === true;
   // Keep the current gallery mounted while the replacement payload is loading.
   // Removing image sources here forced already-decoded covers to be requested and
   // decoded again after every search or artist-family transition.
   renderLibraryLoader({
     ...(state.status || {}),
     transition_in_progress: true,
-    transition_detail: 'Updating the current artist view...',
+    transition_detail: options.transitionDetail || 'Updating the current artist view...',
   });
 }
 
@@ -22620,7 +25246,7 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       return false;
     }
     const originatingRevision = readViewStateRevision();
-    const refreshApplied = await fetchAndRender(buildApiUrl(state.view, { rootFullPayload: true }), false, {
+    const refreshApplied = await fetchAndRender(buildApiUrl(viewForSearchRefresh(state.view), { rootFullPayload: true }), false, {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
@@ -22656,6 +25282,10 @@ function markStartupFollowup(name, requestOptions = {}, detail = {}) {
   };
   startupMetrics.markOnce(`startup_followup_${name}`, markDetail);
   startupMetrics.markOnce(`startup_followup_${hydrationTier}_${name}`, markDetail);
+  const progress = ({ fetch_started: 75, payload_received: 85, apply_complete: 90, render_complete: 95 })[name];
+  if (progress && typeof startupMetrics.advanceInitialRefresh === 'function') {
+    startupMetrics.advanceInitialRefresh(progress);
+  }
 }
 
 function scheduleStartupFollowupPaintMark(name, requestOptions = {}, readDetail) {
@@ -22692,6 +25322,8 @@ function scheduleSidebarRender() {
 }
 
 function renderView(options = {}) {
+  // A save still being written shows as it will leave the library, in every render.
+  if (typeof saveFoldDecisions !== 'undefined') saveFoldDecisions.show();
   const renderOptions = { ...options };
   const galleryScroll = document.getElementById('albums-scroll');
   if (
@@ -22864,8 +25496,10 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
       && String(retainedView.query || '').trim() === String(state.view.query || '').trim()
       && String(retainedView.selected_artist || '').trim() === String(state.view.selected_artist || '').trim()
     );
+    // A follow-up kept for a selected view that is no longer shown (another artist, a search, or Home) would
+    // bring that selection back when it applies (FTC-GALLERY-STARTUP-005Q).
     if (!retainsSelectedSidebar
-      && (String(state.view.query || '').trim() || String(state.view.selected_artist || '').trim())) {
+      && (retainedView || String(state.view.query || '').trim() || String(state.view.selected_artist || '').trim())) {
       clearStartupHydrationFollowup();
       state.awaitingInitialDataRefresh = false;
       return;
@@ -22919,6 +25553,48 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
   Promise.resolve().then(runDispatch);
 }
 
+// Watcher changes reach the tree on their own, without reloading the gallery or an open album.
+async function refreshArtistTreeAfterInventoryMutation(revision) {
+  const treeRevision = Number(state.ui.appliedArtistTreeInventoryMutationRevision);
+  if (Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
+    state.ui.pendingArtistTreeRefresh = false;
+    return;
+  }
+  // A search tree lists only its matches, so the next search response owns it.
+  if (String(state.view?.query || '').trim()
+    || !Array.isArray(state.view?.artists_sidebar) || !state.view.artists_sidebar.length) {
+    state.ui.pendingArtistTreeRefresh = false;
+    return;
+  }
+  // A gallery request in flight owns the view; the tree waits for the next poll.
+  const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
+  if (viewBusy()) return;
+  const viewRevision = readViewStateRevision();
+  const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'sidebar' });
+  // The purpose header marks a tree-only read; a failed read is retried by the next poll.
+  const response = await fetch(treeUrl, {
+    headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
+  });
+  const data = await response.json();
+  if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
+    throw new Error(data?.error || 'Failed to load the artist tree.');
+  }
+  if (viewBusy() || readViewStateRevision() !== viewRevision
+    || String(state.view?.query || '').trim()) return;
+  state.view.artists_sidebar = typeof withPendingArtistTreeEdits === 'function'
+    ? withPendingArtistTreeEdits(data.artists_sidebar)
+    : data.artists_sidebar;
+  if (Object.prototype.hasOwnProperty.call(data, 'show_all_artists_sidebar_link')) {
+    state.view.show_all_artists_sidebar_link = data.show_all_artists_sidebar_link;
+  }
+  const responseRevision = Number(data.inventory_mutation_revision);
+  state.ui.appliedArtistTreeInventoryMutationRevision = Number.isSafeInteger(responseRevision)
+    ? responseRevision
+    : revision;
+  state.ui.pendingArtistTreeRefresh = false;
+  renderSidebar();
+}
+
 // The OfflineNotice line at the end of the gallery: [message] shows it, '' hides it.
 function setGalleryEndOffline(message) {
   const notice = typeof document === 'undefined' ? null : document.getElementById?.('gallery-end-offline');
@@ -22961,6 +25637,10 @@ async function readGalleryResponse(response, ownsResponse) {
     : responsePayload;
   if (!response.ok || data?.ok === false) {
     throw new Error(data?.error || `View request failed: ${response.status}`);
+  }
+  // The tree in a response doesn't hold the saves this page is still writing.
+  if (Array.isArray(data?.artists_sidebar) && typeof withPendingArtistTreeEdits === 'function') {
+    data.artists_sidebar = withPendingArtistTreeEdits(data.artists_sidebar);
   }
   return data;
 }
@@ -23054,6 +25734,14 @@ async function recoverRootGalleryWindow(
   throw new Error('The previously viewed gallery artists are unavailable. Refresh the gallery to continue.');
 }
 
+// A search refresh asks to keep its auto-picked artist (keep_artist); the answer may no longer pick one (an
+// edit moved the artist's matches away). The address then names the view on screen, not the artist it lost.
+function syncAddressAfterKeptArtistRefresh(apiUrl) {
+  if (!new URL(apiUrl, 'http://localhost').searchParams.has('keep_artist')) return;
+  const addressArtist = String(new URL(getBrowserLocationHref()).searchParams.get('artist') || '').trim();
+  if (addressArtist !== String(state.view?.selected_artist || '').trim()) replaceBrowserViewState(state.view);
+}
+
 // [url]'s view with no albums: its name in the bar and, in place of the albums, why they cannot
 // be shown. The next view the server answers replaces it.
 function applyUnreachableView(url) {
@@ -23086,6 +25774,12 @@ function showUnreachableView(apiUrl, push) {
 async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
+  // so a reload before the response keeps the choice; the response then pushes no second entry.
+  if (requestOptions.pushViewNow) {
+    pushBrowserViewState(requestOptions.pushViewNow);
+    push = false;
+  }
   const albumDetailPrewarmSearchGeneration = state.ui?.albumDetailPrewarmSearchSuspended
     ? Number(state.ui.albumDetailPrewarmSearchGeneration || 0)
     : 0;
@@ -23217,6 +25911,8 @@ async function fetchAndRender(url, push = true, options = {}) {
     : '';
   state.ui.activeViewRequestController = controller;
   state.ui.pendingViewRequest = null;
+  // A search's Loose Tracks indicator runs alongside it, not after the gallery.
+  if (typeof prefetchLibraryNonAlbumSearch === 'function') prefetchLibraryNonAlbumSearch(apiUrl);
   state.busy = true;
   state.ui.activeViewPayloadReady = false;
   const retainsMountedSelectedViewState = Boolean(
@@ -23226,7 +25922,7 @@ async function fetchAndRender(url, push = true, options = {}) {
   if (!retainsMountedSelectedViewState) {
     renderRelated();
   }
-  if (requestOptions.showSearchProgress || state.ui.pendingViewTransition
+  if (requestOptions.showSearchProgress || requestOptions.showViewTransition || state.ui.pendingViewTransition
     || (!requestOptions.preserveScroll && requestOptions.skipPendingViewTransition !== true)) {
     beginPendingViewTransition(requestId, requestOptions);
   }
@@ -23395,13 +26091,16 @@ async function fetchAndRender(url, push = true, options = {}) {
         !Number.isSafeInteger(previousAppliedInventoryMutationRevision)
         || appliedInventoryMutationRevision > previousAppliedInventoryMutationRevision
       );
-    // A library view without its tree stays behind this revision until a full refresh adds it.
-    const rootViewLacksArtistTree = String(url).includes('omit_sidebar=1')
-      && !/[?&](?:artist|q)=/.test(String(url));
     if (responseProjectionIsCurrent
       && Number.isSafeInteger(appliedInventoryMutationRevision)
       && appliedInventoryMutationRevision >= 0
-      && !rootViewLacksArtistTree) {
+      && Array.isArray(payloadToApply?.artists_sidebar)) {
+      state.ui.appliedArtistTreeInventoryMutationRevision = appliedInventoryMutationRevision;
+    }
+    // A stale projection's albums lag its revision; counting it as applied kept the gallery from refetching.
+    if (responseProjectionIsCurrent
+      && Number.isSafeInteger(appliedInventoryMutationRevision)
+      && appliedInventoryMutationRevision >= 0) {
       state.ui.appliedViewInventoryMutationRevision = appliedInventoryMutationRevision;
       const observedInventoryMutationRevision = Number(
         state.status?.inventory_mutation_revision,
@@ -23415,12 +26114,21 @@ async function fetchAndRender(url, push = true, options = {}) {
         state.ui.pendingInventoryMutationViewRefresh = false;
       }
     }
-    if (responseProjectionIsCurrent) {
+    // Cards whose stored duplicate results wait for the background pass (a large rescan's marks).
+    const responseDuplicateStateSettled = ![
+      payloadToApply?.primary_artist_groups,
+      payloadToApply?.family_artist_groups,
+      payloadToApply?.artist_groups,
+    ].some((groups) => Array.isArray(groups) && groups.some(
+      (group) => Array.isArray(group?.albums) && group.albums.some((album) => album?.duplicate_state_pending === true),
+    ));
+    if (responseProjectionIsCurrent && responseDuplicateStateSettled) {
       state.ui.staleProjectionViewRefreshCount = 0;
       state.ui.staleProjectionViewRefreshDueAt = null;
     } else {
-      // The library change is not published in the gallery yet, and the status revision has
-      // already moved for it, so nothing else would ask again: an idle poll refetches, backing off.
+      // The library change is not published in the gallery (or the cards' duplicate state) yet, and the
+      // status revision has already moved for it, so nothing else would ask again: an idle poll refetches,
+      // backing off.
       const staleProjectionViewRefreshCount = Number(state.ui.staleProjectionViewRefreshCount || 0);
       if (staleProjectionViewRefreshCount < STALE_PROJECTION_VIEW_REFRESH_LIMIT) {
         state.ui.staleProjectionViewRefreshCount = staleProjectionViewRefreshCount + 1;
@@ -23460,9 +26168,19 @@ async function fetchAndRender(url, push = true, options = {}) {
     });
     if (appliedNewInventoryRevision
         && typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
-      invalidateAllHydratedTrackModalAlbumDetails();
+      invalidateAllHydratedTrackModalAlbumDetails(appliedInventoryMutationRevision);
       if (typeof refreshOpenTrackModalAfterInventoryMutation === 'function') {
-        await refreshOpenTrackModalAfterInventoryMutation();
+        // An open album that no longer exists must not leave the applied gallery half-finished.
+        const openTrackModalRefresh = refreshOpenTrackModalAfterInventoryMutation()
+          .catch((modalRefreshError) => {
+            console.error('[AlbumHaven][Watcher] Failed to refresh the open album.', modalRefreshError);
+          });
+        // A caller that reports the applied gallery first takes the open album's reload instead.
+        if (typeof requestOptions.deferOpenTrackModalRefresh === 'function') {
+          requestOptions.deferOpenTrackModalRefresh(openTrackModalRefresh);
+        } else {
+          await openTrackModalRefresh;
+        }
       }
     }
     const currentModalAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
@@ -23507,24 +26225,24 @@ async function fetchAndRender(url, push = true, options = {}) {
         hydrationTier: startupHydrationTier,
       });
     }
+    // A selected page answered while its root sidebar was still being rebuilt names the sidebar request.
+    const startupFollowupEndpoint = requestOptions.startupRefresh
+      ? String(requestOptions.startupHydrationFollowupEndpoint || data?.root_sidebar_followup_endpoint || '').trim()
+      : '';
     if (
       response.ok
       && data?.ok !== false
       && (
-        (requestOptions.startupRefresh
-          && !String(requestOptions.startupHydrationFollowupEndpoint || '').trim())
+        (requestOptions.startupRefresh && !startupFollowupEndpoint)
         || isCanonicalFullViewPayload(data, requestOptions)
       )
     ) {
       startupMetrics.completeInitialRefresh(state.view);
     }
-    if (
-      requestOptions.startupRefresh
-      && String(requestOptions.startupHydrationFollowupEndpoint || '').trim()
-    ) {
+    if (startupFollowupEndpoint) {
       const followupHydrationTier = startupHydrationTier === 'sidebar' ? 'full' : 'sidebar';
       queueStartupHydrationFollowup(
-        requestOptions.startupHydrationFollowupEndpoint,
+        startupFollowupEndpoint,
         {
           startupHydrationTier: followupHydrationTier,
           ...(followupHydrationTier === 'sidebar'
@@ -23537,8 +26255,27 @@ async function fetchAndRender(url, push = true, options = {}) {
       );
     }
     if (state.ui.activeViewRequestPush) pushBrowserViewState(state.view);
+    else syncAddressAfterKeptArtistRefresh(apiUrl);
     recordSuccessfulCanonicalFullViewApply(data, requestOptions);
     consumePendingScanCompletionViewRefresh(requestId, data, requestOptions);
+    // A selected page that asked for its root tree after startup (a Sources change on an artist page)
+    // was answered before that tree was built: the tree follows, and the page stays as it is.
+    const rootSidebarFollowupEndpoint = requestOptions.startupRefresh
+      ? '' : String(data?.root_sidebar_followup_endpoint || '').trim();
+    if (rootSidebarFollowupEndpoint && !state.ui.pendingViewRequest) {
+      state.ui.pendingViewRequest = {
+        url: rootSidebarFollowupEndpoint,
+        push: false,
+        options: {
+          preserveScroll: true,
+          preserveSidebarState: false,
+          revealSidebarSelection: true,
+          retainMountedSelectedViewState: { ...state.view },
+          skipPendingViewTransition: true,
+        },
+        originatingViewStateRevision: readViewStateRevision(),
+      };
+    }
     return true;
   } catch (error) {
     if (!requestOwnsCurrentViewState(requestId, requestViewStateRevision)) {
@@ -24111,6 +26848,8 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
+  // A list read while the index pass runs answers from the index as it was (FTC-UTIL-PROBLEMS-014).
+  const knownProblematicIndexBusy = knownStatus.problematic_index_in_progress === true;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -24164,7 +26903,7 @@ async function pollStatus() {
       && currentInventoryRevision > knownInventoryRevision;
     if (inventoryAdvanced) {
       if (typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
-        invalidateAllHydratedTrackModalAlbumDetails();
+        invalidateAllHydratedTrackModalAlbumDetails(currentInventoryRevision);
       }
       const appliedViewInventoryRevision = Number(
         state.ui.appliedViewInventoryMutationRevision,
@@ -24174,10 +26913,16 @@ async function pollStatus() {
         state.ui.pendingInventoryMutationViewRefresh = true;
       }
     }
+    if (inventoryAdvanced) state.ui.pendingArtistTreeRefresh = true;
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
-    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged)) {
+    const problematicIndexSettled = knownProblematicIndexBusy
+      && normalizedStatus.problematic_index_in_progress !== true;
+    if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
+      refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
+    }
+    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
     const requestedRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0);
@@ -24241,6 +26986,13 @@ async function pollStatus() {
     const scanFinalizing = Boolean(normalizedStatus.scan_in_progress)
       && String(normalizedStatus.scan_phase || '').trim().toLowerCase() === 'finalizing';
     const busyNow = normalizedStatus.scan_in_progress || normalizedStatus.relations_in_progress;
+    // A reading scan publishes finished albums as it goes; show them while it
+    // runs, at most every few seconds, rather than only once it completes.
+    const liveScanRefreshDue = Boolean(normalizedStatus.scan_in_progress)
+      && !scanFinalizing
+      && !normalizedStatus.relations_in_progress
+      && Date.now() - Number(state.ui.lastLiveScanRefreshAt || 0) >= LIVE_SCAN_REFRESH_INTERVAL_MS;
+    const inventoryRefreshAllowed = !busyNow || liveScanRefreshDue;
     const coverBusyNow = Boolean(normalizedStatus.covers_in_progress);
     const wasPollingBusy = Boolean(state.wasPollingBusy);
     const wasScanFinalizing = Boolean(state.wasScanFinalizing);
@@ -24332,6 +27084,10 @@ async function pollStatus() {
     state.wasCoverPollingBusy = coverBusyNow;
     if (!coverBusyNow) state.coverChangeRevisionAtIdle = coverChangeRevision;
     state.ui.pendingCoverCompletionViewRefreshPromise = null;
+    if (busyNow && liveScanRefreshDue
+      && (state.ui.pendingInventoryMutationViewRefresh || state.ui.pendingArtistTreeRefresh)) {
+      state.ui.lastLiveScanRefreshAt = Date.now();
+    }
     const staleProjectionViewRefreshDueAt = Number(state.ui.staleProjectionViewRefreshDueAt);
     if (staleProjectionViewRefreshDueAt > 0 && Date.now() >= staleProjectionViewRefreshDueAt) {
       state.ui.staleProjectionViewRefreshDueAt = null;
@@ -24339,7 +27095,7 @@ async function pollStatus() {
     }
     if (
       state.ui.pendingInventoryMutationViewRefresh
-      && !busyNow
+      && inventoryRefreshAllowed
       && !coverBusyNow
       && !state.busy
       && !hasPendingSidebarNavigation()
@@ -24354,7 +27110,7 @@ async function pollStatus() {
         if (!refreshApplied) {
           state.ui.pendingInventoryMutationViewRefresh = true;
         } else if (typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
-          invalidateAllHydratedTrackModalAlbumDetails();
+          invalidateAllHydratedTrackModalAlbumDetails(Number(state.status?.inventory_mutation_revision || 0));
         }
       } catch (inventoryRefreshError) {
         if (!ownsStatus()) return;
@@ -24362,6 +27118,18 @@ async function pollStatus() {
         console.error(
           '[AlbumHaven][Watcher] Failed to refresh the gallery after an inventory change.',
           inventoryRefreshError,
+        );
+      }
+    }
+    if (state.ui.pendingArtistTreeRefresh && inventoryRefreshAllowed && !state.busy && !hasPendingSidebarNavigation()) {
+      try {
+        await refreshArtistTreeAfterInventoryMutation(currentInventoryRevision);
+        if (!ownsStatus()) return;
+      } catch (treeRefreshError) {
+        if (!ownsStatus()) return;
+        console.error(
+          '[AlbumHaven][Watcher] Failed to refresh the artist tree after an inventory change.',
+          treeRefreshError,
         );
       }
     }
@@ -24446,19 +27214,6 @@ function getProblematicAlbumDisplayValue(album, field, showConverted) {
       : (matchingRow?.original || album?.raw_album_artist || album?.album_artist || '');
   }
   return '';
-}
-
-function getProblematicTrackDisplayTitle(album, row, showConverted) {
-  const convertedTrack = (Array.isArray(album?.tracks) ? album.tracks : [])
-    .find((track) => String(track.path || '') === String(row?.path || ''));
-  if (row?.field === 'title') {
-    return showConverted
-      ? (row.repaired || convertedTrack?.title || row.track_title || '')
-      : (row.original || row.track_title || convertedTrack?.title || '');
-  }
-  return showConverted
-    ? (convertedTrack?.title || row?.track_title || '')
-    : (row?.track_title || convertedTrack?.title || '');
 }
 
 function formatRepairFieldLabel(field) {
@@ -24995,7 +27750,8 @@ function getUtilityLogHistoryController() {
       if (!navigationOnly && page.snapshot) owner.logHistoryLoaded = true;
       if (!navigationOnly) owner.allowedActions = { ...(owner.allowedActions || {}),
         'library.logs.read': page.allowed_actions?.['library.logs.read'] === true,
-        'library.logs.export': page.allowed_actions?.['library.logs.export'] === true };
+        'library.logs.export': page.allowed_actions?.['library.logs.export'] === true,
+        'library.relations.retry': page.allowed_actions?.['library.relations.retry'] === true };
       if (publishNavigation && !Object.keys(query || {}).length) owner.logHistory = items;
     },
     exportQuery: async request => {
@@ -25044,11 +27800,38 @@ function utilityLogButton(label, action, { disabled = false } = {}) {
   return window.ButtonComponent.renderButton({ label, ariaLabel: label, disabled, attributes: { 'data-log-history-action': action } });
 }
 
+// Owner (11-28): a failing background relation catch-up's entry carries the owner's Retry.
+function canRetryRelationCatchUp(item) {
+  return Boolean(item && item.event_type === 'relation_catch_up' && item.retryable === true
+    && state.utility.allowedActions?.['library.relations.retry'] === true);
+}
+
+function buildRelationCatchUpRetry() {
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({
+    label: 'Retry', ariaLabel: 'Retry the relation catch-up', disabled: state.utility.relationCatchUpRetryPending === true,
+    attributes: { 'data-log-history-action': 'retry-relation-catch-up', 'data-retry-relation-catch-up': '' },
+  })}</div>`;
+}
+
+async function retryRelationCatchUp() {
+  const owner = state.utility;
+  if (owner.relationCatchUpRetryPending || owner.allowedActions?.['library.relations.retry'] !== true) return;
+  owner.relationCatchUpRetryPending = true;
+  renderUtilityLogHistory();
+  try {
+    await fetch('/library/relations/retry', { method: 'POST', headers: { Accept: 'application/json' } });
+  } finally {
+    owner.relationCatchUpRetryPending = false;
+    if (state.utility === owner) renderUtilityLogHistory();
+  }
+}
+
 function buildUtilityLogHistoryConsole(value) {
   const selected = value.items.find(item => String(item.id) === value.selectedEventId);
   const title = selected ? escapeHtml(selected.action || 'Log entry') : value.temporaryRowId ? 'Logs for selected period' : 'Recent activity';
   return `<div class="utility-log-console-detail"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
+    ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
     ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
     ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
     ${buildConsoleLog(value.items)}
@@ -25170,30 +27953,19 @@ async function handleUtilityLogHistoryAction(action) {
   if (action === 'more') return controller.loadMore();
   if (action === 'clear') { controller.clear(); const id = controller.getState().selectedEventId; return id ? controller.selectEvent(id) : controller.refresh(); }
   if (action === 'export-current') return downloadUtilityLogHistory();
+  if (action === 'retry-relation-catch-up') return retryRelationCatchUp();
 }
 
 // END js/runtime/utility-log-history-ui.js
 
 // BEGIN js/runtime/compact-data-table.js
 
-function buildCompactDataTable(config = {}) {
+function compactDataTableShape(config = {}) {
   const columns = Array.isArray(config.columnsConfig) ? config.columnsConfig : [];
-  const rows = Array.isArray(config.rows) ? config.rows : [];
   const headerMode = ['visible', 'screen-reader', 'absent'].includes(config.headers)
     ? config.headers
     : 'visible';
-  const density = config.density === 'default' ? 'default' : 'compact';
-  const overflow = config.overflow === 'local' ? 'local' : 'none';
-  const mobile = config.mobile === 'stack' ? 'stack' : 'preserve';
-  const frame = ['outline', 'inset', 'none'].includes(config.frame) ? config.frame : 'inset';
-  const gridColumns = String(config.columns || '').trim();
-  const actionTrack = String(config.actionTrackWidth || '').trim();
-  const styleParts = [];
-  if (gridColumns) styleParts.push(`--cdt-columns: ${gridColumns}`);
-  if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
-  const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
   const ariaLabel = String(config.ariaLabel || '').trim();
-  const selection = config.selection === 'single' ? 'single' : 'none';
   const fallbackIdSeed = ariaLabel || columns.map((column) => column.key || '').filter(Boolean).join('-') || 'table';
   const tableId = String(config.id || fallbackIdSeed)
     .trim()
@@ -25225,17 +27997,14 @@ function buildCompactDataTable(config = {}) {
       : '';
     return `<div role="${role}" data-cdt-column="${escapeHtml(column.key || '')}"${headerIdentity}${actionAttribute}${headerClass}${selected}${disabled}${ariaLabel}${headerAssociation}>${content}</div>`;
   };
+  return { columns, headerMode, ariaLabel, tableId, buildCell };
+}
 
-  const header = headerMode === 'absent'
-    ? ''
-    : `<div role="row" class="compact-data-table-header">${columns
-      .map((column) => (
-        column.header === 'absent'
-          ? `<div data-cdt-column="${escapeHtml(column.key || '')}"${column.action ? ' data-cdt-action' : ''} aria-hidden="true"></div>`
-          : buildCell(column, escapeHtml(column.label || ''), 'columnheader')
-      ))
-      .join('')}</div>`;
-  const body = rows.map((row) => {
+// The body rows of a table, as buildCompactDataTable writes them; a long table appends later rows with it.
+function buildCompactDataTableRowsHtml(config = {}) {
+  const { columns, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  return rows.map((row) => {
     const rowClassName = String(row?.className || '')
       .split(/\s+/)
       .map((value) => value.trim())
@@ -25258,7 +28027,33 @@ function buildCompactDataTable(config = {}) {
       buildCell(column, row?.cells?.[column.key] || '', 'cell')
     )).join('')}</div>`;
   }).join('');
+}
 
+function buildCompactDataTable(config = {}) {
+  const { columns, headerMode, ariaLabel, tableId, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  const density = config.density === 'default' ? 'default' : 'compact';
+  const overflow = config.overflow === 'local' ? 'local' : 'none';
+  const mobile = config.mobile === 'stack' ? 'stack' : 'preserve';
+  const frame = ['outline', 'inset', 'none'].includes(config.frame) ? config.frame : 'inset';
+  const gridColumns = String(config.columns || '').trim();
+  const actionTrack = String(config.actionTrackWidth || '').trim();
+  const styleParts = [];
+  if (gridColumns) styleParts.push(`--cdt-columns: ${gridColumns}`);
+  if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
+  const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
+  const selection = config.selection === 'single' ? 'single' : 'none';
+
+  const header = headerMode === 'absent'
+    ? ''
+    : `<div role="row" class="compact-data-table-header">${columns
+      .map((column) => (
+        column.header === 'absent'
+          ? `<div data-cdt-column="${escapeHtml(column.key || '')}"${column.action ? ' data-cdt-action' : ''} aria-hidden="true"></div>`
+          : buildCell(column, escapeHtml(column.label || ''), 'columnheader')
+      ))
+      .join('')}</div>`;
+  const body = buildCompactDataTableRowsHtml(config);
   const empty = !rows.length
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';
@@ -25269,6 +28064,72 @@ function buildCompactDataTable(config = {}) {
 // END js/runtime/compact-data-table.js
 
 // BEGIN js/runtime/album-track-table.js
+
+const albumTrackCreditMotion = new WeakMap();
+
+function disposeAlbumTrackCreditMotion(root) {
+  albumTrackCreditMotion.get(root)?.();
+  albumTrackCreditMotion.delete(root);
+}
+
+function syncAlbumTrackCreditMotion(root) {
+  disposeAlbumTrackCreditMotion(root);
+  if (!root?.querySelectorAll || typeof ResizeObserver !== 'function') return;
+  const rows = Array.from(root.querySelectorAll('.album-track-table__secondary'));
+  if (!rows.length) return;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let frame = 0;
+  let disposed = false;
+  // Only on-screen credits pan; hundreds of off-screen infinite animations
+  // (long Loose Tracks lists) kept the compositor and style engine busy.
+  const visible = new Set();
+  const refresh = () => {
+    frame = 0;
+    // Read every width before writing any class: interleaving forced one
+    // synchronous layout per row.
+    const motions = rows.map((row) => (!reduced.matches && visible.has(row)
+      ? resolveRunningLineMotion({ clientWidth: row.clientWidth, scrollWidth: row.firstElementChild.scrollWidth })
+      : null));
+    // The pan's distance and duration are custom properties: without them its animation
+    // shorthand is invalid and the credit never moves.
+    rows.forEach((row, index) => {
+      const motion = motions[index];
+      row.classList.toggle('is-credit-overflowing', Boolean(motion?.overflowing));
+      if (motion?.overflowing) applyRunningLineMotion(row, motion);
+      else clearRunningLineMotion(row);
+    });
+  };
+  const schedule = () => {
+    if (!disposed && !frame) frame = requestAnimationFrame(refresh);
+  };
+  const observer = new ResizeObserver(schedule);
+  const visibility = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      schedule();
+    })
+    : null;
+  for (const row of rows) {
+    observer.observe(row);
+    observer.observe(row.firstElementChild);
+    if (visibility) visibility.observe(row);
+    else visible.add(row);
+  }
+  reduced.addEventListener('change', schedule);
+  document.fonts?.ready.then(schedule);
+  albumTrackCreditMotion.set(root, () => {
+    disposed = true;
+    cancelAnimationFrame(frame);
+    observer.disconnect();
+    visibility?.disconnect();
+    reduced.removeEventListener('change', schedule);
+    for (const row of rows) { row.classList.remove('is-credit-overflowing'); clearRunningLineMotion(row); }
+  });
+  schedule();
+}
 
 function buildAlbumTrackPlayButtonHtml(track = {}) {
   const trackPath = String(track.path || '');
@@ -25288,6 +28149,35 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="/track?path=${encodeURIComponent(trackPath)}" data-track-path="${escapeHtml(trackPath)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}" data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
+function buildAlbumTrackCreditHtml(credit) {
+  return credit ? `<span class="album-track-table__secondary" title="${escapeHtml(credit)}"><span>${escapeHtml(credit)}</span></span>` : '';
+}
+
+// Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
+// written into the rendered rows, so every row keeps its element, order and place (a compact row's
+// credit shares its Play button's height; album-track-table.css).
+function applyAlbumTrackRows(root, trackRows) {
+  if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
+  const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
+  let credited = false;
+  for (const row of root.querySelectorAll('[data-track-row-path]')) {
+    const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
+    const title = row.querySelector('.album-track-table__title');
+    if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
+    const displayTitle = String(trackRow.title || '').trim();
+    if (displayTitle && title.firstChild?.nodeType === 3) title.firstChild.nodeValue = displayTitle;
+    const credit = String(trackRow.secondary_artist || '').trim();
+    if (!credit) continue;
+    title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit));
+    row.classList.add('album-track-table__row--secondary');
+    credited = true;
+  }
+  if (credited) syncAlbumTrackCreditMotion(root);
+}
+
+// Only a playing row carries the perimeter spectrum (album-track-table.css).
+const ALBUM_TRACK_SPECTRUM_HTML = '<span class="album-track-table__spectrum" aria-hidden="true"></span>';
+
 function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const trackPath = String(track.path || '');
   const classes = ['album-track-table__row'];
@@ -25296,11 +28186,25 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
   if (track.isPlaying && config.playingAnimation !== false) classes.push('album-track-table__row--animated');
   const secondary = String(track.secondaryArtist || track.secondary_artist || '').trim();
-  const titleHtml = `<span class="album-track-table__title">${escapeHtml(track.title || '')}${secondary ? `<span class="album-track-table__secondary">${escapeHtml(secondary)}</span>` : ''}</span>`;
+  if (secondary) classes.push('album-track-table__row--secondary');
+  // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
+  const titlePrefix = String(track.titlePrefix || '').trim();
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}</span>`;
+  const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
+    .map((reason) => String(reason || '').trim()).filter(Boolean);
+  // The reasons arrive with Album Details, so hovering never loads Problematic Files.
+  const problemTitle = problemReasons.length
+    ? `${problemReasons.join(', ')}. Open this track in Problematic Files`
+    : 'Open this track in Problematic Files';
   const problemHtml = track.isProblematic
-    ? `<button class="track-problem-link" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(trackPath)}" title="Open this track in Problematic Files" aria-label="Open this track in Problematic Files">!</button>`
+    // A track whose problem is a copy outside the album folder leads to that copy's entry (owner, 2026-11-24).
+    ? `<button class="track-problem-link" type="button" data-open-track-problematic="1" data-track-path="${escapeHtml(String(track.problemTrackPath || '').trim() || trackPath)}" title="${escapeHtml(problemTitle)}" aria-label="Open this track in Problematic Files">!</button>`
     : '';
   const displayPath = String(track.displayPath || track.display_path || track.file_name || '').trim();
+  // A track without a number shows _, never its row position (owner, 2026-11-24).
+  const taggedNumber = 'trackNumber' in track ? track.trackNumber
+    : ('track_number' in track ? track.track_number : index + 1);
+  const trackNumber = String(taggedNumber ?? '').trim() || '_';
   return {
     key: trackPath || `${index + 1}`,
     className: classes.join(' '),
@@ -25310,11 +28214,34 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       'track-playing': track.isPlaying ? 'true' : '',
     },
     cells: {
-      number: { content: `<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(track.trackNumber || track.track_number || index + 1)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
+      number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
       title: { content: titleHtml },
       path: { content: `<span class="album-track-table__path" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath)}</span>` },
       problem: { content: problemHtml },
       duration: { content: `<span class="track-duration" data-track-duration-path="${escapeHtml(trackPath)}" data-original-duration="${escapeHtml(track.originalDuration || track.duration || '')}">${escapeHtml(track.duration || '')}</span>` },
+    },
+  };
+}
+
+function matchesAlbumTrackSearch(query, ...values) {
+  const normalizedQuery = String(query || '').trim().toLocaleLowerCase();
+  return Boolean(normalizedQuery && values
+    .some(value => String(value || '').toLocaleLowerCase().includes(normalizedQuery)));
+}
+
+// Loading rows keep the real row geometry: number, title and secondary line, optional path, length.
+function buildAlbumTrackTableSkeletonRow(index) {
+  const line = (modifier, width) => `<span class="album-track-table__skeleton album-track-table__skeleton--${modifier}"${width ? ` style="width:${width}%"` : ''}></span>`;
+  const widths = [62, 48, 70, 55];
+  return {
+    key: `skeleton-${index + 1}`,
+    className: 'album-track-table__row album-track-table__row--skeleton',
+    cells: {
+      number: { content: line('number') },
+      title: { content: `${line('title', widths[index % widths.length])}${line('secondary', 28)}` },
+      path: { content: line('path', 74) },
+      problem: { content: '' },
+      duration: { content: line('duration') },
     },
   };
 }
@@ -25337,45 +28264,130 @@ function buildDiscRatingHtml(group, groupIndex, albumRating) {
   });
 }
 
+// One section's table, as buildAlbumTrackTableHtml writes it. A section's rows may start at `group.rowOffset`
+// when a long table appends them after its first paint (buildAlbumTrackTableSectionRowsHtml).
+function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
+  const showPath = Boolean(config.showPath);
+  const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
+  const idPrefix = String(config.idPrefix || 'album-track-table').trim() || 'album-track-table';
+  const label = albumTrackGroupLabel(group);
+  // Column priority: number, title and length always fit; the Problematic Files slot exists only when a
+  // listed track needs it (or the caller, rendering part of a list, says one does); File path is optional and
+  // yields first when the table narrows (see CSS).
+  const hasProblemColumn = albumTrackTableHasProblemColumn(config, groups);
+  const tracks = Array.isArray(group?.tracks) ? group.tracks : [];
+  const rowOffset = Number(group?.rowOffset) || 0;
+  return {
+    id: `${idPrefix}-tracks-${groupIndex + 1}`,
+    ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
+    // Collapsible sections each carry their own column headers so any section can be read alone.
+    headers: groupIndex === 0 || config.collapsibleGroups ? 'visible' : 'absent',
+    columns: 'var(--album-track-table-columns)',
+    columnsConfig: [
+      { key: 'number', label: '#' },
+      { key: 'title', label: 'Track' },
+      ...(showPath ? [{ key: 'path', label: 'File path' }] : []),
+      ...(hasProblemColumn ? [{ key: 'problem', label: 'Problem', header: 'absent', action: true }] : []),
+      { key: 'duration', label: 'Length', action: true },
+    ],
+    // A named section (provider tracklist heading) is a shaded full-span row before its first track.
+    rows: group?.loadingRows ? Array.from({ length: Number(group.loadingRows) }, (_, index) => buildAlbumTrackTableSkeletonRow(index)) : tracks.flatMap((track, index) => {
+      const row = buildAlbumTrackTableRow(track, rowOffset + index, config);
+      const sectionTitle = String(track?.sectionTitle || '').trim();
+      return sectionTitle ? [{
+        key: `section:${row.key}`,
+        className: 'album-track-table__section-row',
+        ariaLabel: sectionTitle,
+        fullSpanContent: `<span class="album-track-table__section-title">${escapeHtml(sectionTitle)}</span>`,
+      }, row] : [row];
+    }),
+    density: config.density === 'default' ? 'default' : 'compact',
+    frame: 'outline',
+    overflow: 'none',
+    mobile: 'preserve',
+  };
+}
+
+function albumTrackGroupLabel(group) {
+  return String(group?.discLabel || (group?.discNumber ? `CD ${group.discNumber}` : '')).trim();
+}
+
+function albumTrackTableHasProblemColumn(config, groups) {
+  return typeof config.problemColumn === 'boolean'
+    ? config.problemColumn
+    : groups.some((group) => (Array.isArray(group?.tracks) ? group.tracks : []).some((track) => Boolean(track?.isProblematic)));
+}
+
+// Rows appended to section `groupIndex` of a table built with the same config (Loose Tracks, INT-033).
+function buildAlbumTrackTableSectionRowsHtml(config, groupIndex, group) {
+  const groups = Array.isArray(config.groups) ? config.groups : [];
+  return buildCompactDataTableRowsHtml(albumTrackSectionTableConfig(config, groups, group, groupIndex));
+}
+
 function buildAlbumTrackTableHtml(config = {}) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   const showPath = Boolean(config.showPath);
   const forceGroupLabels = Boolean(config.forceGroupLabels);
   const collapsibleGroups = Boolean(config.collapsibleGroups);
-  const ariaLabel = String(config.ariaLabel || 'Album tracks').trim() || 'Album tracks';
-  const idPrefix = String(config.idPrefix || 'album-track-table').trim() || 'album-track-table';
+  // Album Details keeps the approved compact rows; a page of loose tracks asks for the roomier default density.
+  const density = config.density === 'default' ? 'default' : 'compact';
   const multiDisc = Boolean(config.multiDisc) || groups.length > 1;
   const mainDiscCount = groups.filter((group) => !group?.isBonus).length;
+  const totalLength = String(config.totalLength || '').trim();
+  const mainLength = String(config.mainLength || '').trim();
+  const bonusLength = String(config.bonusLength || '').trim();
+  const summaryLine = (className, label, value) => (
+    `<div class="${className}">${escapeHtml(label)}: ${escapeHtml(value)}</div>`
+  );
+  const summaryBox = (lines) => {
+    const html = lines.filter(Boolean).join('');
+    return html ? `<div class="album-track-table__total">${html}</div>` : '';
+  };
+  const hasProblemColumn = albumTrackTableHasProblemColumn(config, groups);
+  const groupLabel = albumTrackGroupLabel;
+  // The main-album total closes the last main disc; bonus discs then end with their own length and the album total.
+  const bonusGroups = groups.filter((group) => group?.isBonus);
+  const lastMainIndex = groups.reduce((last, group, index) => (group?.isBonus ? last : index), -1);
+  const splitTotals = Boolean(mainLength) && lastMainIndex >= 0 && lastMainIndex < groups.length - 1;
+  const bonusLabel = bonusGroups.length === 1 ? (groupLabel(bonusGroups[0]) || 'Bonus Disc') : 'Bonus Discs';
+  // perDiscLengths: every disc closes with its own length and the album ends with one Total Length
+  // (used when a later disc has its own name). Otherwise main/bonus totals apply.
+  const perDiscLengths = Boolean(config.perDiscLengths) && groups.length > 1;
+  const mainSummaryHtml = splitTotals && !perDiscLengths
+    ? summaryBox([summaryLine('album-track-table__main-total', 'Total Main Album Length', mainLength)])
+    : '';
+  const discSummaryHtml = (group, groupIndex) => {
+    const length = String(group?.lengthDisplay || '').trim();
+    const label = groupLabel(group) || `CD ${groupIndex + 1}`;
+    return length ? summaryBox([summaryLine('album-track-table__disc-total', `${label} Length`, length)]) : '';
+  };
+  const finalSummaryHtml = summaryBox(perDiscLengths ? [
+    totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
+  ] : [
+    !splitTotals && mainLength ? summaryLine('album-track-table__main-total', 'Total Main Album Length', mainLength) : '',
+    bonusLength ? summaryLine('album-track-table__bonus-total', `${bonusLabel} Length`, bonusLength) : '',
+    totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
+  ]);
   const tableSections = groups.map((group, groupIndex) => {
-    const tracks = Array.isArray(group?.tracks) ? group.tracks : [];
-    const label = String(group?.discLabel || (group?.discNumber ? `CD ${group.discNumber}` : '')).trim();
+    const label = groupLabel(group);
     const showLabel = Boolean(label) && (
       forceGroupLabels
-      || (multiDisc && (Boolean(group?.isBonus) || mainDiscCount > 1))
+      || groups.length > 1
+      || (multiDisc && Boolean(group?.isBonus))
     );
-    const columnsConfig = [
-      { key: 'number', label: '#' },
-      { key: 'title', label: 'Track' },
-      ...(showPath ? [{ key: 'path', label: 'File path' }] : []),
-      { key: 'problem', label: 'Problem', header: 'absent', action: true },
-      { key: 'duration', label: 'Length', action: true },
-    ];
-    const table = buildCompactDataTable({
-      id: `${idPrefix}-tracks-${groupIndex + 1}`,
-      ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
-      headers: groupIndex === 0 ? 'visible' : 'absent',
-      columns: showPath
-        ? '36px minmax(180px, 1fr) minmax(220px, .9fr) 20px minmax(54px, auto)'
-        : '36px minmax(0, 1fr) 20px minmax(54px, auto)',
-      columnsConfig,
-      rows: tracks.map((track, index) => buildAlbumTrackTableRow(track, index, config)),
-      density: 'compact',
-      frame: 'outline',
-      overflow: 'none',
-      mobile: 'preserve',
-    });
-    if (collapsibleGroups && showLabel) {
-      return `<details class="album-track-table__disc album-track-table__disc--collapsible" open><summary class="album-track-table__disc-heading" aria-expanded="true">${escapeHtml(label)}</summary>${table}</details>`;
+    const table = buildCompactDataTable(albumTrackSectionTableConfig(config, groups, group, groupIndex));
+    const summaryHtml = perDiscLengths ? discSummaryHtml(group, groupIndex) : '';
+    // A CD whose name the search matched; Album Details opens scrolled to it.
+    const searchMatchAttribute = group?.discMatchesSearch && showLabel ? ' data-disc-search-match="true"' : '';
+    const mainSummarySectionHtml = groupIndex === lastMainIndex && mainSummaryHtml
+      ? `<section class="album-track-table__disc">${mainSummaryHtml}</section>` : '';
+    if (collapsibleGroups && (showLabel || group?.loadingRows)) {
+      // Section super-header: title and muted count. Its length is in the totals below the table (owner, 11-29).
+      const count = String(group?.countLabel || '').trim();
+      const headingContent = group?.loadingRows
+        ? '<span class="album-track-table__skeleton album-track-table__skeleton--heading"></span>'
+        : `<span class="album-track-table__disc-title">${escapeHtml(label)}</span>${count ? `<span class="album-track-table__disc-count">${escapeHtml(count)}</span>` : ''}`;
+      return `<details class="album-track-table__disc album-track-table__disc--collapsible"${searchMatchAttribute} open><summary class="album-track-table__disc-heading" aria-expanded="true">${headingContent}</summary>${table}${summaryHtml}</details>${mainSummarySectionHtml}`;
     }
     const headingHtml = showLabel
       ? `<h4 class="album-track-table__disc-heading">${escapeHtml(label)}</h4>`
@@ -25384,17 +28396,93 @@ function buildAlbumTrackTableHtml(config = {}) {
     const heading = ratingHtml
       ? `<div class="album-track-table__disc-header">${headingHtml}${ratingHtml}</div>`
       : headingHtml;
-    return `<section class="album-track-table__disc">${heading}${table}</section>`;
+    return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
-  const totalLength = String(config.totalLength || '').trim();
-  const mainLength = String(config.mainLength || '').trim();
-  const bonusLength = String(config.bonusLength || '').trim();
-  const summaries = [
-    totalLength ? `<div class="album-track-table__aggregate-total">Total Length: ${escapeHtml(totalLength)}</div>` : '',
-    mainLength ? `<div class="album-track-table__main-total">Total Main Album Length: ${escapeHtml(mainLength)}</div>` : '',
-    bonusLength ? `<div class="album-track-table__bonus-total">Bonus Disc Length: ${escapeHtml(bonusLength)}</div>` : '',
-  ].join('');
-  return `<div class="album-track-table" data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}"><div class="album-track-table__frame">${tableSections}${summaries ? `<div class="album-track-table__total">${summaries}</div>` : ''}</div></div>`;
+  const loading = groups.some((group) => group?.loadingRows);
+  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+}
+
+// Collapsible sections keep their summary's aria-expanded current, and the table hides its
+// aggregate totals while any section is collapsed. A class set here replaces a relational
+// selector on [open] that restyled every row of a long Loose Tracks list per toggle (INT-034).
+function syncAlbumTrackTableSections(root) {
+  root?.querySelectorAll?.('.album-track-table__disc--collapsible').forEach((details) => {
+    const summary = details.querySelector?.('summary');
+    const trackTable = details.closest?.('.album-track-table');
+    const syncExpanded = () => {
+      summary?.setAttribute('aria-expanded', details.open ? 'true' : 'false');
+      trackTable?.classList?.toggle('album-track-table--collapsed-disc',
+        Boolean(trackTable.querySelector?.('.album-track-table__disc--collapsible:not([open])')));
+    };
+    syncExpanded();
+    details.addEventListener?.('toggle', syncExpanded);
+  });
+}
+
+// A playback tick reaches only the rows whose state can change: those marked current or
+// playing, and those of the current track. A 1,000-row Loose Tracks page then costs a
+// tick what one album does, and an unchanged cell is never rewritten.
+function syncAlbumTrackTablePlayback(root, { trackPath = '', playing = false, currentTime = '', animated = true } = {}) {
+  if (!root?.querySelectorAll) return;
+  const quotedPath = trackPath.replace(/["\\]/g, '\\$&');
+  const selector = ['--current', '--playing'].map(state => `[data-track-row-path].album-track-table__row${state}`)
+    .concat(trackPath ? [`[data-track-row-path="${quotedPath}"]`] : []).join(', ');
+  root.querySelectorAll(selector).forEach((row) => {
+    const isCurrent = Boolean(trackPath) && row.getAttribute('data-track-row-path') === trackPath;
+    const isPlaying = isCurrent && playing;
+    row.classList.toggle('is-current', isCurrent);
+    row.classList.toggle('is-playing', isPlaying);
+    row.classList.toggle('album-track-table__row--current', isCurrent);
+    row.classList.toggle('album-track-table__row--playing', isPlaying);
+    row.classList.toggle('album-track-table__row--animated', isPlaying && animated);
+    if (isPlaying && !row.querySelector('.album-track-table__spectrum')) {
+      row.querySelector('.album-track-table__number-play')?.insertAdjacentHTML('beforebegin', ALBUM_TRACK_SPECTRUM_HTML);
+    }
+    const trackPlaying = isPlaying ? 'true' : '';
+    if (row.dataset && row.dataset.trackPlaying !== trackPlaying) row.dataset.trackPlaying = trackPlaying;
+    const button = row.querySelector('.play-track-button');
+    const label = isPlaying ? 'Pause track' : 'Play track';
+    if (button && button.getAttribute('aria-label') !== label) {
+      const iconName = isPlaying ? 'pause' : 'play';
+      button.innerHTML = ButtonComponent.renderIconSvg(iconName, { className: `album-track-table__play-icon ui-icon--${iconName}` });
+      button.setAttribute('aria-label', label);
+    }
+    const duration = row.querySelector('[data-track-duration-path]');
+    if (duration) {
+      const text = isCurrent ? currentTime : duration.dataset.originalDuration || '';
+      if (duration.textContent !== text) duration.textContent = text;
+    }
+  });
+}
+
+function findAlbumTrackTableScroller(node) {
+  for (let candidate = node?.parentElement; candidate; candidate = candidate.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(candidate).overflowY) && candidate.scrollHeight > candidate.clientHeight) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+// Brings a disc into view: when its heading or first search match is out of view, the heading moves to the
+// top of the visible track area, below anything pinned over it inside the scroller.
+function revealAlbumTrackTableDisc(disc) {
+  const heading = disc.querySelector('.album-track-table__disc-heading') || disc;
+  const scroller = findAlbumTrackTableScroller(disc);
+  if (!disc.isConnected || !scroller) return;
+  const view = scroller.getBoundingClientRect();
+  const headingBox = heading.getBoundingClientRect();
+  const firstMatch = disc.querySelector('[data-track-search-match="true"]') || heading;
+  if (headingBox.top >= view.top && firstMatch.getBoundingClientRect().bottom <= view.bottom
+    && disc.contains(document.elementFromPoint(headingBox.left + 1, headingBox.top + 1))) return;
+  // Whole pixels, rounded so the heading is never clipped at the top edge.
+  scroller.scrollTop += Math.floor(headingBox.top - view.top);
+  // A header pinned inside the scroller (the small-screen album page) still covers the top: clear it.
+  const top = heading.getBoundingClientRect();
+  const cover = document.elementFromPoint(top.left + 1, top.top + 1);
+  if (cover && !disc.contains(cover) && scroller.contains(cover)) {
+    scroller.scrollTop -= Math.ceil(cover.getBoundingClientRect().bottom - top.top);
+  }
 }
 
 function triggerAlbumTrackPlayActivation(button) {
@@ -25617,22 +28705,32 @@ function buildLastfmTimeZoneOptions(selectedTimeZone) {
     .join('');
 }
 
+// A settings section heading: the PF section title followed by the gallery divider line.
+function buildUtilitySectionHeading(title, id = '') {
+  return `<h4 class="utility-section-heading"${id ? ` id="${escapeHtml(id)}"` : ''}><span class="utility-detail-section-title">${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h4>`;
+}
+
+// A subsection label under a section heading, in the gallery's release-type group style.
+function buildUtilitySubsectionLabel(title, id = '') {
+  return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
   if (item?.key === 'local_playlist_import') {
-    return `<div class="utility-rule-detail"><h3 class="utility-rule-title">Import Local Playlist</h3><div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
+    return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
   }
   if (item?.key === 'foobar') {
     const format = state.utility.foobarFormat || 'Playback Statistics XML';
-    return `<div class="utility-rule-detail"><h3 class="utility-rule-title">Foobar2000</h3>
-      <section class="library-settings-section"><label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
+    return `<div class="utility-rule-detail">
+      <section class="library-settings-section">${buildUtilitySectionHeading('Foobar2000')}<label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
       <div class="settings-integration-actions">${button({ label: 'Save', variant: 'primary', disabled: true })}</div></section>
-      <section class="library-settings-section"><h4>Import playback history</h4><div class="settings-integration-actions">
+      <section class="library-settings-section">${buildUtilitySectionHeading('Import playback history')}<div class="settings-integration-actions">
       ${button({ label: format, attributes: { 'data-foobar-format-trigger': '1', 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })}
       ${button({ label: 'Import', disabled: true, attributes: { 'data-foobar-import': '1' } })}</div>
-      <p id="foobar-unavailable">Import is unavailable in this build. Setup instructions and export references are available.</p></section>
-      <div class="settings-integration-actions settings-instructions-action">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></div>`;
+      <p id="foobar-unavailable">Import is unavailable in this build. Setup instructions and export references are available.</p>
+      <div class="settings-integration-actions">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></section></div>`;
   }
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
@@ -25648,9 +28746,7 @@ function buildUtilityIntegrationDetail(item) {
   const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
   const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
   const tooOld = Number(summary?.too_old) || 0;
-  const lastfmTotal = scrobbleState.loading
-    ? 'Loading...'
-    : summary?.lastfm_total == null ? 'Unavailable' : String(summary.lastfm_total);
+  const lastfmTotal = formatLastfmTotal(scrobbleState);
   const scrobbleStatus = item.connected ? `<div class="lastfm-scrobble-status" aria-label="Last.fm scrobble status">
       <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
@@ -25662,17 +28758,26 @@ function buildUtilityIntegrationDetail(item) {
     disabled: scrobbleState.submitting || Number(pending) <= 0 || summary?.can_submit !== true,
     attributes: { 'data-submit-lastfm-scrobbles': '1' },
   })}</div>` : '';
-  return `<div class="utility-rule-detail"><h3 class="utility-rule-title settings-scrobbling-heading">Last.FM
-      ${item.connected ? '<span class="settings-connected-status"><span aria-hidden="true">&#10003;</span><span>Connected</span></span>' : ''}</h3>
+  return `<div class="utility-rule-detail">
+    <section class="library-settings-section">${buildUtilitySectionHeading('Scrobbling')}
+    <p class="settings-lastfm-identity">Last.FM
+      ${item.connected ? '<span class="settings-connected-status"><span aria-hidden="true">&#10003;</span><span>Connected</span></span>' : ''}</p>
     ${scrobbleStatus}
     <form class="lastfm-integration-form" data-lastfm-integration-form="1"><div class="lastfm-credentials-grid">
       <label class="lastfm-inline-field"><span>Username</span><input class="utility-search-input" type="text" value="${escapeHtml(draft.username || item.username || '')}" data-lastfm-field="username" autocomplete="username" placeholder="Username or email" ${enabled ? '' : 'disabled'}></label>
       <label class="lastfm-inline-field"><span>Password</span><input class="utility-search-input" type="password" value="${escapeHtml(draft.password || '')}" data-lastfm-field="password" autocomplete="current-password" placeholder="${item.connected ? 'Disconnect to reconnect' : 'Password'}" ${enabled ? '' : 'disabled'}></label></div>
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
-      ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}
-      <section class="library-settings-section settings-playback-statistics"><h4>Playback statistics</h4><dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
+}
+
+// The last known Last.fm total stays on screen while a fresher one is fetched.
+function formatLastfmTotal(scrobbleState) {
+  const total = scrobbleState?.summary?.lastfm_total ?? scrobbleState?.rememberedTotal;
+  if (total != null) return String(total);
+  return scrobbleState?.loading || scrobbleState?.refreshingTotal ? 'Loading...' : 'Unavailable';
 }
 
 function matchesUtilityRuleSearch(item) {
@@ -25692,7 +28797,7 @@ function buildVersionExceptionRuleDetail(rule) {
     columnsConfig: [{ key: 'target', label: 'Artist / Album' }, { key: 'effect', label: 'Rule' }, { key: 'action', label: 'Actions', header: 'screen-reader', action: true }],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', actionTrackWidth: '110px',
     rows: albums.map(album => ({ key: album.key, cells: {
-      target: `<span class="utility-rule-target">${buildUtilityAlbumArtbox(album, { label: `Artwork for ${album.name || 'album'}` })}<span><span class="utility-rule-album-title">${escapeHtml(album.name || album.key || 'Unknown album')}</span><span class="utility-rule-album-meta">${escapeHtml([album.album_artist, album.year].filter(Boolean).join(' · '))}</span></span></span>`,
+      target: `<span class="utility-rule-target">${buildUtilityAlbumArtbox(album, { label: `Artwork for ${album.name || 'album'}` })}<span><span class="utility-rule-album-title" title="${escapeHtml(album.name || album.key || 'Unknown album')}">${escapeHtml(album.name || album.key || 'Unknown album')}</span><span class="utility-rule-album-meta">${escapeHtml([album.album_artist, album.year].filter(Boolean).join(' · '))}</span></span></span>`,
       effect: escapeHtml(album.edition ? `Edition: ${album.edition}` : 'Excluded from album version tabs'),
       action: ButtonComponent.renderButton({ label: 'Revert rule', className: 'utility-rule-revert', attributes: { 'data-revert-version-exception': album.key || '' } }),
     } })),
@@ -25704,6 +28809,42 @@ function buildUtilityCompactTable(config) {
     throw new Error('CompactDataTable is not registered.');
   }
   return buildCompactDataTable(config);
+}
+
+// The Ignore and Unignore changes the library could not apply after a publication held them back: never
+// left showing as pending, they are reported here until the same rule is changed again (6.5, 11-24).
+// Owner-approved wording (11-24): one alert per way it failed.
+const FAILED_PROBLEM_IGNORE_EXPLANATIONS = {
+  error: 'The library could not save it.',
+  stuck: 'It was still waiting after the library finished updating.',
+};
+
+function problemIgnoreTargetName(item) {
+  if (item?.scope === 'album') return String(item.album || item.missing_name || item.row_key || '').trim();
+  return String(item?.filename || item?.missing_name || item?.row_key || '').trim();
+}
+
+function buildFailedProblemIgnoresAlert() {
+  const failed = Array.isArray(state.utility.failedIgnoredRepairs) ? state.utility.failedIgnoredRepairs : [];
+  return Object.entries(FAILED_PROBLEM_IGNORE_EXPLANATIONS).map(([kind, explanation]) => {
+    const items = failed.filter((item) => (item?.failure_kind === 'stuck' ? 'stuck' : 'error') === kind);
+    if (!items.length) return '';
+    const named = items.map((item) => `${problemIgnoreTargetName(item)}: ${String(item.problem_reason || '').trim()}.`);
+    return buildOnPageAlertHtml({
+      severity: 'error',
+      title: items.length === 1 ? 'This change wasn\'t applied' : `${items.length} changes weren't applied`,
+      message: `${named.join(' ')} ${explanation} Change it again to try once more.`,
+    });
+  }).join('');
+}
+
+// Owner (11-24): a rule whose album or file is no longer in the library, in the Revert rule button's own words.
+function buildProblemIgnoreTargetGoneAlert(item) {
+  if (item?.target_missing !== true) return '';
+  return buildSmallAlertHtml({
+    severity: 'warning',
+    message: `${problemIgnoreTargetName(item)} is no longer in your library. This rule applies to nothing. Revert rule?`,
+  });
 }
 
 function buildProblemIgnoresRuleDetail(rule) {
@@ -25732,14 +28873,16 @@ function buildProblemIgnoresRuleDetail(rule) {
           .map((value) => String(value || '').trim())
           .filter(Boolean)
           .join(' - ');
+        // Owner (12-03): a rule whose album or file left the library shows as inactive; Revert rule stays enabled.
+        const inactive = item?.target_missing === true;
         return {
           key: String(item.row_key || ''),
           ariaBusy: Boolean(item.pending),
           cells: {
-            target: `<div class="utility-rule-album-title">${escapeHtml(
+            target: { ariaDisabled: inactive, content: `<div class="utility-rule-album-title">${escapeHtml(
               scope === 'album' ? (albumDisplay || 'Unknown album') : (item.filename || 'Unknown file'),
-            )}</div>${scope === 'file' && item.album ? `<div class="utility-rule-album-meta">${escapeHtml(item.album)}</div>` : ''}`,
-            reason: `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(item.problem_reason || item.reason || '')}</span>`,
+            )}</div>${scope === 'file' && item.album ? `<div class="utility-rule-album-meta">${escapeHtml(item.album)}</div>` : ''}${buildProblemIgnoreTargetGoneAlert(item)}` },
+            reason: { ariaDisabled: inactive, content: `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(item.problem_reason || item.reason || '')}</span>` },
             action: `<button class="button utility-rule-revert" type="button" data-revert-problem-ignore="${escapeHtml(item.row_key || '')}" ${item.pending ? 'aria-busy="true" disabled' : ''}>Revert rule</button>`,
           },
         };
@@ -25749,6 +28892,7 @@ function buildProblemIgnoresRuleDetail(rule) {
       <div class="utility-rule-detail utility-problem-exclusions-detail">
         <h3 class="utility-rule-title">${escapeHtml(rule?.title || 'Problem exclusions')}</h3>
         <p class="utility-rule-description">${escapeHtml(rule?.description || 'Album or file problems excluded from Problematic Files.')}</p>
+        ${buildFailedProblemIgnoresAlert()}
         ${!albumItems.length && !fileItems.length ? `<p class="utility-detail-meta">${rule.album_items?.length || rule.file_items?.length ? 'No problem exclusions match your search.' : 'No problem exclusions yet.'}</p>` : ''}
         ${albumItems.length ? `<section class="utility-problem-exclusion-group">
           <h4 class="utility-detail-section-title">ALBUM EXCLUSIONS</h4>
@@ -25793,6 +28937,7 @@ function buildProblemIgnoresRuleDetail(rule) {
     <div class="utility-rule-detail">
       <h3 class="utility-rule-title">${escapeHtml(rule?.title || 'Problem exclusions')}</h3>
       <p class="utility-rule-description">${escapeHtml(rule?.description || 'Album or file problems excluded from Problematic Files.')}</p>
+      ${buildFailedProblemIgnoresAlert()}
       <div class="utility-rule-album-list">${rows}</div>
     </div>
   `;
@@ -25847,11 +28992,13 @@ function buildDetectedProblemsHtml(album) {
           ${buildAlertLabelHtml({ severity: 'error', message: 'Album not found' })}
         </div>
       </div>
-      <div class="utility-detected-actions utility-missing-album-actions">
-        ${canRemove
-          ? '<button class="button confirm-modal-danger" type="button" data-remove-missing-album="1">Remove from Album Haven</button>'
-          : '<p>Ask an owner or administrator to remove it.</p>'}
-      </div>
+      ${buildMissingAlbumDetailsHtml({
+        canRemove,
+        albumKey: album.key,
+        reason: album.missing_reason,
+        rescanMessage: typeof getMissingAlbumRescanResult === 'function' ? getMissingAlbumRescanResult(album.key)?.message : '',
+        rescanRunning: typeof isMissingAlbumRescanRunning === 'function' && isMissingAlbumRescanRunning(album.key),
+      })}
     `;
   }
   const rows = (Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : []).map(row => ({ ...row }));
@@ -25859,12 +29006,19 @@ function buildDetectedProblemsHtml(album) {
   proposals.forEach(proposal => {
     if (!rows.some(row => row.path === proposal.path)) rows.push({ path: proposal.path, filename: getTrackFileName(proposal), reasons: [], ignorable_reasons: [] });
   });
-  const selectedFilters = (state.utility.selectedProblemFilters || []).map(normalizeProblemFilterReason);
-  const visibleReason = reason => !selectedFilters.length || selectedFilters.includes(normalizeProblemFilterReason(reason));
+  // A mixed folder lists its other albums' tracks after this entry's, each with its own problems and values.
+  (Array.isArray(album?.folder_neighbor_rows) ? album.folder_neighbor_rows : [])
+    .forEach(row => rows.push({ ...row, folderNeighbor: true }));
+  // Problem filters narrow the list only; an open entry always shows every problem it has (owner, 2026-11-24).
   const coverReasons = new Set(['Missing cover art', 'Poor art quality']);
+  // The tag display toggle switches every repaired value: original mode shows each value as the file holds it,
+  // converted mode the repaired value beside it, "original → converted" (owner, 2026-12-01).
+  const showConverted = !album?.has_encoding_repairs || state.utility.showRepairedDisplay;
+  const repairFor = (path, field) => (Array.isArray(album?.repair_preview_rows) ? album.repair_preview_rows : [])
+    .find(repair => repair?.path === path && repair?.field === field) || null;
   const albumRows = Array.isArray(album?.album_problem_rows) ? album.album_problem_rows
     : (album.problem_reasons || []).map(reason => ({ reason, row_key: '' }));
-  const albumProblems = albumRows.filter(item => visibleReason(item.reason)).map(item => {
+  const albumProblems = albumRows.map(item => {
     const matching = getIgnorableProblemRows(album).filter(row => normalizeProblemFilterReason(row.reason) === normalizeProblemFilterReason(item.reason));
     const keys = matching.map(row => String(row.row_key || '')).filter(Boolean);
     return buildAlertLabelHtml({
@@ -25876,14 +29030,20 @@ function buildDetectedProblemsHtml(album) {
     });
   }).join('');
   const tableRows = rows.map((row, rowIndex) => {
-    const track = (album.tracks || []).find(item => item.path === row.path) || {};
-    const reasons = (row.reasons || []).filter(reason => !coverReasons.has(reason) && visibleReason(reason));
-    const suggestions = proposals.filter(proposal => proposal.path === row.path);
+    const track = row.folderNeighbor
+      ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
+      : displayedRepairedTrack(album, row.path, showConverted);
+    const reasons = (row.reasons || []).filter(reason => !coverReasons.has(reason));
+    const suggestions = row.folderNeighbor ? [] : proposals.filter(proposal => proposal.path === row.path);
+    const neighborSuggestions = row.folderNeighbor && Array.isArray(row.suggested_edits) ? row.suggested_edits : [];
     if (!reasons.length && !suggestions.length) return null;
     return {
-      key: String(row.path || ''), dataAttributes: { 'problematic-track-path': String(row.path || '') },
+      key: String(row.path || ''), dataAttributes: {
+        'problematic-track-path': String(row.path || ''),
+        ...(row.folderNeighbor ? { 'problematic-folder-neighbor': String(row.album_key || '') } : {}),
+      },
       cells: {
-        filename: `<span class="utility-track-problem-file" data-problematic-track-path="${escapeHtml(row.path || '')}">${escapeHtml(track.title || getTrackFileName(row) || 'Unknown file')}</span><span class="utility-detail-meta">${escapeHtml([track.artist, row.file_type].filter(Boolean).join(' · '))}</span>`,
+        filename: `<span class="utility-track-problem-file" data-problematic-track-path="${escapeHtml(row.path || '')}">${highlightProblematicTrackLabel(formatProblematicTrackLabel(track, row), state.utility.searchQuery)}</span><span class="utility-detail-meta">${escapeHtml([track.artist, row.file_type].filter(Boolean).join(' · '))}</span>`,
         reason: `<span class="utility-track-problem-labels">${reasons.map(reason => {
           const match = (row.ignorable_reasons || []).find(item => item.reason === reason);
           const rowKey = String(match?.row_key || '');
@@ -25894,19 +29054,28 @@ function buildDetectedProblemsHtml(album) {
               'data-problem-exclusion-reason': normalizeProblemFilterReason(reason), 'data-problem-exclusion-row-index': rowIndex },
           });
         }).join('')}</span>`,
-        suggested: `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
-          severity: 'info', message: formatProblemSuggestionLabel(proposal), interactive: true,
+        suggested: suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
+          severity: 'info', message: formatProblemSuggestionLabel(proposal, {
+            original: !showConverted && Boolean(repairFor(proposal.path, proposal.field)),
+          }), interactive: true,
           pressed: Boolean(state.utility.proposalSelections?.[proposal.id]),
           disabled: !album.allowed_actions?.['library.files.edit_tags'] || Boolean(state.utility.proposalApplyBusy),
           className: 'utility-problem-suggestion', attributes: { 'data-problem-suggestion-id': proposal.id, 'data-label-intent': 'proposal' },
-        })).join('')}</span>`,
+        })).join('')}</span>` : neighborSuggestions.length
+          ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
+            severity: 'info', message: formatProblemSuggestionLabel(proposal),
+          })).join('')}</span>`
+          : buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
+            const repair = repairFor(row.path, item?.field);
+            return repair && showConverted ? { ...item, value: `${repair.original} → ${repair.repaired}` } : item;
+          })),
       },
     };
   }).filter(Boolean);
   const table = tableRows.length ? buildUtilityCompactTable({
     id: 'problematic-track-problems', ariaLabel: 'Detected problems',
     columns: 'minmax(180px,1fr) minmax(160px,1fr) minmax(180px,1.2fr)',
-    columnsConfig: [{ key: 'filename', label: 'Track / file' }, { key: 'reason', label: 'Problems' }, { key: 'suggested', label: 'Suggested edits' }],
+    columnsConfig: [{ key: 'filename', label: 'Track / file' }, { key: 'reason', label: 'Problems' }, { key: 'suggested', label: 'Current Value -> Suggested Value' }],
     headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', rows: tableRows,
   }) : '';
   const separateCandidate = album?.separate_release_candidate;
@@ -25920,12 +29089,25 @@ function buildDetectedProblemsHtml(album) {
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
     <h4 class="utility-detail-section-title">Detected problems</h4>
-    ${table ? `<div class="utility-detected-table">${table}</div>` : `<p class="utility-detail-meta">${selectedFilters.length ? 'No per-track problems match the selected filters.' : albumRows.length ? 'Only album-level problems found. No per-track problems.' : 'No per-track problems found.'}</p>`}
+    ${table ? `<div class="utility-detected-table">${table}</div>` : `<p class="utility-detail-meta">${albumRows.length ? 'Only album-level problems found. No per-track problems.' : 'No per-track problems found.'}</p>`}
     ${albumProblems || tableRows.length || separateActions || getIgnoredRepairRowKeys().length ? `<div class="utility-detected-actions">
       ${separateActions}
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
       ${tableRows.length ? ButtonComponent.renderButton({ label: 'Apply', variant: 'primary', className: 'utility-detail-apply', disabled: !selected || !album.allowed_actions?.['library.files.edit_tags'] || !getApplicableProblemSuggestions().length || Boolean(state.utility.proposalApplyBusy), attributes: { 'data-apply-problem-suggestions': '1' } }) : ''}
     </div>` : ''}`;
+}
+// Folders reach only path readers: the server sends them to no one else (owner, 2026-11-25).
+function buildProblematicFolderMeta(kind, folders, singular, plural) {
+  const values = Array.isArray(folders) ? folders.map(folder => String(folder || '')).filter(Boolean) : [];
+  if (!values.length) return '';
+  return `<div class="utility-detail-meta" data-problematic-detail-folders="${kind}"><span class="utility-detail-meta-label">${escapeHtml(values.length === 1 ? singular : plural)}:</span>${
+    values.map(folder => `<span class="utility-detail-meta-value" data-problematic-detail-folder>${escapeHtml(folder)}</span>`).join('')}</div>`;
+}
+// A row without a suggested edit shows the current tag values its problems concern (owner, 2026-11-25).
+function buildProblemCurrentValuesHtml(values) {
+  const parts = (Array.isArray(values) ? values : [])
+    .map(item => `${item?.label}: ${item?.value === null || item?.value === undefined || item?.value === '' ? 'missing' : item.value}`);
+  return parts.length ? `<span class="utility-detail-meta" data-problem-current-values>${escapeHtml(parts.join(', '))}</span>` : '';
 }
 function buildProblematicAlbumDetail(album) {
   if (!album) {
@@ -25959,28 +29141,34 @@ function buildProblematicAlbumDetail(album) {
       </div>
     `
     : '';
-  const cover = buildUtilityAlbumArtbox(album, { label: `Album cover for ${displayName}`, interactive: true, source: coverSrc });
+  const cover = buildUtilityAlbumArtbox(album, {
+    label: `Album cover for ${displayName}`,
+    interactive: true,
+    source: coverSrc,
+    deferPreview: true,
+  });
   return `
     <div class="utility-detail-header">
       <div class="utility-detail-cover">${cover}</div>
       <div class="utility-detail-summary">
-        <h3 class="utility-detail-title">${escapeHtml(displayName)}</h3>
+        <h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">${escapeHtml(displayName)}</button></h3>
         <div class="utility-detail-meta">${escapeHtml(displayArtist)}</div>
         <div class="utility-detail-meta">Year: ${escapeHtml(album.year ?? 'Unknown')}</div>
         <div class="utility-detail-meta">Tracks: ${Array.isArray(album.tracks) ? album.tracks.length : 0}</div>
         ${album.edition ? `<div class="utility-detail-meta">Edition: ${escapeHtml(album.edition)}</div>` : ''}
         <div class="utility-detail-meta">File types: ${escapeHtml(fileTypeText)}</div>
+        ${buildProblematicFolderMeta('album', album.album_folders, 'Path', 'Paths')}
         ${album.has_encoding_repairs ? `
           <button class="utility-repair-toggle ${showRepairedDisplay ? 'is-active' : ''}" type="button" data-toggle-problematic-display-repair="1" aria-pressed="${showRepairedDisplay ? 'true' : 'false'}">
-            ${showRepairedDisplay ? 'Converted tags' : 'Original tags'}
+            ${showRepairedDisplay ? 'Displaying: converted tags' : 'Displaying: original tags'}
           </button>
         ` : ''}
       </div>
         <div class="utility-detail-context-actions">
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Open In File Explorer', title: 'Open In File Explorer', iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder', disabled: !album.allowed_actions?.['library.files.open_location'], attributes: { 'data-open-problematic-album-folder': '1' } })}
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Edit Tags', title: 'Edit Tags', icon: 'edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
-          ${hasCoverProblemReason ? ButtonComponent.renderActionButton({ ariaLabel: 'Fetch cover', title: 'Fetch cover', icon: 'cover', disabled: !album.allowed_actions?.['library.covers.fetch'], attributes: { 'data-fetch-problematic-cover': '1' } }) : ''}
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', icon: 'search', attributes: { 'data-find-on-discogs': '1' } })}
+          ${ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Open In File Explorer', title: 'Open In File Explorer', iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder', disabled: !album.allowed_actions?.['library.files.open_location'], attributes: { 'data-open-problematic-album-folder': '1' } })}
+          ${ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Edit Tags', title: 'Edit Tags', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
+          ${hasCoverProblemReason ? ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Fetch cover', title: 'Fetch cover', icon: 'cover', disabled: !album.allowed_actions?.['library.covers.fetch'], attributes: { 'data-fetch-problematic-cover': '1' } }) : ''}
+          ${ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Find on Discogs', title: 'Find on Discogs', icon: 'search', attributes: { 'data-find-on-discogs': '1' } })}
         </div>
     </div>
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
@@ -25989,7 +29177,7 @@ function buildProblematicAlbumDetail(album) {
 }
 
 function getSelectedProblematicAlbum() {
-  return (state.utility.problematicFiles || []).find((item) => item.key === state.utility.selectedProblematicKey) || null;
+  return findProblematicItemByKey(state.utility.selectedProblematicKey);
 }
 
 function getAlbumTrackPaths(album) {
@@ -26092,6 +29280,33 @@ function findVisibleAlbumByTrackPath(trackPath) {
   )) || null;
 }
 
+// Tagged tracks read "NN. Title"; without title and number tags the file name
+// (which normally carries the number) identifies the track instead.
+// The track as the detail shows it: its title as the file holds it in original mode, repaired in converted mode.
+function displayedRepairedTrack(album, path, showConverted) {
+  const track = (album?.tracks || []).find(item => item.path === path) || {};
+  const titleRepair = (Array.isArray(album?.repair_preview_rows) ? album.repair_preview_rows : [])
+    .find(repair => repair?.path === path && repair?.field === 'title');
+  if (!titleRepair) return track;
+  return { ...track, title: showConverted ? (titleRepair.repaired || track.title) : titleRepair.original };
+}
+
+function formatProblematicTrackLabel(track = {}, row = {}) {
+  const title = String(track.title || '').trim();
+  const number = Number.parseInt(track.track_number ?? row.track_number, 10);
+  if (title && Number.isInteger(number) && number > 0) return `${String(number).padStart(2, '0')}. ${title}`;
+  return String(getTrackFileName(row) || title || 'Unknown file');
+}
+
+function highlightProblematicTrackLabel(label, query) {
+  const text = String(label || '');
+  const needle = String(query || '').trim();
+  if (!needle) return escapeHtml(text);
+  const index = text.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase());
+  if (index < 0) return escapeHtml(text);
+  return `${escapeHtml(text.slice(0, index))}<mark class="utility-track-search-match">${escapeHtml(text.slice(index, index + needle.length))}</mark>${escapeHtml(text.slice(index + needle.length))}`;
+}
+
 function resolveActiveQueueAlbumSnapshot(trackPath) {
   const targetPath = String(trackPath || '');
   const queue = state.player?.playbackQueue;
@@ -26155,10 +29370,16 @@ function resolveAlbumForPlayerTrack(track) {
 
 // The player's album opens on the first tap: from the albums this page already holds, else from
 // the server by the playing file. A miss says why instead of doing nothing.
+// The player's art and album link return to where the current track lives: its album, or the Loose Tracks it
+// was played from (owner SMALL-18).
 async function openPlayerTrackAlbum(track, modalOptions = {}) {
   const local = resolveAlbumForPlayerTrack(track);
   if (local) {
     openTrackModal(local, modalOptions);
+    return true;
+  }
+  if (track?.looseTracksOrigin && typeof openNonAlbumModal === 'function') {
+    openNonAlbumModal({ libraryWide: track.looseTracksOrigin.libraryWide === true });
     return true;
   }
   const path = String(track?.path || '');
@@ -26468,6 +29689,7 @@ function mergeVisibleAlbumWithOptimisticCandidate(visibleAlbum, candidate, optio
     ...visibleAlbum,
     tracks,
   };
+  let compactDurationSeconds = null;
   if (replaceCompactMembership) {
     mergedAlbum.preview_only = false;
     mergedAlbum.track_paths = Array.from(candidateMembershipPaths);
@@ -26481,6 +29703,14 @@ function mergeVisibleAlbumWithOptimisticCandidate(visibleAlbum, candidate, optio
     const candidateAddsDistinctMembership = Array.from(candidateMembershipPaths)
       .filter((path) => !visibleMembershipPaths.has(path)).length;
     mergedAlbum.preview_only = true;
+    // A compact card knows only some tracks: its own duration plus the tracks this edit adds.
+    const visibleDeclaredDuration = Number(visibleAlbum?.total_duration_seconds);
+    if (Number.isFinite(visibleDeclaredDuration) && visibleDeclaredDuration > 0) {
+      const addedDuration = (Array.isArray(candidate?.tracks) ? candidate.tracks : [])
+        .filter((track) => !visibleMembershipPaths.has(String(track?.path || '')))
+        .reduce((sum, track) => sum + Math.max(0, Number(track?.duration_seconds || 0) || 0), 0);
+      compactDurationSeconds = visibleDeclaredDuration + addedDuration;
+    }
     if (mergedMembershipPaths.size) {
       mergedAlbum.track_paths = Array.from(mergedMembershipPaths);
       mergedAlbum.track_count_preview = Math.max(
@@ -26491,9 +29721,13 @@ function mergeVisibleAlbumWithOptimisticCandidate(visibleAlbum, candidate, optio
       );
     }
   }
-  const shouldRecomputeDuration = tracks.some((track) => Number(track?.duration_seconds || 0) > 0)
+  if (compactDurationSeconds !== null) {
+    mergedAlbum.total_duration_seconds = compactDurationSeconds;
+    mergedAlbum.total_duration_display = formatCanonicalAlbumDuration(compactDurationSeconds);
+  }
+  const shouldRecomputeDuration = compactDurationSeconds === null && (tracks.some((track) => Number(track?.duration_seconds || 0) > 0)
     || Object.prototype.hasOwnProperty.call(visibleAlbum || {}, 'total_duration_seconds')
-    || Object.prototype.hasOwnProperty.call(candidate || {}, 'total_duration_seconds');
+    || Object.prototype.hasOwnProperty.call(candidate || {}, 'total_duration_seconds'));
   if (shouldRecomputeDuration) {
     const totalDurationSeconds = tracks.reduce(
       (sum, track) => {
@@ -26505,11 +29739,16 @@ function mergeVisibleAlbumWithOptimisticCandidate(visibleAlbum, candidate, optio
     mergedAlbum.total_duration_seconds = totalDurationSeconds;
     mergedAlbum.total_duration_display = formatCanonicalAlbumDuration(totalDurationSeconds);
   }
-  if (visibleAlbum?.preview_only !== true
-      && tracks.length
-      && (Object.prototype.hasOwnProperty.call(visibleAlbum || {}, 'track_count_preview')
-        || Object.prototype.hasOwnProperty.call(candidate || {}, 'track_count_preview'))) {
-    mergedAlbum.track_count_preview = tracks.length;
+  if (visibleAlbum?.preview_only !== true && tracks.length) {
+    if (Object.prototype.hasOwnProperty.call(visibleAlbum || {}, 'track_count_preview')
+        || Object.prototype.hasOwnProperty.call(candidate || {}, 'track_count_preview')) {
+      mergedAlbum.track_count_preview = tracks.length;
+    }
+    // A complete merge is its tracks: a membership copied from either side (the moved tracks only, or
+    // the destination before the merge) made Album Details trim the merged album back to it.
+    if (Array.isArray(mergedAlbum.track_paths)) {
+      mergedAlbum.track_paths = tracks.map((track) => String(track?.path || '')).filter(Boolean);
+    }
   }
   return mergedAlbum;
 }
@@ -27003,7 +30242,14 @@ function appendMigratedAlbumsToSemanticGroups(groups, migrations, allowArtist) {
         artist_display: artist,
         albums: [],
       };
-      nextGroups.push(group);
+      // The gallery lists artists by name: the new artist's section takes its place among them, as the artist
+      // tree's does, so the edited card is drawn where the server will put it (FTC-TAGS-050). An artist page
+      // keeps its own section order.
+      const at = String(state.view?.selected_artist || '').trim() ? -1 : nextGroups.findIndex((candidate) => (
+        String(candidate?.artist_display || candidate?.artist || '')
+          .localeCompare(artist, undefined, { sensitivity: 'base', numeric: true }) > 0
+      ));
+      nextGroups.splice(at < 0 ? nextGroups.length : at, 0, group);
     }
     group.albums.push(album);
     group.albums.sort(compareAlbumsWithinGalleryGroup);
@@ -27088,6 +30334,52 @@ function synchronizeCurrentViewAlbumIndex() {
   });
 }
 
+// The patched view is the current view, finishing saves already laid over it, plus these albums: its commit
+// never lays them again (the overlay itself commits through here; FTC-TAGS-043's reload recursion).
+const UPDATED_ALBUMS_COMMIT_OPTIONS = Object.freeze({ trackSidebarReveal: false, overlayPendingTagEdits: false });
+
+// The selected artist's own albums: those it is not only featured on.
+function countOwnAlbums(groups) {
+  return (groups || []).flatMap((group) => group?.albums || [])
+    .filter((album) => album && album.artist_relationship !== 'featured').length;
+}
+
+function trackCreditsArtist(track, artist) {
+  // The edited value: a track's ``artists`` list is the one before the save.
+  return String(track?.artist || '').trim().toLocaleLowerCase() === String(artist || '').trim().toLocaleLowerCase();
+}
+
+// Whether a featured album still credits the artist, its tracks read with this save's edits.
+function albumStillCreditsArtist(album, artist, tagEdits) {
+  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  return album?.artist_relationship !== 'featured' || !tracks.length
+    || tracks.some((track) => trackCreditsArtist({ ...track, ...(tagEdits?.[String(track?.path || '')] || {}) }, artist));
+}
+
+function countGroupAlbums(groups) {
+  return (groups || []).reduce((sum, group) => sum + (group?.albums || []).length, 0);
+}
+
+function albumCreditsArtistThroughout(album, artist) {
+  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
+  return tracks.length > 0 && tracks.every((track) => trackCreditsArtist(track, artist));
+}
+
+// Removes from ``groups`` the albums with a track credited to ``artist`` and returns them; emptied groups go too.
+function takeAlbumsCreditingArtist(groups, artist) {
+  const taken = [];
+  const kept = groups.flatMap((group) => {
+    const albums = (group?.albums || []).filter((album) => {
+      const credits = (album?.tracks || []).some((track) => trackCreditsArtist(track, artist));
+      if (credits) taken.push(album);
+      return !credits;
+    });
+    return albums.length ? [{ ...group, albums }] : [];
+  });
+  groups.splice(0, groups.length, ...kept);
+  return taken;
+}
+
 function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
   const incomingCandidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
   const originalAlbum = options.originalAlbum || null;
@@ -27099,6 +30391,25 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       else renderView();
     }
     return incomingCandidates;
+  }
+  const editedPaths = new Set(Object.keys(options.tagEdits || {}));
+  if (editedPaths.size && albumIsDemonstrablyFullyHydrated(originalAlbum)
+      && !originalAlbum.tag_editor_collection
+      && !incomingCandidates.some(candidate => albumsShareLogicalReleaseIdentity(candidate, originalAlbum))) {
+    const returnedPaths = new Set(incomingCandidates.flatMap(candidate => Array.from(getAlbumTrackPaths(candidate))));
+    const remainingTracks = originalAlbum.tracks.filter(track => (
+      !editedPaths.has(String(track.path || '')) && !returnedPaths.has(String(track.path || ''))
+    ));
+    if (remainingTracks.length) {
+      const remainingPaths = new Set(remainingTracks.map(track => String(track.path || '')));
+      const duration = remainingTracks.reduce((sum, track) => sum + (Number(track.duration_seconds) || 0), 0);
+      // Save responses contain edited destinations, not necessarily the untouched source.
+      incomingCandidates.push({ ...originalAlbum, tracks: remainingTracks,
+        track_paths: Array.from(remainingPaths), track_count_preview: remainingTracks.length,
+        total_duration_seconds: duration, total_duration_display: formatCanonicalAlbumDuration(duration),
+        ...(Array.isArray(originalAlbum.track_rows) ? { track_rows: originalAlbum.track_rows.filter(row => remainingPaths.has(String(row.path || row.track_ref || ''))) } : {}),
+      });
+    }
   }
   const visibleAlbums = collectVisibleAlbumsUnique();
   const candidates = coalesceUniqueVisibleLogicalAlbumCandidates(
@@ -27187,11 +30498,63 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         (artist) => artist !== selectedArtist,
         false,
       );
-    const allFamilyArtists = Array.from(new Set([
-      ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : []),
-      ...allFamilyGroups
+    // Some of the artist's album went to another Album Artist and stays in its folder: whether the folder now
+    // makes that artist family is the server's folder rule, which the page cannot read. The page stays as it
+    // is while the save is written and draws the server's answer once (owner, 11-29).
+    const selectedKey = selectedArtist.toLocaleLowerCase();
+    const albumArtistKeys = new Set(candidates.map((album) => String(album?.album_artist || '').trim().toLocaleLowerCase()));
+    const editsAlbumArtist = Object.values(options.tagEdits || {}).some((edit) => edit && 'album_artist' in edit);
+    if (editsAlbumArtist && String(originalAlbum?.album_artist || '').trim().toLocaleLowerCase() === selectedKey
+        && albumArtistKeys.has(selectedKey) && albumArtistKeys.size > 1) {
+      return candidates;
+    }
+    // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
+    // Featured On; the family lists only the albums the page does not.
+    const featuredFromFamily = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
+    // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
+    const lostOwnAlbums = hasMountedRoleGroups && featuredFromFamily.length > 0
+      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0;
+    if (lostOwnAlbums) {
+      if (featuredFromFamily.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
+        // Still a family member through an album it is credited on throughout: only the server knows the family.
+        return candidates;
+      }
+      // As the server builds it (owner, 11-29): with no own album and none credited throughout, the artist is in
+      // no family; it keeps its page with the albums its tracks are still credited on.
+      allFamilyGroups.length = 0;
+    }
+    if (featuredFromFamily.length) {
+      const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
+      const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);
+      if (own) own.albums = [...(own.albums || []), ...featured];
+      else primaryGroups.push({ artist: selectedArtist, albums: featured });
+    }
+    // A featured album none of whose tracks credits the artist any more leaves its page.
+    primaryGroups.splice(0, primaryGroups.length, ...primaryGroups
+      .map((group) => ({ ...group, albums: (group?.albums || []).filter((album) => albumStillCreditsArtist(album, selectedArtist, options.tagEdits)) }))
+      .filter((group) => group.albums.length));
+    const destination = candidates.map((album) => String(album?.album_artist || '').trim())
+      .find((artist) => artist && artist.toLocaleLowerCase() !== selectedArtist.toLocaleLowerCase());
+    if (destination && hasMountedRoleGroups && !countGroupAlbums(primaryGroups) && !countGroupAlbums(allFamilyGroups)) {
+      // Nothing credits the artist now and its albums went to another: the page stays as it is while the save
+      // is written, and the save's end opens that artist (owner, 11-29), never an empty page.
+      options.onSelectedArtistEmptied?.(destination);
+      return candidates;
+    }
+    const nextFamilyArtists = [
+      ...allFamilyGroups.map((group) => String(group.artist || '').trim()),
+      ...featuredFromFamily.map((album) => String(album?.album_artist || '').trim()),
+    ].filter((artist) => artist && artist !== selectedArtist);
+    // An artist whose mounted family group this edit emptied (an undone credit move) is no longer family.
+    const emptiedFamilyArtists = new Set(
+      ((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
         .map((group) => String(group.artist || '').trim())
-        .filter((artist) => artist && artist !== selectedArtist),
+        .filter((artist) => artist && artist !== selectedArtist && !nextFamilyArtists.includes(artist)),
+    );
+    const allFamilyArtists = lostOwnAlbums ? [] : Array.from(new Set([
+      ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : [])
+        .filter((artist) => !emptiedFamilyArtists.has(String(artist || '').trim())),
+      ...nextFamilyArtists,
     ])).sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
     const visibleFamilyGroups = activeRelatedSet.size
       ? allFamilyGroups.filter((group) => groupMatchesRelatedArtists(group, activeRelatedSet))
@@ -27208,13 +30571,13 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
       album_count: (nextPrimaryGroups.reduce((sum, group) => sum + (group.albums || []).length, 0)
         + visibleFamilyGroups.reduce((sum, group) => sum + (group.albums || []).length, 0)),
       artist_count: (nextPrimaryGroups.length + visibleFamilyGroups.length),
-    }, { trackSidebarReveal: false });
+    }, UPDATED_ALBUMS_COMMIT_OPTIONS);
   } else {
     mergeViewPayload({
       artist_groups: grouped,
       album_count: grouped.reduce((sum, group) => sum + (group.albums || []).length, 0),
       artist_count: grouped.length,
-    }, { trackSidebarReveal: false });
+    }, UPDATED_ALBUMS_COMMIT_OPTIONS);
   }
   if (options.skipRender) synchronizeCurrentViewAlbumIndex();
   if (!options.skipRender) {
@@ -27271,9 +30634,7 @@ function claimProblematicSaveTaskMutation(taskId, originalAlbum, expectedAlbumKe
     || !selectedKey
     || (normalizedExpectedAlbumKey && selectedKey !== normalizedExpectedAlbumKey)
   ) return null;
-  const selectedAlbum = (state.utility.problematicFiles || []).find((album) => (
-    String(album?.key || '').trim() === selectedKey
-  )) || null;
+  const selectedAlbum = findProblematicItemByKey(selectedKey);
   const originalKey = String(originalAlbum?.key || '').trim();
   if (!selectedAlbum || !originalAlbum || (originalKey !== selectedKey && !albumsShareTrackPath(selectedAlbum, getAlbumTrackPaths(originalAlbum)))) {
     return null;
@@ -27292,24 +30653,45 @@ function claimProblematicSaveTaskMutation(taskId, originalAlbum, expectedAlbumKe
     taskId: normalizedTaskId,
     albumKey: selectedKey,
     originalTrackPaths: Array.from(getAlbumTrackPaths(originalAlbum)),
-    priorKeys: (state.utility.problematicFiles || []).map((album) => String(album?.key || '')).filter(Boolean),
     priorScrollTop: Number(list?.scrollTop || 0),
     priorScrollHeight: Number(list?.scrollHeight || 0),
   };
+  if (String(state.utility.pinnedProblematicKey || '') === selectedKey) {
+    state.utility.pinnedProblematicKey = '';
+  }
   state.utility.problematicMutation = mutation;
   if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
   return mutation;
 }
 
-async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = false } = {}) {
+// `problematicAlbum` is the save's own answer for its album (null: no problem left); undefined leaves
+// the list for a later reconciliation.
+// The selected album left the list: nothing stays selected, and the list does not pick another album.
+function clearProblematicSelection() {
+  state.utility.selectedProblematicKey = '';
+  state.utility.problematicSelectionCleared = true;
+}
+
+async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = false, problematicAlbum } = {}) {
   const normalizedTaskId = String(taskId || '').trim();
   const mutation = state.utility?.problematicMutation;
   if (!mutation || String(mutation.taskId || '') !== normalizedTaskId) return false;
   const mutationOwnsView = (
     String(state.utility.selectedProblematicKey || '') === String(mutation.albumKey || '')
   );
+  if (problematicAlbum !== undefined) {
+    const originalPaths = new Set(mutation.originalTrackPaths || []);
+    const listed = replaceProblematicEntries(state.utility.problematicFiles, mutation.albumKey, originalPaths, problematicAlbum);
+    const searched = replaceProblematicEntries(
+      state.utility.problematicServerSearchItems, mutation.albumKey, originalPaths, problematicAlbum,
+    );
+    if (problematicAlbum && !listed.placed && !searched.placed) listed.items.push(problematicAlbum);
+    state.utility.problematicFiles = listed.items;
+    state.utility.problematicServerSearchItems = searched.items;
+    rememberProblematicServerSearchAnswer();
+  }
   if (reconcileSelection && mutationOwnsView) {
-    const items = Array.isArray(state.utility.problematicFiles) ? state.utility.problematicFiles : [];
+    const items = getFilteredProblematicAlbums();
     const survivingKeys = new Set(items.map((album) => String(album?.key || '')).filter(Boolean));
     const selectedKey = String(mutation.albumKey || '');
     if (survivingKeys.has(selectedKey)) {
@@ -27319,12 +30701,8 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
         items,
         new Set(Array.isArray(mutation.originalTrackPaths) ? mutation.originalTrackPaths : []),
       );
-      const priorKeys = Array.isArray(mutation.priorKeys) ? mutation.priorKeys : [];
-      const selectedIndex = priorKeys.indexOf(selectedKey);
-      const previousSurvivor = selectedIndex > 0
-        ? priorKeys.slice(0, selectedIndex).reverse().find((key) => survivingKeys.has(key))
-        : '';
-      state.utility.selectedProblematicKey = String(retainedAlbum?.key || previousSurvivor || items[0]?.key || '');
+      if (retainedAlbum) state.utility.selectedProblematicKey = String(retainedAlbum.key || '');
+      else clearProblematicSelection();
     }
     const survivorKey = String(state.utility.selectedProblematicKey || '');
     const survivor = items.find((album) => String(album?.key || '') === survivorKey) || null;
@@ -27381,6 +30759,9 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
         retainedContent.style.height = `${retainedContentHeight}px`;
       }
       list.scrollTop = priorScrollTop;
+      // The render above read the offset the shrunken list clamped to; mount the restored offset's rows
+      // before this frame paints (FTC-UTIL-PROBLEMS-017: never one frame of the wrong window).
+      if (typeof syncProblematicFilesVirtualWindow === 'function') syncProblematicFilesVirtualWindow();
     };
     restoreOwnedScroll();
     if (typeof scheduleBrowserAnimationFrame === 'function') {
@@ -27463,6 +30844,11 @@ async function reconcileCommittedTagEditDestination(terminalPayload, context = {
   ) return false;
 
   const activeQuery = String(state.view?.query || '').trim();
+  if (
+    activeQuery
+    && selectedArtistKey === destinationArtist.toLocaleLowerCase()
+    && String(state.view?.search_context?.selected_artist_source || '').trim() === 'auto_top_match'
+  ) return false;
   const destinationView = {
     ...state.view,
     selected_artist: destinationArtist,
@@ -27586,11 +30972,38 @@ async function watchSaveTask(taskId, context = {}) {
       ? claimTagEditViewMutation(originalAlbum)
       : null
   );
-  const originStillOwnsView = () => (
+  // Owner (2026-11-19): after "Saved" the person may search or navigate at once. The save's own
+  // Gallery requests must not abort that request or take the view back, so before each one the save
+  // waits for a request in flight and, if someone else started it, follows the view it shows.
+  let viewRequestIdAtCompletion = null;
+  const ownViewRequestIds = new Set();
+  let navigatedAfterCompletion = false;
+  const latestViewRequestId = () => Number(state.ui?.activeViewRequestId || 0);
+  const yieldToNavigationAfterCompletion = async () => {
+    for (let waitedMs = 0; state.busy && waitedMs < 10000; waitedMs += 100) {
+      await waitForBrowserTimeout(100);
+    }
+    const latestId = latestViewRequestId();
+    if (latestId !== viewRequestIdAtCompletion && !ownViewRequestIds.has(latestId)) {
+      navigatedAfterCompletion = true;
+    }
+  };
+  const ownViewRequest = (request) => {
+    ownViewRequestIds.add(latestViewRequestId());
+    return request;
+  };
+  const originStillOwnsView = () => !navigatedAfterCompletion && (
     !hasOriginatingViewStateRevision
     || Number(state.ui?.viewStateRevision || 0) === originatingViewStateRevision
   );
   const originatingViewRequestUrl = String(context.originatingViewRequestUrl || '').trim();
+  // A content search's top artist is refreshed as the same search so its other matches stay. A search for
+  // an artist's own name keeps that artist: re-running it as a search reshuffled the open utilities.
+  const saveTaskRefreshView = () => (
+    (state.view?.search_context?.artist_name_match_artists || []).length
+      ? state.view
+      : viewForSearchRefresh(state.view)
+  );
   const currentViewMatchesOriginRequest = () => (
     Boolean(originatingViewRequestUrl)
     && typeof buildApiUrl === 'function'
@@ -27700,7 +31113,23 @@ async function watchSaveTask(taskId, context = {}) {
       ).trim().toLowerCase(),
     }
     : null;
-  for (let attempt = 0; attempt < 120; attempt += 1) {
+  let completionAnnounced = false;
+  // Owner (2026-11-23): a finishing save (files written, the library catching up) is watched until it ends,
+  // so the page is never left silent: the usual notice at the usual point, then slower checks.
+  let lastTaskStatus = '';
+  let stillUpdatingShown = false;
+  const showStillUpdating = () => {
+    if (stillUpdatingShown || mutationWasSuperseded()) return;
+    stillUpdatingShown = true;
+    // Owner (2026-11-23), their words: "Tags still updating: your edits remain queued."
+    showRepairAlert(
+      'Your edits remain queued.',
+      'info',
+      8000,
+      { title: 'Tags still updating', dismissible: true },
+    );
+  };
+  for (let attempt = 0; attempt < 120 || (lastTaskStatus === 'finishing' && !mutationWasSuperseded()); attempt += 1) {
     const consumesProvidedTerminalPayload = Boolean(
       providedTerminalPayload
       && (attempt === 0 || providedTerminalPayload.status === 'completed'),
@@ -27716,6 +31145,7 @@ async function watchSaveTask(taskId, context = {}) {
       } else if (!data.ok) {
         throw new Error(data.error || 'Unable to load save task.');
       }
+      lastTaskStatus = String(data.status || '').trim().toLowerCase();
       const responseTaskId = String(data.task_id || '').trim();
       if (responseTaskId && responseTaskId !== normalizedId) {
         providedTerminalPayload = null;
@@ -27723,6 +31153,27 @@ async function watchSaveTask(taskId, context = {}) {
         continue;
       }
       if (data.status === 'completed') {
+        const completionMessage = String(
+          context.tagEditAlert?.completionMessage || '',
+        ).trim();
+        // Owner (2026-11-19): "Saved" shows once the server has accepted the save; the Gallery
+        // refetch below still runs and corrects the cards.
+        if (completionMessage && !completionAnnounced) {
+          completionAnnounced = true;
+          const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
+            .map((warning) => String(warning || '').trim())
+            .filter(Boolean);
+          const hasCompletionWarning = completionWarnings.length > 0;
+          showRepairAlert(
+            [completionMessage, ...completionWarnings].join(' '),
+            hasCompletionWarning ? 'warning' : 'success',
+            hasCompletionWarning ? 8000 : 2000,
+            {
+              title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
+            },
+          );
+        }
+        viewRequestIdAtCompletion ??= latestViewRequestId();
         const committedInventoryMutationRevision = Number(data.inventory_mutation_revision);
         const responseContainsCommittedInventoryMutation = (responseData) => (
           !Number.isSafeInteger(committedInventoryMutationRevision)
@@ -27733,20 +31184,35 @@ async function watchSaveTask(taskId, context = {}) {
           )
         );
         const preRefreshVisibleAlbums = collectVisibleAlbumsUnique();
-        await refreshLoadedProblematicFilesAfterSaveCompletion();
+        const openTrackModalRefreshes = [];
+        const deferOpenTrackModalRefresh = (refresh) => openTrackModalRefreshes.push(refresh);
+        // A save that answered with its own Problematic Files entry has updated the list already; a whole-list
+        // read right after the commit can still serve the index row the save replaced.
+        if (!context.problematicEntryApplied) await refreshLoadedProblematicFilesAfterSaveCompletion();
+        await yieldToNavigationAfterCompletion();
         let destinationViewReconciled = false;
-        if (data.destination_artist && canReconcileOriginView()) {
+        // A save that took the last credit of the page's artist: the page held its view for this moment, and
+        // opens the artist the album belongs to.
+        const emptiedArtist = context.emptiedArtistDestination
+          ? String(state.view?.selected_artist || '').trim()
+          : '';
+        const destinationPayload = emptiedArtist ? {
+          ...data,
+          destination_artist: data.destination_artist || context.emptiedArtistDestination,
+          orphaned_source_artists: [...(data.orphaned_source_artists || []), emptiedArtist],
+        } : data;
+        if (destinationPayload.destination_artist && canReconcileOriginView()) {
           try {
-            destinationViewReconciled = await reconcileCommittedTagEditDestination(
-              data,
+            destinationViewReconciled = await ownViewRequest(reconcileCommittedTagEditDestination(
+              destinationPayload,
               {
-                renderOptions: currentViewRenderOptions(),
+                renderOptions: { ...currentViewRenderOptions(), deferOpenTrackModalRefresh },
                 shouldApplyResponse: responseData => (
                   !mutationWasSuperseded()
                   && responseContainsCommittedInventoryMutation(responseData)
                 ),
               },
-            );
+            ));
           } catch (destinationError) {
             console.warn(
               '[AlbumHaven][SaveTask] Saved tags, but failed to open the committed destination artist.',
@@ -27808,6 +31274,7 @@ async function watchSaveTask(taskId, context = {}) {
             })
           ));
         };
+        await yieldToNavigationAfterCompletion();
         if (data.requires_view_refresh) {
           if (
             !viewRefreshed
@@ -27858,36 +31325,13 @@ async function watchSaveTask(taskId, context = {}) {
             && (originStillOwnsView() || currentViewContainsAffectedAlbum())
           ) {
             try {
-              let refreshView = state.view;
-              const originSearch = context.originatingSearchContext;
-              const originalOwner = String(originalAlbum?.album_artist || '').trim().toLowerCase();
-              const splitAlbums = Array.isArray(context.optimisticAlbums) ? context.optimisticAlbums : [];
-              const restoresAllSearchResults = Boolean(
-                canReconcileOriginView()
-                && structuralTagEditRequiresMountedGalleryChildReplacement
-                && originSearch?.selected_artist_source === 'auto_top_match'
-                && !(originSearch.artist_name_match_artists || []).length
-                && originalOwner
-                && splitAlbums.some(album => String(album?.album_artist || '').trim().toLowerCase() === originalOwner)
-                && splitAlbums.some(album => {
-                  const owner = String(album?.album_artist || '').trim().toLowerCase();
-                  return owner && owner !== originalOwner;
-                })
-                && originatingViewRequestUrl
-                && String(state.view.query || '').trim()
-                && parseBrowserUrlState(originatingViewRequestUrl).query === state.view.query
-                && !state.view.primary_filter_active
-                && !(state.view.related_filter_artists || []).length
-              );
-              if (restoresAllSearchResults) {
-                refreshView = { ...state.view, selected_artist: '', all_artists_active: true };
-              }
               rememberCurrentRuntimeAlbumCoverAuthority(state.view);
-              viewRefreshed = await fetchAndRender(
-                buildApiUrl(refreshView, { rootFullPayload: true }),
+              viewRefreshed = await ownViewRequest(fetchAndRender(
+                buildApiUrl(saveTaskRefreshView(), { rootFullPayload: true }),
                 false,
                 {
                   ...currentViewRenderOptions(),
+                  deferOpenTrackModalRefresh,
                   preserveMountedGalleryChildren: true,
                   preserveMissingAlbumCoverAuthority: true,
                   ...(!structuralTagEditRequiresCanonicalView
@@ -27899,7 +31343,7 @@ async function watchSaveTask(taskId, context = {}) {
                     && responseContainsCommittedInventoryMutation(responseData)
                   ),
                 },
-              );
+              ));
               if (
                 !viewRefreshed
                 && Number.isSafeInteger(committedInventoryMutationRevision)
@@ -27909,9 +31353,6 @@ async function watchSaveTask(taskId, context = {}) {
               ) {
                 await waitForBrowserTimeout(500);
                 continue;
-              }
-              if (viewRefreshed && restoresAllSearchResults && canReconcileOriginView()) {
-                replaceBrowserViewState(state.view);
               }
               if (viewRefreshed && finalizedAlbums.length) {
                 modalUpdatedAlbums = enrichFinalizedAlbumsWithCanonicalVisibleProjections(
@@ -27985,7 +31426,7 @@ async function watchSaveTask(taskId, context = {}) {
           renderView(currentRenderOptions());
         } else if (!originStillOwnsView() && currentViewContainsAffectedAlbum()) {
           try {
-            await fetchAndRender(buildApiUrl(state.view), false, currentViewRenderOptions());
+            await fetchAndRender(buildApiUrl(saveTaskRefreshView()), false, currentViewRenderOptions());
           } catch (refreshError) {
             console.warn(
               '[AlbumHaven][SaveTask] Saved tags, but the navigated view could not be refreshed.',
@@ -27993,6 +31434,10 @@ async function watchSaveTask(taskId, context = {}) {
             );
           }
         }
+        if (!completionMessage && !consumesProvidedTerminalPayload) {
+          showRepairAlert('Library view updated from saved files.', 'success', 1000);
+        }
+        await Promise.all(openTrackModalRefreshes);
         if (originalAlbum && canReconcileOriginView()) {
           if (
             structuralMembershipTransferRequiresCanonicalRefresh
@@ -28083,34 +31528,22 @@ async function watchSaveTask(taskId, context = {}) {
           await settleProblematicSaveTaskMutation(normalizedId, { reconcileSelection: true });
         }
         restoreOwnedAbsoluteScroll();
-        const completionMessage = String(
-          context.tagEditAlert?.completionMessage || '',
-        ).trim();
-        if (completionMessage) {
-          const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
-            .map((warning) => String(warning || '').trim())
-            .filter(Boolean);
-          const hasCompletionWarning = completionWarnings.length > 0;
-          showRepairAlert(
-            [completionMessage, ...completionWarnings].join(' '),
-            hasCompletionWarning ? 'warning' : 'success',
-            hasCompletionWarning ? 8000 : 2000,
-            {
-              title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
-            },
-          );
-        } else if (!consumesProvidedTerminalPayload) {
-          showRepairAlert('Library view updated from saved files.', 'success', 1000);
-        }
         settleTagEditViewMutation(tagEditMutationClaim);
         return;
       }
       if (data.status === 'failed') {
+        if (
+          context.coverLookupOptimisticSplit
+          && !mutationWasSuperseded()
+          && typeof clearCoverLookupOptimisticSplit === 'function'
+        ) {
+          clearCoverLookupOptimisticSplit(context.coverLookupOptimisticSplit);
+        }
         let viewRefreshed = false;
         if (!mutationWasSuperseded()) {
           try {
             viewRefreshed = await fetchAndRender(
-              buildApiUrl(state.view),
+              buildApiUrl(saveTaskRefreshView()),
               false,
               currentViewRenderOptions(),
             );
@@ -28140,13 +31573,6 @@ async function watchSaveTask(taskId, context = {}) {
             preserveHydratedModalAfterFailedSave: true,
           });
         }
-        if (
-          context.tagEditorDraft
-          && canReconcileOriginView()
-          && typeof restoreTagEditorDraftAfterFailedSave === 'function'
-        ) {
-          restoreTagEditorDraftAfterFailedSave(context.tagEditorDraft);
-        }
         if (data.log_entry) {
           try {
             await prependUtilityLogHistoryEntry(data.log_entry);
@@ -28168,16 +31594,10 @@ async function watchSaveTask(taskId, context = {}) {
       if (consumesProvidedTerminalPayload) throw error;
       console.warn('[AlbumHaven][SaveTask] Could not check save task status.', error);
     }
-    await waitForBrowserTimeout(500);
+    if (attempt >= 119) showStillUpdating();
+    await waitForBrowserTimeout(attempt >= 119 ? 5000 : 500);
   }
-  if (!mutationWasSuperseded()) {
-    showRepairAlert(
-      'Tag changes are still being finalized. Your edits remain queued.',
-      'info',
-      8000,
-      { title: 'Tags still updating', dismissible: true },
-    );
-  }
+  showStillUpdating();
   if (problematicMutation) settleProblematicSaveTaskMutation(normalizedId);
   settleTagEditViewMutation(tagEditMutationClaim);
 }
@@ -28250,10 +31670,45 @@ function preserveHydratedModalTrackDetails(candidate, originalAlbum, enabled = f
   };
 }
 
+// FTC-TAGS-020: an edit that merges tracks into an existing album yields an optimistic destination
+// holding only the moved tracks. Album Details must show the whole album at once (owner rule), so
+// the destination takes the tracks a fully hydrated copy of it already holds; when none is known
+// but the gallery declares more tracks, it stays unhydrated so Album Details loads it.
+function completeTagEditMergeDestination(candidate) {
+  if (typeof getAlbumRequestKey !== 'function') return candidate;
+  const key = String(getAlbumRequestKey(candidate) || '').trim();
+  const candidateTracks = Array.isArray(candidate?.tracks) ? candidate.tracks : [];
+  if (!key || !candidateTracks.length) return candidate;
+  const cached = typeof getCachedHydratedTrackModalAlbum === 'function'
+    ? getCachedHydratedTrackModalAlbum(key)
+    : null;
+  const indexed = typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null;
+  const known = [cached, indexed].find((album) => (
+    album && album !== candidate
+    && albumIsDemonstrablyFullyHydrated(album)
+    && albumsShareLogicalReleaseIdentity(album, candidate)
+  ));
+  if (known) {
+    const merged = mergeVisibleAlbumWithOptimisticCandidate(known, candidate);
+    return merged.tracks.length > candidateTracks.length ? merged : candidate;
+  }
+  const declaredTrackCount = Number(indexed?.track_count_preview || 0);
+  if (indexed && indexed !== candidate && declaredTrackCount > candidateTracks.length) {
+    return { ...candidate, preview_only: true, track_count_preview: declaredTrackCount };
+  }
+  return candidate;
+}
+
 function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options = {}) {
   const trackModal = document.getElementById('track-modal');
   const modalOpen = Boolean(trackModal && !trackModal.hidden);
-  const candidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
+  // The source keeps only what the edit left it; only a destination it merged into gains tracks.
+  const candidates = (Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [])
+    .map((candidate) => (
+      albumsShareLogicalReleaseIdentity(candidate, originalAlbum)
+        ? candidate
+        : completeTagEditMergeDestination(candidate)
+    ));
   if (!candidates.length) return;
   if (!modalOpen) {
     if (typeof cacheHydratedTrackModalAlbum !== 'function') return;
@@ -28354,43 +31809,44 @@ function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums) {
   updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums);
 }
 
+// Every entry of a saved album (by key or by any of its files) gives way to its new entry, placed once
+// where the first stood; a null entry drops them.
+function replaceProblematicEntries(items, originalKey, originalPaths, updatedAlbum) {
+  const updatedKey = String(updatedAlbum?.key || '');
+  let placed = false;
+  const next = [];
+  for (const item of items || []) {
+    const matches = (originalKey && item.key === originalKey)
+      || (updatedKey && item.key === updatedKey)
+      || albumsShareTrackPath(item, originalPaths);
+    if (!matches) next.push(item);
+    else if (updatedAlbum && !placed) {
+      next.push(updatedAlbum);
+      placed = true;
+    }
+  }
+  return { items: next, placed };
+}
+
 function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
-  const originalKey = String(originalAlbum?.key || '');
-  const originalPaths = getAlbumTrackPaths(originalAlbum);
   const hasUpdatedAlbum = updatedAlbum && typeof updatedAlbum === 'object' && Object.keys(updatedAlbum).length;
-  const updatedKey = hasUpdatedAlbum ? String(updatedAlbum.key || '') : '';
   const previousItems = Array.isArray(state.utility.problematicFiles) ? state.utility.problematicFiles : [];
   const selectedKeyBefore = String(state.utility.selectedProblematicKey || '');
   const selectedIndexBefore = previousItems.findIndex((item) => String(item?.key || '') === selectedKeyBefore);
-  let insertedUpdatedAlbum = false;
-
-  const nextItems = (state.utility.problematicFiles || []).reduce((items, item) => {
-    const matchesOriginal = (originalKey && item.key === originalKey) || albumsShareTrackPath(item, originalPaths);
-    const matchesUpdated = updatedKey && item.key === updatedKey;
-    if (matchesOriginal || matchesUpdated) {
-      if (hasUpdatedAlbum && !insertedUpdatedAlbum) {
-        items.push(updatedAlbum);
-        insertedUpdatedAlbum = true;
-      }
-      return items;
-    }
-    items.push(item);
-    return items;
-  }, []);
-
-  if (hasUpdatedAlbum && !insertedUpdatedAlbum) {
-    nextItems.push(updatedAlbum);
-  }
+  const { items: nextItems, placed } = replaceProblematicEntries(
+    previousItems,
+    String(originalAlbum?.key || ''),
+    getAlbumTrackPaths(originalAlbum),
+    hasUpdatedAlbum ? updatedAlbum : null,
+  );
+  if (hasUpdatedAlbum && !placed) nextItems.push(updatedAlbum);
 
   state.utility.problematicFiles = nextItems;
   state.utility.loaded = true;
   if (hasUpdatedAlbum) {
     state.utility.selectedProblematicKey = String(updatedAlbum.key || '');
   } else if (selectedIndexBefore >= 0) {
-    const previousSurvivor = previousItems.slice(0, selectedIndexBefore).reverse().find((item) => (
-      nextItems.some((candidate) => String(candidate?.key || '') === String(item?.key || ''))
-    ));
-    state.utility.selectedProblematicKey = String(previousSurvivor?.key || '');
+    clearProblematicSelection();
   } else {
     state.utility.selectedProblematicKey = '';
   }
@@ -28410,6 +31866,95 @@ function normalizeProblemFilterReason(reason) {
     : normalized;
 }
 
+function compareProblematicItems(left, right) {
+  for (const field of ['name', 'album_artist']) {
+    const compared = String(left?.[field] || '').toLowerCase()
+      .localeCompare(String(right?.[field] || '').toLowerCase());
+    if (compared) return compared;
+  }
+  const comparedYear = String(left?.year || '').localeCompare(String(right?.year || ''));
+  if (comparedYear) return comparedYear;
+  return String(left?.key || '').toLowerCase().localeCompare(String(right?.key || '').toLowerCase());
+}
+
+function mergeProblematicItems(...sources) {
+  const byKey = new Map();
+  for (const source of sources) {
+    for (const item of source || []) {
+      const key = String(item?.key || '');
+      if (key && !byKey.has(key)) byKey.set(key, item);
+    }
+  }
+  return Array.from(byKey.values()).sort(compareProblematicItems);
+}
+
+// A committed list is merged and sorted once, and its key index, problem types and filtered views are
+// derived from it once: a render or a reopen reuses them. Every writer commits a new array (an append in
+// place changes its length), so the sources' identities and lengths name the committed list.
+const committedProblematicLists = new Map();
+
+function getCommittedProblematicList(name, sources) {
+  const cached = committedProblematicLists.get(name);
+  if (cached && sources.every((source, index) => (
+    source === cached.sources[index] && (source?.length || 0) === cached.lengths[index]
+  ))) return cached;
+  const list = {
+    sources,
+    lengths: sources.map((source) => source?.length || 0),
+    items: mergeProblematicItems(...sources),
+    byKey: null,
+    reasonTypes: null,
+    filtered: null,
+  };
+  committedProblematicLists.set(name, list);
+  return list;
+}
+
+function getProblematicBaseList() {
+  return getCommittedProblematicList('base', [state.utility.problematicFiles, state.utility.problematicArtistItems]);
+}
+
+function getAllProblematicList() {
+  return getCommittedProblematicList('all', [
+    state.utility.problematicFiles,
+    state.utility.problematicArtistItems,
+    state.utility.problematicServerSearchItems,
+  ]);
+}
+
+// The committed lists are shared: callers read them and never sort or change them in place.
+function getProblematicBaseItems() {
+  return getProblematicBaseList().items;
+}
+
+function getAllProblematicItems() {
+  return getAllProblematicList().items;
+}
+
+function getProblematicItemsByKey() {
+  const list = getAllProblematicList();
+  list.byKey ||= new Map(list.items.map((item) => [String(item.key), item]));
+  return list.byKey;
+}
+
+function findProblematicItemByKey(key) {
+  return getProblematicItemsByKey().get(String(key || '')) || null;
+}
+
+// Each list shown (a committed list or one of its filtered views) is indexed by key once.
+const problematicListIndexes = new WeakMap();
+
+function getProblematicListIndex(items) {
+  let indexed = problematicListIndexes.get(items);
+  if (indexed?.length !== items.length) {
+    const index = new Map();
+    for (const item of items) if (!index.has(item.key)) index.set(item.key, item);
+    indexed = { length: items.length, index };
+    problematicListIndexes.set(items, indexed);
+  }
+  return indexed.index;
+}
+
 function getAlbumProblemFilterReasons(album) {
   return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
     .map((reason) => normalizeProblemFilterReason(reason))
@@ -28417,13 +31962,26 @@ function getAlbumProblemFilterReasons(album) {
 }
 
 function getProblemReasonTypes() {
-  const reasons = new Set();
-  (state.utility.problematicFiles || []).forEach((album) => {
-    getAlbumProblemFilterReasons(album).forEach((reason) => {
-      if (reason) reasons.add(reason);
+  const list = getProblematicBaseList();
+  if (!list.reasonTypes) {
+    const reasons = new Set();
+    list.items.forEach((album) => {
+      getAlbumProblemFilterReasons(album).forEach((reason) => {
+        if (reason) reasons.add(reason);
+      });
     });
-  });
-  return Array.from(reasons).sort((a, b) => a.localeCompare(b));
+    list.reasonTypes = Array.from(reasons).sort((a, b) => a.localeCompare(b));
+  }
+  const current = list.reasonTypes;
+  if (state.utility.problematicFilesComplete === true) {
+    state.utility.completeProblemReasonTypes = Array.from(new Set([
+      ...(state.utility.completeProblemReasonTypes || []),
+      ...current,
+    ])).sort((a, b) => a.localeCompare(b));
+    return state.utility.completeProblemReasonTypes;
+  }
+  return Array.from(new Set([...(state.utility.completeProblemReasonTypes || []), ...current]))
+    .sort((a, b) => a.localeCompare(b));
 }
 
 function albumMatchesProblemFilters(album, selectedFilters = state.utility.selectedProblemFilters || []) {
@@ -28447,6 +32005,9 @@ function renderProblemFilterControls(els) {
   const reasonTypes = getProblemReasonTypes();
   const selected = state.utility.selectedProblemFilters || [];
   const selectedSet = new Set(selected);
+  const completeReasonTypesAvailable = state.utility.problematicFilesComplete === true
+    || Boolean((state.utility.completeProblemReasonTypes || []).length);
+  if (!completeReasonTypesAvailable) state.utility.problemDropdownOpen = false;
 
   if (els.problemFilterButton) {
     const countSuffix = selected.length ? ` (${selected.length})` : '';
@@ -28455,7 +32016,7 @@ function renderProblemFilterControls(els) {
     els.problemFilterButton.classList.toggle('is-active', Boolean(selected.length));
     els.problemFilterButton.setAttribute('aria-expanded', state.utility.problemDropdownOpen ? 'true' : 'false');
     els.problemFilterButton.hidden = false;
-    els.problemFilterButton.disabled = !reasonTypes.length;
+    els.problemFilterButton.disabled = !completeReasonTypesAvailable || !reasonTypes.length;
   }
 
   if (els.problemFilterMenu) {
@@ -28468,38 +32029,78 @@ function renderProblemFilterControls(els) {
       syncTriggerAnchor(els.problemFilterMenu, els.problemFilterButton);
     }
     else if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(els.problemFilterMenu);
-    const optionsHtml = reasonTypes.length
-      ? reasonTypes.map((reason) => `
-          <button class="utility-problem-filter-option ${selectedSet.has(reason) ? 'is-selected' : ''}" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="${selectedSet.has(reason) ? 'true' : 'false'}">
-            <span class="utility-problem-filter-check">${selectedSet.has(reason) ? 'on' : ''}</span>
+    const options = completeReasonTypesAvailable ? reasonTypes : [];
+    const optionsKey = JSON.stringify([completeReasonTypesAvailable, options]);
+    // List refreshes and picks re-render the controls while the menu is open: the options are rebuilt
+    // only when the reasons change, keeping the menu's scroll position either way, and a pick
+    // only re-marks them, so the picked option stays where it was.
+    if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsKey) {
+      const scrollTop = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll')?.scrollTop || 0;
+      const optionsHtml = options.length
+        ? options.map((reason) => `
+          <button class="utility-problem-filter-option" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="false">
+            <span class="utility-problem-filter-check" aria-hidden="true"></span>
             <span class="utility-problem-filter-label">${escapeHtml(reason)}</span>
           </button>
         `).join('')
-      : '<div class="utility-problem-filter-empty">No problem types found.</div>';
-    // List refreshes re-render the controls while the menu is open; rewriting
-    // unchanged options would reset its scroll position and keyboard focus.
-    if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsHtml) {
-      els.problemFilterMenu.innerHTML = optionsHtml;
-      renderedProblemFilterOptions.set(els.problemFilterMenu, optionsHtml);
+        : completeReasonTypesAvailable ? '<div class="utility-problem-filter-empty">No problem types found.</div>' : '';
+      els.problemFilterMenu.innerHTML = `<div class="trigger-anchor-scroll">${optionsHtml}</div>`;
+      const scroller = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll');
+      if (scroller && scrollTop) scroller.scrollTop = scrollTop;
+      renderedProblemFilterOptions.set(els.problemFilterMenu, optionsKey);
     }
-  }
-
-  if (els.problemFilterChips) {
-    els.problemFilterChips.innerHTML = selected.length
-      ? selected.map((reason) => `
-          <button class="utility-problem-filter-chip" type="button" data-remove-problem-filter="${escapeHtml(reason)}" title="Remove problem filter">
-            <span>${escapeHtml(reason)}</span>
-            <span aria-hidden="true">x</span>
-          </button>
-        `).join('')
-      : '';
+    (els.problemFilterMenu.querySelectorAll?.('[data-problem-filter-value]') || []).forEach((option) => {
+      const picked = selectedSet.has(option.getAttribute('data-problem-filter-value'));
+      if ((option.getAttribute('aria-selected') === 'true') === picked) return;
+      option.classList.toggle('is-selected', picked);
+      option.setAttribute('aria-selected', String(picked));
+      option.querySelector('.utility-problem-filter-check').innerHTML = picked
+        ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>'
+        : '';
+    });
   }
 }
 
-function getFilteredProblematicAlbums() {
-  const items = state.utility.problematicFiles || [];
-  const query = (state.utility.searchQuery || '').trim().toLowerCase();
+// A search or a problem filter asks the server, page by page, so matches beyond the rows loaded so far
+// are found without loading the whole list. Its key names the query and the filters together.
+function problematicServerQuery() {
+  const q = String(state.utility.searchQuery || '').trim();
+  const reasons = Array.from(new Set(state.utility.selectedProblemFilters || [])).sort();
+  const key = q || reasons.length ? JSON.stringify([q.toLocaleLowerCase(), reasons]) : '';
+  return { q, reasons, key };
+}
 
+// Reopening a search reuses its answer as the list now shows it, not as the server first sent it.
+function rememberProblematicServerSearchAnswer() {
+  const key = state.utility.problematicServerSearchSettledQuery;
+  state.utility.problematicServerSearchCache = key ? {
+    [key]: {
+      items: state.utility.problematicServerSearchItems,
+      hasMore: state.utility.problematicServerSearchHasMore,
+      nextCursor: state.utility.problematicServerSearchNextCursor,
+    },
+  } : {};
+}
+
+function getFilteredProblematicAlbums() {
+  const query = (state.utility.searchQuery || '').trim().toLowerCase();
+  // A search or filter shows the server's matches with the loaded rows that match; while its request is
+  // out, nothing (the list says it is searching).
+  const serverKey = problematicServerQuery().key;
+  const settled = Boolean(serverKey) && state.utility.problematicServerSearchSettledQuery === serverKey;
+  if (serverKey && !settled && state.utility.problematicServerSearchPendingQuery === serverKey) return [];
+  const list = settled ? getAllProblematicList() : getProblematicBaseList();
+  const selectedFilters = state.utility.selectedProblemFilters || [];
+  if (!query && !selectedFilters.length) return list.items;
+  // A view is filtered once per committed list, query and selected problem types.
+  const viewKey = JSON.stringify([query, selectedFilters]);
+  if (list.filtered?.key !== viewKey) {
+    list.filtered = { key: viewKey, items: filterProblematicAlbums(list.items, query) };
+  }
+  return list.filtered.items;
+}
+
+function filterProblematicAlbums(items, query) {
   const filtered = items.filter((album) => {
     if (!albumMatchesProblemFilters(album)) return false;
     if (!query) return true;
@@ -28511,7 +32112,6 @@ function getFilteredProblematicAlbums() {
       String(album.album_artist || ''),
       String(album.raw_album_artist || ''),
       String(album.year || ''),
-      ...(Array.isArray(album.problem_reasons) ? album.problem_reasons.map((reason) => String(reason || '')) : []),
       String(album.search_text || ''),
       ...trackTitles,
       ...repairRows.flatMap((row) => [
@@ -28539,7 +32139,7 @@ function getProblematicAlbumIssueLabel(album) {
 }
 
 function getSelectedProblematicAlbumFrom(items) {
-  return (items || []).find((item) => item.key === state.utility.selectedProblematicKey) || null;
+  return getProblematicListIndex(items || []).get(state.utility.selectedProblematicKey) || null;
 }
 
 function getSelectedUtilityRule() {
@@ -28548,10 +32148,27 @@ function getSelectedUtilityRule() {
 
 function getProblematicAlbumForTrackPath(trackPath) {
   const normalized = String(trackPath || '');
-  return (state.utility.problematicFiles || []).find((album) =>
+  return getAllProblematicItems().find((album) =>
     (Array.isArray(album.problematic_track_paths) && album.problematic_track_paths.includes(normalized))
     || (Array.isArray(album.track_paths) && album.track_paths.includes(normalized))
   ) || null;
+}
+
+// One pass for a whole track list: per-row lookups scanned every problematic
+// album, so a long Loose Tracks list multiplied into millions of comparisons.
+// Matches getProblematicAlbumForTrackPath: the first album in list order wins.
+function buildProblematicAlbumTrackPathIndex() {
+  const index = new Map();
+  for (const album of getAllProblematicItems()) {
+    for (const paths of [album?.problematic_track_paths, album?.track_paths]) {
+      if (!Array.isArray(paths)) continue;
+      for (const path of paths) {
+        const key = String(path || '');
+        if (!index.has(key)) index.set(key, album);
+      }
+    }
+  }
+  return index;
 }
 
 async function openUtilityModalForTrack(trackPath) {
@@ -28632,6 +32249,33 @@ async function openUtilityModalForTrack(trackPath) {
     if (optimisticDetailPromise) {
       await Promise.allSettled([optimisticDetailPromise]);
       if (!ownsNavigation()) return;
+    }
+    if (!pendingTasks.length && !getProblematicAlbumForTrackPath(trackPath)) {
+      const directAlbum = await loadProblematicAlbumDetailForTrackPath(trackPath);
+      if (!ownsNavigation()) return;
+      if (directAlbum) {
+        const directKey = String(directAlbum.key || '').trim();
+        state.utility.problematicFiles = [
+          ...(state.utility.problematicFiles || []).filter((item) => String(item?.key || '').trim() !== directKey),
+          { ...directAlbum, detail_loaded: true, detail_load_failed: false },
+        ];
+        state.utility.pinnedProblematicKey = directKey;
+        const completeListPending = state.utility.problematicFilesComplete === false
+          && Boolean(state.utility.completeLoadPromise);
+        state.utility.loaded = true;
+        state.utility.selectedProblematicKey = directKey;
+        state.utility.focusedTrackPath = String(trackPath || '');
+        state.utility.showRepairedDisplay = true;
+        state.utility.deferProblematicAutoSelection = false;
+        state.utility.selectedProblemFilters = [];
+        state.utility.problemDropdownOpen = false;
+        setUtilityActiveTab('problematic-files');
+        openedCanonicalTarget = true;
+        openUtilityModal({ resetSearch: true, resetSelection: false, forceLoad: false });
+        // Fill in the rest of the list behind the open album.
+        if (!completeListPending) void loadProblematicFiles(true);
+        return;
+      }
     }
     const summaryWasLoaded = state.utility.loaded;
     const pendingTaskRefreshedSummary = (
@@ -28772,7 +32416,7 @@ async function openMusicBrainzArtistProblem(occurrenceId) {
     const loadResult = await loadProblematicFiles(true, { render: false });
     if (loadResult === null) return;
   }
-  const findProblem = () => (state.utility.problematicFiles || []).find((item) => [
+  const findProblem = () => getAllProblematicItems().find((item) => [
     item?.occurrence_id,
     item?.musicbrainz_occurrence_id,
     item?.key,
@@ -29315,11 +32959,9 @@ function getVisibleProblemSuggestions(album = getSelectedProblematicAlbum()) {
   const albumKey = String(album?.key || '');
   if (state.utility.proposalAlbumKey && state.utility.proposalAlbumKey !== albumKey) state.utility.proposalSelections = {};
   state.utility.proposalAlbumKey = albumKey;
-  const selected = (state.utility.selectedProblemFilters || []).map(normalizeProblemFilterReason);
   const query = String(state.utility.searchQuery || '').trim().toLocaleLowerCase();
   return (Array.isArray(album?.suggested_edits) ? album.suggested_edits : []).filter(proposal => {
     if (!proposal?.id || proposal.eligible === false) return false;
-    if (selected.length && !selected.includes(normalizeProblemFilterReason(proposal.reason))) return false;
     if (!query) return true;
     const track = (album.tracks || []).find(item => item.path === proposal.path) || {};
     return [album.name, album.album_artist, track.title, track.artist, proposal.original, proposal.corrected, proposal.path]
@@ -29352,10 +32994,11 @@ function getDraggableProblemSuggestions() {
     .filter(Boolean);
 }
 
-function formatProblemSuggestionLabel(proposal) {
+// options.original: the value only as the file holds it (the tag display toggle's original mode).
+function formatProblemSuggestionLabel(proposal, { original: originalOnly = false } = {}) {
   const label = { album: 'Album', album_artist: 'Album artist', artist: 'Artist', title: 'Title', year: 'Year', track_number: 'Track', disc_number: 'Disc', album_disc_marker: 'Album / disc', album_edition: 'Album / edition' }[proposal.field] || proposal.field;
   const original = proposal.original === null || proposal.original === undefined || proposal.original === '' ? 'missing' : String(proposal.original);
-  return `${label}: ${original} → ${String(proposal.corrected ?? '')}`;
+  return originalOnly ? `${label}: ${original}` : `${label}: ${original} → ${String(proposal.corrected ?? '')}`;
 }
 
 function syncProblemSuggestionSelection() {
@@ -29518,6 +33161,21 @@ function collectProblemIgnoreItems(rule) {
   return Array.from(byKey.values());
 }
 
+// The Rules payload lists problem exclusions in Python sorted() order of their row keys: code point
+// order, not a locale collation. Comparing code points (not UTF-16 units) keeps astral characters
+// where the server puts them.
+function compareProblemIgnoreRowKeys(left, right) {
+  const leftKey = String(left?.row_key || '').trim();
+  const rightKey = String(right?.row_key || '').trim();
+  for (let index = 0; index < leftKey.length && index < rightKey.length;) {
+    const leftPoint = leftKey.codePointAt(index);
+    const rightPoint = rightKey.codePointAt(index);
+    if (leftPoint !== rightPoint) return leftPoint < rightPoint ? -1 : 1;
+    index += leftPoint > 0xffff ? 2 : 1;
+  }
+  return leftKey.length - rightKey.length;
+}
+
 function replaceProblemIgnoreRule(rules, items) {
   const sourceRules = Array.isArray(rules) ? rules : [];
   const existingIndex = sourceRules.findIndex((rule) => rule?.key === 'problem-ignores');
@@ -29526,7 +33184,7 @@ function replaceProblemIgnoreRule(rules, items) {
     (Array.isArray(items) ? items : [])
       .map((item) => [String(item?.row_key || '').trim(), item])
       .filter(([rowKey]) => rowKey),
-  ).values());
+  ).values()).sort(compareProblemIgnoreRowKeys);
   const nextRule = {
     ...(existing || {
       key: 'problem-ignores',
@@ -29638,18 +33296,7 @@ function restoreProblematicAlbumSnapshot(operation) {
   const album = operation?.snapshot?.album;
   if (!album) return;
   const albumKey = String(album.key || '');
-  const items = Array.isArray(state.utility.problematicFiles)
-    ? state.utility.problematicFiles.slice()
-    : [];
-  const currentIndex = items.findIndex((item) => String(item?.key || '') === albumKey);
-  if (currentIndex >= 0) items.splice(currentIndex, 1);
-  const insertionIndex = Math.min(
-    Math.max(Number(operation.snapshot.albumIndex || 0), 0),
-    items.length,
-  );
-  items.splice(insertionIndex, 0, cloneProblemExclusionValue(album));
-
-  let projectedAlbum = items[insertionIndex];
+  let projectedAlbum = cloneProblemExclusionValue(album);
   const journal = getProblemExclusionMutationJournal();
   const acknowledgedSuccessors = (journal.acknowledgedCreates || [])
     .filter((candidate) => (
@@ -29671,9 +33318,20 @@ function restoreProblematicAlbumSnapshot(operation) {
         candidate.items,
       ).updatedAlbum;
     });
-  if (projectedAlbum) items[insertionIndex] = projectedAlbum;
-  else items.splice(insertionIndex, 1);
-  state.utility.problematicFiles = items;
+  // Back everywhere it was listed: the loaded pages, the search or filter results, or both.
+  const { albumIndex = -1, searchIndex = -1 } = operation.snapshot;
+  const placements = [
+    ['problematicFiles', searchIndex < 0 ? Math.max(albumIndex, 0) : albumIndex],
+    ['problematicServerSearchItems', searchIndex],
+  ];
+  for (const [owner, index] of placements) {
+    if (index < 0) continue;
+    const items = (Array.isArray(state.utility[owner]) ? state.utility[owner] : [])
+      .filter((item) => String(item?.key || '') !== albumKey);
+    if (projectedAlbum) items.splice(Math.min(index, items.length), 0, projectedAlbum);
+    state.utility[owner] = items;
+  }
+  rememberProblematicServerSearchAnswer();
   state.utility.selectedProblematicKey = projectedAlbum
     ? String(operation.snapshot.selectedProblematicKey || '')
     : '';
@@ -29747,16 +33405,20 @@ function buildProblemExclusionItemFromAlbum(album, rowKey) {
 
 function applyOptimisticProblemExclusionCard(album, updatedAlbum) {
   const albumKey = String(album?.key || '');
-  const current = Array.isArray(state.utility.problematicFiles)
-    ? state.utility.problematicFiles
-    : [];
-  const index = current.findIndex((item) => String(item?.key || '') === albumKey);
-  if (index < 0) return;
-  state.utility.problematicFiles = updatedAlbum
-    ? current.map((item, itemIndex) => (itemIndex === index ? updatedAlbum : item))
-    : current.filter((_item, itemIndex) => itemIndex !== index);
+  // The card is listed by the loaded pages, the search or filter results (BUGFIX-14), or both.
+  let listed = false;
+  for (const owner of ['problematicFiles', 'problematicServerSearchItems']) {
+    const current = Array.isArray(state.utility[owner]) ? state.utility[owner] : [];
+    if (!current.some((item) => String(item?.key || '') === albumKey)) continue;
+    listed = true;
+    state.utility[owner] = updatedAlbum
+      ? current.map((item) => (String(item?.key || '') === albumKey ? updatedAlbum : item))
+      : current.filter((item) => String(item?.key || '') !== albumKey);
+  }
+  if (!listed) return;
+  rememberProblematicServerSearchAnswer();
   if (!updatedAlbum && String(state.utility.selectedProblematicKey || '') === albumKey) {
-    state.utility.selectedProblematicKey = '';
+    clearProblematicSelection();
   }
   state.utility.problemExclusionSelections = {};
   state.utility.pendingRepairAction = '';
@@ -29819,6 +33481,9 @@ async function queueProblemExclusionCreate({ album, items }) {
   const albumIndex = (state.utility.problematicFiles || []).findIndex((item) => (
     String(item?.key || '') === String(album?.key || '')
   ));
+  const searchIndex = (state.utility.problematicServerSearchItems || []).findIndex((item) => (
+    String(item?.key || '') === String(album?.key || '')
+  ));
   const projection = projectProblemExclusionFromAlbum(album, selectedItems);
   const operation = beginProblemExclusionMutation({
     kind: 'create',
@@ -29826,6 +33491,7 @@ async function queueProblemExclusionCreate({ album, items }) {
     snapshot: {
       album,
       albumIndex,
+      searchIndex,
       selectedProblematicKey: state.utility.selectedProblematicKey,
       ruleItems: collectProblemIgnoreItems(currentRule)
         .filter((item) => selectedKeys.has(String(item?.row_key || ''))),
@@ -29983,6 +33649,7 @@ function normalizeLibrarySettingsPayload(raw) {
   const movePolicy = source.move_policy && typeof source.move_policy === 'object' ? source.move_policy : {};
   normalized.move_policy.preferred_main_write_root = String(movePolicy.preferred_main_write_root || '').trim();
   normalized.move_policy.move_new_arrivals_to = String(movePolicy.move_new_arrivals_to || '').trim();
+  normalized.metadata_corrections = source.metadata_corrections === 'write_tags' ? 'write_tags' : 'display_only';
   return normalized;
 }
 
@@ -30127,7 +33794,13 @@ function applyLibrarySettingsFieldTarget(target) {
 }
 
 function handleLibrarySettingsClick(event) {
-  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-import-album-ratings]')) { event.preventDefault(); return true; }
+  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-import-album-ratings], [data-library-metadata-corrections]')) { event.preventDefault(); return true; }
+  const correctionMode = event.target.closest('[data-library-metadata-corrections]');
+  if (correctionMode) {
+    if (correctionMode.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
+    getLibrarySettingsDraft().metadata_corrections = correctionMode.getAttribute('data-library-metadata-corrections');
+    return true;
+  }
   const toggle = event.target.closest('[id^="library-auto-move-"]');
   if (toggle) {
     event.preventDefault();
@@ -30353,7 +34026,10 @@ async function saveUtilityLibrarySettings() {
       }
       scheduleStatusPoll(250);
     }
-    if (ownsPresentation()) showToast('Library settings saved. Scan started.', 'success', 3200);
+    if (ownsPresentation()) {
+      const saved = data.refresh_started ? 'Library settings saved. Scan started.' : 'Library settings saved.';
+      showToast(saved, 'success', 3200);
+    }
     return true;
   } catch (error) {
     settleLibraryStatusAction(statusAction);
@@ -30400,27 +34076,47 @@ function buildLibrarySettingsRootSection(category, title, description) {
   const canManage = !librarySettingsReadOnlyClient() && ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] === true;
   const canBrowse = canManage && ensureLibrarySettingsState().allowedActions?.['library.filesystem.browse'] === true && ensureLibrarySettingsState().allowedActions?.['library.paths.read'] === true;
   const rows = roots.map((root, index) => `<div class="library-settings-root-row">
-    <div class="library-settings-path-control ui-input-action"><input type="text" value="${escapeHtml(root.path || '')}"
-      aria-label="${escapeHtml(title)} path ${index + 1}" placeholder="${escapeHtml(title)} folder"
-      data-library-root-field="path" data-library-root-list="${escapeHtml(category)}" data-library-root-index="${index}" ${canManage ? '' : 'disabled'}>
-      ${window.ButtonComponent.renderActionButton({ariaLabel: `Choose ${title} folder ${index + 1}`, iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder', disabled: !canBrowse,
-        attributes: {'data-browse-library-root': category, 'data-library-root-index': index}})}
-      ${window.ButtonComponent.renderActionButton({ariaLabel: `Remove ${title} path ${index + 1}`, icon: 'delete', semantic: 'destructive', disabled: !canManage,
-        attributes: {'data-remove-library-root': category, 'data-library-root-index': index}})}</div>
+    ${window.AlbumHavenPathInput.render({
+      value: root.path || '', ariaLabel: `${title} path ${index + 1}`, placeholder: `${title} folder`, disabled: !canManage, canBrowse,
+      browseLabel: `Choose ${title} folder ${index + 1}`,
+      inputAttributes: {'data-library-root-field': 'path', 'data-library-root-list': category, 'data-library-root-index': index},
+      browseAttributes: {'data-browse-library-root': category, 'data-library-root-index': index},
+      trailingHtml: window.ButtonComponent.renderActionButton({ariaLabel: `Remove ${title} path ${index + 1}`, icon: 'delete', semantic: 'destructive', disabled: !canManage,
+        attributes: {'data-remove-library-root': category, 'data-library-root-index': index}}),
+    })}
     </div>`).join('');
 
   return `
     <section class="library-settings-section">
       <div class="library-settings-section-heading">
-        <div>
-          <h4>${escapeHtml(title)}</h4>
-          <p>${escapeHtml(description)}</p>
-        </div>
+        ${buildUtilitySubsectionLabel(title)}
         ${window.ButtonComponent.renderButton({label: 'Add path', disabled: !canManage, attributes: {'data-add-library-root': category}})}
       </div>
+      ${description ? `<p class="library-settings-section-description">${escapeHtml(description)}</p>` : ''}
       <div class="library-settings-root-list">${rows}</div>
     </section>
   `;
+}
+
+const LIBRARY_DATA_CORRECTION_MODES = [
+  { value: 'display_only', label: 'Display only' },
+  { value: 'write_tags', label: 'Write in tags' },
+];
+
+function buildLibraryDataCorrectionsSection(draft) {
+  const actions = ensureLibrarySettingsState().allowedActions || {};
+  const disabled = librarySettingsReadOnlyClient() || actions['library.settings.manage'] !== true;
+  // The app then edits tags for the user, so choosing it needs that permission.
+  const writeDisabled = disabled || (actions['library.files.edit_tags'] !== true && draft.metadata_corrections !== 'write_tags');
+  const options = LIBRARY_DATA_CORRECTION_MODES.map(mode => `<label class="appearance-option ui-radio-option">
+      <input type="radio" name="library-metadata-corrections" value="${mode.value}" data-library-metadata-corrections="${mode.value}"
+        ${draft.metadata_corrections === mode.value ? 'checked' : ''} ${(mode.value === 'write_tags' ? writeDisabled : disabled) ? 'disabled' : ''}><span>${mode.label}</span>
+    </label>`).join('');
+  return `<section class="library-settings-section" aria-labelledby="library-data-corrections-heading">
+    ${buildUtilitySectionHeading('Library data corrections', 'library-data-corrections-heading')}
+    <p class="library-settings-section-description">Corrects text metadata across your whole library.</p>
+    <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-data-corrections-heading">${options}</div>
+  </section>`;
 }
 
 function buildUtilityLibrarySettingsDetail() {
@@ -30431,7 +34127,7 @@ function buildUtilityLibrarySettingsDetail() {
   if (!librarySettingsState.loaded && librarySettingsState.error) {
     return `
       <div class="utility-rule-detail">
-        <h3 class="utility-rule-title">Library</h3>
+        ${buildUtilitySectionHeading('Library')}
         ${buildOnPageAlertHtml({ severity: 'error', title: 'Library settings unavailable', message: librarySettingsState.error,
           actionsHtml: ButtonComponent.renderButton({ label: 'Retry', attributes: { 'data-reload-library-settings': '1' } }) })}
       </div>
@@ -30443,29 +34139,24 @@ function buildUtilityLibrarySettingsDetail() {
   const importResult = librarySettingsState.albumRatingImportResult;
   return `
     <div class="utility-rule-detail">
-      <h3 class="utility-rule-title">Library</h3>
+      ${buildUtilitySectionHeading('Library')}
       ${librarySettingsState.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Library settings could not be updated', message: librarySettingsState.error }) : ''}
       ${buildLibrarySettingsRootSection('main_library_roots', 'Main Library', '')}
-      ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Unlistened music.')}
-      ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'Folders watched for new music.')}
+      ${buildLibrarySettingsRootSection('hoarding_library_roots', 'Hoard', 'Folders for the music you will never listen to. Probably.')}
+      ${buildLibrarySettingsRootSection('new_arrivals_roots', 'New Arrivals', 'New Releases folders.')}
       <section class="library-settings-section">
-        <div class="library-settings-section-heading">
-          <div>
-            <h4>Move policy</h4>
-            <p>Choose where albums are moved into your libraries.</p>
-          </div>
-        </div>
+        ${buildUtilitySectionHeading('Move policy')}
+        <p class="library-settings-section-description">Choose where albums are moved into your libraries.</p>
         <div class="library-settings-policy-grid">
           ${buildLibraryMovePolicyRow('preferred_main_write_root', draft.main_library_roots, movePolicy.preferred_main_write_root, 'Auto Move rated albums to Main library', 'Library destination', 'main')}
           ${buildLibraryMovePolicyRow('move_new_arrivals_to', draft.hoarding_library_roots, movePolicy.move_new_arrivals_to, 'Move New Arrivals to Hoard', 'Move to Hoard', 'hoard')}
         </div>
       </section>
+      ${buildLibraryDataCorrectionsSection(draft)}
       <section class="library-settings-section">
+        ${buildUtilitySectionHeading('Album ratings')}
         <div class="library-settings-section-heading">
-          <div>
-            <h4>Album ratings</h4>
-            <p>Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
-          </div>
+          <p class="library-settings-section-description">Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.</p>
           <button class="button button-secondary" type="button" data-import-album-ratings="1" ${librarySettingsReadOnlyClient() || librarySettingsState.albumRatingImportBusy ? 'disabled' : ''}>${librarySettingsState.albumRatingImportBusy ? 'Importing ratings...' : 'Import ratings'}</button>
         </div>
         ${importResult ? `<div class="library-settings-import-result" data-album-rating-import-result="1">Created: ${escapeHtml(importResult.created)} \u00b7 Authority skipped: ${escapeHtml(importResult.authority_skipped)} \u00b7 Failed: ${escapeHtml(importResult.failed)}</div>` : ''}
@@ -30487,37 +34178,11 @@ async function browseLibraryRootDraft(category, index) {
       || owner.allowedActions?.['library.filesystem.browse'] !== true || owner.allowedActions?.['library.paths.read'] !== true) return false;
   const root = getLibrarySettingsDraft()[category]?.[index];
   if (!root) return false;
-  let selected = '', disposed = false, generation = 0, navigating = false;
-  const read = async path => {
-    const response = await fetch(`/library-settings/browse?path=${encodeURIComponent(path)}`, {headers: {Accept: 'application/json'}});
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to browse folders.');
-    return data;
-  };
   try {
-    const initial = await read('');
-    if (!current() || ensureLibrarySettingsState() !== owner) return false;
-    const render = data => `<p>${escapeHtml(data.path || 'Choose a configured location')}</p><div class="settings-folder-list">${data.parent_path ? window.ButtonComponent.renderButton({label: 'Parent folder', attributes: {'data-folder-path': data.parent_path}}) : ''}${(data.entries || []).map(entry => window.ButtonComponent.renderButton({label: entry.name, attributes: {'data-folder-path': entry.path}})).join('')}</div>`;
-    const result = await showAppFormDialog({ title: 'Choose library folder', contentHtml: render(initial), submitLabel: 'Choose folder', submitEnabled: false,
-      onMount: (content, dialog) => {
-        const syncNavigation = () => {
-          content.setAttribute?.('aria-busy', String(navigating));
-          dialog?.setSubmitEnabled(Boolean(selected) && !navigating);
-        };
-        const navigate = async event => {
-          const button = event.target.closest('[data-folder-path]'); if (!button) return;
-          event.preventDefault(); const requestGeneration = ++generation;
-          selected = ''; navigating = true; syncNavigation();
-          try { const data = await read(button.getAttribute('data-folder-path'));
-            if (disposed || requestGeneration !== generation || !current()) return;
-            selected = String(data.path || ''); content.innerHTML = render(data);
-          } catch (error) { if (!disposed && requestGeneration === generation && current()) showToast(error.message, 'error'); }
-          finally { if (!disposed && requestGeneration === generation && current()) { navigating = false; syncNavigation(); } }
-        };
-        content.addEventListener('click', navigate); owner.pickerCleanup = () => content.removeEventListener('click', navigate);
-      },
-      onClose: () => { disposed = true; owner.pickerCleanup?.(); delete owner.pickerCleanup; },
-      onSubmit: () => { if (navigating) throw new Error('Wait for the folder to finish loading.'); if (!selected) throw new Error('Choose a folder first.'); return selected; },
+    const result = await window.AlbumHavenPathInput.choose({
+      title: 'Choose library folder',
+      isCurrent: () => current() && ensureLibrarySettingsState() === owner,
+      onError: error => { if (current()) showToast(error.message, 'error'); },
     });
     if (!result || !current() || ensureLibrarySettingsState() !== owner || getLibrarySettingsDraft()[category]?.[index] !== root) return false;
     root.path = result; renderUtilityModalContent(); return true;
@@ -30583,7 +34248,8 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
   const menu = document.createElement('div');
   menu.className = 'gallery-anchored-menu settings-foobar-format-menu'; menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', label);
-  menu.innerHTML = choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('');
+  // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
+  menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map(choice => window.ButtonComponent.renderButton({label: choice.label, className: 'gallery-menu-action', attributes: {role: 'menuitemradio', 'aria-checked': String(choice.value === selected), 'data-foobar-format': choice.value}})).join('')}</div>`;
   document.body.append(menu);
   let closed = false;
   const close = () => {
@@ -30906,7 +34572,6 @@ function mountAlertsAppearanceEditor(detail) {
 (function registerProblematicFilesVirtualList(global) {
   const DEFAULT_ROW_STRIDE = 68;
   const DEFAULT_OVERSCAN = 6;
-  const MOBILE_BREAKPOINT = '(max-width: 720px)';
   const savedOffsets = new WeakMap();
 
   function clamp(value, minimum, maximum) {
@@ -30923,9 +34588,18 @@ function mountAlertsAppearanceEditor(detail) {
     };
   }
 
+  // How far the list wants rows loaded: past the visible end by four screens (at least the overscan). While it
+  // holds no more rows than this it asks for the next page; past it, it reads no further ahead of the user.
+  function readAheadExtent({ offset = 0, viewport, stride = DEFAULT_ROW_STRIDE, overscan = DEFAULT_OVERSCAN }) {
+    const visibleStart = Math.floor(Math.max(0, offset) / stride);
+    const visibleCount = Math.max(1, Math.ceil(Math.max(1, viewport) / stride));
+    return visibleStart + visibleCount + Math.max(overscan, visibleCount * 4);
+  }
+
   function create({
     list,
     renderRow,
+    onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
   }) {
@@ -30938,7 +34612,13 @@ function mountAlertsAppearanceEditor(detail) {
     let frame = 0;
     let disposed = false;
     let spacerGeometry = '';
+    let footerText = '';
     const mountedRows = new Map();
+    // A status line after the last row (more results loading), kept after the trailing spacer.
+    const footer = list.ownerDocument.createElement('div');
+    footer.className = 'utility-empty-state compact';
+    footer.setAttribute('data-problematic-list-footer', '');
+    footer.setAttribute('role', 'status');
     const [before, after] = ['before', 'after'].map((position) => {
       const spacer = list.ownerDocument.createElement('div');
       spacer.className = 'problematic-virtual-spacer';
@@ -30950,19 +34630,38 @@ function mountAlertsAppearanceEditor(detail) {
     list.scrollLeft = savedOffset.horizontal;
     list.scrollTop = savedOffset.vertical;
 
-    const isHorizontal = () => Boolean(global.matchMedia?.(MOBILE_BREAKPOINT)?.matches);
-    const getStride = (horizontal) => (
+    // The list's own layout names its axis and what scrolls it: a row strip scrolls itself sideways; a
+    // column scrolls itself, or, when it does not clip (the phone Settings page), moves with the page:
+    // then the screen is its viewport and any scroll may move it.
+    const listStyle = global.getComputedStyle?.(list) || null;
+    const horizontal = Boolean(listStyle && /flex/.test(listStyle.display) && listStyle.flexDirection.startsWith('row'));
+    const scrollsItself = !listStyle || /auto|scroll/.test(horizontal ? listStyle.overflowX : listStyle.overflowY);
+    const scrollTarget = scrollsItself ? list : list.ownerDocument;
+    const scrollListenerOptions = { passive: true, capture: !scrollsItself };
+    let forcedOffset = null;
+    const getStride = () => (
       horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
     );
+    // The list's scroll offset and visible extent along its axis.
+    const readViewport = () => {
+      if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
+      if (scrollsItself) {
+        return horizontal
+          ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
+          : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+      }
+      return { offset: Math.max(0, -list.getBoundingClientRect().top), viewport: Number(global.innerHeight) };
+    };
 
-    const renderNow = () => {
+    // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
+    // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
+    const renderNow = () => renderPass(2);
+    const renderPass = (remeasures) => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
       if (disposed) return;
-      const horizontal = isHorizontal();
-      const stride = getStride(horizontal);
-      const offset = horizontal ? Number(list.scrollLeft) : Number(list.scrollTop);
-      const viewport = horizontal ? Number(list.clientWidth) : Number(list.clientHeight);
+      const stride = getStride();
+      const { offset, viewport } = readViewport();
       const range = calculateRange({
         count: items.length,
         offset,
@@ -30983,6 +34682,10 @@ function mountAlertsAppearanceEditor(detail) {
         spacerGeometry = nextSpacerGeometry;
       }
       if (before.parentNode !== list) list.replaceChildren(before, after);
+      if (footerText) {
+        if (footer.textContent !== footerText) footer.textContent = footerText;
+        if (after.nextElementSibling !== footer) list.insertBefore(footer, after.nextElementSibling);
+      } else if (footer.parentNode === list) footer.remove();
       for (const [key, row] of mountedRows) {
         if (keys.has(key)) continue;
         row.remove();
@@ -31001,8 +34704,10 @@ function mountAlertsAppearanceEditor(detail) {
         if (previous.nextElementSibling !== row) list.insertBefore(row, previous.nextElementSibling);
         previous = row;
       }
-      if (horizontal) list.scrollLeft = offset;
-      else list.scrollTop = offset;
+      if (scrollsItself) {
+        if (horizontal) list.scrollLeft = offset;
+        else list.scrollTop = offset;
+      }
       if (focused && list.contains(focused) && list.ownerDocument.activeElement !== focused) {
         focused.focus({ preventScroll: true });
       }
@@ -31015,6 +34720,14 @@ function mountAlertsAppearanceEditor(detail) {
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
+      if (remeasures > 0) {
+        const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
+        if (settled.start !== range.start || settled.end !== range.end) {
+          renderPass(remeasures - 1);
+          return;
+        }
+      }
+      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
     };
 
     const schedule = () => {
@@ -31031,10 +34744,19 @@ function mountAlertsAppearanceEditor(detail) {
     const reveal = (key) => {
       const index = items.findIndex((item) => String(item?.key || '') === String(key || ''));
       if (index < 0) return;
-      const horizontal = isHorizontal();
-      const stride = getStride(horizontal);
-      const viewport = horizontal ? Number(list.clientWidth) : Number(list.clientHeight);
-      const current = horizontal ? Number(list.scrollLeft) : Number(list.scrollTop);
+      const stride = getStride();
+      if (!scrollsItself) {
+        // Mount the row's window, then let the page bring the row into view.
+        if (!mountedRows.has(String(key))) {
+          forcedOffset = index * stride;
+          renderNow();
+          forcedOffset = null;
+        }
+        mountedRows.get(String(key))?.scrollIntoView?.({ block: 'nearest' });
+        schedule();
+        return;
+      }
+      const { offset: current, viewport } = readViewport();
       const start = index * stride;
       const end = start + stride;
       let next = current;
@@ -31046,10 +34768,11 @@ function mountAlertsAppearanceEditor(detail) {
       schedule();
     };
 
-    const render = (nextItems, nextSelectedKey) => {
+    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '' } = {}) => {
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
       selectedKey = String(nextSelectedKey || '');
+      footerText = String(nextFooter || '');
       renderNow();
       if (selectedKey !== previousSelectedKey) {
         reveal(selectedKey);
@@ -31079,7 +34802,7 @@ function mountAlertsAppearanceEditor(detail) {
         horizontal: Number(list.scrollLeft) || 0,
         vertical: Number(list.scrollTop) || 0,
       });
-      list.removeEventListener('scroll', schedule);
+      scrollTarget.removeEventListener('scroll', schedule, scrollListenerOptions);
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
@@ -31090,13 +34813,16 @@ function mountAlertsAppearanceEditor(detail) {
       delete list.dataset.problematicVirtualAxis;
     };
 
-    list.addEventListener('scroll', schedule, { passive: true });
+    scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
     global.addEventListener?.('resize', schedule, { passive: true });
-    return { render, reveal, dispose };
+    // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
+    const sync = () => renderNow();
+
+    return { render, reveal, sync, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create };
+  global.ProblematicFilesVirtualList = { calculateRange, create, readAheadExtent };
 }(window));
 
 // END js/runtime/problematic-files-virtual-list.js
@@ -31375,12 +35101,21 @@ function initAndroidSettings() {
 // BEGIN js/runtime/utility-renderers-and-actions.js
 
 const problematicNavigationRowContent = new WeakMap();
+const renderedProblematicDetails = new WeakMap();
+// Under the last result while the list or its search has more pages (owner, PF-FIRST-PAGE-LATEST).
+const PROBLEMATIC_LOADING_MORE_TEXT = 'Loading more results…';
 
 let problematicFilesVirtualList = null;
 
 function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList?.dispose?.();
   problematicFilesVirtualList = null;
+}
+
+// Mounts the list's rows for its current scroll position in this task, so no painted frame shows the
+// window of an earlier position.
+function syncProblematicFilesVirtualWindow() {
+  problematicFilesVirtualList?.sync?.();
 }
 
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
@@ -31402,13 +35137,12 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   };
 
   const mobileIndex = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
-  if (mobileIndex) disposeProblematicFilesVirtualList();
-  const virtualListApi = mobileIndex ? null : typeof window !== 'undefined'
+  const virtualListApi = typeof window !== 'undefined'
     ? window.ProblematicFilesVirtualList
     : globalThis.ProblematicFilesVirtualList;
   const mountedRows = preserveProblematicTree && !virtualListApi?.create
     ? Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []) : [];
-  const albumsByKey = new Map((state.utility.problematicFiles || []).map(album => [String(album.key), album]));
+  const albumsByKey = getProblematicItemsByKey();
   const mountedItems = mountedRows.map(row => albumsByKey.get(row.getAttribute('data-problematic-album-key')));
   const retainTree = mountedRows.length > 0 && mountedItems.every(Boolean);
   const items = retainTree ? mountedItems : getFilteredProblematicAlbums();
@@ -31417,12 +35151,20 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
         renderRow: (album, selected) => buildProblematicAlbumListItem(album, selected),
+        onNearEnd: () => {
+          if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
+          void loadNextProblematicFilesPage();
+          void loadNextProblematicArtistPage();
+        },
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey);
+      problematicFilesVirtualList.render(items, selectedKey, { footer: moreToLoad ? PROBLEMATIC_LOADING_MORE_TEXT : '' });
+      // A refresh can move the track's album; keep it in view until the user scrolls.
+      if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
-      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join(''));
+      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
+        + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
       const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
@@ -31452,6 +35194,8 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.problemFilterButton.hidden = false;
   }
   renderProblemFilterControls(els);
+  const indexing = state.utility.problematicIndexing;
+  blockProblematicListWhileIndexing(els, Boolean(indexing), mobileIndex);
 
   const mutation = state.utility.problematicMutation;
   if (
@@ -31467,6 +35211,27 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   els.detail.removeAttribute?.('aria-busy');
   els.detail.removeAttribute?.('inert');
+
+  if (indexing) {
+    // Approved 2026-11-19: the flat shared alert with its progress line; on a phone it takes the list's place.
+    const total = Math.max(0, Number(indexing.total) || 0);
+    const done = Math.min(Math.max(0, Number(indexing.done) || 0), total);
+    const alert = buildOnPageAlertHtml({
+      severity: 'info',
+      role: 'status',
+      flat: true,
+      title: 'Indexing Problematic Files…',
+      message: 'A one-time step after an update. The list opens by itself when it is ready.',
+      progress: total ? {
+        value: (done / total) * 100,
+        label: `${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums checked`,
+      } : null,
+    });
+    replaceListContents(mobileIndex ? alert : '');
+    if (!mobileIndex) els.detail.innerHTML = alert;
+    els.count.textContent = '';
+    return;
+  }
 
   if (state.utility.loading && !state.utility.loaded) {
     replaceListContents('<div class="utility-empty-state compact">Loading...</div>');
@@ -31484,9 +35249,30 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
 
+  const activeSearchQuery = String(state.utility.searchQuery || '').trim();
+  const serverQuery = problematicServerQuery();
+  // Rows still to come after the last one shown: the search's or filter's next pages, or the list's.
+  const moreToLoad = serverQuery.key
+    ? state.utility.problematicServerSearchHasMore === true
+    : Boolean(state.utility.problematicHasMore || state.utility.problematicArtistHasMore);
+  if (!items.length && serverQuery.key && state.utility.problematicServerSearchSettledQuery !== serverQuery.key) {
+    replaceListContents('<div class="utility-empty-state compact">Searching...</div>');
+    els.detail.innerHTML = '<div class="utility-empty-state">Searching problematic albums...</div>';
+    return;
+  }
+  if (!items.length && moreToLoad) {
+    if (serverQuery.key) void loadNextProblematicServerSearchPage();
+    else {
+      void loadNextProblematicFilesPage();
+      void loadNextProblematicArtistPage();
+    }
+    replaceListContents(`<div class="utility-empty-state compact">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`);
+    els.detail.innerHTML = `<div class="utility-empty-state">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`;
+    return;
+  }
   if (!items.length) {
-    replaceListContents('<div class="utility-empty-state compact">No matching problematic albums found.</div>');
-    els.detail.innerHTML = '<div class="utility-empty-state">No matching problematic albums found.</div>';
+    replaceListContents('<div class="utility-empty-state compact">Nothing found.</div>');
+    els.detail.innerHTML = '<div class="utility-empty-state">Nothing found.</div>';
     return;
   }
 
@@ -31498,17 +35284,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
 
   const selectedProblematicMissing = !state.utility.selectedProblematicKey
-    || !items.some((item) => item.key === state.utility.selectedProblematicKey);
-  if (selectedProblematicMissing && state.utility.deferProblematicAutoSelection && (state.utility.selectedProblemFilters || []).length) {
+    || !getProblematicListIndex(items).has(state.utility.selectedProblematicKey);
+  if (selectedProblematicMissing && (activeSearchQuery || (state.utility.selectedProblemFilters || []).length)) {
     renderTree('');
-    els.detail.innerHTML = '<div class="utility-empty-state">Select an album to inspect its problematic tags.</div>';
+    els.detail.innerHTML = '<div class="utility-empty-state">Select an entry from the list to see the details.</div>';
     return;
   }
 
   if (
     selectedProblematicMissing
     && state.utility.selectedProblematicKey
-    && state.utility.problematicFilesComplete === false
+    && state.utility.loading
   ) {
     renderTree('');
     els.detail.innerHTML = '<div class="utility-empty-state">Loading problematic albums...</div>';
@@ -31524,14 +35310,15 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
         || (Array.isArray(item?.track_paths) && item.track_paths.includes(focusedTrackPath))
       )) || null
       : null;
-    const priorKeys = Array.isArray(state.utility.problematicMutation?.priorKeys)
-      ? state.utility.problematicMutation.priorKeys
-      : [];
-    const previousIndex = priorKeys.indexOf(state.utility.selectedProblematicKey);
-    const priorSurvivor = previousIndex > 0
-      ? priorKeys.slice(0, previousIndex).reverse().find((key) => items.some((item) => item.key === key))
-      : '';
-    state.utility.selectedProblematicKey = focusedAlbum?.key || priorSurvivor || items[0].key;
+    // The selected album left the list (owner, round 12): nothing is selected and the list stays where
+    // it is. Only a freshly opened list selects its first album.
+    if (!focusedAlbum && (state.utility.selectedProblematicKey || state.utility.problematicSelectionCleared)) {
+      clearProblematicSelection();
+      renderTree('');
+      els.detail.innerHTML = '<div class="utility-empty-state">Select an entry from the list to see the details.</div>';
+      return;
+    }
+    state.utility.selectedProblematicKey = focusedAlbum?.key || items[0].key;
     state.utility.deferProblematicAutoSelection = false;
     state.utility.showRepairedDisplay = true;
   }
@@ -31563,7 +35350,19 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
   initializeRepairSelections(selectedAlbum);
-  els.detail.innerHTML = buildProblematicAlbumDetail(selectedAlbum);
+  const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
+  const shownDetail = renderedProblematicDetails.get(els.detail);
+  // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
+  // replacing it restarted its cover and looked like the album loading a second time.
+  if (!shownDetail || shownDetail.html !== detailHtml || shownDetail.node !== els.detail.firstElementChild) {
+    els.detail.innerHTML = detailHtml;
+    renderedProblematicDetails.set(els.detail, { html: detailHtml, node: els.detail.firstElementChild });
+    const coverImage = els.detail.querySelector?.('img[data-gallery-cover-src]');
+    const coverUrl = coverImage?.getAttribute?.('data-gallery-cover-src');
+    if (coverImage && coverUrl && typeof loadGalleryCoverPreviewImage === 'function') {
+      void loadGalleryCoverPreviewImage(coverImage, coverUrl);
+    }
+  }
   if (state.utility.focusedTrackPath) {
     const focusedTrackPath = String(state.utility.focusedTrackPath);
     const scrollFocusedRowsIntoView = () => {
@@ -31647,10 +35446,50 @@ function bindProblematicFocusUserInput(els) {
   }
 }
 
+// While the index first fills (owner, 2026-11-19): on desktop the whole left panel is inert under
+// the shared overlay, labelled "Under construction"; a phone only disables its filter field.
+function blockProblematicListWhileIndexing(els, indexing, mobile) {
+  const filterButtons = Array.from(els.search?.closest?.('.search-field')?.querySelectorAll?.('button') || []);
+  for (const button of filterButtons) {
+    if (indexing && mobile) {
+      if (!button.disabled) button.setAttribute('data-indexing-disabled', '');
+      button.disabled = true;
+    } else if (button.hasAttribute?.('data-indexing-disabled')) {
+      button.removeAttribute('data-indexing-disabled');
+      button.disabled = false;
+    }
+  }
+  if (indexing && mobile) {
+    if (els.search) els.search.disabled = true;
+    if (els.problemFilterButton) els.problemFilterButton.disabled = true;
+  }
+  const sidebar = els.list?.closest?.('.utility-sidebar');
+  if (!sidebar) return;
+  const blocked = indexing && !mobile;
+  let overlay = sidebar.querySelector?.(':scope > [data-problematic-indexing-overlay]') || null;
+  sidebar.classList?.toggle('is-indexing', blocked);
+  if (blocked) {
+    sidebar.setAttribute('inert', '');
+    sidebar.setAttribute('aria-hidden', 'true');
+  } else {
+    sidebar.removeAttribute?.('inert');
+    sidebar.removeAttribute?.('aria-hidden');
+  }
+  if (blocked && !overlay) {
+    overlay = (sidebar.ownerDocument || document).createElement('div');
+    overlay.className = 'problematic-mutation-overlay';
+    overlay.setAttribute('data-problematic-indexing-overlay', '');
+    overlay.textContent = 'Under construction';
+    sidebar.appendChild(overlay);
+  } else if (!blocked && overlay) {
+    overlay.remove();
+  }
+}
+
 function mountProblematicMutationOverlay(detail) {
   const overlayMarkup = `
     <div class="problematic-mutation-overlay" role="status" aria-live="polite">
-      <span class="problematic-mutation-spinner" aria-hidden="true"></span>
+      <span class="ui-spinner ui-spinner--overlay problematic-mutation-spinner" aria-hidden="true"></span>
       <span>Hold on. Your changes are being applied</span>
     </div>
   `;
@@ -31673,7 +35512,7 @@ function mountProblematicMutationOverlay(detail) {
     overlay.setAttribute('role', 'status');
     overlay.setAttribute('aria-live', 'polite');
     const spinner = ownerDocument.createElement('span');
-    spinner.className = 'problematic-mutation-spinner';
+    spinner.className = 'ui-spinner ui-spinner--overlay problematic-mutation-spinner';
     spinner.setAttribute('aria-hidden', 'true');
     const message = ownerDocument.createElement('span');
     message.textContent = 'Hold on. Your changes are being applied';
@@ -31735,9 +35574,10 @@ function renderUtilityRules() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
 
-  if (state.utility.rulesLoading) {
+  // Until the rules are read (or their read failed), the tab says it is loading: the tab paints before its
+  // read starts, and "No rules found." in that moment was a false answer (FTC-UTIL-RULES-002 took it as ready).
+  if (state.utility.rulesLoading || (!rules.length && !state.utility.rulesLoaded && !state.utility.rulesLoadFailed)) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading rules...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading rules...</div>';
     return;
@@ -32017,7 +35857,6 @@ function renderUtilityLoops() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
 
   if (state.utility.loopsLoading) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading loops...</div>';
@@ -32093,7 +35932,6 @@ function renderUtilityAppearance() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
   const appearanceKeys = ['backgrounds', 'seekbar', 'selection-accent', 'alerts', 'album-page'];
   if (!appearanceKeys.includes(state.utility.appearanceKey)) state.utility.appearanceKey = 'backgrounds';
   const selectedKey = state.utility.appearanceKey;
@@ -32162,7 +36000,6 @@ function renderUtilityIntegrations() {
     els.problemFilterButton.hidden = true;
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
 
   if (state.utility.integrationsLoading) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading integrations...</div>';
@@ -32210,20 +36047,22 @@ function renderUtilityLogHistory() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'History';
   const value = getUtilityLogHistoryController().getState();
   if (els.search) { els.search.disabled = false; els.search.readOnly = true; els.search.value = value.temporaryRowId ? value.periodLabel || '' : ''; els.search.placeholder = 'Choose a log period'; }
-  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
+  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.classList.remove('is-active'); els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
-  if (els.problemFilterChips) els.problemFilterChips.innerHTML = '';
   const scroll = els.list.scrollTop;
   reconcileUtilityLogHistoryTree(els, value);
   els.list.scrollTop = scroll;
   els.detail.innerHTML = buildUtilityLogHistoryConsole(value);
 }
 
-function renderUtilityModalContent(options = {}) {
+// The open tab's shell: tab strip, panel roles and the other tabs' disposals. Null after it painted only the
+// loading shell (options.shellOnly).
+function renderUtilityModalShell(options) {
   const els = getUtilityModalElements();
   if (els.search) els.search.readOnly = false;
   if (els.problemFilterButton) { els.problemFilterButton.setAttribute('aria-label', 'Filters'); els.problemFilterButton.setAttribute('title', 'Filter by problem type'); els.problemFilterButton.setAttribute('aria-haspopup', 'listbox'); els.problemFilterButton.setAttribute('aria-controls', 'utility-problem-filter-menu'); }
   const activeTab = state.utility.activeTab || 'problematic-files';
+  const navigationChanged = els.list?.dataset?.utilityNavigationOwner !== activeTab;
 
   if (activeTab !== 'problematic-files') disposeProblematicFilesVirtualList();
   if (activeTab !== 'log-history' && els.list?.dataset
@@ -32231,6 +36070,10 @@ function renderUtilityModalContent(options = {}) {
   if (activeTab !== 'loops' && typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(els.detail);
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
   els.overlay?.setAttribute('data-active-tab', activeTab);
+  els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
+    els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
+  }
   els.detail?.classList.remove('is-loop-detail');
   els.tabs.forEach((tab) => {
     const selected = tab.getAttribute('data-utility-tab') === activeTab;
@@ -32247,10 +36090,30 @@ function renderUtilityModalContent(options = {}) {
   }
   syncUtilityTabAlignment(els);
   if (options.shellOnly === true) {
-    if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
-    if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
-    return;
+    if (navigationChanged) {
+      if (els.list) {
+        els.list.innerHTML = '<div class="utility-empty-state compact">Loading...</div>';
+        els.list.scrollTop = 0;
+      }
+      if (els.detail) els.detail.innerHTML = '<div class="utility-empty-state">Loading...</div>';
+      if (els.count) els.count.textContent = '';
+      if (els.sidebarLabel) els.sidebarLabel.textContent = selectedTab?.textContent?.trim() || '';
+    }
+    finishUtilityModalRender(els);
+    return null;
   }
+  return { els, activeTab };
+}
+
+function finishUtilityModalRender(els) {
+  if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
+  if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
+}
+
+function renderUtilityModalContent(options = {}) {
+  const shell = renderUtilityModalShell(options);
+  if (!shell) return;
+  const { activeTab } = shell;
   if (activeTab === 'rules') {
     renderUtilityRules();
   } else if (activeTab === 'loops') {
@@ -32266,8 +36129,16 @@ function renderUtilityModalContent(options = {}) {
   } else {
     renderProblematicFiles(options);
   }
-  if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
-  if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
+  finishUtilityModalRender(shell.els);
+}
+
+// The Problematic Files loaders paint only while their tab is open (each checks before it calls): that tab's
+// shell and list, never another tab's renderer.
+function renderProblematicFilesTab(options = {}) {
+  const shell = renderUtilityModalShell(options);
+  if (!shell) return;
+  renderProblematicFiles(options);
+  finishUtilityModalRender(shell.els);
 }
 
 const utilityTabAlignmentObservers = new WeakMap();
@@ -33577,17 +37448,22 @@ function reorderTagEditorTracksByPath(tracks, draggedPath, beforePath = null) {
 
 // BEGIN js/runtime/utility-loaders-and-cover-lookup.js
 
+// How often an open Problematic Files tab asks again while its index fills.
+const PROBLEMATIC_INDEXING_POLL_MS = 2000;
+// The one pending indexing poll; it asks only while Problematic Files is the open Settings tab (opening the
+// tab again loads it anew).
+let problematicIndexingPollTimer = 0;
+
 async function loadProblematicFiles(force = false, options = {}) {
-  const shouldRender = () => options.render !== false && state.utility.activeTab === 'problematic-files';
+  if (force) state.utility.problematicServerSearchCache = {};
+  // 'when-open' (a Settings-intent prefetch) paints only once the modal is open.
+  const renderRequested = () => (options.render === 'when-open'
+    ? isUtilityModalOpen()
+    : options.render !== false);
+  const shouldRender = () => renderRequested() && state.utility.activeTab === 'problematic-files';
   const shouldRenderInitialPage = () => (
     options.renderInitialPage === true
     && state.utility.activeTab === 'problematic-files'
-    && !String(state.utility.searchQuery || '').trim()
-    && !(state.utility.selectedProblemFilters || []).length
-  );
-  const canRenderBoundedPage = () => (
-    !String(state.utility.searchQuery || '').trim()
-    && !(state.utility.selectedProblemFilters || []).length
   );
   const navigationOwnsRendering = () => Boolean(
     state.utility.problematicNavigationActiveToken,
@@ -33608,20 +37484,31 @@ async function loadProblematicFiles(force = false, options = {}) {
     && pendingCompleteLoad.problematicSummaryRequestToken
       === Number(state.utility.problematicSummaryRequestToken || 0)
   ) {
+    // Returning to the tab while the complete list loads shows the first page
+    // it already has, not the tab shell's "Loading..." until the list completes.
+    if (state.utility.loaded && shouldRenderInitialPage()) renderProblematicFilesTab();
     return pendingCompleteLoad;
   }
   if (state.utility.loaded && !force) {
-    if (shouldRender() && !navigationOwnsRendering()) renderUtilityModalContent();
+    if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
     return;
   }
-  // A refresh keeps the complete list it replaces on screen; only a first load paints a bounded page.
-  const refreshesCompleteList = state.utility.loaded === true
-    && state.utility.problematicFilesComplete === true;
+  // The list is paged (owner, BUGFIX-14): a load reads one page, a refresh re-reads the rows already
+  // shown in one request and replaces them in one commit, so the list never shrinks to a page and regrows.
+  const refreshesShownList = state.utility.loaded === true;
+  const pageLimit = refreshesShownList
+    ? Math.min(200, Math.max(50, (state.utility.problematicFiles || []).length))
+    : 50;
   state.utility.loading = true;
-  state.utility.problematicFilesComplete = false;
+  if (!refreshesShownList) {
+    state.utility.problematicFilesComplete = false;
+    state.utility.problematicArtistItems = [];
+  }
+  state.utility.problematicArtistHasMore = !refreshesShownList;
+  state.utility.problematicArtistNextCursor = '';
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
-  if (shouldRender() && !navigationOwnsRendering()) renderUtilityModalContent();
+  if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
   let settleInitialSummary;
   const initialSummaryPromise = new Promise((resolve) => { settleInitialSummary = resolve; });
   initialSummaryPromise.problematicSummaryRequestToken = requestToken;
@@ -33637,7 +37524,6 @@ async function loadProblematicFiles(force = false, options = {}) {
     let responseStatus = 0;
     let loadSucceeded = false;
     let loadError = '';
-    let boundedPayloadCommitted = false;
     let previousSummaryItems = [];
     try {
       const fetchSummary = async (url) => {
@@ -33655,17 +37541,37 @@ async function loadProblematicFiles(force = false, options = {}) {
         if (!response.ok) {
           throw new Error(readProblematicPayloadError(data, 'Unable to load problematic files.'));
         }
+        if (data?.indexing) {
+          // The one-time index fill after an update: show its progress, then load the list.
+          const indexing = new Error('Problematic Files is indexing.');
+          indexing.problematicIndexing = data.indexing;
+          throw indexing;
+        }
         return data;
       };
       const commitSummary = (data, preserveSelectedDetail, continuation = false) => {
         const { summaryItems, initialDetail, operationalItems } = validateProblematicSummaryPayload(data);
         const stateCommitStartedAt = getProblematicUtilityNow();
+        state.utility.problematicIndexing = null;
+        if (Array.isArray(data.problem_reason_types)) {
+          state.utility.completeProblemReasonTypes = data.problem_reason_types
+            .map((reason) => String(reason || '').trim())
+            .filter(Boolean);
+        }
         initialDetailKey = String(initialDetail?.key || '').trim();
         const selectedKey = String(state.utility.selectedProblematicKey || '');
-        const selectedDetail = preserveSelectedDetail
-          ? state.utility.problematicFiles.find(item => item.key === selectedKey
-            && (item.detail_loaded === true || item.musicbrainz_detail))
+        const selectedAlbum = preserveSelectedDetail
+          ? (state.utility.problematicFiles || []).find(item => item.key === selectedKey)
           : null;
+        // A kept detail must still describe the album: once its problems changed (an exclusion
+        // reverted, say), the fresh summary replaces it and the detail reloads at once.
+        const freshSelectedSummary = summaryItems.find(item => item.key === selectedKey);
+        const sameProblems = (left, right) => JSON.stringify([...(left?.problem_reasons || [])].sort())
+          === JSON.stringify([...(right?.problem_reasons || [])].sort());
+        const selectedDetail = selectedAlbum
+          && (selectedAlbum.detail_loaded === true || selectedAlbum.musicbrainz_detail)
+          && (!freshSelectedSummary || sameProblems(selectedAlbum, freshSelectedSummary))
+          ? selectedAlbum : null;
         const selectedSummary = selectedDetail && selectedKey !== initialDetailKey
           ? summaryItems.find(item => item.key === selectedKey) : null;
         const previousSummary = previousSummaryItems.find(item => item.key === selectedKey);
@@ -33673,18 +37579,54 @@ async function loadProblematicFiles(force = false, options = {}) {
         // Client request ownership does not prove that the server snapshot is unchanged.
         const unchangedSelection = continuation && previousSummary && nextSummary
           && JSON.stringify(previousSummary) === JSON.stringify(nextSummary);
-        const selectedPendingDetail = unchangedSelection && selectedKey !== initialDetailKey
+        const selectedPendingDetail = preserveSelectedDetail && selectedKey !== initialDetailKey
           ? state.utility.detailLoadPromises?.[selectedKey] : null;
         const refreshChangedSelection = continuation && previousSummary && nextSummary
           && !unchangedSelection && selectedKey !== initialDetailKey;
         initialDetailMerged = false;
+        // A track-opened album stays listed until the complete list can confirm it, unless it no longer
+        // lists that track: a list read during a merge still held the merged-away album (FTC-TAGS-020).
+        const focusedTrackPath = String(state.utility.focusedTrackPath || '');
+        const listsFocusedTrack = (album) => {
+          const paths = [
+            ...(Array.isArray(album?.track_paths) ? album.track_paths : []),
+            ...(Array.isArray(album?.tracks) ? album.tracks.map((track) => track?.path) : []),
+          ].map((path) => String(path || '')).filter(Boolean);
+          // Only a loaded membership can show the track has left; a summary row without one keeps its pin.
+          if (!focusedTrackPath || (!paths.length && album?.detail_loaded !== true)) return true;
+          return paths.includes(focusedTrackPath);
+        };
+        // A track-opened (or selected) album stays listed while the page cannot say whether it is still a
+        // problem: only when it sorts after the page's last row and more pages follow. Within the page's
+        // range, absent means gone.
+        const pageMayHold = (album) => {
+          if (!album || data.complete !== false || data.has_more === false) return false;
+          const last = summaryItems.at(-1);
+          if (!last) return true;
+          const text = (item, field) => String(item?.[field] || '').toLowerCase();
+          return (text(album, 'name').localeCompare(text(last, 'name'))
+            || text(album, 'album_artist').localeCompare(text(last, 'album_artist'))
+            || String(album.year || '').localeCompare(String(last.year || ''))
+            || text(album, 'key').localeCompare(text(last, 'key'))) > 0;
+        };
+        const pinnedKey = String(
+          state.utility.pinnedProblematicKey
+          || (data.complete === false && selectedAlbum && !state.utility.problematicMutation
+            && listsFocusedTrack(selectedAlbum) ? selectedKey : ''),
+        );
+        const pinCandidate = pinnedKey && !summaryItems.some((item) => item.key === pinnedKey)
+          ? state.utility.problematicFiles.find((item) => item.key === pinnedKey) || null
+          : null;
+        const pinnedAlbum = pageMayHold(pinCandidate) ? pinCandidate : null;
+        if (!pinnedAlbum) state.utility.pinnedProblematicKey = '';
         state.utility.problematicFiles = summaryItems.map((item) => {
           if (initialDetailKey && String(item?.key || '').trim() === initialDetailKey) {
             initialDetailMerged = true;
             return { ...item, ...initialDetail, detail_loaded: true };
           }
-          return item === selectedSummary && (!continuation || unchangedSelection) ? selectedDetail : item;
-        });
+          // Visible problem controls stay usable until the forced refresh replaces them.
+          return item === selectedSummary ? selectedDetail : item;
+        }).concat(pinnedAlbum ? [pinnedAlbum] : []);
         state.utility.libraryWatchHealthProblems = operationalItems;
         state.utility.detailLoadPromises = selectedPendingDetail
           ? { [selectedKey]: selectedPendingDetail } : {};
@@ -33692,34 +37634,35 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.loaded = true;
       state.utility.problematicLoadError = '';
         stateCommitMs += roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
+        // A kept detail pinned past this page (its album sorts on a later one) is read again too: only its own
+        // detail can show what a change did to it (FTC-NON-ALBUM-014). An absent unpinned album is gone.
+        const pinnedSelection = Boolean(selectedDetail && pinnedAlbum === selectedDetail && selectedKey !== initialDetailKey);
         return { selectedKey, selectedDetail,
-          selectedSummary: (continuation && unchangedSelection) ? null : selectedSummary,
+          selectedSummary: (continuation && unchangedSelection) ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
           refreshChangedSelection };
       };
 
-      let data = await fetchSummary('/utilities/problematic-files?limit=50');
+      const data = await fetchSummary(`/utilities/problematic-files?limit=${pageLimit}`);
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-      let committedSelection = commitSummary(data, options.preserveSelectedDetail === true);
-      boundedPayloadCommitted = data.complete === false;
+      const committedSelection = commitSummary(
+        data,
+        options.preserveSelectedDetail === true || data.complete === false,
+      );
+      // The page carries the first Artist rows; Artist paging restarts after them.
+      if (refreshesShownList) state.utility.problematicArtistItems = [];
+      state.utility.problematicArtistHasMore = true;
+      state.utility.problematicHasMore = data.has_more === true
+        || (data.has_more === undefined && data.complete === false);
+      state.utility.problematicNextCursor = String(data.next_cursor || '');
       settleInitialSummary(state.utility.problematicFiles);
-      if (boundedPayloadCommitted) {
-        state.utility.problematicFilesComplete = false;
-        const completePayloadPromise = fetchSummary('/utilities/problematic-files');
-        if (state.utility.loadPromise === requestPromise) {
-          state.utility.loading = false;
-          state.utility.loadPromise = null;
-        }
-        if (canRenderBoundedPage()
-            && ((shouldRender() && !navigationOwnsRendering() && !refreshesCompleteList)
-              || shouldRenderInitialPage())) {
-          renderUtilityModalContent();
-          await waitForProblematicUtilityRenderFrame();
-        }
-        data = await completePayloadPromise;
-        if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-        committedSelection = commitSummary(data, true, true);
+      // Track navigation paints the page it waits on even when this load draws nothing else.
+      if (shouldRenderInitialPage()) {
+        renderProblematicFilesTab();
+        await waitForProblematicUtilityRenderFrame();
       }
-      state.utility.problematicFilesComplete = true;
+      scheduleProblematicServerSearch();
+      scheduleBrowserTimeout(() => { void loadNextProblematicArtistPage(); }, 0);
+      state.utility.problematicFilesComplete = !state.utility.problematicHasMore;
       loadSucceeded = true;
       const { selectedKey, selectedDetail, selectedSummary, refreshChangedSelection } = committedSelection;
       if (selectedSummary || refreshChangedSelection) {
@@ -33744,9 +37687,22 @@ async function loadProblematicFiles(force = false, options = {}) {
       return state.utility.problematicFiles;
     } catch (error) {
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
+      if (error?.problematicIndexing) {
+        state.utility.problematicIndexing = error.problematicIndexing;
+        state.utility.loaded = false;
+        state.utility.problematicLoadError = '';
+        clearBrowserTimeout(problematicIndexingPollTimer);
+        problematicIndexingPollTimer = scheduleBrowserTimeout(() => {
+          problematicIndexingPollTimer = 0;
+          if (state.utility.problematicIndexing && isUtilityModalOpen()
+            && state.utility.activeTab === 'problematic-files') void loadProblematicFiles(true);
+        }, PROBLEMATIC_INDEXING_POLL_MS);
+        if (shouldRender()) renderProblematicFilesTab();
+        return null;
+      }
       loadError = String(error?.message || error || 'Unable to load problematic files.');
       console.error('[AlbumHaven][Utilities] Failed to load problematic files.', error);
-      if (!boundedPayloadCommitted) {
+      if (!refreshesShownList) {
         state.utility.problematicFiles = [];
         state.utility.libraryWatchHealthProblems = [];
         state.utility.detailLoadPromises = {};
@@ -33774,7 +37730,7 @@ async function loadProblematicFiles(force = false, options = {}) {
       if (stillOwner) {
         const renderStartedAt = getProblematicUtilityNow();
         if (shouldRender() && !navigationOwnsRendering()) {
-          renderUtilityModalContent();
+          renderProblematicFilesTab();
           await waitForProblematicUtilityRenderFrame();
         }
         recordProblematicUtilityDiagnostics('summary', {
@@ -33799,18 +37755,226 @@ async function loadProblematicFiles(force = false, options = {}) {
   return requestPromise;
 }
 
-async function waitForProblematicFilesComplete() {
-  if (state.utility.problematicFilesComplete !== false) return true;
-  const pending = state.utility.completeLoadPromise || state.utility.loadPromise;
-  if (!pending) return false;
-  await pending;
-  return state.utility.problematicFilesComplete === true;
+let problematicServerSearchTimer = 0;
+
+async function loadNextProblematicArtistPage() {
+  const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const activeRequest = state.utility.problematicArtistLoadPromise;
+  if (
+    activeRequest
+    && Number(activeRequest.problematicSummaryRequestToken || 0) === summaryToken
+  ) return activeRequest;
+  if (state.utility.problematicArtistHasMore === false) return null;
+  const cursor = String(state.utility.problematicArtistNextCursor || '');
+  const request = (async () => {
+    try {
+      const response = await fetch(`/utilities/problematic-files?artists=true&limit=50&cursor=${encodeURIComponent(cursor)}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken) return null;
+      const { summaryItems } = validateProblematicSummaryPayload(data);
+      const known = new Set((state.utility.problematicArtistItems || []).map((item) => String(item?.key || '')));
+      const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
+      const changed = additions.length > 0 || data.cursor_restarted === true;
+      // An unchanged owner keeps its array, so the merged list is not built again.
+      if (changed) {
+        state.utility.problematicArtistItems = data.cursor_restarted === true
+          ? summaryItems
+          : [...(state.utility.problematicArtistItems || []), ...additions];
+      }
+      const hadMore = state.utility.problematicArtistHasMore;
+      state.utility.problematicArtistNextCursor = String(data.next_cursor || '');
+      state.utility.problematicArtistHasMore = data.has_more === true && summaryItems.length > 0;
+      // The last Artist page also ends "Loading more results…".
+      if ((changed || hadMore !== state.utility.problematicArtistHasMore)
+          && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) {
+        renderProblematicFilesTab();
+      }
+      return additions;
+    } catch (error) {
+      console.warn('[AlbumHaven][Utilities] Problematic Files artist page failed.', error);
+      return null;
+    } finally {
+      if (state.utility.problematicArtistLoadPromise === request) state.utility.problematicArtistLoadPromise = null;
+    }
+  })();
+  request.problematicSummaryRequestToken = summaryToken;
+  state.utility.problematicArtistLoadPromise = request;
+  return request;
+}
+
+async function loadNextProblematicFilesPage() {
+  if (state.utility.problematicPageLoadPromise || !state.utility.problematicHasMore) return state.utility.problematicPageLoadPromise;
+  const requestToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const cursor = String(state.utility.problematicNextCursor || '');
+  let answered = false;
+  const request = (async () => {
+    try {
+      const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
+      const { summaryItems } = validateProblematicSummaryPayload(data);
+      const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
+      const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
+      state.utility.problematicFiles = data.cursor_restarted === true
+        ? summaryItems
+        : [...(state.utility.problematicFiles || []), ...additions];
+      state.utility.problematicNextCursor = String(data.next_cursor || '');
+      state.utility.problematicHasMore = data.has_more === true && summaryItems.length > 0;
+      state.utility.problematicFilesComplete = !state.utility.problematicHasMore;
+      if (Array.isArray(data.problem_reason_types)) {
+        state.utility.completeProblemReasonTypes = Array.from(new Set([
+          ...(state.utility.completeProblemReasonTypes || []),
+          ...data.problem_reason_types.map((reason) => String(reason || '').trim()).filter(Boolean),
+        ]));
+      }
+      answered = true;
+      return additions;
+    } catch (error) {
+      console.warn('[AlbumHaven][Utilities] Problematic Files page failed.', error);
+      return null;
+    } finally {
+      if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
+      // Rendered once the page is no longer in flight, so a list still at its end asks for the next one.
+      if (answered && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+    }
+  })();
+  state.utility.problematicPageLoadPromise = request;
+  return request;
+}
+
+// One page of a search or filter (problematicServerQuery) from the server.
+function problematicServerQueryUrl({ q, reasons }, cursor = '') {
+  const params = new URLSearchParams({ limit: '50' });
+  if (q) params.set('q', q);
+  reasons.forEach((reason) => params.append('reason', reason));
+  if (cursor) params.set('cursor', cursor);
+  return `/utilities/problematic-files?${params}`;
+}
+
+function scheduleProblematicServerSearch() {
+  if (problematicServerSearchTimer) clearBrowserTimeout(problematicServerSearchTimer);
+  problematicServerSearchTimer = 0;
+  const query = problematicServerQuery();
+  state.utility.problematicServerSearchRequestToken = Number(
+    state.utility.problematicServerSearchRequestToken || 0,
+  ) + 1;
+  if (!query.key && state.utility.problematicServerSearchSettledQuery) {
+    // The album chosen from the results stays listed once the search is cleared.
+    const selectedKey = String(state.utility.selectedProblematicKey || '');
+    const selectedSearchItem = (state.utility.problematicServerSearchItems || [])
+      .find((item) => String(item?.key || '') === selectedKey);
+    if (selectedSearchItem && !(state.utility.problematicFiles || [])
+      .some((item) => String(item?.key || '') === selectedKey)) {
+      state.utility.problematicFiles = [...(state.utility.problematicFiles || []), selectedSearchItem];
+      state.utility.pinnedProblematicKey = selectedKey;
+    }
+  }
+  if (state.utility.problematicServerSearchSettledQuery !== query.key) {
+    state.utility.problematicServerSearchItems = [];
+    state.utility.problematicServerSearchSettledQuery = '';
+    state.utility.problematicServerSearchHasMore = false;
+    state.utility.problematicServerSearchNextCursor = '';
+  }
+  state.utility.problematicServerSearchPendingQuery = '';
+  if (!query.key) return;
+  const cached = state.utility.problematicServerSearchCache?.[query.key];
+  if (cached) {
+    state.utility.problematicServerSearchItems = cached.items;
+    state.utility.problematicServerSearchSettledQuery = query.key;
+    state.utility.problematicServerSearchHasMore = cached.hasMore;
+    state.utility.problematicServerSearchNextCursor = cached.nextCursor;
+    if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+    return;
+  }
+  state.utility.problematicServerSearchPendingQuery = query.key;
+  problematicServerSearchTimer = scheduleBrowserTimeout(() => {
+    problematicServerSearchTimer = 0;
+    void searchProblematicFilesOnServer(query);
+  }, 250);
+}
+
+async function searchProblematicFilesOnServer(query) {
+  const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const searchToken = Number(state.utility.problematicServerSearchRequestToken || 0);
+  let data;
+  try {
+    const response = await fetch(problematicServerQueryUrl(query), { headers: { Accept: 'application/json' } });
+    if (!response.ok) return;
+    data = await response.json();
+  } catch (error) {
+    console.warn('[AlbumHaven][Utilities] Problematic Files search failed.', error);
+    return;
+  }
+  // A newer query or reload supersedes this answer.
+  if (problematicServerQuery().key !== query.key
+    || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
+    || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
+  state.utility.problematicServerSearchPendingQuery = '';
+  state.utility.problematicServerSearchSettledQuery = query.key;
+  state.utility.problematicServerSearchItems = Array.isArray(data?.items) ? data.items : [];
+  state.utility.problematicServerSearchHasMore = data?.has_more === true;
+  state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
+  rememberProblematicServerSearchAnswer();
+  if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+}
+
+async function loadNextProblematicServerSearchPage() {
+  const query = problematicServerQuery();
+  if (!query.key || state.utility.problematicServerSearchSettledQuery !== query.key
+      || !state.utility.problematicServerSearchHasMore) return null;
+  if (state.utility.problematicServerSearchLoadPromise) return state.utility.problematicServerSearchLoadPromise;
+  const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const searchToken = Number(state.utility.problematicServerSearchRequestToken || 0);
+  const cursor = String(state.utility.problematicServerSearchNextCursor || '');
+  let answered = false;
+  const request = (async () => {
+    try {
+      const response = await fetch(problematicServerQueryUrl(query, cursor), {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (problematicServerQuery().key !== query.key
+          || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
+          || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return null;
+      const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
+      const additions = (Array.isArray(data?.items) ? data.items : [])
+        .filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      state.utility.problematicServerSearchItems = data?.cursor_restarted === true
+        ? (Array.isArray(data?.items) ? data.items : [])
+        : [...state.utility.problematicServerSearchItems, ...additions];
+      state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
+      state.utility.problematicServerSearchHasMore = data?.has_more === true;
+      rememberProblematicServerSearchAnswer();
+      answered = true;
+      return additions;
+    } finally {
+      if (state.utility.problematicServerSearchLoadPromise === request) {
+        state.utility.problematicServerSearchLoadPromise = null;
+      }
+      // A filter's later pages can add no row the list does not already show (its loaded rows match), so the
+      // list stays at its end: rendered once this page is no longer in flight, it asks for the next one.
+      if (answered && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+    }
+  })();
+  state.utility.problematicServerSearchLoadPromise = request;
+  return request;
 }
 
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
   const normalizedKey = String(albumKey || '').trim();
   if (!normalizedKey) return null;
-  const currentAlbum = (state.utility.problematicFiles || []).find((item) => String(item?.key || '') === normalizedKey) || null;
+  const currentAlbum = [
+    ...(state.utility.problematicFiles || []),
+    ...(state.utility.problematicArtistItems || []),
+    ...(state.utility.problematicServerSearchItems || []),
+  ].find((item) => String(item?.key || '') === normalizedKey) || null;
   if (currentAlbum?.detail_loaded === true && !force) {
     return currentAlbum;
   }
@@ -33866,29 +38030,37 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         || String(state.utility.selectedProblematicKey || '') !== normalizedKey
       ) return null;
       const stateCommitStartedAt = getProblematicUtilityNow();
-      state.utility.problematicFiles = (state.utility.problematicFiles || []).map((item) => (
-        String(item?.key || '') === normalizedKey
-          ? {
-            ...item,
-            ...detail,
-            detail_loaded: true,
-            detail_load_failed: false,
-          }
-          : item
-      ));
+      for (const owner of ['problematicFiles', 'problematicArtistItems', 'problematicServerSearchItems']) {
+        state.utility[owner] = (state.utility[owner] || []).map((item) => (
+          String(item?.key || '') === normalizedKey
+            ? {
+              ...item,
+              ...detail,
+              detail_loaded: true,
+              detail_load_failed: false,
+            }
+            : item
+        ));
+      }
       loadSucceeded = true;
       stateCommitMs = roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
-      return (state.utility.problematicFiles || []).find((item) => String(item?.key || '') === normalizedKey) || null;
+      return [
+        ...(state.utility.problematicFiles || []),
+        ...(state.utility.problematicArtistItems || []),
+        ...(state.utility.problematicServerSearchItems || []),
+      ].find((item) => String(item?.key || '') === normalizedKey) || null;
     } catch (error) {
       if (Number(state.utility.problematicDetailRequestToken || 0) !== requestToken) return null;
       loadError = String(error?.message || error || 'Unable to load problematic album detail.');
       console.error('[AlbumHaven][Utilities] Failed to load problematic album detail.', error);
       if (state.utility.detailLoadPromises?.[normalizedKey] === nextPromise) {
-        state.utility.problematicFiles = (state.utility.problematicFiles || []).map((item) => (
-          String(item?.key || '') === normalizedKey
-            ? { ...item, detail_load_failed: true }
-            : item
-        ));
+        for (const owner of ['problematicFiles', 'problematicArtistItems', 'problematicServerSearchItems']) {
+          state.utility[owner] = (state.utility[owner] || []).map((item) => (
+            String(item?.key || '') === normalizedKey
+              ? { ...item, detail_load_failed: true }
+              : item
+          ));
+        }
         showToast('Unable to load the selected problematic album.', 'error', 3200);
       }
       return null;
@@ -33906,7 +38078,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         && String(state.utility.selectedProblematicKey || '') === normalizedKey
       ) {
         const renderStartedAt = getProblematicUtilityNow();
-        renderUtilityModalContent({ preserveProblematicTree: true });
+        renderProblematicFilesTab({ preserveProblematicTree: true });
         await waitForProblematicUtilityRenderFrame();
         renderMs = roundProblematicUtilityMs(getProblematicUtilityNow() - renderStartedAt);
       }
@@ -34005,6 +38177,24 @@ function validateProblematicSummaryPayload(payload) {
     initialDetail: validateProblematicDetailPayload(initialDetailValue, initialDetailKey),
     operationalItems,
   };
+}
+
+// Album Details opens a track's album directly: waiting for the complete list
+// took tens of seconds on a large library whenever the album was off page one.
+async function loadProblematicAlbumDetailForTrackPath(trackPath) {
+  const path = String(trackPath || '').trim();
+  if (!path) return null;
+  try {
+    const response = await fetch(`/utilities/problematic-files/detail?track_path=${encodeURIComponent(path)}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return validateProblematicDetailPayload(data, String(data?.key || '').trim());
+  } catch (error) {
+    console.error('[AlbumHaven][Utilities] Failed to load the problematic album for a track.', error);
+    return null;
+  }
 }
 
 function validateProblematicDetailPayload(payload, requestedKey) {
@@ -34346,6 +38536,7 @@ async function loadUtilityRules(force = false) {
     ? readProblemExclusionMutationRevision()
     : 0;
   state.utility.rulesLoading = true;
+  state.utility.rulesLoadFailed = false;
   renderUtilityModalContent();
   state.utility.rulesLoadPromise = (async () => {
     try {
@@ -34358,6 +38549,8 @@ async function loadUtilityRules(force = false) {
       state.utility.rules = mergePendingProblemExclusionRules(
         Array.isArray(data.rules) ? data.rules : [],
       );
+      // 6.5 (11-24): Ignore or Unignore changes a held publication kept back and the drain could not apply.
+      state.utility.failedIgnoredRepairs = Array.isArray(data.failed_ignored_repairs) ? data.failed_ignored_repairs : [];
       if (Array.isArray(data.ignored_version_keys)) {
         mergeViewPayload({
           ignored_version_keys: data.ignored_version_keys,
@@ -34366,6 +38559,7 @@ async function loadUtilityRules(force = false) {
       state.utility.rulesLoaded = true;
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to load rules.', error);
+      state.utility.rulesLoadFailed = true;
       state.utility.rules = mergePendingProblemExclusionRules([]);
       showToast('Unable to load utility rules.', 'error', 3200);
     } finally {
@@ -34472,10 +38666,34 @@ function invalidateLastfmScrobbleSummary() {
   owner.requestGeneration += 1;
   owner.followToken += 1;
   owner.summary = null;
+  owner.preSubmitSummary = null;
+  owner.rememberedTotal = null;
+  owner.refreshingTotal = false;
   owner.loading = false;
   owner.loadPromise = null;
   owner.submitting = false;
   return owner;
+}
+
+// Owner (2026-11-21): Submit shows the expected result at once (every pending scrobble
+// sent); the worker's actual saved numbers replace it when the run ends, and a failed
+// run rolls back to the numbers shown before Submit.
+function applyOptimisticLastfmSubmission(owner) {
+  const before = owner.summary;
+  if (!before) return;
+  const pending = Number(before.pending) || 0;
+  owner.preSubmitSummary = { ...before };
+  owner.summary = {
+    ...before,
+    scrobbled: (Number(before.scrobbled) || 0) + pending,
+    lastfm_total: before.lastfm_total == null ? null : Number(before.lastfm_total) + pending,
+    pending: 0,
+  };
+}
+
+function rollBackOptimisticLastfmSubmission(owner) {
+  if (owner.preSubmitSummary) owner.summary = owner.preSubmitSummary;
+  owner.preSubmitSummary = null;
 }
 
 function isLastfmSubmissionActive(payload) {
@@ -34513,6 +38731,54 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
   };
 }
 
+const LASTFM_TOTAL_STORAGE_PREFIX = 'albumHaven.lastfmTotal.';
+
+function readRememberedLastfmTotal(username) {
+  try {
+    const stored = localStorage.getItem(LASTFM_TOTAL_STORAGE_PREFIX + username);
+    const total = stored === null ? NaN : Number(stored);
+    return Number.isInteger(total) && total >= 0 ? total : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberLastfmTotal(username, total) {
+  if (total == null) return;
+  try {
+    localStorage.setItem(LASTFM_TOTAL_STORAGE_PREFIX + username, String(total));
+  } catch {
+    // Remembering is a convenience; the next refresh shows the total anyway.
+  }
+}
+
+function paintLastfmTotal(owner) {
+  const node = document.querySelector('#utility-modal [data-lastfm-total]');
+  if (node) node.textContent = `LastFM Total: ${formatLastfmTotal(owner)}`;
+}
+
+// Asking Last.fm takes seconds: the page shows the last known total at once
+// and this replaces only that number when the fresh one arrives.
+async function refreshLastfmTotal(owner, requestGeneration, username) {
+  const isCurrent = () => state.utility.lastfmScrobbles === owner && owner.requestGeneration === requestGeneration;
+  owner.refreshingTotal = true;
+  try {
+    const response = await fetch('/utilities/integrations/lastfm/scrobbles?refresh_total=1', { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    const total = data.lastfm_total == null ? NaN : Number(data.lastfm_total);
+    if (!response.ok || !data.ok || !Number.isInteger(total) || total < 0 || !isCurrent() || !owner.summary) return;
+    owner.summary = { ...owner.summary, lastfm_total: total };
+    rememberLastfmTotal(username, total);
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to refresh the Last.fm total.', error);
+  } finally {
+    if (isCurrent()) {
+      owner.refreshingTotal = false;
+      paintLastfmTotal(owner);
+    }
+  }
+}
+
 async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnError = false } = {}) {
   const owner = ensureLastfmScrobbleState();
   if (!lastfm?.connected) {
@@ -34521,6 +38787,9 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
   }
   if (owner.loading && !replace) return owner.loadPromise;
   const requestGeneration = ++owner.requestGeneration;
+  const username = String(lastfm.username || '');
+  owner.rememberedTotal = readRememberedLastfmTotal(username);
+  owner.refreshingTotal = false;
   owner.loading = true;
   renderUtilityModalContent();
   const loadPromise = (async () => {
@@ -34529,7 +38798,12 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to load Last.fm scrobble status');
       if (state.utility.lastfmScrobbles === owner && owner.requestGeneration === requestGeneration) {
-        owner.summary = normalizeLastfmScrobbleSummary(data, lastfm);
+        const summary = normalizeLastfmScrobbleSummary(data, lastfm);
+        if (summary.lastfm_total == null) summary.lastfm_total = owner.summary?.lastfm_total ?? owner.rememberedTotal;
+        else rememberLastfmTotal(username, summary.lastfm_total);
+        // An optimistic Submit keeps its expected numbers until the run ends.
+        if (!(owner.submitting && owner.preSubmitSummary)) owner.summary = summary;
+        if (data.lastfm_total_current === false) void refreshLastfmTotal(owner, requestGeneration, username);
         // A run started earlier, or from another page, keeps reporting its progress here.
         if (!owner.submitting && isLastfmSubmissionActive(data)) followLastfmScrobbleSubmission(owner, lastfm);
       }
@@ -34746,6 +39020,27 @@ async function runLocalPlaylistImportAnalysis() {
   }
 }
 
+// A prefetch this recent is as fresh as a forced reload; inventory changes
+// still refresh an open list through the status poll.
+const PROBLEMATIC_PREFETCH_FRESH_MS = 5000;
+
+function isUtilityModalOpen() {
+  const overlay = getUtilityModalElements().overlay;
+  return Boolean(overlay && !overlay.hidden);
+}
+
+// Opening the account menu signals Settings: when Settings would open on
+// Problematic Files, overlap its cold first page with the menu interaction.
+function prefetchProblematicFilesForSettingsIntent() {
+  if (isUtilityModalOpen() || state.utility.activeTab !== 'problematic-files') return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
+  if (typeof window !== 'undefined' && window.AlbumHavenCapabilities
+      && !window.AlbumHavenCapabilities.allowsUtilityTab('problematic-files')) return;
+  if (state.utility.loading || state.utility.completeLoadPromise) return;
+  state.utility.problematicPrefetchedAt = Date.now();
+  void loadProblematicFiles(true, { render: 'when-open' });
+}
+
 function loadActiveUtilityTab(force = false) {
   if (typeof window !== 'undefined' && window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsUtilityTab(state.utility.activeTab)) return null;
   if (state.utility.activeTab === 'rules') {
@@ -34768,7 +39063,9 @@ function loadActiveUtilityTab(force = false) {
     renderUtilityModalContent();
     return null;
   }
-  return loadProblematicFiles(force);
+  const freshPrefetch = state.utility.loaded
+    && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
+  return loadProblematicFiles(force && !freshPrefetch);
 }
 
 function scheduleUtilityOpenLoad(force = false, delay = 0) {
@@ -34901,7 +39198,12 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(run));
 }
 
-function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad = true } = {}) {
+// What the Problematic Files body shows: its selected album and search.
+function renderedProblematicViewKey() {
+  return `${state.utility.selectedProblematicKey || ''}${state.utility.searchQuery || ''}`;
+}
+
+function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoad = true } = {}) {
   if (typeof isMobileClient === 'function' && isMobileClient() && !mobileUtilityTabAllowed(state.utility.activeTab)) state.utility.activeTab = 'appearance';
   const els = getUtilityModalElements();
   if (!els.overlay) return;
@@ -34922,6 +39224,9 @@ function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad
     utilityCoverLoadSuspensionToken = virtualGrid.suspendSelectedArtistCoverLoadsForUserAction();
   }
   deferActiveStartupViewForUtilityModal();
+  // Owner (11-08): Settings never flashes another section (mobile showed Problematic Files before Appearance).
+  // The shell still paints first; its body stays hidden until the requested section renders.
+  els.overlay.toggleAttribute?.('data-utility-tab-pending', els.overlay.getAttribute?.('data-active-tab') !== state.utility.activeTab);
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (state.utility.activeTab === 'loops') {
@@ -34929,6 +39234,7 @@ function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad
   }
   if (resetSelection) {
     state.utility.selectedProblematicKey = '';
+    state.utility.problematicSelectionCleared = false;
     state.utility.pendingRepairKey = '';
   state.utility.pendingProblemSuggestions = null;
   state.utility.pendingRuleRevert = null;
@@ -34948,6 +39254,11 @@ function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad
   }
   if (resetSearch) {
     state.utility.searchQuery = '';
+  }
+  // Nor another album: Problematic Files opened for a new target or search keeps its body hidden too.
+  if (state.utility.activeTab === 'problematic-files'
+      && els.overlay.getAttribute?.('data-rendered-problematic-view') !== renderedProblematicViewKey()) {
+    els.overlay.toggleAttribute?.('data-utility-tab-pending', true);
   }
   if (state.utility.pendingOpenLoadTimer) {
     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);
@@ -35093,6 +39404,7 @@ async function submitPendingLastfmScrobbles() {
   owner.loading = false;
   owner.loadPromise = null;
   owner.submitting = true;
+  applyOptimisticLastfmSubmission(owner);
   renderUtilityModalContent();
   try {
     const response = await fetch('/utilities/integrations/lastfm/scrobbles/submit', {
@@ -35100,10 +39412,16 @@ async function submitPendingLastfmScrobbles() {
       headers: { Accept: 'application/json' },
     });
     const data = await response.json().catch(() => ({}));
-    if (state.utility.lastfmScrobbles === owner && owner.requestGeneration === submitGeneration) {
-      owner.summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
+    const current = state.utility.lastfmScrobbles === owner && owner.requestGeneration === submitGeneration;
+    if (!response.ok || !data.ok) {
+      // A refused Submit rolls back and keeps the fresher counts the refusal carries.
+      if (current) {
+        rollBackOptimisticLastfmSubmission(owner);
+        owner.summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
+      }
+      throw new Error(data.error || LASTFM_SUBMIT_ERROR);
     }
-    if (!response.ok || !data.ok) throw new Error(data.error || LASTFM_SUBMIT_ERROR);
+    if (current && !owner.preSubmitSummary) owner.summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
     // The server sends the scrobbles in the background; Submit stays busy while the count falls.
     if (stillSubmitting()) followLastfmScrobbleSubmission(owner, lastfm);
     return true;
@@ -35119,6 +39437,9 @@ async function submitPendingLastfmScrobbles() {
 function followLastfmScrobbleSubmission(owner, lastfm) {
   const token = ++owner.followToken;
   let unchangedPolls = 0;
+  // The worker's real progress; an optimistic Submit shows its expected numbers meanwhile.
+  const shown = owner.preSubmitSummary || owner.summary;
+  let progress = { pending: shown?.pending, scrobbled: shown?.scrobbled };
   owner.submitting = true;
   renderUtilityModalContent();
   const following = () => state.utility.lastfmScrobbles === owner && owner.followToken === token;
@@ -35136,10 +39457,13 @@ function followLastfmScrobbleSubmission(owner, lastfm) {
     }
     if (!following()) return;
     const summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
-    if (summary.pending !== owner.summary?.pending || summary.scrobbled !== owner.summary?.scrobbled) {
-      owner.summary = summary;
+    if (summary.pending !== progress.pending || summary.scrobbled !== progress.scrobbled) {
+      progress = { pending: summary.pending, scrobbled: summary.scrobbled };
       unchangedPolls = 0;
-      renderUtilityModalContent();
+      if (!owner.preSubmitSummary) {
+        owner.summary = summary;
+        renderUtilityModalContent();
+      }
     } else {
       unchangedPolls += 1;
     }
@@ -35150,7 +39474,13 @@ function followLastfmScrobbleSubmission(owner, lastfm) {
     } else if (unchangedPolls >= LASTFM_SUBMISSION_MAX_UNCHANGED_POLLS) {
       owner.followToken += 1;
       owner.submitting = false;
-      renderUtilityModalContent();
+      if (owner.preSubmitSummary) {
+        // Left to the server: the expected numbers are not confirmed, so show the store's.
+        rollBackOptimisticLastfmSubmission(owner);
+        await loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
+      } else {
+        renderUtilityModalContent();
+      }
     } else {
       window.setTimeout(pollLastfmScrobbleSubmission, LASTFM_SUBMISSION_POLL_MS);
     }
@@ -35161,6 +39491,15 @@ function followLastfmScrobbleSubmission(owner, lastfm) {
 async function finishLastfmScrobbleSubmission(owner, lastfm, error) {
   owner.followToken += 1;
   owner.submitting = false;
+  if (error) {
+    // A failed run rolls back to the numbers before Submit; the refresh below then shows
+    // the store's numbers, which differ only if some batches were sent before the failure.
+    rollBackOptimisticLastfmSubmission(owner);
+    renderUtilityModalContent();
+  } else {
+    // Confirmed: the refresh below replaces the expected numbers with the saved ones.
+    owner.preSubmitSummary = null;
+  }
   await loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
   if (error) {
     state.utility.logHistoryLoaded = false;
@@ -35405,7 +39744,11 @@ function getTrackTagInitialValues(track, album) {
       : String(album?.raw_name || album?.name || ''),
     title: String(track?.title || ''),
     genre: String(track?.genre || ''),
-    year: String(track?.year ?? album?.year ?? ''),
+    // A track that reports its own year (even an erased one) wins over the
+    // album summary, which may predate the last save.
+    year: Object.prototype.hasOwnProperty.call(track || {}, 'year')
+      ? String(track?.year ?? '')
+      : String(album?.year ?? ''),
     track_number: String(track?.track_number ?? ''),
     disc_number: String(track?.disc_number ?? ''),
     total_discs: String(track?.total_discs ?? ''),
@@ -35554,6 +39897,26 @@ function installCommittedTagValues(album, committedValues) {
   });
 
   applyTagEditsToNonAlbumView(album, committedValues);
+  // An Exception or Album save can move a track into or out of Loose Tracks without raising the inventory
+  // revision their reads are keyed by, so the committed save forgets the artist's count and the library's
+  // search answer, and asks again for those on screen.
+  const changesLooseMembership = Object.values(committedValues).some((values) => (
+    values && typeof values === 'object'
+    && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
+  ));
+  if (!changesLooseMembership || !state.view) return;
+  if (typeof refreshLooseTrackProblemFlagsAfterSave === 'function') {
+    void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
+  }
+  delete state.view.library_non_album_search_probe_scope;
+  delete state.view.library_non_album_tracks_hydrated_scope;
+  if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
+    delete state.view.non_album_track_count_scope;
+    void hydrateArtistNonAlbumAvailability().catch(() => {});
+  }
+  if (String(state.view.query || '').trim() && typeof hydrateLibraryNonAlbumTracks === 'function') {
+    void hydrateLibraryNonAlbumTracks().catch(() => {});
+  }
 }
 
 function getTagEditorPendingIconMarkup() {
@@ -35682,12 +40045,82 @@ function openTagEditorExceptionMenu() {
   return true;
 }
 
-function selectTagEditorExceptionOption(value) {
+function toggleTagEditorExceptionMenu(input) {
+  if (input?.getAttribute('aria-expanded') === 'true') {
+    closeTagEditorExceptionMenu();
+    return false;
+  }
+  return openTagEditorExceptionMenu();
+}
+
+// Owner rule (2026-11-29): a track whose Album tag is non-empty belongs to that album, so an exception and a
+// non-empty Album tag never coexist. Choosing one on tracks that have the other asks first (the shared
+// confirm dialog); Yes clears the other on those tracks, No changes nothing. The server keeps the same rule.
+async function confirmTagEditorAlbumExceptionRule(field, nextValue, selectedPaths) {
+  const value = String(nextValue || '').trim();
+  if (!value) return true;
+  const values = state.tagEditor.values || {};
+  const clearedField = field === 'exception_type' ? 'album' : 'exception_type';
+  const affected = selectedPaths.filter((path) => String(values[path]?.[clearedField] ?? '').trim());
+  if (!affected.length) return true;
+  const tracks = affected.length === 1 ? 'this track' : `these ${affected.length} tracks`;
+  const accepted = await showAppConfirmDialog(field === 'exception_type'
+    ? {
+      title: 'Clear the Album tag?',
+      message: `A track with an exception doesn't belong to an album. Setting "${value}" clears the Album tag of ${tracks}.`,
+      acceptLabel: 'Clear Album',
+      cancelLabel: 'Cancel',
+    }
+    : {
+      title: 'Remove the exception?',
+      message: `A track with an Album tag belongs to that album. Setting the Album to "${value}" removes the exception of ${tracks}.`,
+      acceptLabel: 'Remove exception',
+      cancelLabel: 'Cancel',
+    });
+  if (!accepted) return false;
+  affected.forEach((path) => {
+    values[path] = {
+      ...values[path],
+      [clearedField]: '',
+      ...(clearedField === 'exception_type' ? { custom_collection_name: '' } : {}),
+    };
+  });
+  const clearedInput = getTagEditorElements().form?.querySelector(`[data-tag-field="${clearedField}"]`);
+  if (clearedInput) clearedInput.value = getTagEditorFieldDisplayValue(clearedField, selectedPaths).value;
+  if (clearedField === 'exception_type') syncTagEditorCollectionFields(selectedPaths);
+  return true;
+}
+
+async function selectTagEditorExceptionOption(value) {
   const input = getTagEditorElements().form?.querySelector('[data-tag-field="exception_type"]');
   if (!input) return;
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  closeTagEditorExceptionMenu();
+  if (!(await confirmTagEditorAlbumExceptionRule('exception_type', value, selectedPaths))) {
+    input.focus?.({ preventScroll: true });
+    return;
+  }
   input.value = String(value || '');
   input.dispatchEvent(new Event('input', { bubbles: true }));
   closeTagEditorExceptionMenu({ restoreFocus: true });
+}
+
+// A committed Album value (change) on tracks with an exception asks first; No restores the Album they had.
+async function confirmTagEditorAlbumChange(albumInput) {
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  const before = state.tagEditor.albumBeforeEdit || {};
+  state.tagEditor.albumBeforeEdit = null;
+  if (await confirmTagEditorAlbumExceptionRule('album', albumInput.value, selectedPaths)) {
+    syncTagEditorPendingChanges();
+    return true;
+  }
+  selectedPaths.forEach((path) => {
+    if (!Object.prototype.hasOwnProperty.call(before, path)) return;
+    state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: before[path] };
+  });
+  albumInput.value = getTagEditorFieldDisplayValue('album', selectedPaths).value;
+  syncTagEditorPendingChanges();
+  return false;
 }
 
 function syncTagEditorCollectionFields(selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || [])) {
@@ -35766,6 +40199,52 @@ function inferOptimisticBlankAlbumMembership(target, tracks) {
   if (siblings.length < 2 || albumNames.size !== 1) return '';
   if (!siblings.some(([, number]) => Math.abs(number - targetNumber) === 1)) return '';
   return albumNames.values().next().value;
+}
+
+// Tracks moved into an album that already exists join it, so the optimistic
+// album is the merged one. Only a destination whose track list is fully known
+// can be joined; otherwise the server's answer completes it.
+function joinCompleteDestinationAlbum(bucket, sourceTrackPaths) {
+  const key = String(bucket?.key || '').trim().toLowerCase();
+  if (!key) return;
+  const candidates = [
+    typeof getCachedHydratedTrackModalAlbum === 'function' ? getCachedHydratedTrackModalAlbum(key) : null,
+    typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null,
+  ];
+  const destination = candidates.find((candidate) => (
+    candidate
+    && Array.isArray(candidate.tracks)
+    && candidate.tracks.length
+    && !(typeof albumRequiresHydration === 'function' && albumRequiresHydration(candidate))
+  ));
+  if (!destination) return;
+  const movedPaths = new Set(bucket.tracks.map((track) => String(track?.path || '')));
+  const destinationTracks = destination.tracks.filter((track) => {
+    const path = String(track?.path || '');
+    return !movedPaths.has(path) && !sourceTrackPaths.has(path);
+  });
+  if (!destinationTracks.length) return;
+  bucket.tracks = [...deepCloneJson(destinationTracks), ...bucket.tracks];
+  bucket.total_duration_seconds += destinationTracks.reduce((total, track) => total + Number(track?.duration_seconds || 0), 0);
+  if (destination.album_id != null) bucket.album_id = destination.album_id;
+  ['cover_ref', 'cover_preview_url'].forEach((field) => {
+    if (destination[field]) bucket[field] = destination[field];
+  });
+  // Server track rows cover only part of the merged list; the tracks describe it.
+  delete bucket.track_rows;
+}
+
+// Owner (2026-11-29, TRACK-ARTIST-FEATURED): an edited credit shows on its Album Details row at Save. The server's
+// row is stale, so the row is rebuilt from the edited track: its own title, and its artist when that artist is
+// not the album's. The server's row replaces it once the save is read back.
+function buildOptimisticCreditTrackRow(sourceTrackRow, track, albumArtist) {
+  const artist = String(track?.artist || '').trim();
+  const ownsAlbum = artist.toLocaleLowerCase() === String(albumArtist || '').trim().toLocaleLowerCase();
+  return {
+    ...deepCloneJson(sourceTrackRow),
+    title: String(track?.title || '').trim() || sourceTrackRow.title,
+    secondary_artist: artist && !ownsAlbum ? artist : null,
+  };
 }
 
 function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
@@ -35891,6 +40370,9 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
         key: canonicalKeyParts.join('::'),
         name: albumName,
         album_artist: albumArtist,
+        root_provenance: deepCloneJson(album?.root_provenance || visibleSourceAlbum?.root_provenance || null),
+        library_root_category: album?.library_root_category || visibleSourceAlbum?.library_root_category,
+        source: album?.source || visibleSourceAlbum?.source,
         cover_ref: track?.cover_ref || album?.cover_ref || coverSourceAlbum?.cover_ref || null,
         cover_preview_url: track?.cover_preview_url || album?.cover_preview_url || coverSourceAlbum?.cover_preview_url || null,
         remote_cover_url: track?.remote_cover_url || album?.remote_cover_url || coverSourceAlbum?.remote_cover_url || null,
@@ -35921,8 +40403,10 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
         Object.prototype.hasOwnProperty.call(edits, field)
       )),
     );
-    if (sourceTrackRow && !invalidatesServerTrackRow && Array.isArray(bucket.track_rows)) {
-      bucket.track_rows.push(deepCloneJson(sourceTrackRow));
+    if (sourceTrackRow && Array.isArray(bucket.track_rows)) {
+      bucket.track_rows.push(invalidatesServerTrackRow
+        ? buildOptimisticCreditTrackRow(sourceTrackRow, track, bucket.album_artist)
+        : deepCloneJson(sourceTrackRow));
     }
     bucket.total_duration_seconds += Number(track?.duration_seconds || 0);
     if (!bucket.cover_ref && track?.cover_ref) bucket.cover_ref = track.cover_ref;
@@ -35955,6 +40439,7 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
       groupedAlbum.key = `${baseKey}::year::${year}`;
     }
   });
+  groupedAlbums.forEach((groupedAlbum) => joinCompleteDestinationAlbum(groupedAlbum, sourceTrackPaths));
 
   return groupedAlbums
     .map((bucket) => {
@@ -36108,7 +40593,60 @@ function renderTagEditorArtwork(selectedPaths) {
   const artwork = coverRef
     ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
-  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-path" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</div>`;
+  const canOpenFolder = Boolean(folderPath) && !(typeof window !== 'undefined' && window.AlbumHavenCapabilities
+    && !window.AlbumHavenCapabilities.allows('library.files.open_location'));
+  // Same ActionButton and open-location route as the Album Details folder action.
+  // UI-6 (owner, 11-08 evening): right-aligned, and not shown at all when this client cannot open folders.
+  const openFolderButton = canOpenFolder ? ButtonComponent.renderActionButton({
+    ariaLabel: 'Open this folder in File Explorer',
+    title: 'Open this folder in File Explorer',
+    // UI-6 (owner): no outline; the bare action, like the Album Details header folder button.
+    presentation: 'bare',
+    className: 'tag-editor-open-folder',
+    iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder',
+    attributes: { 'data-open-tag-editor-folder': focusedPath },
+  }) : '';
+  const loadFolderButton = state.tagEditor?.folderHasUnloadedTracks === true ? ButtonComponent.renderButton({
+    label: 'Load all tracks from the folder',
+    variant: 'secondary',
+    size: 'small',
+    className: 'tag-editor-folder-load ui-text-link',
+    disabled: Boolean(state.tagEditor.folderLoading),
+    attributes: { 'data-load-tag-editor-folder': '1', ...(state.tagEditor.folderLoading ? { 'aria-busy': 'true' } : {}) },
+  }) : '';
+  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-location"><div class="tag-editor-folder-copy"><div class="tag-editor-folder-path" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</div>${loadFolderButton}</div>${openFolderButton}</div>`;
+}
+
+function tagEditorFolderRequestBody(tagEditor, sourcePath, extra = {}) {
+  return JSON.stringify({
+    source_path: sourcePath,
+    album: {
+      key: String(tagEditor.album?.key || tagEditor.album?.album_key || ''),
+      tracks: (tagEditor.tracks || []).map((track) => ({ path: String(track.path || '') })),
+    },
+    ...extra,
+  });
+}
+
+// Shows "Load all tracks from the folder" only when the album folder (every disc) has files not in the editor.
+async function refreshTagEditorFolderCompleteness(tagEditor) {
+  const sourcePath = String(tagEditor?.tracks?.[0]?.path || '');
+  if (!sourcePath) return;
+  try {
+    const response = await fetch('/utilities/tag-editor/folder-files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: tagEditorFolderRequestBody(tagEditor, sourcePath, { paths_only: true }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (state.tagEditor !== tagEditor || !response.ok || !data.ok) return;
+    const loaded = new Set((tagEditor.tracks || []).map((track) => normalizeTagEditorPathKey(track.path)));
+    tagEditor.folderHasUnloadedTracks = (Array.isArray(data.paths) ? data.paths : [])
+      .some((path) => !loaded.has(normalizeTagEditorPathKey(path)));
+    if (getTagEditorElements().overlay?.hidden !== true) renderTagEditorArtwork(getSelectedTagEditorPaths(tagEditor.tracks || []));
+  } catch {
+    // Without a folder listing the action stays hidden; editing the loaded tracks is unaffected.
+  }
 }
 
 function getTagEditorFocusedPath() {
@@ -36129,25 +40667,15 @@ function normalizeTagEditorPathKey(path) {
 async function loadTagEditorFolderFiles() {
   const tagEditor = state.tagEditor;
   const sourcePath = getTagEditorFocusedPath();
-  const button = document.getElementById('tag-editor-folder-load');
   if (!tagEditor || !sourcePath || tagEditor.folderLoading) return;
 
   tagEditor.folderLoading = true;
-  if (button) {
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
-  }
+  renderTagEditorArtwork(getSelectedTagEditorPaths(tagEditor.tracks || []));
   try {
     const response = await fetch('/utilities/tag-editor/folder-files', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        source_path: sourcePath,
-        album: {
-          key: String(tagEditor.album?.key || tagEditor.album?.album_key || ''),
-          tracks: (tagEditor.tracks || []).map((track) => ({ path: String(track.path || '') })),
-        },
-      }),
+      body: tagEditorFolderRequestBody(tagEditor, sourcePath),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load files from this folder.');
@@ -36166,21 +40694,25 @@ async function loadTagEditorFolderFiles() {
       tagEditor.values[path] = getTrackTagInitialValues(track, tagEditor.album);
     });
 
+    tagEditor.folderHasUnloadedTracks = false;
     if (!addedTracks.length) {
       showRepairAlert('All supported files from this folder are already loaded.', 'success');
       return;
     }
-    tagEditor.tracks = [...tagEditor.tracks, ...addedTracks];
-    renderTagEditor();
+    // The folder listing is in disc order (CD1 files, then CD2, ...): keep the editor in that order.
+    const folderOrder = new Map((Array.isArray(data.tracks) ? data.tracks : [])
+      .map((track, index) => [normalizeTagEditorPathKey(track?.path), index]));
+    const position = (track) => folderOrder.get(normalizeTagEditorPathKey(track.path)) ?? Number.MAX_SAFE_INTEGER;
+    tagEditor.tracks = [...tagEditor.tracks, ...addedTracks]
+      .map((track, index) => ({ track, index }))
+      .sort((a, b) => (position(a.track) - position(b.track)) || (a.index - b.index))
+      .map(({ track }) => track);
   } catch (error) {
     showRepairAlert(error.message || 'Unable to load files from this folder.', 'error');
   } finally {
     if (state.tagEditor === tagEditor) {
       tagEditor.folderLoading = false;
-    }
-    if (button && state.tagEditor === tagEditor) {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
+      renderTagEditor();
     }
   }
 }
@@ -36280,16 +40812,20 @@ function renderTagEditor(options = {}) {
   } else if (canPreserveTrackList) {
     existingTrackButtons.forEach(syncTrackRowSelection);
   } else {
+    const showFolderNames = new Set(tracks.map(getAlbumTrackFolderName)).size > 1;
     const rows = tracks.map((track) => {
       const path = String(track.path || '');
       const fileType = getTrackFileType(track);
       const filename = getTrackFileName(track) || track.title || '';
+      // Multi-disc albums print the disc under the file name ("CD 2"); other multi-folder sets print the folder.
+      const discNumber = showFolderNames ? getAlbumTrackDiscNumber(track) : null;
+      const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getAlbumTrackFolderName(track)) : '';
       return `
         <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(track.display_path || filename)}">
           <span class="tag-editor-track-accent" aria-hidden="true"></span>
           <button class="tag-editor-reorder-grip" type="button" draggable="true" data-tag-editor-reorder-grip="${escapeHtml(path)}" aria-label="Reorder ${escapeHtml(filename)}; use Arrow Up or Arrow Down"><span aria-hidden="true">⋮⋮</span></button>
           <button class="tag-editor-track-select" type="button" aria-pressed="${selectedPathSet.has(path) ? 'true' : 'false'}">
-            <span class="tag-editor-track-title">${escapeHtml(filename)}</span>
+            <span class="tag-editor-track-name"><span class="tag-editor-track-title">${escapeHtml(filename)}</span>${folderName ? `<span class="tag-editor-track-folder">${escapeHtml(folderName)}</span>` : ''}</span>
             ${fileType ? `<span class="utility-repair-file-type">${escapeHtml(fileType)}</span>` : ''}
           </button>
         </div>
@@ -36305,7 +40841,9 @@ function renderTagEditor(options = {}) {
     const displayValue = getTagEditorFieldDisplayValue(field, selectedPaths);
     input.disabled = selectedPaths.length === 0;
     input.value = displayValue.value;
-    input.placeholder = displayValue.mixed ? 'Mixed values' : '';
+    input.placeholder = displayValue.mixed
+      ? 'Mixed values'
+      : (field === 'exception_type' ? 'None' : '');
   });
   syncTagEditorCollectionFields(selectedPaths);
   syncTagEditorPendingChanges();
@@ -36348,40 +40886,13 @@ const MAX_COVER_LOOKUP_STAGED_IMAGES = 8;
 const MAX_COVER_LOOKUP_IMAGE_BYTES = 32 * 1024 * 1024;
 const COVER_LOOKUP_ALBUM_IMAGE_PRELOAD_TIMEOUT_MS = 2000;
 const COVER_LOOKUP_SHEET_DISMISS_DISTANCE = 72;
-// The interrupted lookups whose notice this device already showed ({ [task id]: shown at, ms }): the
-// most recent COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT, each for COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS.
-const COVER_LOOKUP_INTERRUPTION_NOTICES_KEY = 'albumhaven.coverLookup.interruptionNotices.v1';
-const COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT = 20;
-const COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-// Earlier versions kept one key per task under this prefix and never removed it.
+// Owner (2026-11-17): the interrupted notice belongs to its card, not to the browser. It shows whenever an
+// interrupted card is open; its X hides it only for that opening.
+const coverLookupDismissedInterruptionNotices = new Set();
+// Earlier versions kept one localStorage key per interrupted task under this prefix and never removed
+// it; the first interrupted card a page shows clears them.
 const COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX = 'albumhaven.coverLookup.interruptionNotice.';
 let coverLookupLegacyNoticesCleared = false;
-
-/** Notes that [taskId]'s notice was shown; false when it already was. */
-function markCoverLookupInterruptionNoticeShown(taskId, now = Date.now()) {
-  let shown = {};
-  try {
-    const stored = JSON.parse(getLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY) || '{}');
-    if (stored && typeof stored === 'object' && !Array.isArray(stored)) shown = stored;
-  } catch (_error) {
-    shown = {};
-  }
-  // Once per page, the keys earlier versions left move into the one kept list.
-  if (!coverLookupLegacyNoticesCleared && typeof removeLocalStorageItemsWithPrefix === 'function') {
-    coverLookupLegacyNoticesCleared = true;
-    for (const key of removeLocalStorageItemsWithPrefix(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX)) {
-      shown[key.slice(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX.length)] ??= now;
-    }
-  }
-  const alreadyShown = Number.isFinite(shown[taskId]);
-  const kept = Object.entries(shown)
-    .filter(([id, at]) => id !== taskId && Number.isFinite(at) && now - at < COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS)
-    .sort((left, right) => left[1] - right[1])
-    .slice(-(COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT - 1));
-  setLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY,
-    JSON.stringify(Object.fromEntries([...kept, [taskId, alreadyShown ? shown[taskId] : now]])));
-  return !alreadyShown;
-}
 
 function applyCoverLookupTaskModalStatus(task) {
   const modal = state.coverLookup.modal;
@@ -36401,18 +40912,31 @@ function applyCoverLookupTaskModalStatus(task) {
   }
   modal.statusText = '';
   modal.statusTone = 'neutral';
-  if (!markCoverLookupInterruptionNoticeShown(taskId)) return;
+  if (!coverLookupLegacyNoticesCleared && typeof removeLocalStorageItemsWithPrefix === 'function') {
+    coverLookupLegacyNoticesCleared = true;
+    removeLocalStorageItemsWithPrefix(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX);
+  }
+  if (coverLookupDismissedInterruptionNotices.has(taskId)) return;
   modal.failureNotice = 'Previous cover lookup was interrupted.';
+}
+
+function dismissCoverLookupInterruptionNotice() {
+  const taskId = String(state.coverLookup.modal.taskId || '').trim();
+  if (taskId) coverLookupDismissedInterruptionNotices.add(taskId);
+  state.coverLookup.modal.failureNotice = '';
 }
 
 function buildCoverLookupModalStatusHtml(taskRunning) {
   if (taskRunning) return '';
   const modal = state.coverLookup.modal;
   if (modal.failureNotice) {
-    return `<span class="cover-lookup-inline-notice">${buildSmallAlertHtml({
+    // Owner (2026-11-17): the close X belongs to the alert itself, inside it while it is expanded.
+    return buildSmallAlertHtml({
       severity: 'warning',
       message: modal.failureNotice,
-    })}<button class="icon-button" type="button" data-dismiss-cover-lookup-notice="1" aria-label="Dismiss cover lookup notice">×</button></span>`;
+      className: 'cover-lookup-inline-notice',
+      dismiss: { ariaLabel: 'Dismiss cover lookup notice', attributes: { 'data-dismiss-cover-lookup-notice': '1' } },
+    });
   }
   const statusText = String(modal.statusText || '');
   if (!statusText) return '';
@@ -36476,6 +41000,166 @@ function bindCoverLookupMobileSheetSwipe(overlay) {
   bindTarget(body, () => Number(body.scrollTop || 0) <= 0);
 }
 
+// Owner (11-28): a user's PASTED IMAGES stay with the album between opens. The server keeps the pasting user's
+// images per album (at most 10, each removed after 7 days unused); a kept image is shown from its own URL.
+const COVER_LOOKUP_PASTED_IMAGES_URL = '/utilities/cover-lookup/pasted-images';
+
+// The picture a PASTED IMAGES card shows and saves: the pasted data, or the kept image's URL after a reopen.
+function coverLookupPastedImageUrl(item) {
+  return String(item?.data_url || item?.preview_url || '').trim();
+}
+
+function coverLookupAlbumId(album) {
+  const albumId = Number(album?.album_id ?? album?.id);
+  return Number.isInteger(albumId) && albumId > 0 ? albumId : 0;
+}
+
+function coverLookupPastedImagesRequest(body) {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+async function readCoverLookupPastedImagesResponse(response) {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Pasted images are unavailable.');
+  return data;
+}
+
+function keptCoverLookupPastedImage(albumId, item) {
+  return {
+    id: `kept-${item.id}`,
+    stored_id: String(item.id),
+    filename: String(item.filename || 'Pasted image'),
+    album: 'Pasted image',
+    resolution: '',
+    width: Number(item.width || 0) || 0,
+    height: Number(item.height || 0) || 0,
+    mime_type: String(item.mime_type || ''),
+    size_bytes: Number(item.size_bytes || 0) || 0,
+    preview_url: `${COVER_LOOKUP_PASTED_IMAGES_URL}/${albumId}/${encodeURIComponent(String(item.id))}`,
+  };
+}
+
+// Kept images a running save is turning into the album cover (`<album id>:<image id>`): the server still lists
+// one until that save ends, but it is no longer one of the user's PASTED IMAGES.
+const coverLookupKeptImagesBeingSaved = new Set();
+
+// A kept image's decoded picture, or null when the server no longer has it: such an image is never a broken card.
+function loadCoverLookupKeptPicture(item) {
+  if (typeof Image !== 'function') return Promise.resolve(null);
+  const image = new Image();
+  image.src = item.preview_url;
+  return image.decode().then(() => image, () => null);
+}
+
+// The LOCAL card already showing this picture (the album's cover a kept image was saved as, for one), once the
+// LOCAL previews have loaded.
+async function findCoverLookupLocalCardShowingPicture(picture) {
+  const previews = Array.from(document.querySelectorAll?.(
+    '#cover-lookup-modal [data-cover-lookup-item-key^="local:"] img.cover-lookup-art-preview-image',
+  ) || []);
+  await Promise.all(previews.map((preview) => preview.decode?.().catch(() => {})));
+  const cardKey = findCoverLookupCardShowing(
+    coverLookupPictureFingerprint(picture, picture.naturalWidth, picture.naturalHeight),
+  );
+  return cardKey.startsWith('local:') ? cardKey : '';
+}
+
+// Forgets a kept image: one the user removed, or one already among the album's LOCAL images (never listed twice).
+function forgetCoverLookupKeptImage(albumId, imageId) {
+  fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+    album_id: albumId, image_id: imageId,
+  })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image.', error);
+  });
+}
+
+async function loadCoverLookupPastedImages(album, session) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || typeof fetch !== 'function') return;
+  try {
+    const data = await readCoverLookupPastedImagesResponse(await fetch(
+      '/utilities/cover-lookup/pasted-images/list', coverLookupPastedImagesRequest({ album_id: albumId }),
+    ));
+    if (session !== coverLookupModalSession) return;
+    const current = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
+    const shown = new Set(current.map((item) => item.stored_id).filter(Boolean));
+    // Newest first, like images pasted in this opening.
+    const listed = (Array.isArray(data.items) ? data.items : []).slice().reverse()
+      .filter((item) => !shown.has(String(item?.id || ''))
+        && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${String(item?.id || '')}`))
+      .map((item) => keptCoverLookupPastedImage(albumId, item));
+    const pictures = await Promise.all(listed.map(loadCoverLookupKeptPicture));
+    const localCopies = await Promise.all(pictures.map((picture) => (
+      picture ? findCoverLookupLocalCardShowingPicture(picture) : ''
+    )));
+    if (session !== coverLookupModalSession) return;
+    listed.forEach((item, index) => {
+      if (localCopies[index]) forgetCoverLookupKeptImage(albumId, item.stored_id);
+    });
+    // Images pasted or removed while the pictures loaded stay as the user left them.
+    const latest = Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : [];
+    const showing = new Set(latest.map((item) => item.stored_id).filter(Boolean));
+    const kept = listed.filter((item, index) => pictures[index] && !localCopies[index]
+      && !showing.has(item.stored_id)
+      && !coverLookupKeptImagesBeingSaved.has(`${albumId}:${item.stored_id}`));
+    if (!kept.length) return;
+    state.coverLookup.modal.pastedImages = [...latest, ...kept];
+    renderCoverLookupModal();
+  } catch (error) {
+    console.warn('[AlbumHaven][CoverLookup] Failed to load kept pasted images.', error);
+  }
+}
+
+// Keeps newly extracted images for this user and album. A copy the server already keeps is not shown twice,
+// and an eleventh image drops the oldest with a short note.
+async function keepCoverLookupPastedImages(album, items) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || !items.length || typeof fetch !== 'function') return;
+  const session = coverLookupModalSession;
+  for (const item of items) {
+    let data;
+    try {
+      data = await readCoverLookupPastedImagesResponse(await fetch(
+        '/utilities/cover-lookup/pasted-images',
+        coverLookupPastedImagesRequest({
+          album_id: albumId, data_url: item.data_url, filename: item.filename, width: item.width, height: item.height,
+        }),
+      ));
+    } catch (error) {
+      // The picture stays on screen for this opening; say it will not come back instead of failing silently.
+      console.warn('[AlbumHaven][CoverLookup] Failed to keep a pasted image.', error);
+      if (session !== coverLookupModalSession) return;
+      state.coverLookup.modal.manualStatusText = "This pasted image couldn't be kept for later openings.";
+      state.coverLookup.modal.manualStatusTone = 'error';
+      renderCoverLookupModal();
+      continue;
+    }
+    if (session !== coverLookupModalSession) return;
+    const storedId = String(data.item?.id || '');
+    const evicted = new Set((data.evicted_ids || []).map(String));
+    let images = state.coverLookup.modal.pastedImages || [];
+    const copy = images.find((image) => image !== item && image.stored_id === storedId);
+    if (!images.includes(item)) {
+      // Removed before the server kept it: the removal had no id to forget, so forget it now, unless another
+      // card shows the same kept image.
+      if (storedId && !copy) forgetCoverLookupKeptImage(albumId, storedId);
+    } else if (copy) {
+      images = images.filter((image) => image !== item);
+      if (String(item.object_url || '').startsWith('blob:')) URL.revokeObjectURL(item.object_url);
+      state.coverLookup.modal.suggestedCardKey = `pasted:${copy.id}`;
+    } else {
+      item.stored_id = storedId;
+    }
+    if (evicted.size) {
+      images = images.filter((image) => !evicted.has(String(image.stored_id || '')));
+      state.coverLookup.modal.manualStatusText = 'Only the 10 newest pasted images are kept; the oldest was removed.';
+      state.coverLookup.modal.manualStatusTone = 'neutral';
+    }
+    state.coverLookup.modal.pastedImages = images;
+    if (copy || evicted.size) renderCoverLookupModal();
+  }
+}
+
 function revokeCoverLookupPastedImageUrls() {
   const items = [
     ...(Array.isArray(state.coverLookup.modal.pastedImages) ? state.coverLookup.modal.pastedImages : []),
@@ -36506,6 +41190,116 @@ function fileToDataUrl(file) {
   });
 }
 
+// Owner (sandbox2): a pasted copy of a local image is that image, whatever its format. Pictures compare by their
+// decoded pixels: a 16x16 grey thumbnail with its brightness and contrast evened out. Measured on real covers and
+// detailed test pictures, the same file read as a pasted bitmap or as a card's <img>, and its 480 px previews and
+// re-encoded copies, differ by at most about 0.07 on average; different covers by 0.3 or more.
+const COVER_LOOKUP_PICTURE_SIDE = 16;
+const COVER_LOOKUP_SAME_PICTURE_DISTANCE = 0.1;
+const COVER_LOOKUP_SAME_PICTURE_ASPECT = 0.02;
+
+// Owner (sandbox2, 11-28): one large drawImage step samples a detailed cover differently from a pasted bitmap
+// than from the card's <img> (about 0.09 apart for the same file at 32x32), so a paste stopped matching its own
+// LOCAL or PASTED card. The picture is halved step by step on both paths, then sampled at twice the thumbnail
+// side and averaged 2x2, which leaves the same file 0 apart and its previews well inside the match distance.
+function coverLookupThumbnailPixels(picture, width, height) {
+  const sample = COVER_LOOKUP_PICTURE_SIDE * 2;
+  let source = picture;
+  let sourceWidth = width;
+  let sourceHeight = height;
+  while (sourceWidth > sample * 2 || sourceHeight > sample * 2) {
+    const step = document.createElement('canvas');
+    step.width = Math.max(sample, Math.round(sourceWidth / 2));
+    step.height = Math.max(sample, Math.round(sourceHeight / 2));
+    const stepContext = step.getContext('2d');
+    if (!stepContext) return null;
+    stepContext.imageSmoothingQuality = 'high';
+    stepContext.drawImage(source, 0, 0, step.width, step.height);
+    source = step;
+    sourceWidth = step.width;
+    sourceHeight = step.height;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = sample;
+  canvas.height = sample;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(source, 0, 0, sample, sample);
+  const rgba = context.getImageData(0, 0, sample, sample).data;
+  const grey = (x, y) => {
+    const index = (y * sample + x) * 4;
+    return 0.299 * rgba[index] + 0.587 * rgba[index + 1] + 0.114 * rgba[index + 2];
+  };
+  const pixels = [];
+  for (let y = 0; y < sample; y += 2) {
+    for (let x = 0; x < sample; x += 2) {
+      pixels.push((grey(x, y) + grey(x + 1, y) + grey(x, y + 1) + grey(x + 1, y + 1)) / 4);
+    }
+  }
+  return pixels;
+}
+
+function coverLookupPictureFingerprint(picture, width, height) {
+  if (!width || !height || typeof document === 'undefined') return null;
+  try {
+    const grey = coverLookupThumbnailPixels(picture, width, height);
+    if (!grey) return null;
+    const mean = grey.reduce((sum, value) => sum + value, 0) / grey.length;
+    const spread = Math.sqrt(grey.reduce((sum, value) => sum + (value - mean) ** 2, 0) / grey.length) || 1;
+    return { aspect: width / height, pixels: grey.map((value) => (value - mean) / spread) };
+  } catch (_error) {
+    return null;
+  }
+}
+
+function isSameCoverLookupPicture(left, right) {
+  if (!left || !right) return false;
+  if (Math.abs(left.aspect - right.aspect) / right.aspect > COVER_LOOKUP_SAME_PICTURE_ASPECT) return false;
+  const distance = left.pixels.reduce((sum, value, index) => sum + Math.abs(value - right.pixels[index]), 0)
+    / left.pixels.length;
+  return distance <= COVER_LOOKUP_SAME_PICTURE_DISTANCE;
+}
+
+// A LOCAL, OTHER ART or PASTED IMAGES card is named by its item key: `local:<cover ref>` or `pasted:<image id>`.
+function parseCoverLookupCardKey(key) {
+  const match = /^(local|pasted):(.+)$/.exec(String(key || ''));
+  return match ? { kind: match[1], ref: match[2] } : null;
+}
+
+function coverLookupCardKeyMatches(left, right) {
+  const a = parseCoverLookupCardKey(left);
+  const b = parseCoverLookupCardKey(right);
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind === 'local' ? coverLookupLocalPathMatches(a.ref, b.ref) : a.ref === b.ref;
+}
+
+function isSuggestedCoverLookupCard(kind, ref) {
+  const suggested = String(state.coverLookup.modal.suggestedCardKey || '');
+  return Boolean(suggested && ref) && coverLookupCardKeyMatches(suggested, `${kind}:${ref}`);
+}
+
+// The LOCAL, OTHER ART or PASTED IMAGES card already showing this picture, read from its loaded preview; a card
+// still loading never matches.
+function findCoverLookupCardShowing(fingerprint) {
+  if (!fingerprint || typeof document === 'undefined') return '';
+  const cards = document.querySelectorAll?.(
+    '#cover-lookup-modal [data-cover-lookup-item-key^="local:"], #cover-lookup-modal [data-cover-lookup-item-key^="pasted:"]',
+  ) || [];
+  for (const card of cards) {
+    const image = card.querySelector('img.cover-lookup-art-preview-image');
+    if (!image?.complete || !image.naturalWidth) continue;
+    if (image.__coverLookupFingerprintSource !== image.currentSrc) {
+      image.__coverLookupFingerprintSource = image.currentSrc;
+      image.__coverLookupFingerprint = coverLookupPictureFingerprint(image, image.naturalWidth, image.naturalHeight);
+    }
+    if (isSameCoverLookupPicture(fingerprint, image.__coverLookupFingerprint)) {
+      return String(card.getAttribute('data-cover-lookup-item-key') || '');
+    }
+  }
+  return '';
+}
+
 async function addPastedImageToCoverLookup(file) {
   if (window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allows('library.covers.upload')) return;
   if (!(file instanceof Blob) || !String(file.type || '').startsWith('image/')) {
@@ -36514,10 +41308,9 @@ async function addPastedImageToCoverLookup(file) {
   if (Number(file.size || 0) > MAX_COVER_LOOKUP_IMAGE_BYTES) {
     throw new Error('Images must be 32 MB or smaller.');
   }
-  const stagedCount = (Array.isArray(state.coverLookup.modal.pastedImages)
-    ? state.coverLookup.modal.pastedImages.length : 0)
-    + (Array.isArray(state.coverLookup.modal.manualImageAttachments)
-      ? state.coverLookup.modal.manualImageAttachments.length : 0);
+  // PASTED IMAGES are kept by the server (the oldest leaves past 10); this bounds one Extract.
+  const stagedCount = Array.isArray(state.coverLookup.modal.manualImageAttachments)
+    ? state.coverLookup.modal.manualImageAttachments.length : 0;
   if (stagedCount >= MAX_COVER_LOOKUP_STAGED_IMAGES) {
     throw new Error(`You can stage up to ${MAX_COVER_LOOKUP_STAGED_IMAGES} images.`);
   }
@@ -36528,12 +41321,14 @@ async function addPastedImageToCoverLookup(file) {
   const objectUrl = URL.createObjectURL(file);
   let width = 0;
   let height = 0;
+  let fingerprint = null;
   if (typeof createImageBitmap === 'function') {
     let bitmap;
     try {
       bitmap = await createImageBitmap(file);
       width = Number(bitmap?.width || 0) || 0;
       height = Number(bitmap?.height || 0) || 0;
+      fingerprint = coverLookupPictureFingerprint(bitmap, width, height);
     } catch (_error) {
       // The preview remains usable when this browser cannot decode dimensions here.
     } finally {
@@ -36551,6 +41346,7 @@ async function addPastedImageToCoverLookup(file) {
     data_url: dataUrl,
     mime_type: String(file.type || 'image/png').trim() || 'image/png',
     size_bytes: Number(file.size || 0) || 0,
+    fingerprint,
   };
   state.coverLookup.modal.manualImageAttachments = [
     ...(Array.isArray(state.coverLookup.modal.manualImageAttachments)
@@ -36595,6 +41391,8 @@ function removePastedImageFromCoverLookup(imageId) {
   const objectUrl = String(removed.object_url || '').trim();
   if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
   state.coverLookup.modal.pastedImages = items.filter(item => String(item?.id || '') !== id);
+  const albumId = coverLookupAlbumId(state.coverLookup.modal.album);
+  if (removed.stored_id && albumId && typeof fetch === 'function') forgetCoverLookupKeptImage(albumId, removed.stored_id);
   if (String(state.coverLookup.modal.pendingPastedImageId || '') === id) {
     state.coverLookup.modal.pendingPastedImageId = '';
   }
@@ -36620,20 +41418,37 @@ function removeCoverLookupPendingAttachment(imageId) {
 function extractCoverLookupPendingAttachments() {
   const attachments = Array.isArray(state.coverLookup.modal.manualImageAttachments)
     ? state.coverLookup.modal.manualImageAttachments : [];
-  if (!attachments.length) return 0;
+  let matchedCardKey = '';
+  const staged = [];
+  for (const item of attachments) {
+    const stagedCopy = staged.find((earlier) => isSameCoverLookupPicture(item.fingerprint, earlier.fingerprint));
+    const cardKey = stagedCopy ? `pasted:${stagedCopy.id}` : findCoverLookupCardShowing(item.fingerprint);
+    if (!cardKey) {
+      staged.push(item);
+      continue;
+    }
+    // The lookup already shows this picture: point at that card instead of staging a copy.
+    matchedCardKey = cardKey;
+    const objectUrl = String(item.object_url || '').trim();
+    if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl);
+  }
+  if (matchedCardKey) state.coverLookup.modal.suggestedCardKey = matchedCardKey;
   state.coverLookup.modal.pastedImages = [
-    ...attachments,
+    ...staged,
     ...(Array.isArray(state.coverLookup.modal.pastedImages)
       ? state.coverLookup.modal.pastedImages : []),
   ];
   state.coverLookup.modal.manualImageAttachments = [];
-  const taskId = String(state.coverLookup.modal.taskId || '').trim();
-  const task = (state.coverLookup.tasks || []).find(item => String(item?.id || '') === taskId);
-  if (taskId && state.coverLookup.modal.album && isCompletedCoverLookupTask(task)) {
-    markCoverLookupTaskActionTaken(taskId, state.coverLookup.modal.album);
-    renderCoverLookupDrawer({ taskIds: [taskId] });
-  }
-  return attachments.length;
+  keepCoverLookupPastedImages(state.coverLookup.modal.album, staged);
+  return matchedCardKey;
+}
+
+// Owner (sandbox2): after Extract, the gallery scrolls to the card a pasted copy matched.
+function revealCoverLookupCard(cardKey) {
+  if (!cardKey || typeof document === 'undefined') return;
+  const card = Array.from(document.querySelectorAll('#cover-lookup-modal [data-cover-lookup-item-key]'))
+    .find((node) => coverLookupCardKeyMatches(node.getAttribute('data-cover-lookup-item-key'), cardKey));
+  card?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'smooth' });
 }
 
 async function handleCoverLookupClipboardPaste(clipboardData) {
@@ -36663,7 +41478,7 @@ function buildCoverLookupAlbumSubtitleHtml(album) {
     album.album_artist
       ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(album.album_artist)}</span>` : '',
     album.name
-      ? `<button class="cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(album.name)}</button>` : '',
+      ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(album.name)}</button>` : '',
     album.year
       ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(album.year)}</span>` : '',
   ].filter(Boolean).join('<span class="cover-lookup-modal-subtitle-separator" aria-hidden="true"> · </span>');
@@ -36688,38 +41503,26 @@ function openCoverLookupAlbumDetails() {
   );
 }
 
-function buildCoverLookupCurrentReleaseLabel(release) {
-  return [
-    release?.album_artist || '',
-    release?.name || '',
-    release?.year || '',
-    release?.edition || '',
-  ].filter(Boolean).join(' · ');
-}
-
 function buildTrackPathSignature(album) {
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
   return tracks.map((track) => String(track?.path || '')).filter(Boolean).sort().join('::');
 }
 
-function buildRemoteCoverLookupPreviewUrl(url) {
-  const raw = String(url || '').trim();
-  if (!raw) return '';
-  return `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(raw)}`;
-}
-
-function buildRemoteCoverLookupImageUrl(url, key = '') {
+// A card asks for the server's 480 px preview: several providers offer no thumbnail, and their
+// originals reached several megabytes. The lightbox keeps the original.
+function buildRemoteCoverLookupImageUrl(url, key = '', { preview = false } = {}) {
   const raw = String(url || '').trim();
   if (!raw) return '';
   const params = new URLSearchParams({ url: raw });
   if (key) params.set('key', String(key));
+  if (preview) params.set('size', '480');
   return `/utilities/cover-lookup/remote-image?${params.toString()}`;
 }
 
-function buildRemoteCoverLookupDisplayUrl(item, preferredUrl, key = '') {
+function buildRemoteCoverLookupDisplayUrl(item, preferredUrl, key = '', options = {}) {
   const raw = String(preferredUrl || '').trim();
   if (!raw) return '';
-  return buildRemoteCoverLookupImageUrl(raw, key);
+  return buildRemoteCoverLookupImageUrl(raw, key, options);
 }
 
 function buildCoverLookupSearchQuery(album) {
@@ -36751,7 +41554,7 @@ function logCoverLookupTaskDebug(context, task) {
   });
 }
 
-function reconcileCoverLookupRemoteSelection(possibleMatches) {
+function reconcileCoverLookupRemoteSelection(possibleMatches, { suggestFirst = false } = {}) {
   const matches = Array.isArray(possibleMatches) ? possibleMatches : [];
   const selectedRemoteId = String(state.coverLookup.modal.selectedRemoteId || '');
   const selectedMatchExists = selectedRemoteId
@@ -36769,8 +41572,10 @@ function reconcileCoverLookupRemoteSelection(possibleMatches) {
     && String(candidate?.art_kind || 'cover') === 'cover'
     && !Boolean(candidate?.display_only)
   ));
-  if (selectableMatches.length) {
-    state.coverLookup.modal.selectedRemoteId = String(selectableMatches[0].id);
+  // Owner (11-08): nothing is pre-selected. An unsaved automatic pick is only suggested (the green
+  // suggestion frame), so the gallery never shows "Selected" for a cover that is not the album's.
+  if (selectableMatches.length && suggestFirst && !state.coverLookup.modal.suggestedRemoteId) {
+    state.coverLookup.modal.suggestedRemoteId = String(selectableMatches[0].id);
   }
 }
 
@@ -36814,7 +41619,7 @@ function getCoverLookupCandidateSource(task, candidateSnapshot) {
       status: normalizedSnapshot.status,
     } : null;
   }
-  const taskGeneration = String(normalizedTask.id || '').trim();
+  const taskGeneration = String(normalizedTask.search_generation || normalizedTask.id || '').trim();
   const taskCandidates = sanitizeCoverLookupPossibleMatches(normalizedTask.possible_matches);
   const snapshotOwnedByTask = coverLookupCandidateGenerationKey(normalizedSnapshot?.search_generation)
     === coverLookupCandidateGenerationKey(taskGeneration);
@@ -36840,12 +41645,16 @@ function getCoverLookupCandidateSource(task, candidateSnapshot) {
         > coverLookupCandidateTimestamp(normalizedTask.candidate_updated_at)
     )
   ) {
+    const retainedRetry = Number(normalizedTask.retained_candidate_count || 0) > 0
+      && ['pending', 'running'].includes(String(normalizedTask.status || '').trim());
     return {
-      candidates: normalizedSnapshot.candidates,
+      candidates: retainedRetry
+        ? sanitizeCoverLookupPossibleMatches([...taskCandidates, ...normalizedSnapshot.candidates])
+        : normalizedSnapshot.candidates,
       generation: normalizedSnapshot.search_generation,
       bestCandidateId: normalizedSnapshot.best_candidate_id,
       revision: normalizedSnapshot.revision,
-      status: normalizedSnapshot.status,
+      status: retainedRetry ? normalizedTask.status : normalizedSnapshot.status,
     };
   }
   return {
@@ -36855,6 +41664,34 @@ function getCoverLookupCandidateSource(task, candidateSnapshot) {
     revision: Math.max(0, Number(normalizedTask.candidate_revision || 0) || 0),
     status: String(normalizedTask.status || '').trim(),
   };
+}
+
+// The cover a lookup notification shows: its best candidate, or its first cover when the task names none.
+function getCoverLookupShownCandidate(candidates, bestCandidateId) {
+  const covers = (Array.isArray(candidates) ? candidates : [])
+    .filter((candidate) => String(candidate?.art_kind || 'cover').trim() === 'cover');
+  const bestId = String(bestCandidateId || '').trim();
+  return covers.find((candidate) => bestId && String(candidate?.id || '').trim() === bestId) || covers[0] || null;
+}
+
+function coverLookupShortEdge(width, height) {
+  return Math.min(Number(width) || 0, Number(height) || 0);
+}
+
+// INT-028: a cover is suggested only after a recent cover search for this album that the user has not acted
+// on yet (or for an album with no cover at all), and only when it is sharper than the current cover (never
+// the same or a lower resolution).
+function isCoverLookupSuggestable(candidate, { awaitsDecision, currentCoverEdge }) {
+  return Boolean(awaitsDecision && candidate)
+    && String(candidate?.art_kind || 'cover') === 'cover'
+    && !candidate?.display_only
+    && (!currentCoverEdge || coverLookupShortEdge(candidate?.width, candidate?.height) > currentCoverEdge);
+}
+
+// The suggestion both the notification card and Cover Look Up show (the green frame), or null.
+function getCoverLookupSuggestion(candidates, bestCandidateId, rule) {
+  const shown = getCoverLookupShownCandidate(candidates, bestCandidateId);
+  return isCoverLookupSuggestable(shown, rule) ? shown : null;
 }
 
 function coverLookupCandidateTimestamp(value) {
@@ -36928,9 +41765,30 @@ function applyCoverLookupCandidateSource(candidateSource) {
     possibleMatches = previousMatches;
     retainedPreviousMatches = true;
   }
+  // The suggestion is the cover the notification shows: the lookup's best cover, or its first cover when
+  // the task names none. It stays marked whatever the user selects, so it is identifiable in the gallery.
+  const bestCandidateId = String(candidateSource.bestCandidateId || '').trim();
+  const shownCandidateId = String(
+    getCoverLookupShownCandidate(candidateSource.candidates, bestCandidateId)?.id || '',
+  ).trim();
+  const suggestionTask = (state.coverLookup.tasks || []).find((item) => String(item?.id || '') === String(modal.taskId || ''));
+  const activeLocalCover = (modal.localCovers || []).find((cover) => cover?.is_active);
+  const hasCurrentCover = Boolean(activeLocalCover || String(modal.album?.cover_ref || '').trim()
+    || String(modal.album?.remote_cover_url || '').trim());
+  const searchAwaitsDecision = !hasCurrentCover
+    || (Boolean(suggestionTask) && !isActionedCoverLookupNotification(suggestionTask));
+  const suggestionRule = {
+    awaitsDecision: searchAwaitsDecision,
+    currentCoverEdge: coverLookupShortEdge(
+      activeLocalCover?.width ?? modal.album?.local_cover_width,
+      activeLocalCover?.height ?? modal.album?.local_cover_height,
+    ),
+  };
+  const isSelectableSuggestion = (matches, candidateId) => Boolean(candidateId) && matches.some((candidate) => (
+    String(candidate?.id || '') === candidateId && isCoverLookupSuggestable(candidate, suggestionRule)
+  ));
   const hasExplicitRemoteSelection = Boolean(overrideGeneration && overrideCandidateId);
   if (hasExplicitRemoteSelection) {
-    modal.suggestedRemoteId = '';
     const incomingOverride = possibleMatches.find(candidateMatchesOverride);
     const selectedOverride = overrideGeneration !== generation
       ? (retainedOverride || incomingOverride)
@@ -36953,12 +41811,14 @@ function applyCoverLookupCandidateSource(candidateSource) {
       }
     }
     modal.possibleMatches = possibleMatches;
+    modal.suggestedRemoteId = isSelectableSuggestion(possibleMatches, shownCandidateId) ? shownCandidateId : '';
     modal.selectedRemoteId = String(selectedOverride?.id || '');
     return;
   }
   modal.possibleMatches = possibleMatches;
   if (retainedPreviousMatches) {
-    modal.suggestedRemoteId = '';
+    const previousSuggestion = String(modal.suggestedRemoteId || '');
+    modal.suggestedRemoteId = isSelectableSuggestion(possibleMatches, previousSuggestion) ? previousSuggestion : '';
     modal.selectedRemoteId = '';
     return;
   }
@@ -36969,52 +41829,80 @@ function applyCoverLookupCandidateSource(candidateSource) {
     || String(modal.activeLocalSelectionRef || '')
     || String(getCoverLookupActiveLocalRef() || '')
   );
-  const bestCandidateId = String(candidateSource.bestCandidateId || '').trim();
-  const bestCandidateIsSelectable = bestCandidateId && possibleMatches.some((candidate) => (
-    String(candidate?.id || '') === bestCandidateId
-    && String(candidate?.art_kind || 'cover') === 'cover'
-    && !Boolean(candidate?.display_only)
+  const bestCandidateIsSelectable = isSelectableSuggestion(possibleMatches, bestCandidateId);
+  const task = (state.coverLookup.tasks || []).find((item) => (
+    String(item?.id || '') === String(modal.taskId || '')
   ));
+  const hasManualChoice = Boolean(modal.artboxSlot)
+    || modal.album?.cover_selection_origin === 'user'
+    || Boolean(task && isActionedCoverLookupNotification(task))
+    || Boolean(modal.pendingLocalRef || modal.pendingPastedImageId);
+  modal.suggestedRemoteId = isSelectableSuggestion(possibleMatches, shownCandidateId) ? shownCandidateId : '';
   if (hasPendingNonRemoteSelection) {
-    modal.suggestedRemoteId = '';
     modal.selectedRemoteId = '';
     return;
   }
-  if (bestCandidateIsSelectable) {
-    modal.suggestedRemoteId = bestCandidateId;
-    modal.selectedRemoteId = bestCandidateId;
+  // An unchosen cover is only suggested, never pre-selected: the user picks it, then saves.
+  if (bestCandidateIsSelectable && !hasManualChoice) {
+    modal.selectedRemoteId = '';
     return;
   }
-  modal.suggestedRemoteId = '';
-  reconcileCoverLookupRemoteSelection(possibleMatches);
+  reconcileCoverLookupRemoteSelection(possibleMatches, { suggestFirst: !hasManualChoice && searchAwaitsDecision && !hasCurrentCover });
 }
 
-function applyCoverLookupGalleryPayload(gallery) {
+function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true } = {}) {
   if (!gallery || typeof gallery !== 'object') return;
-  cacheCoverLookupGalleryPayload(state.coverLookup.modal.album, gallery);
-  const incomingLocalCovers = Array.isArray(gallery.local_covers) ? gallery.local_covers : [];
-  const savedSource = String(gallery.selected_source_cover_ref || '');
-  const candidates = [...incomingLocalCovers, ...(Array.isArray(gallery.other_art) ? gallery.other_art : [])];
-  const incomingActiveLocalCover = !gallery.remote_cover
-    ? candidates.find(cover => savedSource && String(cover?.candidate_cover_ref || '') === savedSource)
-      || candidates.find(cover => Boolean(cover?.is_active) && cover?.candidate_cover_ref)
-    : null;
-  if (incomingActiveLocalCover) {
-    state.coverLookup.modal.activeLocalSelectionRef = String(incomingActiveLocalCover.candidate_cover_ref);
-    const revision = String(incomingActiveLocalCover.cover_revision || '').trim();
-    if (revision && !state.coverLookup.modal.saving
-        && revision === String(state.coverLookup.modal.album?.cover_revision || '').trim()) {
-      markAlbumCoverRefsFresh([{ cover_ref: incomingActiveLocalCover.candidate_cover_ref, cover_revision: revision }]);
+  gallery = splitCoverLookupLocalArt(
+    reconcileCoverLookupLocalInventory(state.coverLookup.modal.album, gallery, confirmLocalInventory),
+  );
+  if (gallery.album && typeof gallery.album === 'object' && state.coverLookup.modal.album) {
+    const album = state.coverLookup.modal.album;
+    const previousId = String(album.album_id || album.id || '');
+    const currentId = String(gallery.album.album_id || gallery.album.id || '');
+    const previousKey = String(album.key || '');
+    const currentKey = String(gallery.album.key || '');
+    if (currentKey && ((previousId && currentId && previousId !== currentId)
+      || (previousKey && previousKey !== currentKey))) {
+      album.album_ref = currentKey;
     }
+    Object.assign(album, gallery.album);
   }
-  state.coverLookup.modal.remoteCover = gallery.remote_cover && typeof gallery.remote_cover === 'object' ? gallery.remote_cover : null;
-  // The canonical copy is not a second artwork choice when the server verified
-  // an identical source. Keep the real sources visible and the saved source selected.
-  state.coverLookup.modal.localCovers = incomingLocalCovers.filter(cover => !(
-    incomingActiveLocalCover && String(cover?.candidate_cover_ref || '') === String(gallery.active_cover_ref || '')
-    && String(cover?.candidate_cover_ref || '') !== String(incomingActiveLocalCover.candidate_cover_ref)
-  ));
-  state.coverLookup.modal.otherArt = Array.isArray(gallery.other_art) ? gallery.other_art : [];
+  if (Object.prototype.hasOwnProperty.call(gallery, 'local_inventory_pending')) {
+    state.coverLookup.modal.localInventoryPending = Boolean(gallery.local_inventory_pending);
+    state.coverLookup.modal.galleryError = String(gallery.local_inventory_error || '');
+  }
+  if ((gallery.local_inventory_complete !== false || gallery.local_inventory_available) && Array.isArray(gallery.local_covers)) {
+    // A folder being re-indexed after a save or delete still has a listing, with this page's own changes laid
+    // over it; the next opening shows it at once instead of placeholders while the index catches up.
+    cacheCoverLookupGalleryPayload(state.coverLookup.modal.album, gallery);
+    const incomingLocalCovers = Array.isArray(gallery.local_covers) ? gallery.local_covers : [];
+    const savedSource = String(gallery.selected_source_cover_ref || '');
+    const candidates = [...incomingLocalCovers, ...(Array.isArray(gallery.other_art) ? gallery.other_art : [])];
+    const incomingActiveLocalCover = !gallery.remote_cover
+      ? candidates.find(cover => savedSource && String(cover?.candidate_cover_ref || '') === savedSource)
+        || candidates.find(cover => Boolean(cover?.is_active) && cover?.candidate_cover_ref)
+      : null;
+    // UI-14 (owner): the second artbox's lookup keeps its own saved art selected, not the album cover.
+    if (incomingActiveLocalCover && !state.coverLookup.modal.artboxSlot) {
+      state.coverLookup.modal.activeLocalSelectionRef = String(incomingActiveLocalCover.candidate_cover_ref);
+      const revision = String(incomingActiveLocalCover.cover_revision || '').trim();
+      if (revision && !state.coverLookup.modal.saving
+          && revision === String(state.coverLookup.modal.album?.cover_revision || '').trim()) {
+        markAlbumCoverRefsFresh([{ cover_ref: incomingActiveLocalCover.candidate_cover_ref, cover_revision: revision }]);
+      }
+    }
+    // The canonical copy is not a second artwork choice when the server verified
+    // an identical source. Keep the real sources visible and the saved source selected.
+    state.coverLookup.modal.localCovers = incomingLocalCovers.filter(cover => !(
+      incomingActiveLocalCover && String(cover?.candidate_cover_ref || '') === String(gallery.active_cover_ref || '')
+      && String(cover?.candidate_cover_ref || '') !== String(incomingActiveLocalCover.candidate_cover_ref)
+    ));
+    state.coverLookup.modal.otherArt = Array.isArray(gallery.other_art) ? gallery.other_art : [];
+    state.coverLookup.modal.localInventoryLoaded = gallery.local_inventory_complete !== false;
+  }
+  if ('remote_cover' in gallery) state.coverLookup.modal.remoteCover = gallery.remote_cover || null;
+  // B10/UI-2: when the saved cover is a linked remote one, no local file stays selected from an earlier listing.
+  if (gallery.remote_cover && !state.coverLookup.modal.artboxSlot) state.coverLookup.modal.activeLocalSelectionRef = '';
   const task = gallery.task && typeof gallery.task === 'object' ? gallery.task : null;
   const candidateSnapshot = normalizeCoverLookupCandidateSnapshot(gallery.candidate_snapshot);
   state.coverLookup.modal.candidateSnapshot = candidateSnapshot;
@@ -37053,7 +41941,7 @@ function applyCoverLookupGalleryPayload(gallery) {
       && task.possible_matches.length >= possibleMatchCount;
     const candidateSnapshotHydrated = Boolean(candidateSnapshot)
       && coverLookupCandidateGenerationKey(candidateSnapshot.search_generation)
-        === coverLookupCandidateGenerationKey(task.id)
+        === coverLookupCandidateGenerationKey(task.search_generation || task.id)
       && ['completed', 'failed', 'canceled'].includes(String(candidateSnapshot.status || ''))
       && candidateSnapshot.revision > 0;
     const terminalCandidatesPending = ['completed', 'failed', 'canceled'].includes(
@@ -37073,6 +41961,9 @@ async function markCoverLookupAutomaticImprovementSeen(candidateSnapshot) {
   const snapshot = normalizeCoverLookupCandidateSnapshot(candidateSnapshot);
   const album = state.coverLookup.modal.album;
   const session = coverLookupModalSession;
+  const sourceAlbum = state.coverLookup.modal.sourceAlbum || album;
+  const sourceSnapshot = sourceAlbum?.cover_candidate_snapshot;
+  const sourceKey = buildCoverLookupGalleryCacheKey(sourceAlbum);
   const albumSnapshot = album?.cover_candidate_snapshot;
   const modalSnapshot = state.coverLookup.modal.candidateSnapshot;
   const automaticRevision = Math.max(0, Number(snapshot?.automatic_improvement_revision || 0) || 0);
@@ -37087,7 +41978,7 @@ async function markCoverLookupAutomaticImprovementSeen(candidateSnapshot) {
   if (String(state.coverLookup.modal.seenCandidateImprovementToken || '') === seenToken) return;
   state.coverLookup.modal.seenCandidateImprovementToken = seenToken;
   const requestOwner = {};
-  coverLookupSeenRequests.set(album, requestOwner);
+  coverLookupSeenRequests.set(sourceAlbum, requestOwner);
   try {
     const response = await fetch('/utilities/cover-lookup/gallery/mark-seen', {
       method: 'POST',
@@ -37103,16 +41994,23 @@ async function markCoverLookupAutomaticImprovementSeen(candidateSnapshot) {
       seen_automatic_improvement_revision: automaticRevision,
       has_unseen_automatic_improvement: false,
     };
-    const ownsResource = coverLookupSeenRequests.get(album) === requestOwner;
+    const ownsResource = coverLookupSeenRequests.get(sourceAlbum) === requestOwner
+      && sourceAlbum.cover_candidate_snapshot === sourceSnapshot;
     const ownsModal = ownsResource && session === coverLookupModalSession
       && state.coverLookup.modal.album === album
       && state.coverLookup.modal.seenCandidateImprovementToken === seenToken
       && state.coverLookup.modal.candidateSnapshot === modalSnapshot;
     const overlay = getCoverLookupModalElements().overlay;
-    const albumIsOpen = state.coverLookup.modal.album === album && overlay && !overlay.hidden;
+    const albumIsOpen = (state.coverLookup.modal.sourceAlbum || state.coverLookup.modal.album) === sourceAlbum
+      && overlay && !overlay.hidden;
     if (ownsResource && album.cover_candidate_snapshot === albumSnapshot
         && (!albumIsOpen || ownsModal)) {
       album.cover_candidate_snapshot = markedSnapshot;
+      if (sourceAlbum.cover_candidate_snapshot === sourceSnapshot
+          && sourceKey === buildCoverLookupGalleryCacheKey(sourceAlbum)
+          && sourceKey === buildCoverLookupGalleryCacheKey(album)) {
+        sourceAlbum.cover_candidate_snapshot = markedSnapshot;
+      }
     }
     if (!ownsModal) return;
     state.coverLookup.modal.candidateSnapshot = markedSnapshot;
@@ -37124,20 +42022,26 @@ async function markCoverLookupAutomaticImprovementSeen(candidateSnapshot) {
       }
     }
   } catch (error) {
-    if (coverLookupSeenRequests.get(album) === requestOwner
+    if (coverLookupSeenRequests.get(sourceAlbum) === requestOwner
         && session === coverLookupModalSession && state.coverLookup.modal.album === album
         && state.coverLookup.modal.seenCandidateImprovementToken === seenToken) {
       state.coverLookup.modal.seenCandidateImprovementToken = '';
     }
     console.warn('[AlbumHaven][CoverLookup] Failed to mark automatic candidate update as seen.', error);
   } finally {
-    if (coverLookupSeenRequests.get(album) === requestOwner) coverLookupSeenRequests.delete(album);
+    if (coverLookupSeenRequests.get(sourceAlbum) === requestOwner) coverLookupSeenRequests.delete(sourceAlbum);
   }
 }
 
 function getCoverLookupActiveLocalRef() {
-  const retainedRef = String(state.coverLookup.modal.activeLocalSelectionRef || '');
-  if (retainedRef) return retainedRef;
+  // UI-14 (owner, 11-09): the second artbox's lookup starts with only its own saved art selected, never the
+  // album cover.
+  if (state.coverLookup.modal.artboxSlot) {
+    const artwork = typeof getAlbumAdditionalArtwork === 'function' ? getAlbumAdditionalArtwork(state.coverLookup.modal.album) : null;
+    return state.coverLookup.modal.artboxCleared ? '' : String(artwork?.cover_ref || '');
+  }
+  const retainedPath = String(state.coverLookup.modal.activeLocalSelectionRef || '');
+  if (retainedPath) return retainedPath;
   if (state.coverLookup.modal.remoteCover && typeof state.coverLookup.modal.remoteCover === 'object') {
     return '';
   }
@@ -37262,8 +42166,13 @@ function buildTrackModalCoverSourceBadge(source) {
 }
 
 function hasPendingLocalCoverSelection() {
-  const pendingRef = String(state.coverLookup.modal.pendingLocalRef || '');
-  return Boolean(pendingRef && pendingRef !== getCoverLookupActiveLocalRef());
+  const modal = state.coverLookup.modal;
+  const pendingPath = String(modal.pendingLocalRef || '');
+  if (!pendingPath) return false;
+  if (pendingPath !== getCoverLookupActiveLocalRef()) return true;
+  if (modal.fallbackLocalSelectionPending) return true;
+  // Clicking a cover the app applied automatically confirms it as the user's own choice.
+  return !modal.artboxSlot && modal.album?.cover_selection_origin === 'automatic';
 }
 
 function hasPendingPastedCoverSelection() {
@@ -37290,29 +42199,50 @@ function syncCoverLookupManualControlsUi() {
     input.disabled = searchControlsDisabled;
   }
   if (submitButton instanceof HTMLButtonElement) {
-    submitButton.disabled = searchControlsDisabled || !coverLookupHasManualInput();
+    ButtonComponent.setDisabled(submitButton, searchControlsDisabled || !coverLookupHasManualInput());
   }
   if (findBetterButton instanceof HTMLButtonElement) {
-    findBetterButton.disabled = searchControlsDisabled;
+    ButtonComponent.setDisabled(findBetterButton, searchControlsDisabled);
   }
+}
+
+// BUGFIX-22: a remote pick needs no Save only when it already is the art being edited. A lookup's recorded
+// choice is not that: an interrupted save records it without the album ever showing it.
+function isCoverLookupSavedRemoteCover(candidate) {
+  if (!candidate) return false;
+  if (state.coverLookup.modal.artboxSlot) {
+    return typeof isSecondArtboxSavedRemote === 'function' && isSecondArtboxSavedRemote(candidate);
+  }
+  const savedUrl = normalizeCoverLookupCandidateUrl(state.coverLookup.modal.remoteCover?.url).toLowerCase();
+  return Boolean(savedUrl) && [candidate.url, candidate.thumbnail_url]
+    .some((url) => normalizeCoverLookupCandidateUrl(url).toLowerCase() === savedUrl);
 }
 
 function syncCoverLookupSaveButton() {
   const saveButton = document.getElementById('cover-lookup-save-remote-button');
   if (!saveButton) return;
-  const localMutationPending = isCoverLookupLocalMutationPending();
+  const mutationPending = isCoverLookupMutationBlockingControls();
   getCoverLookupModalElements().overlay?.querySelectorAll?.('[data-delete-local-cover]').forEach(button => {
-    button.disabled = localMutationPending;
+    ButtonComponent.setDisabled(button, mutationPending);
   });
   const selectedRemoteId = String(state.coverLookup.modal.selectedRemoteId || '');
   const pendingPastedImageId = String(state.coverLookup.modal.pendingPastedImageId || '');
-  const currentTask = (state.coverLookup.tasks || []).find((item) => String(item?.id || '') === String(state.coverLookup.modal.taskId || '')) || null;
-  const savedRemoteCandidateId = String(currentTask?.selected_candidate_id || '');
-  const hasRemoteSelection = Boolean(selectedRemoteId) && selectedRemoteId !== savedRemoteCandidateId;
+  const selectedRemote = selectedRemoteId
+    ? (state.coverLookup.modal.possibleMatches || []).find((item) => String(item?.id || '') === selectedRemoteId)
+    : null;
+  const hasRemoteSelection = Boolean(selectedRemoteId) && !isCoverLookupSavedRemoteCover(selectedRemote);
   const hasLocalSelection = hasPendingLocalCoverSelection();
-  const hasPastedSelection = Boolean(pendingPastedImageId);
+  // The second artbox takes a local or remote image; staged pasted images save to the album cover only.
+  const hasPastedSelection = Boolean(pendingPastedImageId) && !state.coverLookup.modal.artboxSlot;
   saveButton.hidden = false;
-  saveButton.disabled = localMutationPending || Boolean(state.coverLookup.modal.saving) || !(hasRemoteSelection || hasLocalSelection || hasPastedSelection);
+  const clearsArtbox = Boolean(state.coverLookup.modal.artboxSlot && state.coverLookup.modal.artboxCleared);
+  const fallbackAlreadyApplied = Boolean(
+    state.coverLookup.modal.fallbackLocalSelectionPending && hasLocalSelection,
+  );
+  // The choice already on its way is the cover shown as current, so there is nothing to save.
+  const alreadyBeingSaved = !state.coverLookup.modal.artboxSlot && isCoverLookupMutationPending()
+    && repeatsPendingCoverLookupSave(state.coverLookup.modal.album, getCoverLookupSelectedSaveChoice());
+  ButtonComponent.setDisabled(saveButton, alreadyBeingSaved || (mutationPending && !fallbackAlreadyApplied) || Boolean(state.coverLookup.modal.saving) || !(hasRemoteSelection || hasLocalSelection || hasPastedSelection || clearsArtbox));
   saveButton.textContent = state.coverLookup.modal.saving ? 'Saving…' : 'Save';
 }
 
@@ -37324,9 +42254,36 @@ function isActionedCoverLookupNotification(task) {
   return isCompletedCoverLookupTask(task) && Boolean(task?.notification_action_taken);
 }
 
+// Owner rule: a save looks saved when the server accepts it. Until then the album's cards show the newer
+// picture, so neither that save nor one accepted before it says Art chosen there.
+// Task id -> the unaccepted saves shown on that card: a render looks up, it never scans.
+const coverLookupUnacceptedSaveCards = new Map();
+
+function awaitsCoverLookupSaveAcceptance(task) {
+  return coverLookupUnacceptedSaveCards.has(String(task?.id || ''));
+}
+
+function withholdCoverLookupArtChosen(mutation) {
+  mutation.cardIds = mutation.cardIds || new Set();
+  for (const task of state.coverLookup.tasks || []) {
+    const id = String(task?.id || '');
+    if (!id || !((mutation.taskId && mutation.taskId === id) || coverLookupTaskOwnsAlbum(task, mutation.album))) continue;
+    mutation.cardIds.add(id);
+    coverLookupUnacceptedSaveCards.set(id, (coverLookupUnacceptedSaveCards.get(id) || new Set()).add(mutation));
+  }
+}
+
+function allowCoverLookupArtChosen(mutation) {
+  mutation.cardIds?.forEach((id) => {
+    const saves = coverLookupUnacceptedSaveCards.get(id);
+    saves?.delete(mutation);
+    if (!saves?.size) coverLookupUnacceptedSaveCards.delete(id);
+  });
+}
+
 function isCoverLookupSavePending(task) {
   return ['pending', 'running'].includes(String(task?.status || ''))
-    && String(task?.job_kind || '') === 'save_remote_selection';
+    && String(task?.job_kind || task?.job_contract?.job_kind || '') === 'save_remote_selection';
 }
 
 function isActiveCoverLookupSearchTask(task) {
@@ -37356,9 +42313,10 @@ function syncCoverLookupSelectionUi() {
     const shouldBeActive = !selectedRemoteId && !pendingPastedImageId && (
       pendingLocalRef
         ? localPath === pendingLocalRef
-        : card.hasAttribute('data-cover-lookup-local-active')
+        : card.hasAttribute('data-cover-lookup-local-active') && !state.coverLookup.modal.artboxCleared
     );
     card.classList.toggle('is-active', shouldBeActive);
+    card.classList.toggle('is-suggested', isSuggestedCoverLookupCard('local', localPath));
     if (shouldBeActive) {
       card.setAttribute('data-cover-lookup-local-active', '1');
     } else {
@@ -37379,10 +42337,12 @@ function syncCoverLookupSelectionUi() {
     }
   });
   modal.querySelectorAll('[data-select-remote-cover]').forEach((card) => {
-    const isActive = String(card.getAttribute('data-select-remote-cover') || '') === selectedRemoteId;
-    const isSuggested = isActive
-      && !String(state.coverLookup.modal.remoteSelectionOverrideGeneration || '')
-      && String(card.getAttribute('data-select-remote-cover') || '') === String(state.coverLookup.modal.suggestedRemoteId || '');
+    const cardId = String(card.getAttribute('data-select-remote-cover') || '');
+    const isActive = cardId === selectedRemoteId || (typeof isSecondArtboxSavedRemoteActive === 'function'
+      && isSecondArtboxSavedRemoteActive((state.coverLookup.modal.possibleMatches || []).find((candidate) => String(candidate?.id || '') === cardId)));
+    const suggestedRemoteId = String(state.coverLookup.modal.suggestedRemoteId || '');
+    const isSuggested = Boolean(suggestedRemoteId)
+      && String(card.getAttribute('data-select-remote-cover') || '') === suggestedRemoteId;
     card.classList.toggle('is-active', isActive);
     card.classList.toggle('is-suggested', isSuggested);
     let check = card.querySelector('.cover-lookup-art-check');
@@ -37420,8 +42380,10 @@ function syncCoverLookupSelectionUi() {
     }
   });
   modal.querySelectorAll('[data-select-pasted-cover]').forEach((card) => {
-    const isActive = String(card.getAttribute('data-select-pasted-cover') || '') === pendingPastedImageId;
+    const imageId = String(card.getAttribute('data-select-pasted-cover') || '');
+    const isActive = imageId === pendingPastedImageId;
     card.classList.toggle('is-active', isActive);
+    card.classList.toggle('is-suggested', isSuggestedCoverLookupCard('pasted', imageId));
     let check = card.querySelector('.cover-lookup-art-check');
     if (isActive && !check) {
       check = document.createElement('span');
@@ -37459,7 +42421,7 @@ function refreshCoverLookupAlbumArtwork(originalAlbum, updatedAlbums, options = 
   }
 }
 
-function markTrackModalCoverTransitionPending(album) {
+function markTrackModalCoverTransitionPending(album, optimisticSrc = '') {
   if (typeof document === 'undefined') return false;
   const trackModal = document.getElementById('track-modal');
   if (!trackModal || trackModal.hidden) return false;
@@ -37471,6 +42433,13 @@ function markTrackModalCoverTransitionPending(album) {
   const visual = document.querySelector('#track-modal-cover .track-modal-cover-visual');
   const image = visual?.querySelector?.('img');
   if (!visual || !image) return false;
+  // UI-2 (owner, 11-10): Album Details shows the chosen picture at once, like the gallery, instead of an empty
+  // box until the save finishes; the lookup already loaded this preview.
+  if (optimisticSrc) {
+    image.src = optimisticSrc;
+    return true;
+  }
+  visual.classList?.add('is-loading');
   visual.setAttribute?.('aria-busy', 'true');
   return true;
 }
@@ -37498,16 +42467,33 @@ function syncCoverLookupAlbumReferences(updatedAlbums) {
   if (modalAlbum) {
     const replacement = findCoverLookupAlbumReplacement(modalAlbum, candidates);
     if (replacement) {
-      state.coverLookup.modal.album = replacement;
+      // UI-5 (owner): a chosen split release keeps its identity through task updates.
+      state.coverLookup.modal.album = modalAlbum.identity_resolution === 'album_split_choice'
+        ? { ...replacement, identity_resolution: 'album_split_choice' } : replacement;
     }
   }
+  const taskIds = [];
   state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => {
     const taskAlbum = task && typeof task === 'object' ? task.album_payload : null;
     if (!taskAlbum) return task;
     const replacement = findCoverLookupAlbumReplacement(taskAlbum, candidates);
-    return replacement ? { ...task, album_payload: replacement } : task;
+    if (!replacement) return task;
+    const signature = (typeof getAlbumPathSignature === 'function' ? getAlbumPathSignature(replacement) : '')
+      || `${replacement?.key || ''}::${replacement?.name || ''}::${replacement?.album_artist || ''}`;
+    const optimisticCover = state.coverLookup.optimisticAlbumCovers?.[signature]?.src;
+    const coverUrl = typeof buildAlbumDisplayCoverUrl === 'function'
+      ? String(buildAlbumDisplayCoverUrl(replacement) || '').trim() : '';
+    taskIds.push(String(task.id || ''));
+    return {
+      ...task,
+      album_payload: replacement,
+      current_cover_preview_url: coverUrl,
+      current_user_cover_preview_url: optimisticCover || replacement.cover_selection_origin === 'user'
+        ? coverUrl : '',
+    };
   });
   persistCoverLookupNotificationTasks(state.coverLookup.tasks || []);
+  if (taskIds.length) renderCoverLookupDrawer({ taskIds, preserveInteraction: false });
 }
 
 function clearOptimisticAlbumCovers(updatedAlbums) {
@@ -37520,24 +42506,35 @@ function clearOptimisticAlbumCovers(updatedAlbums) {
   });
 }
 
-function applyOptimisticLocalCoverSelection(album, sourceRef) {
+function applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers = state.coverLookup.modal.localCovers) {
   if (!album) return;
   const normalizedSourceRef = String(sourceRef || '').trim();
   if (!normalizedSourceRef) return;
-  invalidateCoverLookupGalleryCache(album);
-  const selectedCandidate = (state.coverLookup.modal.localCovers || []).find((candidate) => (
+  const selectedCandidate = (listedCovers || []).find((candidate) => (
     String(candidate?.candidate_cover_ref || '').trim() === normalizedSourceRef
   ));
   const signature = getAlbumPathSignature(album)
     || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   if (!signature) return;
-  state.coverLookup.optimisticAlbumCovers[signature] = {
-    src: buildCoverUrl(normalizedSourceRef, {
-      size: 480,
-      revision: selectedCandidate?.cover_revision,
-    }),
-    coverRef: normalizedSourceRef,
-  };
+  // The chosen card's own address (its content hash when known, as buildCoverLookupCard names it), so the
+  // already-open Album Details shows the picture the card already decoded instead of fetching it again. A
+  // non-square image is chosen from the other-art section, which the cover listing does not hold.
+  const shownCard = selectedCandidate || (state.coverLookup.modal.otherArt || []).find((candidate) => (
+    String(candidate?.candidate_cover_ref || '').trim() === normalizedSourceRef
+  ));
+  const src = buildCoverUrl(normalizedSourceRef, {
+    size: 480,
+    revision: localCardImageRevision(shownCard),
+    preferRevision: true,
+  });
+  // A listed card keeps the picture address it already showed (its file does not change), so the reopened
+  // lookup paints its loaded image at once; only a card the listing never had borrows the cover's address.
+  cacheOptimisticLocalCoverGallery(album, selectedCandidate
+    ? { ...selectedCandidate, candidate_cover_ref: normalizedSourceRef }
+    : { candidate_cover_ref: normalizedSourceRef, preview_url: src });
+  state.coverLookup.optimisticAlbumCovers[signature] = { src, coverRef: normalizedSourceRef };
+  if (shownCard && typeof galleryCoverPreviewCache !== 'undefined') galleryCoverPreviewCache.showDecodedAddress(src);
+  return src;
 }
 
 function preloadCoverLookupAlbumImage(album) {
@@ -37664,7 +42661,6 @@ function applyOptimisticRemoteCoverSelection(album, selectedMatch, coverRef) {
   const previewImageUrl = String(selectedMatch?.thumbnail_url || imageUrl || '').trim();
   const previewKey = String(selectedMatch?.id || selectedMatch?.url || '').trim();
   const nextCoverRef = String(coverRef || '').trim();
-  invalidateCoverLookupGalleryCache(album);
   const updatedAlbum = {
     ...album,
     cover_ref: null,
@@ -37694,7 +42690,7 @@ function applyOptimisticRemoteCoverSelection(album, selectedMatch, coverRef) {
   if (!imageUrl) return;
   const signature = getAlbumPathSignature(updatedAlbum) || `${updatedAlbum?.key || ''}::${updatedAlbum?.name || ''}::${updatedAlbum?.album_artist || ''}`;
   state.coverLookup.optimisticAlbumCovers[signature] = {
-    src: buildRemoteCoverLookupDisplayUrl(selectedMatch, previewImageUrl, previewKey),
+    src: buildRemoteCoverLookupDisplayUrl(selectedMatch, previewImageUrl, previewKey, { preview: true }),
     coverRef: nextCoverRef,
   };
   syncCoverLookupAlbumReferences([updatedAlbum]);
@@ -37704,9 +42700,8 @@ function applyOptimisticRemoteCoverSelection(album, selectedMatch, coverRef) {
 
 function applyOptimisticPastedCoverSelection(album, pastedItem) {
   if (!album || !pastedItem) return;
-  const imageUrl = String(pastedItem?.data_url || pastedItem?.preview_url || '').trim();
+  const imageUrl = coverLookupPastedImageUrl(pastedItem);
   if (!imageUrl) return;
-  invalidateCoverLookupGalleryCache(album);
   const updatedAlbum = {
     ...album,
     cover_ref: String(album?.cover_ref || '').trim() || null,
@@ -37971,10 +42966,27 @@ function captureCoverLookupDrawerScrollAnchor(body) {
   return taskId && taskRect ? { taskId, offset: Number(taskRect.top || 0) - Number(bodyRect.top || 0) } : null;
 }
 
+function findCoverLookupDrawerTaskOpener(body, taskId) {
+  return Array.from(body.querySelectorAll?.('[data-open-cover-lookup-task]') || [])
+    .find((element) => String(element.getAttribute?.('data-open-cover-lookup-task') || '') === taskId);
+}
+
+function captureCoverLookupDrawerFocusedTaskId(body) {
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!active || !body?.contains?.(active)) return '';
+  return String(active.getAttribute?.('data-open-cover-lookup-task') || '');
+}
+
+// Rendering detaches or rebuilds the focused opener, which drops focus to the page. Give it back to that
+// task only: never over another element's focus, never to another task, and without scrolling to it.
+function restoreCoverLookupDrawerTaskFocus(body, taskId) {
+  if (!taskId || (document.activeElement && document.activeElement !== document.body)) return;
+  findCoverLookupDrawerTaskOpener(body, taskId)?.focus?.({ preventScroll: true });
+}
+
 function restoreCoverLookupDrawerScrollAnchor(body, anchor) {
   if (!body || !anchor?.taskId) return false;
-  const task = Array.from(body.querySelectorAll?.('[data-open-cover-lookup-task]') || [])
-    .find((element) => String(element.getAttribute?.('data-open-cover-lookup-task') || '') === anchor.taskId);
+  const task = findCoverLookupDrawerTaskOpener(body, anchor.taskId);
   const bodyRect = body.getBoundingClientRect?.();
   const taskRect = task?.getBoundingClientRect?.();
   if (!bodyRect || !taskRect) return false;
@@ -38220,11 +43232,14 @@ function renderCoverLookupDrawer({
   const terminalCount = hasAuthoritativeCounts
     ? Math.max(Number(counts.finished_count || 0), loadedTerminalCount)
     : loadedTerminalCount;
-  const badgeCount = hasAuthoritativeCounts
+  // A preview move that needs the server owner counts as one more notification (owner, 11-10).
+  const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
+  const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
-    : tasks.length;
+    : tasks.length) + attentionCount;
   if (summary) {
     summary.textContent = [
+      attentionCount ? 'Needs your attention' : '',
       activeCount ? `${activeCount} active` : '',
       terminalCount ? `${terminalCount} finished` : '',
     ].filter(Boolean).join(' · ') || 'No activity';
@@ -38293,11 +43308,13 @@ function renderCoverLookupDrawer({
 }
 
 // Renders only the visible task window and its spacers.
-function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = []) {
+function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = [], capturedAnchor) {
   const restoreScrollTop = body.innerHTML
     ? Number(body.scrollTop || 0)
     : Number(state.coverLookup.drawerScrollTop || 0);
-  const scrollAnchor = taskIds.length ? null : captureCoverLookupDrawerScrollAnchor(body);
+  let scrollAnchor = capturedAnchor;
+  if (taskIds.length) scrollAnchor = null;
+  else if (scrollAnchor === undefined) scrollAnchor = captureCoverLookupDrawerScrollAnchor(body);
   const renderWindow = getCoverLookupTaskRenderWindow(tasks, body, scrollAnchor);
   state.coverLookup.taskRenderWindowStart = renderWindow.start;
   const visibleTasks = tasks.slice(renderWindow.start, renderWindow.end);
@@ -38307,14 +43324,14 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = []) {
     const status = String(task?.status || '');
     const isCompleted = isCompletedCoverLookupTask(task);
     const isNoResult = status === 'completed' && String(task?.result_kind || '') === 'no-results';
-    const artChosen = isActionedCoverLookupNotification(task);
+    const artChosen = isActionedCoverLookupNotification(task) && !awaitsCoverLookupSaveAcceptance(task);
     const foundCount = Number.isFinite(Number(task?.possible_match_count))
       ? Math.max(0, Number(task.possible_match_count))
       : Array.isArray(task?.possible_matches)
         ? task.possible_matches.filter(isSelectableRemoteCoverCandidate).length
         : 0;
     const statusLabel = savePending
-      ? 'Saving art…'
+      ? 'Downloading'
       : artChosen
       ? 'Art chosen'
       : status === 'failed'
@@ -38356,30 +43373,23 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = []) {
       : '';
     const currentUserCoverUrl = String(task?.current_user_cover_preview_url || '').trim()
       || payloadUserCoverUrl;
-    const possibleMatches = Array.isArray(task?.possible_matches) ? task.possible_matches : [];
-    const bestCandidateId = String(task?.best_candidate_id || '').trim();
-    const bestCandidate = possibleMatches.find((candidate) => (
-      String(candidate?.id || '').trim() === bestCandidateId
-      && String(candidate?.art_kind || 'cover').trim() === 'cover'
-    )) || possibleMatches.find((candidate) => (
-      String(candidate?.art_kind || 'cover').trim() === 'cover'
-    ));
-    const bestCandidatePreviewUrl = String(
-      task?.best_candidate_preview_url
-      || bestCandidate?.thumbnail_url
-      || bestCandidate?.preview_url
-      || bestCandidate?.url
-      || '',
-    ).trim();
-    const bestCandidateCoverUrl = buildRemoteCoverLookupImageUrl(
-      bestCandidatePreviewUrl,
-      bestCandidateId || bestCandidate?.id || '',
-    );
-    const coverUrl = currentUserCoverUrl
-      || bestCandidateCoverUrl
-      || String(task?.current_cover_preview_url || '').trim();
+    const currentCoverUrl = currentUserCoverUrl || String(task?.current_cover_preview_url || '').trim();
+    // A summary names only the candidate it shows; a full task lists them all.
+    const candidates = Array.isArray(task?.possible_matches) && task.possible_matches.length
+      ? task.possible_matches
+      : [task?.best_candidate].filter(Boolean);
+    const suggestion = !savePending && getCoverLookupSuggestion(candidates, task?.best_candidate_id, {
+      awaitsDecision: !currentCoverUrl || !isActionedCoverLookupNotification(task),
+      currentCoverEdge: coverLookupShortEdge(task?.current_cover_width, task?.current_cover_height),
+    });
+    const suggestionUrl = suggestion ? buildRemoteCoverLookupImageUrl(
+      suggestion.thumbnail_url || suggestion.preview_url || suggestion.url,
+      suggestion.id,
+      { preview: true },
+    ) : '';
+    const coverUrl = suggestionUrl || currentCoverUrl;
     const coverMarkup = coverUrl
-      ? `<img class="cover-lookup-task-cover" src="${escapeHtml(coverUrl)}" alt="" loading="lazy" decoding="async">`
+      ? `<img class="cover-lookup-task-cover" data-gallery-cover-src="${escapeHtml(coverUrl)}" data-production-cover-src="${escapeHtml(coverUrl)}" alt="" decoding="async">`
       : '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>';
     return `
       <div class="cover-lookup-task-card ${taskStateClass}">
@@ -38430,27 +43440,35 @@ function renderCoverLookupDrawerTaskWindow(body, tasks, taskIds = []) {
   }).join('');
   const topSpacerHeight = renderWindow.start * renderWindow.rowHeight;
   const bottomSpacerHeight = (tasks.length - renderWindow.end) * renderWindow.rowHeight;
+  const focusedTaskId = captureCoverLookupDrawerFocusedTaskId(body);
   replaceCoverLookupDrawerMarkup(body, `
     <div class="cover-lookup-task-spacer" aria-hidden="true" style="height:${topSpacerHeight}px"></div>
     ${taskMarkup}
     <div class="cover-lookup-task-spacer" aria-hidden="true" style="height:${bottomSpacerHeight}px"></div>
   `, taskIds);
+  body.querySelectorAll?.('img[data-gallery-cover-src]').forEach((image) => {
+    const source = image.getAttribute('data-gallery-cover-src');
+    if (source && typeof loadGalleryCoverPreviewImage === 'function') {
+      void loadGalleryCoverPreviewImage(image, source);
+    }
+  });
   if (!restoreCoverLookupDrawerScrollAnchor(body, scrollAnchor)) {
     body.scrollTop = Math.max(0, restoreScrollTop);
   }
+  restoreCoverLookupDrawerTaskFocus(body, focusedTaskId);
   return visibleTasks;
 }
 
 // Scrolling moves only the task window; the counts, timers, and the other
 // tasks' terminal signatures cannot change, so they are not recomputed.
-function renderCoverLookupDrawerScrollWindow() {
+function renderCoverLookupDrawerScrollWindow(capturedAnchor) {
   const body = document.getElementById('cover-lookup-drawer-body');
   const tasks = state.coverLookup.tasks;
   if (!body || !state.coverLookup.drawerOpen || !Array.isArray(tasks) || !tasks.length) {
     renderCoverLookupDrawer({ preserveInteraction: false });
     return;
   }
-  const visibleTasks = renderCoverLookupDrawerTaskWindow(body, tasks);
+  const visibleTasks = renderCoverLookupDrawerTaskWindow(body, tasks, [], capturedAnchor);
   state.coverLookup.drawerRenderedTerminalSignatures = Object.assign(
     state.coverLookup.drawerRenderedTerminalSignatures || {},
     buildCoverLookupDrawerTerminalSignatures(visibleTasks),
@@ -38569,38 +43587,59 @@ function scheduleDeferredCoverLookupPreviews(root) {
   window.setTimeout?.(release, 500);
 }
 
+// Cards are identified by opaque references, which compare exactly (never case-folded like paths).
+function coverLookupLocalPathMatches(left, right) {
+  return String(left || '') === String(right || '');
+}
+
+// Owner (2026-11-15): selecting or deleting a card never reloads the others. A card's image address follows
+// its file's content hash, not whether it is the selected cover, so a selection change keeps every image.
+function localCardImageRevision(item) {
+  return item?.sha256 || item?.cover_revision || undefined;
+}
+
+// The art card's delete control, shared by local art and staged pasted images.
+function buildCoverLookupArtDeleteButton(actionAttribute, label) {
+  return `<button class="cover-lookup-art-delete" type="button" ${actionAttribute} aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></button>`;
+}
+
 function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = false) {
   const resolution = item?.resolution || ((item?.width && item?.height) ? `${item.width}x${item.height}` : 'Unknown');
   const isRemoteKind = kind === 'remote' || kind === 'saved-remote';
   const isPastedKind = kind === 'pasted';
   const isOtherRemoteArt = isRemoteKind && String(item?.art_kind || 'cover') !== 'cover';
   const isSelectableOtherRemoteArt = isOtherRemoteArt && isSelectableRemoteCoverCandidate(item);
-  const previewFallbackImageUrl = '/static/images/remote-preview-unavailable.png';
+  const inFirstArtbox = typeof isCoverLookupItemInFirstArtbox === 'function' && isCoverLookupItemInFirstArtbox(item, kind);
+  // UI-14 (owner): in the album cover's Cover Look Up, the second artbox's art is dimmed and cannot be chosen.
+  const inSecondArtbox = !inFirstArtbox && typeof isCoverLookupItemInSecondArtbox === 'function' && isCoverLookupItemInSecondArtbox(item, kind);
+  const inOtherArtbox = inFirstArtbox || inSecondArtbox;
+  const previewFallbackImageUrl = '/static/images/remote-preview-unavailable-card.webp';
   const sourceBadge = buildRemoteCoverSourceBadge(item?.source);
   const remoteSourceLabel = getRemoteCoverSourceLabel(item?.source, item?.source_label);
   const imageUrl = kind === 'remote'
-    ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', item?.id || item?.url || '')
+    ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', item?.id || item?.url || '', { preview: true })
     : kind === 'saved-remote'
-      ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', `saved:${item?.id || item?.url || ''}`)
+      ? buildRemoteCoverLookupDisplayUrl(item, item?.thumbnail_url || item?.url || '', `saved:${item?.id || item?.url || ''}`, { preview: true })
       : kind === 'pasted'
-        ? String(item?.object_url || item?.data_url || '').trim()
-      : buildCoverUrl(item?.candidate_cover_ref || '', {
+        ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
+      : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', {
         size: 480,
-        revision: item?.cover_revision,
+        revision: localCardImageRevision(item),
+        preferRevision: true,
       });
   const fullImageUrl = kind === 'remote'
     ? buildRemoteCoverLookupDisplayUrl(item, item?.url || item?.thumbnail_url || '', `full:${item?.id || item?.url || ''}`)
     : kind === 'saved-remote'
       ? buildRemoteCoverLookupDisplayUrl(item, item?.url || item?.thumbnail_url || '', `full:saved:${item?.id || item?.url || ''}`)
       : kind === 'pasted'
-        ? String(item?.object_url || item?.data_url || '').trim()
-      : buildCoverUrl(item?.candidate_cover_ref || '', { revision: item?.cover_revision });
-  const isActive = kind === 'local'
+        ? String(item?.object_url || coverLookupPastedImageUrl(item)).trim()
+      : String(item?.preview_url || '').trim() || buildCoverUrl(item?.candidate_cover_ref || '', { revision: localCardImageRevision(item), preferRevision: true });
+  const isActive = !inOtherArtbox && (kind === 'local'
     ? (!state.coverLookup.modal.selectedRemoteId && (
       String(state.coverLookup.modal.pendingLocalRef || '')
-        ? String(state.coverLookup.modal.pendingLocalRef || '') === String(item?.candidate_cover_ref || '')
+        ? coverLookupLocalPathMatches(state.coverLookup.modal.pendingLocalRef, item?.candidate_cover_ref)
         : !String(state.coverLookup.modal.pendingPastedImageId || '')
-          && String(item?.candidate_cover_ref || '') === getCoverLookupActiveLocalRef()
+          && coverLookupLocalPathMatches(item?.candidate_cover_ref, getCoverLookupActiveLocalRef())
     ))
     : kind === 'pasted'
       ? (!String(state.coverLookup.modal.selectedRemoteId || '') && !String(state.coverLookup.modal.pendingLocalRef || '') && state.coverLookup.modal.pendingPastedImageId === String(item?.id || ''))
@@ -38610,12 +43649,17 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
         && !String(state.coverLookup.modal.pendingLocalRef || '')
         && !String(state.coverLookup.modal.pendingPastedImageId || '')
         && !String(state.coverLookup.modal.activeLocalSelectionRef || '')
+        // UI-3 (owner): the selection never moves on its own. Until LOCAL has loaded, nothing reads "Selected";
+        // then an active local file wins and the linked remote cover is selected only when none is.
+        && state.coverLookup.modal.localInventoryLoaded === true
       )
       : ((!isOtherRemoteArt || isSelectableOtherRemoteArt)
-        && state.coverLookup.modal.selectedRemoteId === String(item?.id || ''));
-  const isSuggested = kind === 'remote'
-    && isActive
-    && !String(state.coverLookup.modal.remoteSelectionOverrideGeneration || '')
+        && (state.coverLookup.modal.selectedRemoteId === String(item?.id || '')
+          || (typeof isSecondArtboxSavedRemoteActive === 'function' && isSecondArtboxSavedRemoteActive(item)))));
+  const isSuggested = kind === 'local' || kind === 'pasted'
+    ? isSuggestedCoverLookupCard(kind, kind === 'local' ? item?.candidate_cover_ref : item?.id)
+    : kind === 'remote'
+    && Boolean(String(state.coverLookup.modal.suggestedRemoteId || ''))
     && String(item?.id || '') === String(state.coverLookup.modal.suggestedRemoteId || '');
   const itemIdentity = kind === 'local'
     ? String(item?.candidate_cover_ref || '')
@@ -38626,7 +43670,7 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
     ? `data-cover-lookup-item-key="${escapeHtml(`${kind}:${itemIdentity}`)}"`
     : '';
   const otherRemoteArtAttr = isOtherRemoteArt ? 'data-cover-lookup-other-remote-art="1"' : '';
-  const selectAttr = isOtherRemoteArt && !isSelectableOtherRemoteArt
+  const selectAttr = inOtherArtbox || (isOtherRemoteArt && !isSelectableOtherRemoteArt)
     ? ''
     : kind === 'pasted'
     ? `data-select-pasted-cover="${escapeHtml(item.id || '')}"`
@@ -38651,10 +43695,15 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   const previewSourceAttr = kind === 'remote' && !prioritizeRemotePreview
     ? `data-cover-lookup-deferred-src="${escapeHtml(imageUrl)}"`
     : `src="${escapeHtml(imageUrl)}"`;
-  const actionLabel = kind === 'saved-remote'
+  const actionLabel = inFirstArtbox ? 'In the first artbox' : inSecondArtbox ? 'In the second artbox' : kind === 'saved-remote'
     ? (isActive ? 'Selected' : 'Linked remote cover')
     : (isActive ? 'Selected' : 'Select');
-  const roleAttr = isOtherRemoteArt && !isSelectableOtherRemoteArt
+  // UI-14 (owner): hovering art held by the second artbox says how to free it.
+  const roleAttr = inSecondArtbox
+    ? 'role="group" aria-disabled="true" title="Deselect cover in the second artbox first"'
+    : inOtherArtbox
+    ? 'role="group" aria-disabled="true"'
+    : isOtherRemoteArt && !isSelectableOtherRemoteArt
     ? 'role="group"'
     : 'role="button" tabindex="0"';
   const fallbackPreviewHtml = `
@@ -38664,24 +43713,24 @@ function buildCoverLookupCard(item, kind = 'local', prioritizeRemotePreview = fa
   `;
   return `
     <div class="cover-lookup-art-card-shell">
-      <div class="cover-lookup-art-card ${isActive ? 'is-active' : ''} ${isSuggested ? 'is-suggested' : ''} ${isOtherRemoteArt && !isSelectableOtherRemoteArt ? 'is-preview-only' : ''}" ${roleAttr} ${selectAttr} ${otherRemoteArtAttr} ${itemKeyAttr} ${localActiveAttr} ${lightboxDataAttrs}>
-        <span class="cover-lookup-art-preview">
+      <div class="cover-lookup-art-card ${isActive ? 'is-active' : ''} ${isSuggested ? 'is-suggested' : ''} ${inOtherArtbox ? 'is-disabled' : ''} ${isOtherRemoteArt && !isSelectableOtherRemoteArt ? 'is-preview-only' : ''}" ${roleAttr} ${selectAttr} ${otherRemoteArtAttr} ${itemKeyAttr} ${localActiveAttr} ${lightboxDataAttrs}>
+        <span class="cover-lookup-art-preview${imageUrl ? ' is-loading' : ''}" aria-busy="${Boolean(imageUrl)}">
           ${fallbackPreviewHtml}
-        ${imageUrl ? `<img class="cover-lookup-art-preview-image" ${previewSourceAttr} alt="${previewAlt}" ${previewLoadingAttrs} decoding="async" onload="this.closest('.cover-lookup-art-preview')?.classList.remove('has-load-error');" onerror="this.style.display='none'; this.removeAttribute('src'); var preview=this.parentElement; if(preview){ preview.classList.add('has-load-error'); }">` : ''}
+        ${imageUrl ? `<img class="cover-lookup-art-preview-image" ${previewSourceAttr} alt="${previewAlt}" ${previewLoadingAttrs} decoding="async" onload="var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.remove('has-load-error'); preview.setAttribute('aria-busy', 'false'); }" onerror="this.style.display='none'; this.removeAttribute('src'); var preview=this.parentElement; if(preview){ preview.classList.remove('is-loading'); preview.classList.add('has-load-error'); preview.setAttribute('aria-busy', 'false'); }">` : ''}
           <button class="cover-lookup-art-preview-button" type="button" ${previewAttrs} aria-label="${previewButtonLabel}">
             <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
               <path d="M10.5 4a6.5 6.5 0 1 0 4.07 11.57l4.43 4.43 1.41-1.41-4.43-4.43A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm-.75 1.75h1.5v2h2v1.5h-2v2h-1.5v-2h-2v-1.5h2v-2Z" fill="currentColor"></path>
             </svg>
           </button>
           ${isActive ? '<span class="cover-lookup-art-check">&#10003;</span>' : ''}
-          ${kind === 'local' ? `<button class="cover-lookup-art-delete" type="button" data-delete-local-cover="${escapeHtml(item.candidate_cover_ref || '')}" aria-label="Delete local cover art">&#128465;</button>` : ''}
-          ${isPastedKind ? `<button class="cover-lookup-art-delete" type="button" data-remove-pasted-cover="${escapeHtml(item.id || '')}" aria-label="Remove staged image">&#10005;</button>` : ''}
+          ${kind === 'local' ? buildCoverLookupArtDeleteButton(`data-delete-local-cover="${escapeHtml(item.candidate_cover_ref || '')}"`, 'Delete local cover art') : ''}
+          ${isPastedKind ? buildCoverLookupArtDeleteButton(`data-remove-pasted-cover="${escapeHtml(item.id || '')}"`, 'Remove staged image') : ''}
         </span>
         <span class="cover-lookup-art-meta">
           <span class="cover-lookup-art-name">${escapeHtml(item.relative_path || item.filename || item.album || (isPastedKind ? 'Pasted image' : 'Cover art'))}</span>
           <span class="cover-lookup-art-resolution">${escapeHtml(resolution)}</span>
           ${isRemoteKind ? `<span class="cover-lookup-art-source-row">${sourceBadge}<span class="cover-lookup-art-source">${escapeHtml(remoteSourceLabel)}</span></span>` : ''}
-          ${isOtherRemoteArt && !isSelectableOtherRemoteArt ? '' : `<span class="cover-lookup-art-action-label">${actionLabel}</span>`}
+          ${isOtherRemoteArt && !isSelectableOtherRemoteArt && !inOtherArtbox ? '' : `<span class="cover-lookup-art-action-label">${actionLabel}</span>`}
         </span>
       </div>
     </div>
@@ -38749,6 +43798,7 @@ function buildCoverLookupPossibleMatchesMarkup(possibleMatches) {
   }).join('');
 }
 
+
 function captureCoverLookupModalScrollAnchor(body) {
   if (!body) return null;
   const scrollTop = Number(body.scrollTop || 0);
@@ -38794,54 +43844,103 @@ function restoreCoverLookupModalScrollAnchor(body, snapshot) {
   );
 }
 
+function coverLookupPatchKey(node) {
+  if (node.nodeType !== 1) return '';
+  const own = node.getAttribute('data-cover-lookup-item-key');
+  if (own) return `card:${own}`;
+  const shellKey = node.classList.contains('cover-lookup-art-card-shell')
+    && node.firstElementChild?.getAttribute('data-cover-lookup-item-key');
+  return shellKey ? `shell:${shellKey}` : '';
+}
+
+// Keep only a decoded image; deferred, loading, and failed nodes may never recover.
+function keepsDecodedCoverLookupPreview(current, next) {
+  const previewSource = (image) => image.getAttribute('data-cover-lookup-deferred-src') || image.getAttribute('src') || '';
+  return !current.hasAttribute('data-cover-lookup-deferred-src') && current.complete && current.naturalWidth > 0
+    && previewSource(current) === previewSource(next);
+}
+
+// `shown` holds every keyed card and shell of the whole render, so a card whose gallery moved (a progress block or
+// a provider group appearing ahead of it, or its group run splitting) is moved, not rebuilt (FTC-COVERS-017, 036).
+function patchCoverLookupChildren(parent, incomingParent, shown) {
+  let cursor = parent.firstChild;
+  Array.from(incomingParent.childNodes).forEach((next) => {
+    const key = coverLookupPatchKey(next);
+    const current = key ? shown.get(key) : cursor;
+    shown.delete(key);
+    const reusable = current && current.nodeName === next.nodeName && coverLookupPatchKey(current) === key
+      && !(next.classList?.contains('cover-lookup-art-preview-image') && !keepsDecodedCoverLookupPreview(current, next));
+    if (!reusable && !key && next.querySelector?.('[data-cover-lookup-item-key]')) {
+      // A new container (such as a provider group's gallery) still takes the shown cards it lists.
+      const container = parent.insertBefore(next.cloneNode(false), cursor);
+      patchCoverLookupChildren(container, next, shown);
+      return;
+    }
+    if (!reusable) {
+      parent.insertBefore(next, cursor);
+      return;
+    }
+    if (current === cursor) cursor = cursor.nextSibling;
+    else parent.insertBefore(current, cursor);
+    patchCoverLookupNode(current, next, shown);
+  });
+  while (cursor) {
+    const stale = cursor;
+    cursor = cursor.nextSibling;
+    stale.remove();
+  }
+}
+
+function patchCoverLookupNode(current, next, shown) {
+  if (current.nodeType !== 1) {
+    if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+    return;
+  }
+  if (next.classList.contains('cover-lookup-art-preview-image')) {
+    current.parentElement.classList.remove('is-loading');
+    current.parentElement.setAttribute('aria-busy', 'false');
+    return;
+  }
+  if (current.hasAttribute('data-cover-lookup-item-key')) {
+    const markup = next.outerHTML;
+    if (current.__coverLookupCardMarkup === markup) return;
+    current.__coverLookupCardMarkup = markup;
+  }
+  Array.from(current.attributes).forEach(({ name }) => {
+    if (!next.hasAttribute(name)) current.removeAttribute(name);
+  });
+  Array.from(next.attributes).forEach(({ name, value }) => {
+    if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+  });
+  patchCoverLookupChildren(current, next, shown);
+}
+
 function replaceCoverLookupModalMarkup(body, markup) {
-  const retainedCards = new Map();
+  // Identical renders must not touch the DOM: rebuilding hovered cards restarts their transitions
+  // and swallows the first click on controls such as the zoom button.
+  if (body.__coverLookupMarkup === markup && body.firstElementChild
+    && body.__coverLookupFirstElement === body.firstElementChild) return;
+  if (body.firstChild) {
+    // Candidate polls land several times a second while a search runs. Patch the shown nodes by card key so a
+    // pressed card stays mounted (Chromium drops a click whose press target was detached) and decoded previews
+    // never reload.
+    const incoming = document.createElement('template');
+    incoming.innerHTML = markup;
+    const shown = new Map();
+    body.querySelectorAll('[data-cover-lookup-item-key]').forEach((card) => {
+      shown.set(coverLookupPatchKey(card), card);
+      const shellKey = coverLookupPatchKey(card.parentElement);
+      if (shellKey) shown.set(shellKey, card.parentElement);
+    });
+    patchCoverLookupChildren(body, incoming.content, shown);
+  } else {
+    body.innerHTML = markup;
+  }
   body.querySelectorAll?.('[data-cover-lookup-item-key]').forEach((card) => {
-    const key = String(card.getAttribute?.('data-cover-lookup-item-key') || '');
-    if (key) retainedCards.set(key, card);
+    if (!card.__coverLookupCardMarkup) card.__coverLookupCardMarkup = String(card.outerHTML || '');
   });
-  body.innerHTML = markup;
-  body.querySelectorAll?.('[data-cover-lookup-item-key]').forEach((card) => {
-    const key = String(card.getAttribute?.('data-cover-lookup-item-key') || '');
-    const retained = retainedCards.get(key);
-    if (!retained || typeof card.replaceWith !== 'function') return;
-    const retainedImage = retained.querySelector?.('img.cover-lookup-art-preview-image');
-    const incomingImage = card.querySelector?.('img.cover-lookup-art-preview-image');
-    const previewSource = (image) => String(
-      image?.getAttribute?.('data-cover-lookup-deferred-src')
-      || image?.getAttribute?.('src')
-      || '',
-    );
-    // Keep only a decoded image; deferred, loading, and failed nodes may never recover.
-    if (
-      retainedImage
-      && incomingImage
-      && !retainedImage.hasAttribute?.('data-cover-lookup-deferred-src')
-      && retainedImage.complete === true
-      && Number(retainedImage.naturalWidth || 0) > 0
-      && previewSource(retainedImage) === previewSource(incomingImage)
-      && typeof incomingImage.replaceWith === 'function'
-    ) {
-      incomingImage.replaceWith(retainedImage);
-    }
-    if (retained.attributes && card.attributes) {
-      const incomingAttributeNames = new Set(
-        Array.from(card.attributes).map((attribute) => attribute.name),
-      );
-      Array.from(retained.attributes).forEach((attribute) => {
-        if (!incomingAttributeNames.has(attribute.name)) retained.removeAttribute(attribute.name);
-      });
-      Array.from(card.attributes).forEach((attribute) => {
-        retained.setAttribute(attribute.name, attribute.value);
-      });
-    }
-    if (typeof retained.replaceChildren === 'function' && card.childNodes) {
-      retained.replaceChildren(...Array.from(card.childNodes));
-    } else if ('innerHTML' in retained && 'innerHTML' in card) {
-      retained.innerHTML = card.innerHTML;
-    }
-    card.replaceWith(retained);
-  });
+  body.__coverLookupMarkup = markup;
+  body.__coverLookupFirstElement = body.firstElementChild;
 }
 
 function formatCoverLookupImageCount(count) {
@@ -38849,11 +43948,18 @@ function formatCoverLookupImageCount(count) {
   return `${safeCount} ${safeCount === 1 ? 'image' : 'images'}`;
 }
 
-function buildCoverLookupGalleryLoadingCards(section, count) {
-  return Array.from({ length: Math.max(0, Number(count || 0) || 0) }, () => `
+// BUGFIX-19 (owner): the album's selected cover is known before the folder listing, so its card shows
+// that picture at once while the rest are still placeholders.
+function buildCoverLookupSelectedCoverPreviewUrl(album) {
+  const coverRef = String(album?.cover_ref || '').trim();
+  return coverRef ? buildCoverUrl(coverRef, { size: 480, revision: albumCoverUrlRevision(album) }) : '';
+}
+
+function buildCoverLookupGalleryLoadingCards(section, count, firstPreviewUrl = '') {
+  return Array.from({ length: Math.max(0, Number(count || 0) || 0) }, (_, index) => `
     <div class="cover-lookup-art-card-shell is-loading" data-cover-lookup-loading-section="${section}" aria-hidden="true">
       <div class="cover-lookup-art-card">
-        <span class="cover-lookup-art-preview"></span>
+        <span class="cover-lookup-art-preview">${index === 0 && firstPreviewUrl ? `<img class="cover-lookup-art-preview-image" src="${escapeHtml(firstPreviewUrl)}" alt="" decoding="async">` : ''}</span>
         <span class="cover-lookup-task-loading-line is-title"></span>
         <span class="cover-lookup-task-loading-line"></span>
       </div>
@@ -38871,35 +43977,34 @@ function buildCoverLookupGalleryLoadingMarkup(modalState) {
       String(candidate?.thumbnail_url || candidate?.url || '').trim()
     ))
     : [];
+  // FTC-COVERS-062 (BUGFIX-19): cached candidates already show in their final place under POSSIBLE MATCHES, so
+  // REMOTE holds placeholders only for the saved remote cover and for candidates not known yet.
   const remoteCount = Math.max(
     Number(modalState?.expectedRemoteCount || 0) || 0,
     Array.isArray(modalState?.possibleMatches) ? modalState.possibleMatches.length : 0,
-  ) + savedRemoteCount;
-  const section = (title, key, count, cards = '') => count > 0 ? `
+  ) + savedRemoteCount - cachedRemoteCandidates.length;
+  const section = (title, key, count) => count > 0 ? `
     <section class="cover-lookup-section">
       <h4 class="cover-lookup-section-title">${title} · ${formatCoverLookupImageCount(count)}</h4>
       <div class="cover-lookup-gallery cover-lookup-gallery-loading">
-        ${cards}${buildCoverLookupGalleryLoadingCards(
+        ${buildCoverLookupGalleryLoadingCards(
           key,
-          count - (key === 'remote' ? cachedRemoteCandidates.length : 0),
+          count,
+          key === 'local' ? buildCoverLookupSelectedCoverPreviewUrl(album) : '',
         )}
       </div>
     </section>
   ` : '';
+  // Owner (2026-11-18): an album without a cover opens straight into its empty state, with nothing blinking;
+  // the static heading is what that state keeps once the listing answers.
   const localMarkup = section('LOCAL', 'local', localCount) || `
-    <div class="cover-lookup-gallery-resolving">
-      <span class="cover-lookup-task-loading-line is-title" aria-hidden="true"></span>
-      <span>Resolving available cover art…</span>
-    </div>
+    <section class="cover-lookup-section cover-lookup-gallery-resolving">
+      <h4 class="cover-lookup-section-title">LOCAL</h4>
+    </section>
   `;
   return `<div role="status" aria-label="Loading cover art">
     ${localMarkup}
-    ${section(
-      'REMOTE',
-      'remote',
-      remoteCount,
-      cachedRemoteCandidates.map((candidate) => buildCoverLookupCard(candidate, 'remote')).join(''),
-    )}
+    ${section('REMOTE', 'remote', remoteCount)}
   </div>`;
 }
 
@@ -38915,7 +44020,10 @@ function renderCoverLookupModal() {
   if (preserveManualInput && typeof els.pastedUrls.value === 'string') {
     modalState.manualUrlText = els.pastedUrls.value;
   }
-  const scrollAnchor = modalState.loading
+  // The first render of an opening goes to the top, so it measures nothing: it runs inside the opening click,
+  // where reading the previous opening's cards forced a page layout (owner, 11-29).
+  const openingFirstRender = modalState.initialScrollPending === true && modalState.initialScrollTop == null;
+  const scrollAnchor = modalState.loading || openingFirstRender
     ? null
     : captureCoverLookupModalScrollAnchor(els.body);
   const album = modalState.album;
@@ -38980,37 +44088,22 @@ function renderCoverLookupModal() {
         ${showCaaEmptyNotice ? `<div class="cover-lookup-subsection-title">Cover Art Archive</div><div class="cover-lookup-empty">We cannot guarantee Cover Art Archive results. Its API is flaky, you can try doing the same search later and might see good matches here</div>` : ''}
       `
     : '';
-  const galleryLoadingMarkup = modalState.loading
-    ? buildCoverLookupGalleryLoadingMarkup(modalState)
-    : '';
-  const currentReleases = Array.isArray(modalState.currentReleases)
-    ? modalState.currentReleases : [];
-  if (currentReleases.length) {
-    els.body.innerHTML = `
-      <section class="cover-lookup-section cover-lookup-current-release-choice" role="group" aria-labelledby="cover-lookup-current-release-title">
-        <h4 class="cover-lookup-section-title" id="cover-lookup-current-release-title">This album was split—choose the current release</h4>
-        <div class="cover-lookup-current-release-list">
-          ${currentReleases.map((release) => `
-            <button class="cover-lookup-current-release" type="button" data-cover-lookup-current-release="${escapeHtml(release.album_id || '')}">
-              <span>${escapeHtml(buildCoverLookupCurrentReleaseLabel(release))}</span>
-              <span class="cover-lookup-current-release-count">${escapeHtml(String(release.track_count || 0))} ${Number(release.track_count) === 1 ? 'track' : 'tracks'}</span>
-            </button>
-          `).join('')}
-        </div>
-      </section>`;
-    els.body.scrollTop = 0;
-    if (els.findBetter) els.findBetter.disabled = true;
-    if (els.saveRemote) {
-      els.saveRemote.hidden = false;
-      els.saveRemote.disabled = true;
-    }
-    return;
-  }
+  // NEW-003: a local-art problem is a compact alert right after the LOCAL heading, expanding to its text on
+  // hover or focus; the section itself never moves or changes shape.
+  const galleryErrorMarkup = modalState.galleryError
+    ? buildSmallAlertHtml({ severity: 'warning', message: modalState.galleryError, focusable: true, className: 'cover-lookup-local-alert' }) : '';
+  const localInventoryUnknown = Boolean((modalState.galleryError || modalState.localInventoryPending) && !modalState.localInventoryLoaded);
+  // The album's own selected local cover is known before the listing arrives.
+  const expectedLocalCount = String(modalState.album?.cover_ref || '').trim() && !remoteCover ? 1 : 0;
+  const galleryLoadingMarkup = modalState.loading ? buildCoverLookupGalleryLoadingMarkup(modalState) : '';
   replaceCoverLookupModalMarkup(els.body, `
     ${galleryLoadingMarkup || `
     <section class="cover-lookup-section">
-      <h4 class="cover-lookup-section-title">LOCAL · ${formatCoverLookupImageCount(localCovers.length)}</h4>
-      <div class="cover-lookup-gallery">${localCovers.length ? localCovers.map((item) => buildCoverLookupCard(item, 'local')).join('') : '<div class="cover-lookup-empty">No local cover art found in this album folder.</div>'}</div>
+      <div class="cover-lookup-section-heading">
+        <h4 class="cover-lookup-section-title">LOCAL${localInventoryUnknown && !localCovers.length ? '' : ` · ${formatCoverLookupImageCount(localCovers.length)}`}</h4>
+        ${galleryErrorMarkup}
+      </div>
+      <div class="cover-lookup-gallery${!localCovers.length && localInventoryUnknown && expectedLocalCount ? ' cover-lookup-gallery-loading' : ''}">${localCovers.length ? localCovers.map((item) => buildCoverLookupCard(item, 'local')).join('') : localInventoryUnknown && expectedLocalCount ? buildCoverLookupGalleryLoadingCards('local', expectedLocalCount, buildCoverLookupSelectedCoverPreviewUrl(modalState.album)) : `<div class="cover-lookup-empty">${localInventoryUnknown ? 'Local cover art is not listed yet.' : 'No local cover art found in this album folder.'}</div>`}</div>
       ${pastedImages.length || manualPendingCount ? `<div class="cover-lookup-subsection-title">PASTED IMAGES</div><div class="cover-lookup-gallery${manualPendingCount ? ' cover-lookup-gallery-loading' : ''}">${pastedImages.map((item) => buildCoverLookupCard(item, 'pasted')).join('')}${buildCoverLookupGalleryLoadingCards('pasted', manualPendingCount)}</div>` : ''}
       ${otherArt.length ? `<div class="cover-lookup-subsection-title">Other art</div><div class="cover-lookup-gallery">${otherArt.map((item) => buildCoverLookupCard(item, 'local')).join('')}</div>` : ''}
     </section>
@@ -39037,7 +44130,7 @@ function renderCoverLookupModal() {
               ${manualImageAttachments.map((item) => `
                 <span class="cover-lookup-manual-attachment" data-cover-lookup-pending-attachment="${escapeHtml(item.id || '')}" title="${escapeHtml(item.filename || 'Image')}">
                   <img src="${escapeHtml(item.object_url || item.data_url || '')}" alt="">
-                  <button type="button" data-remove-cover-lookup-pending-attachment="${escapeHtml(item.id || '')}" aria-label="Remove ${escapeHtml(item.filename || 'image')}">×</button>
+                  ${ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: `Remove ${item.filename || 'image'}`, presentation: 'bare', attributes: { 'data-remove-cover-lookup-pending-attachment': item.id || '' } })}
                 </span>
               `).join('')}
             </div>
@@ -39063,16 +44156,20 @@ function renderCoverLookupModal() {
     els.pastedUrls.focus({ preventScroll: true });
     els.pastedUrls.setSelectionRange(manualSelectionStart, manualSelectionEnd);
   }
-  if (compact && modalState.initialScrollPending === true && !modalState.loading) {
-    const selectedCard = els.body.querySelector?.('.cover-lookup-art-card.is-active');
-    els.body.scrollTop = selectedCard
-      ? Math.max(0, Number(selectedCard.offsetTop || 0) - (Number(els.body.clientHeight || 0) - Number(selectedCard.offsetHeight || 0)) / 2)
-      : 0;
-    modalState.initialScrollPending = false;
+  // Owner (11-08): on web and mobile the gallery opens at the top, with LOCAL first even when it is empty.
+  // Later renders (local inventory or candidates arriving) keep it there until the user scrolls.
+  const userScrolledSinceOpen = modalState.initialScrollTop != null
+    && Math.abs(Number(els.body.scrollTop || 0) - Number(modalState.initialScrollTop)) > 2;
+  if (modalState.initialScrollPending === true && !modalState.loading && !userScrolledSinceOpen) {
+    els.body.scrollTop = 0;
+    modalState.initialScrollTop = 0;
+    if (!modalState.localInventoryPending) modalState.initialScrollPending = false;
   } else {
+    if (userScrolledSinceOpen) modalState.initialScrollPending = false;
     restoreCoverLookupModalScrollAnchor(els.body, scrollAnchor);
   }
   scheduleDeferredCoverLookupPreviews(els.body);
+  if (typeof markOtherArtboxDuplicatePictures === 'function') markOtherArtboxDuplicatePictures(els.body);
   if (els.saveRemote) {
     syncCoverLookupManualControlsUi();
     syncCoverLookupSaveButton();
@@ -39123,9 +44220,27 @@ function mergeCoverLookupTaskSummaries(
 ) {
   const current = Array.isArray(state.coverLookup.tasks) ? state.coverLookup.tasks : [];
   const currentById = new Map(current.map((task) => [String(task?.id || ''), task]));
-  const incoming = mergeCoverLookupTasksWithNotifications(incomingTasks).map((task) => {
+  const incoming = reconcileCoverLookupOptimisticIdentityTasks(
+    mergeCoverLookupTasksWithNotifications(incomingTasks),
+  ).map((task) => {
+    const currentTask = currentById.get(String(task?.id || ''));
+    const currentSearchGeneration = String(currentTask?.search_generation || '').trim();
+    const incomingSearchGeneration = String(task?.search_generation || '').trim();
+    if (currentTask && currentSearchGeneration !== incomingSearchGeneration) {
+      const currentCreatedAt = coverLookupCandidateTimestamp(currentTask.created_at);
+      const incomingCreatedAt = coverLookupCandidateTimestamp(task.created_at);
+      if (!(currentCreatedAt > 0 && incomingCreatedAt > currentCreatedAt)) return currentTask;
+      forgetCoverLookupRemoteSave(String(task?.id || ''));
+    }
     if (isStalePendingRemoteSaveUpdate(task)) {
-      return currentById.get(String(task?.id || '')) || task;
+      return currentTask || task;
+    }
+    if (
+      String(currentTask?.status || '') === 'running'
+      && String(task?.status || '') === 'pending'
+      && currentSearchGeneration === incomingSearchGeneration
+    ) {
+      return currentTask;
     }
     return task;
   });
@@ -39209,6 +44324,7 @@ async function loadCoverLookupTasks(options = {}) {
     }
   }
   const tasksBeforeRequest = state.coverLookup.tasks;
+  const remoteSavesBeforeRequest = new Set(coverLookupPendingRemoteSaves.values());
   try {
     const params = new URLSearchParams({ limit: '50' });
     if (activeOnly) {
@@ -39381,8 +44497,19 @@ async function loadCoverLookupTasks(options = {}) {
     nextTasks.forEach((task) => {
       applyCoverLookupTaskUpdates(task);
     });
+    if (!activeOnly && !tasksNextCursor && coverLookupPendingRemoteSaves.size) {
+      // A task gone from the complete list can never report its end; stop holding the album for it.
+      const listedIds = new Set(nextTasks.map((task) => String(task?.id || '')));
+      coverLookupPendingRemoteSaves.forEach((save, id) => {
+        if (save.mutation && remoteSavesBeforeRequest.has(save) && !listedIds.has(id)) forgetCoverLookupRemoteSave(id);
+      });
+    }
     const modalTaskId = String(state.coverLookup.modal.taskId || '');
-    if (modalTaskId && tasksChanged) {
+    // Other notifications changing must not re-render or reload the open lookup.
+    const modalTaskSnapshot = (snapshots) => JSON.stringify(snapshots.find((task) => String(task?.id || '') === modalTaskId) || null);
+    const modalTaskChanged = Boolean(modalTaskId)
+      && modalTaskSnapshot(previousTaskSnapshots) !== modalTaskSnapshot(nextTaskSnapshots);
+    if (modalTaskId && tasksChanged && modalTaskChanged) {
       const task = nextTasks.find((item) => String(item?.id || '') === modalTaskId);
       if (task) {
         logCoverLookupTaskDebug('Task poll update.', task);
@@ -39395,7 +44522,7 @@ async function loadCoverLookupTasks(options = {}) {
         const terminalCandidatesPending = terminalTask
           && Number(task.possible_match_count || 0) > (candidateSource?.candidates.length || 0);
         if (terminalCandidatesPending && options.refreshModalGallery !== false) {
-          await refreshCoverLookupGallery(false);
+          await refreshCoverLookupGallery(false, { includeLocal: !state.coverLookup.modal.localInventoryLoaded, coalesce: true });
         } else {
           applyCoverLookupTaskModalStatus(task);
           applyCoverLookupCandidateSource(candidateSource);
@@ -39406,16 +44533,16 @@ async function loadCoverLookupTasks(options = {}) {
                 > coverLookupCandidateTimestamp(state.coverLookup.modal.candidateSnapshot?.updated_at)
             );
           if (partialCandidatesAdvanced) {
-            await refreshCoverLookupGallery(false);
+            await refreshCoverLookupGallery(false, { coalesce: true });
           } else if (terminalTask) {
             if (options.refreshModalGallery !== false) {
-              await refreshCoverLookupGallery(false);
+              await refreshCoverLookupGallery(false, { coalesce: true });
             } else {
               renderCoverLookupModal();
             }
           } else if (Array.isArray(task.updated_albums) && task.updated_albums.length) {
             if (Number(task.progress || 0) >= 100) {
-              await refreshCoverLookupGallery(false);
+              await refreshCoverLookupGallery(false, { coalesce: true });
             } else {
               renderCoverLookupModal();
             }
@@ -39501,7 +44628,8 @@ function handleCoverLookupDrawerScroll(event) {
   }
   const renderWindowChanged = nextWindow.start !== Number(state.coverLookup.taskRenderWindowStart || 0);
   if (renderWindowChanged && !captureCoverLookupDrawerScrollAnchor(body)?.taskId) {
-    renderCoverLookupDrawerScrollWindow();
+    // No row is on screen to anchor to; the immediate render must not search for one again.
+    renderCoverLookupDrawerScrollWindow(null);
   } else if (renderWindowChanged && typeof window.setTimeout === 'function') {
     coverLookupDrawerScrollRenderTimer = window.setTimeout(() => {
       coverLookupDrawerScrollRenderTimer = 0;
@@ -39531,28 +44659,55 @@ async function loadCoverLookupTasksForPolling(options = {}) {
   }
 }
 
+// Only a running lookup task earns the fast poll, since the task list is all the poll reads. A stored candidate
+// snapshot can still read "running" days after its search ended (sandbox2, 11-28: a /tasks request every
+// 100 ms for as long as that album's Cover Look Up stayed open); the stalled-snapshot refresh below handles it.
+function hasActiveCoverLookupWork() {
+  const active = (status) => ['pending', 'running'].includes(String(status || ''));
+  // Constant answers first: this runs every 100 ms, and the loaded list can hold 1,000 tasks.
+  return Number(state.coverLookup.notificationCounts?.active_count || 0) > 0
+    || (state.coverLookup.tasks || []).some((task) => active(task?.status));
+}
+
+// A persisted snapshot can claim "running" after its task ended. Its gallery is refreshed once per distinct
+// snapshot, not on every tick, so a stale status cannot drive endless gallery reloads.
+function takeStalledCoverLookupSnapshotRefresh(modalOpen) {
+  const snapshot = state.coverLookup.modal.candidateSnapshot;
+  const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
+  const stalledSnapshotToken = ['pending', 'running'].includes(String(snapshot?.status || ''))
+    ? `${state.coverLookup.modal.taskId}|${snapshot?.search_generation || ''}|${snapshot?.revision || ''}|${snapshot?.updated_at || ''}`
+    : '';
+  if (
+    !modalOpen
+    || ['pending', 'running'].includes(String(modalTask?.status || ''))
+    || !stalledSnapshotToken
+    || stalledSnapshotToken === state.coverLookup.modal.refreshedStalledSnapshotToken
+  ) return false;
+  state.coverLookup.modal.refreshedStalledSnapshotToken = stalledSnapshotToken;
+  return true;
+}
+
 function ensureCoverLookupPolling() {
   if (state.coverLookup.pollingTimer) return;
   state.coverLookup.pollingTimer = window.setInterval(async () => {
     if (coverLookupPollInFlight) return;
     const modalOpen = !document.getElementById('cover-lookup-modal')?.hidden;
-    if (!modalOpen) {
+    // Owner (11-16): only running work needs the fast poll; back-to-back polls slowed every open lookup.
+    let pollTasks = true;
+    if (!modalOpen || !hasActiveCoverLookupWork()) {
       coverLookupBackgroundPollTicks += 1;
-      if (coverLookupBackgroundPollTicks < 25) return;
-      coverLookupBackgroundPollTicks = 0;
+      pollTasks = coverLookupBackgroundPollTicks >= 25;
+      if (pollTasks) coverLookupBackgroundPollTicks = 0;
     } else {
       coverLookupBackgroundPollTicks = 0;
     }
+    // A stalled snapshot's one gallery refresh does not wait for the task poll's cadence.
+    const refreshStalledSnapshot = takeStalledCoverLookupSnapshotRefresh(modalOpen);
+    if (!pollTasks && !refreshStalledSnapshot) return;
     coverLookupPollInFlight = true;
     try {
-      await loadCoverLookupTasksForPolling({ toast: false });
-      const snapshot = state.coverLookup.modal.candidateSnapshot;
-      const modalTask = getCoverLookupTaskById(state.coverLookup.modal.taskId);
-      if (
-        modalOpen
-        && !['pending', 'running'].includes(String(modalTask?.status || ''))
-        && ['pending', 'running'].includes(String(snapshot?.status || ''))
-      ) {
+      if (pollTasks) await loadCoverLookupTasksForPolling({ toast: false });
+      if (refreshStalledSnapshot || takeStalledCoverLookupSnapshotRefresh(modalOpen)) {
         await refreshCoverLookupGallery(false);
       }
     } finally {
@@ -39598,33 +44753,48 @@ function coverLookupTaskOwnsAlbum(task, album) {
     && normalize(album?.edition) === normalize(taskAlbum.edition);
 }
 
-function reusableManualCoverLookupTaskId(album, manualUrls) {
-  if (!manualUrls.length) return '';
-  const terminalTaskWithUrls = (task) => {
-    if (!['completed', 'failed', 'canceled'].includes(String(task?.status || ''))) return false;
-    const previousUrls = Array.isArray(task.manual_urls)
-      ? task.manual_urls.map((item) => String(item || '').trim()).filter(Boolean)
-      : [];
-    return previousUrls.length === manualUrls.length
-      && previousUrls.every((url, index) => url === manualUrls[index]);
-  };
+function reusableCoverLookupTaskId(album) {
+  const isTerminal = (task) => !task?.internal
+    && ['completed', 'failed', 'canceled'].includes(String(task?.status || ''));
   const tasks = state.coverLookup.tasks || [];
-  const matchingTask = tasks.find((task) => (
-    terminalTaskWithUrls(task) && coverLookupTaskOwnsAlbum(task, album)
-  ));
-  if (matchingTask) return String(matchingTask.id || '').trim();
   const modalTaskId = String(state.coverLookup.modal.taskId || '').trim();
   const modalTask = tasks.find((task) => String(task?.id || '') === modalTaskId);
-  return terminalTaskWithUrls(modalTask) && !modalTask?.album_payload ? modalTaskId : '';
+  if (isTerminal(modalTask) && (
+    coverLookupTaskOwnsAlbum(modalTask, album)
+    || (!modalTask?.album_payload && state.coverLookup.modal.album === album)
+  )) return modalTaskId;
+  const matchingTask = tasks.find((task) => (
+    isTerminal(task) && coverLookupTaskOwnsAlbum(task, album)
+  ));
+  return String(matchingTask?.id || '').trim();
 }
 
 function applyCoverLookupTaskUpdates(task, options = {}) {
+  const taskId = String(task?.id || '');
+  const mutation = coverLookupPendingRemoteSaves.get(taskId)?.mutation;
+  if (!mutation || !['completed', 'failed', 'canceled'].includes(String(task?.status || ''))
+      || isStalePendingRemoteSaveUpdate(task)) {
+    applyCoverLookupTaskCoverUpdates(task, options);
+    return;
+  }
+  const showLater = rewindLaterCoverLookupMutations(mutation);
+  applyCoverLookupTaskCoverUpdates(task, options);
+  showLater(String(task.status) === 'completed' ? task.updated_albums?.[0] : mutation.before?.album);
+  releaseCoverLookupMutation(mutation);
+}
+
+function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   const taskId = String(task?.id || '');
   const pendingRemoteSave = coverLookupPendingRemoteSaves.get(taskId);
   const taskStatus = String(task?.status || '');
   if (isStalePendingRemoteSaveUpdate(task)) return;
   if (pendingRemoteSave && ['failed', 'canceled'].includes(taskStatus)) {
     coverLookupPendingRemoteSaves.delete(taskId);
+    restoreCoverLookupGalleryAfterRemoteSaveFailure(
+      pendingRemoteSave.previousAlbum,
+      pendingRemoteSave,
+      taskId,
+    );
     if (
       pendingRemoteSave.optimisticCover
       && state.coverLookup.optimisticAlbumCovers[pendingRemoteSave.signature] === pendingRemoteSave.optimisticCover
@@ -39664,17 +44834,92 @@ function applyCoverLookupTaskUpdates(task, options = {}) {
 }
 
 let coverLookupGalleryRequest = 0;
+let coverLookupGalleryRetryTimer = null;
 let coverLookupModalSession = 0;
 const coverLookupGalleryCache = new Map();
+const coverLookupLocalInventoryMutations = new Map();
 
 function buildCoverLookupGalleryCacheKey(album) {
   const requestKey = typeof getAlbumRequestKey === 'function' ? getAlbumRequestKey(album) : '';
   return String(requestKey || buildTrackPathSignature(album)).trim();
 }
 
+function sortCoverLookupLocalCovers(covers) {
+  const sortKey = (cover) => {
+    const coverRef = String(cover?.candidate_cover_ref || '');
+    const width = Number(cover?.width || 0);
+    const height = Number(cover?.height || 0);
+    const isSquareish = typeof cover?.is_squareish === 'boolean'
+      ? cover.is_squareish
+      : width > 0 && height > 0 && Math.abs(width - height) / Math.max(width, height) <= 0.18;
+    const explicitArea = cover?.area == null ? NaN : Number(cover.area);
+    const explicitDepth = cover?.depth == null ? NaN : Number(cover.depth);
+    return [
+      isSquareish ? 0 : 1,
+      -(Number.isFinite(explicitArea) ? explicitArea : width * height),
+      Number.isFinite(explicitDepth) ? explicitDepth : 1,
+      String(
+        cover?.sort_relative_path
+        || String(cover?.relative_path || cover?.filename || coverRef).toLowerCase(),
+      ),
+    ];
+  };
+  return Array.isArray(covers) ? covers.slice().sort((left, right) => {
+    const leftKey = sortKey(left);
+    const rightKey = sortKey(right);
+    for (let index = 0; index < leftKey.length; index += 1) {
+      if (leftKey[index] < rightKey[index]) return -1;
+      if (leftKey[index] > rightKey[index]) return 1;
+    }
+    return 0;
+  }) : [];
+}
+
+function suppressRedundantGeneratedCoverBackups(covers, selectedPath = '') {
+  if (!Array.isArray(covers)) return [];
+  // A generated backup is recognised by its file name; a card names no path.
+  const isGeneratedBackup = cover => /^cover-existing-\d+\.jpg$/i.test(
+    String(cover?.filename || cover?.relative_path || ''),
+  );
+  const ordinaryHashes = new Set(covers.filter(cover => !isGeneratedBackup(cover))
+    .map(cover => String(cover?.sha256 || '').trim()).filter(Boolean));
+  return covers.filter(cover => !(
+    isGeneratedBackup(cover)
+    && !cover?.is_active
+    && !coverLookupLocalPathMatches(cover?.candidate_cover_ref, selectedPath)
+    && ordinaryHashes.has(String(cover?.sha256 || '').trim())
+  ));
+}
+
+// One card per picture: the cover and its selected source are LOCAL however they are shaped (as the server lists
+// them). A page's own pending save moves a card before the folder listing does, so every gallery it shows or
+// caches takes an OTHER ART card that became the selection into LOCAL, and never lists a picture twice.
+function splitCoverLookupLocalArt(gallery) {
+  if (!Array.isArray(gallery?.local_covers) || !Array.isArray(gallery.other_art)) return gallery;
+  const selected = String(gallery.selected_source_cover_ref || '');
+  const localRefs = new Set(gallery.local_covers.map(cover => String(cover?.candidate_cover_ref || '')));
+  const listedInLocal = cover => localRefs.has(String(cover?.candidate_cover_ref || ''));
+  const becameSelection = cover => Boolean(cover?.is_active)
+    || (Boolean(selected) && coverLookupLocalPathMatches(cover?.candidate_cover_ref, selected));
+  const moving = gallery.other_art.filter(cover => !listedInLocal(cover) && becameSelection(cover));
+  const otherArt = gallery.other_art.filter(cover => !listedInLocal(cover) && !becameSelection(cover));
+  if (otherArt.length === gallery.other_art.length) return gallery;
+  return { ...gallery, local_covers: [...moving, ...gallery.local_covers], other_art: otherArt };
+}
+
 function cacheCoverLookupGalleryPayload(album, gallery) {
   const key = buildCoverLookupGalleryCacheKey(album);
   if (!key || !gallery || typeof gallery !== 'object') return;
+  gallery = splitCoverLookupLocalArt(gallery);
+  gallery = Array.isArray(gallery.local_covers)
+    ? {
+      ...gallery,
+      local_covers: sortCoverLookupLocalCovers(suppressRedundantGeneratedCoverBackups(
+        gallery.local_covers,
+        gallery.selected_source_cover_ref,
+      )),
+    }
+    : gallery;
   coverLookupGalleryCache.delete(key);
   coverLookupGalleryCache.set(key, JSON.parse(JSON.stringify(gallery)));
   if (coverLookupGalleryCache.size > 50) {
@@ -39687,10 +44932,343 @@ function cachedCoverLookupGalleryPayload(album) {
   return cached ? JSON.parse(JSON.stringify(cached)) : null;
 }
 
+function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventory) {
+  const key = buildCoverLookupGalleryCacheKey(album);
+  const mutation = coverLookupLocalInventoryMutations.get(key);
+  if (!Array.isArray(gallery?.local_covers)) return gallery;
+  if (gallery.local_inventory_complete === false) {
+    const cached = cachedCoverLookupGalleryPayload(album);
+    if (Array.isArray(cached?.local_covers)) {
+      const incomingLocal = gallery.local_covers;
+      const incomingOther = Array.isArray(gallery.other_art) ? gallery.other_art : [];
+      const incoming = [...incomingLocal, ...incomingOther];
+      const matchesIncoming = path => incoming.some(
+        cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, path),
+      );
+      const mergeKnownMetadata = (cover, known) => {
+        const previous = known.find(
+          item => coverLookupLocalPathMatches(item?.candidate_cover_ref, cover?.candidate_cover_ref),
+        );
+        if (!previous) return cover;
+        return {
+          ...previous,
+          ...cover,
+          width: Number(cover?.width || 0) || previous.width,
+          height: Number(cover?.height || 0) || previous.height,
+          area: Number(cover?.area || 0) || previous.area,
+          resolution: ['', 'Unknown'].includes(String(cover?.resolution || '').trim())
+            ? previous.resolution || cover?.resolution
+            : cover.resolution,
+          relative_path: cover?.relative_path || previous.relative_path,
+          sort_relative_path: cover?.sort_relative_path || previous.sort_relative_path,
+          is_squareish: typeof cover?.is_squareish === 'boolean'
+            ? cover.is_squareish : previous.is_squareish,
+        };
+      };
+      gallery = {
+        ...gallery,
+        local_covers: [
+          ...cached.local_covers.filter(cover => !matchesIncoming(cover?.candidate_cover_ref)),
+          ...incomingLocal.map(cover => mergeKnownMetadata(cover, cached.local_covers)),
+        ],
+        other_art: [
+          ...(Array.isArray(cached.other_art) ? cached.other_art : [])
+            .filter(cover => !matchesIncoming(cover?.candidate_cover_ref)),
+          ...incomingOther.map(cover => mergeKnownMetadata(cover, cached.other_art || [])),
+        ],
+      };
+    }
+    confirmLocalInventory = false;
+  }
+  if (!mutation) {
+    return {
+      ...gallery,
+      local_covers: sortCoverLookupLocalCovers(suppressRedundantGeneratedCoverBackups(
+        gallery.local_covers,
+        gallery.selected_source_cover_ref,
+      )),
+    };
+  }
+  let localCovers = gallery.local_covers.slice();
+  let otherArt = Array.isArray(gallery.other_art) ? gallery.other_art.slice() : [];
+  const hasIncomingPath = path => localCovers.some((cover) => coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
+  mutation.deletedPaths.forEach((path) => {
+    if (hasIncomingPath(path) || otherArt.some((cover) => coverLookupLocalPathMatches(cover?.candidate_cover_ref, path))) {
+      localCovers = localCovers.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
+      otherArt = otherArt.filter((cover) => !coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
+    }
+    else if (confirmLocalInventory) mutation.deletedPaths.delete(path);
+  });
+  const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
+  // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
+  const confirms = (cover, path) => confirmLocalInventory && hasIncomingPath(path) && !cover?.pending_save
+    && (!cover?.cover_revision || localCovers.some((incoming) => {
+      if (!coverLookupLocalPathMatches(incoming?.candidate_cover_ref, path)) return false;
+      const revisions = [incoming?.sha256, incoming?.cover_revision].filter(Boolean);
+      return !revisions.length || revisions.includes(cover.cover_revision);
+    }));
+  mutation.addedCovers.forEach((cover, path) => {
+    if (confirms(cover, path)) {
+      localCovers = localCovers.map((incoming) => {
+        if (!coverLookupLocalPathMatches(incoming?.candidate_cover_ref, path)) return incoming;
+        const width = Number(incoming?.width || 0) || Number(cover?.width || 0) || null;
+        const height = Number(incoming?.height || 0) || Number(cover?.height || 0) || null;
+        const incomingResolution = String(incoming?.resolution || '').trim();
+        return {
+          ...cover,
+          ...incoming,
+          // Confirmed: show the server-served revision, not the optimistic data URL.
+          preview_url: String(incoming?.preview_url || '').trim(),
+          width,
+          height,
+          resolution: incomingResolution && incomingResolution !== 'Unknown'
+            ? incomingResolution
+            : String(cover?.resolution || '').trim() || (width && height ? `${width}x${height}` : 'Unknown'),
+        };
+      });
+      mutation.addedCovers.delete(path);
+      return;
+    }
+    localCovers = [cover, ...localCovers.filter((item) => !coverLookupLocalPathMatches(item?.candidate_cover_ref, path))];
+  });
+  // The listing confirms the selection only once no unconfirmed card of this page's own sits at that path: a
+  // save in flight over cover.jpg is not confirmed by a listing that still names the replaced cover.jpg.
+  if (confirmLocalInventory && mutation.selectedPath
+      && hasIncomingPath(mutation.selectedPath)
+      && coverLookupLocalPathMatches(selectedPath, mutation.selectedPath)
+      && ![...mutation.addedCovers.keys()].some((path) => coverLookupLocalPathMatches(path, mutation.selectedPath))) {
+    mutation.selectedPath = '';
+  }
+  const optimisticSelectedPath = mutation.selectedPath;
+  const selectedInventoryPath = optimisticSelectedPath || selectedPath;
+  if (selectedInventoryPath || mutation.addedCovers.size) {
+    localCovers = localCovers.map((cover) => ({
+      ...cover,
+      is_active: coverLookupLocalPathMatches(cover?.candidate_cover_ref, selectedInventoryPath),
+    }));
+  }
+  if (!mutation.addedCovers.size && !mutation.deletedPaths.size && !mutation.selectedPath) {
+    coverLookupLocalInventoryMutations.delete(key);
+  }
+  // Hide redundant backups only after this page's own pending saves are laid over a possibly stale reply.
+  localCovers = suppressRedundantGeneratedCoverBackups(localCovers, optimisticSelectedPath || selectedPath);
+  return {
+    ...gallery,
+    local_covers: sortCoverLookupLocalCovers(localCovers),
+    other_art: otherArt,
+    ...(optimisticSelectedPath ? {
+      active_cover_ref: optimisticSelectedPath,
+      selected_source_cover_ref: optimisticSelectedPath,
+      remote_cover: null,
+    } : {}),
+  };
+}
+
+function cacheOptimisticLocalCoverGallery(album, selectedCover) {
+  const path = String(selectedCover?.candidate_cover_ref || '').trim();
+  if (!path) return;
+  const previousGallery = cachedCoverLookupGalleryPayload(album);
+  const previousCovers = Array.isArray(previousGallery?.local_covers)
+    ? previousGallery.local_covers : [];
+  const existing = previousCovers.find((cover) => coverLookupLocalPathMatches(cover?.candidate_cover_ref, path));
+  const width = Number(selectedCover?.width || 0) || null;
+  const height = Number(selectedCover?.height || 0) || null;
+  const key = buildCoverLookupGalleryCacheKey(album);
+  const mutation = coverLookupLocalInventoryMutations.get(key)
+    || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+  mutation.selectedPath = path;
+  // A save in flight also replaces a listed card (a pasted image saved over cover.jpg) until the server lists
+  // the saved file: a reopen before it lands shows the new picture, selected (FTC-COVERS-028).
+  if (!existing || selectedCover?.pending_save) {
+    const { sha256: _listedSha, cover_revision: _listedRevision, ...listed } = existing || {};
+    mutation.addedCovers.set(path, {
+      ...listed,
+      ...selectedCover,
+      path,
+      is_active: true,
+      ...(selectedCover?.resolution || (width && height)
+        ? { resolution: selectedCover?.resolution || `${width}x${height}` }
+        : {}),
+    });
+    mutation.deletedPaths.delete(path);
+  }
+  coverLookupLocalInventoryMutations.set(key, mutation);
+  cacheCoverLookupGalleryPayload(album, {
+    ...(previousGallery || { ok: true, other_art: [] }),
+    remote_cover: null,
+    local_inventory_available: true,
+    selected_source_cover_ref: path,
+    active_cover_ref: path,
+    local_covers: existing
+      ? previousCovers.map((cover) => (coverLookupLocalPathMatches(cover?.candidate_cover_ref, path)
+        ? {
+          ...cover,
+          ...selectedCover,
+          path,
+          is_active: true,
+          ...(selectedCover?.resolution || (width && height)
+            ? { resolution: selectedCover?.resolution || `${width}x${height}` }
+            : {}),
+        }
+        : { ...cover, is_active: false }))
+      : [{
+        ...selectedCover,
+        path,
+        is_active: true,
+        ...(selectedCover?.resolution || (width && height)
+          ? { resolution: selectedCover?.resolution || `${width}x${height}` }
+          : {}),
+      }, ...previousCovers.map((cover) => ({ ...cover, is_active: false }))],
+  });
+}
+
+// The server names the album folder's cover.jpg (cover_jpg_ref) and the backup a save would make of it
+// (cover_backup_ref) by reference, so a temporary card has the final file's identity before the save lands.
+function coverLookupAlbumCoverJpgRef(gallery) {
+  return String(gallery?.cover_jpg_ref || '').trim();
+}
+
+// Only a gallery that says what a save does to cover.jpg (cover_backup_name, null for none) can be predicted.
+function knowsCoverBackup(gallery) {
+  return Boolean(gallery) && Object.prototype.hasOwnProperty.call(gallery, 'cover_backup_name');
+}
+
+// The backup the server announced for the current cover.jpg (cover_backup_name), as a card identity.
+function predictedCoverBackup(gallery) {
+  const name = String(gallery?.cover_backup_name || '').trim();
+  const reference = name ? String(gallery?.cover_backup_ref || '').trim() : '';
+  return reference
+    ? { candidate_cover_ref: reference, filename: name, relative_path: name, sort_relative_path: name.toLowerCase() }
+    : null;
+}
+
+// A save that replaces cover.jpg keeps its previous bytes as cover-existing-N.jpg.
+// Rename the cached card so reopening shows the final inventory without a late insertion.
+function cacheReplacedLocalCoverBackup(album, replacedPath, backup) {
+  const backupPath = String(backup?.candidate_cover_ref || '').trim();
+  const gallery = cachedCoverLookupGalleryPayload(album);
+  if (!gallery || !replacedPath) return;
+  const isReplaced = cover => coverLookupLocalPathMatches(cover?.candidate_cover_ref, replacedPath);
+  const replaced = [...(gallery.local_covers || []), ...(gallery.other_art || [])].find(isReplaced);
+  if (!replaced) return;
+  if (!backupPath) {
+    cacheCoverLookupGalleryPayload(album, {
+      ...gallery,
+      local_covers: (gallery.local_covers || []).filter(cover => !isReplaced(cover)),
+      other_art: (gallery.other_art || []).filter(cover => !isReplaced(cover)),
+    });
+    return;
+  }
+  const { preview_url: _preview, cover_revision: _revision, duplicate_of_cover_ref: _duplicate, ...known } = replaced;
+  const card = { ...known, ...backup, candidate_cover_ref: backupPath, is_active: false };
+  const isOtherArt = card.is_squareish === false;
+  const localCovers = (gallery.local_covers || []).filter(cover => !isReplaced(cover));
+  const otherArt = (gallery.other_art || []).filter(cover => !isReplaced(cover));
+  cacheCoverLookupGalleryPayload(album, {
+    ...gallery,
+    local_covers: isOtherArt ? localCovers : [...localCovers, card],
+    other_art: isOtherArt ? [...otherArt, card] : otherArt,
+  });
+  if (isOtherArt) return;
+  const key = buildCoverLookupGalleryCacheKey(album);
+  const mutation = coverLookupLocalInventoryMutations.get(key)
+    || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+  mutation.addedCovers.set(backupPath, card);
+  coverLookupLocalInventoryMutations.set(key, mutation);
+}
+
+function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskId) {
+  const normalizedPath = String(coverRef || '').trim();
+  const marker = String(taskId || '').trim();
+  if (!normalizedPath || !marker) return null;
+  const previousGallery = cachedCoverLookupGalleryPayload(album);
+  const localCovers = Array.isArray(previousGallery?.local_covers)
+    ? previousGallery.local_covers : [];
+  // The optimistic remote save writes the album folder's cover.jpg; a reference names no file.
+  const filename = 'cover.jpg';
+  const optimisticCover = {
+    candidate_cover_ref: normalizedPath,
+    filename,
+    is_active: true,
+    // Through the app's remote-image proxy, as the remote card showed it: the page never requests a provider's host.
+    preview_url: buildRemoteCoverLookupDisplayUrl(
+      selectedMatch,
+      selectedMatch?.thumbnail_url || selectedMatch?.url || '',
+      String(selectedMatch?.id || selectedMatch?.url || '').trim(),
+      { preview: true },
+    ),
+    resolution: String(selectedMatch?.resolution || '').trim(),
+    width: Number(selectedMatch?.width || 0) || null,
+    height: Number(selectedMatch?.height || 0) || null,
+    pending_remote_save_task_id: marker,
+  };
+  cacheCoverLookupGalleryPayload(album, {
+    ...(previousGallery || { ok: true, other_art: [] }),
+    local_inventory_available: true,
+    local_inventory_complete: previousGallery?.local_inventory_complete === true,
+    active_cover_ref: normalizedPath,
+    selected_source_cover_ref: normalizedPath,
+    remote_cover: null,
+    local_covers: [
+      optimisticCover,
+      ...localCovers
+        .filter((cover) => String(cover?.candidate_cover_ref || '') !== normalizedPath)
+        .map((cover) => ({ ...cover, is_active: false })),
+    ],
+  });
+  return previousGallery;
+}
+
+// A linked-only remote save writes no file: the next opening shows that cover as the selected REMOTE card at once,
+// with no LOCAL file selected, instead of the gallery from before the save.
+function cacheOptimisticLinkedRemoteCoverGallery(album, remoteCover) {
+  const previousGallery = cachedCoverLookupGalleryPayload(album);
+  if (!previousGallery || !remoteCover || typeof remoteCover !== 'object') return null;
+  const unselected = (covers) => (Array.isArray(covers) ? covers : []).map((cover) => ({ ...cover, is_active: false }));
+  cacheCoverLookupGalleryPayload(album, {
+    ...previousGallery,
+    active_cover_ref: '',
+    selected_source_cover_ref: '',
+    remote_cover: remoteCover,
+    local_covers: unselected(previousGallery.local_covers),
+    other_art: unselected(previousGallery.other_art),
+  });
+  return previousGallery;
+}
+
+function restoreCoverLookupGalleryAfterRemoteSaveFailure(album, pendingRemoteSave, taskId) {
+  const currentGallery = cachedCoverLookupGalleryPayload(album);
+  const currentSelectionPath = String(
+    currentGallery?.selected_source_cover_ref || currentGallery?.active_cover_ref || '',
+  );
+  const ownsCurrentGallery = currentGallery?.local_covers?.some((cover) => (
+    String(cover?.candidate_cover_ref || '') === currentSelectionPath
+    && String(cover?.pending_remote_save_task_id || '') === String(taskId || '')
+  ));
+  if (!ownsCurrentGallery) return;
+  if (pendingRemoteSave.previousGallery) {
+    cacheCoverLookupGalleryPayload(album, pendingRemoteSave.previousGallery);
+  } else {
+    invalidateCoverLookupGalleryCache(album);
+  }
+  if (buildCoverLookupGalleryCacheKey(state.coverLookup.modal.album)
+      !== buildCoverLookupGalleryCacheKey(album)) return;
+  if (pendingRemoteSave.previousGallery) {
+    applyCoverLookupGalleryPayload(pendingRemoteSave.previousGallery);
+  } else {
+    state.coverLookup.modal.localCovers = (state.coverLookup.modal.localCovers || []).filter((cover) => (
+      String(cover?.pending_remote_save_task_id || '') !== String(taskId || '')
+    ));
+    state.coverLookup.modal.activeLocalSelectionRef = String(album?.cover_ref || '');
+  }
+}
+
 function invalidateCoverLookupGalleryCache(album) {
   coverLookupGalleryCache.delete(buildCoverLookupGalleryCacheKey(album));
 }
-const coverLookupPendingLocalMutations = new Set();
+// An album's cover saves and deletes, oldest first, whatever modal session made them. Each is shown at once
+// and sent after the one before it; a save still waiting gives way to a newer save.
+const coverLookupAlbumMutations = new Map();
 const coverLookupPendingRemoteSaves = new Map();
 const coverLookupSeenRequests = new WeakMap();
 
@@ -39705,14 +45283,161 @@ function isStalePendingRemoteSaveUpdate(task) {
   );
 }
 
-function isCoverLookupLocalMutationPending(album = state.coverLookup.modal.album) {
-  return coverLookupPendingLocalMutations.size > 0
-    && coverLookupPendingLocalMutations.has(buildTrackPathSignature(album));
+function forgetCoverLookupRemoteSave(taskId) {
+  const mutation = coverLookupPendingRemoteSaves.get(taskId)?.mutation;
+  coverLookupPendingRemoteSaves.delete(taskId);
+  if (mutation) releaseCoverLookupMutation(mutation);
 }
 
-async function finishCoverLookupLocalMutation(mutationKey, session) {
-  coverLookupPendingLocalMutations.delete(mutationKey);
-  if (buildTrackPathSignature(state.coverLookup.modal.album) !== mutationKey) return;
+function buildCoverLookupMutationKey(album) {
+  const albumId = Number(album?.album_id);
+  return Number.isSafeInteger(albumId) && albumId > 0
+    ? `album-id:${albumId}` : buildCoverLookupGalleryCacheKey(album);
+}
+
+function getCoverLookupAlbumMutations(album) {
+  return (coverLookupAlbumMutations.size && coverLookupAlbumMutations.get(buildCoverLookupMutationKey(album))) || [];
+}
+
+function isCoverLookupMutationPending(album = state.coverLookup.modal.album) {
+  return getCoverLookupAlbumMutations(album).length > 0;
+}
+
+// BUGFIX-27 (owner): a reopened lookup is fully usable; only a mutation of this very opening holds its controls.
+function isCoverLookupMutationBlockingControls(album = state.coverLookup.modal.album) {
+  // Sessions only grow and mutations are appended, so the last one is this opening's if any is.
+  return getCoverLookupAlbumMutations(album).at(-1)?.session === coverLookupModalSession;
+}
+
+function getCoverLookupSelectedSaveChoice() {
+  const modal = state.coverLookup.modal;
+  if (modal.selectedRemoteId) {
+    const candidate = (modal.possibleMatches || []).find((item) => String(item?.id || '') === String(modal.selectedRemoteId));
+    return `remote:${candidate?.url || modal.selectedRemoteId}`;
+  }
+  if (modal.pendingPastedImageId) {
+    const image = (modal.pastedImages || []).find((item) => String(item?.id || '') === String(modal.pendingPastedImageId));
+    return `pasted:${image?.data_url || image?.stored_id || ''}`;
+  }
+  return `local:${modal.pendingLocalRef || ''}`;
+}
+
+function repeatsPendingCoverLookupSave(album, choice) {
+  return getCoverLookupAlbumMutations(album).at(-1)?.choice === choice;
+}
+
+function getCoverLookupOptimisticSignature(album) {
+  return (typeof getAlbumPathSignature === 'function' ? getAlbumPathSignature(album) : '')
+    || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
+}
+
+// Shows a mutation over `baseAlbum`, remembering exactly what it covered.
+function showCoverLookupMutation(mutation, baseAlbum, replayed = false) {
+  const inventory = coverLookupLocalInventoryMutations.get(buildCoverLookupGalleryCacheKey(mutation.album));
+  mutation.before = {
+    album: deepCloneJson(baseAlbum),
+    gallery: cachedCoverLookupGalleryPayload(mutation.album),
+    inventory: inventory ? {
+      addedCovers: new Map(inventory.addedCovers),
+      deletedPaths: new Set(inventory.deletedPaths),
+      selectedPath: inventory.selectedPath,
+    } : null,
+    optimisticCover: state.coverLookup.optimisticAlbumCovers?.[getCoverLookupOptimisticSignature(baseAlbum)],
+  };
+  mutation.shownAlbum = baseAlbum;
+  if (mutation.isSave) withholdCoverLookupArtChosen(mutation);
+  mutation.shownAlbum = mutation.present(mutation.before, replayed) || baseAlbum;
+}
+
+function hideCoverLookupMutation({ album, before }) {
+  if (!before) return;
+  const key = buildCoverLookupGalleryCacheKey(album);
+  if (before.inventory) coverLookupLocalInventoryMutations.set(key, before.inventory);
+  else coverLookupLocalInventoryMutations.delete(key);
+  if (before.gallery) cacheCoverLookupGalleryPayload(album, before.gallery);
+  else invalidateCoverLookupGalleryCache(album);
+  const optimisticCovers = state.coverLookup.optimisticAlbumCovers;
+  if (optimisticCovers) {
+    const signature = getCoverLookupOptimisticSignature(before.album);
+    if (before.optimisticCover) optimisticCovers[signature] = before.optimisticCover;
+    else delete optimisticCovers[signature];
+  }
+  markAlbumCoverRefsFresh([before.album]);
+  syncCoverLookupAlbumReferences([before.album]);
+  refreshCoverLookupAlbumArtwork(album, [before.album]);
+}
+
+function getLaterCoverLookupMutations(mutation) {
+  const mutations = coverLookupAlbumMutations.get(mutation.key) || [];
+  const index = mutations.indexOf(mutation);
+  return index < 0 ? [] : mutations.slice(index + 1);
+}
+
+// An older mutation's answer, success or rollback, applies beneath the newer ones: take those off, let it
+// apply, then call the returned function to show them again on its result. All in one turn, so never painted.
+function rewindLaterCoverLookupMutations(mutation) {
+  const later = getLaterCoverLookupMutations(mutation);
+  for (let index = later.length - 1; index >= 0; index -= 1) hideCoverLookupMutation(later[index]);
+  return (settledAlbum) => {
+    if (settledAlbum) mutation.shownAlbum = settledAlbum;
+    let base = mutation.shownAlbum || mutation.album;
+    later.forEach((next) => {
+      showCoverLookupMutation(next, base, true);
+      base = next.shownAlbum;
+    });
+  };
+}
+
+// Returns null when, without the saves it replaces, the choice is the one already on its way.
+function beginCoverLookupMutation(mutation) {
+  const key = buildCoverLookupMutationKey(mutation.album);
+  const mutations = coverLookupAlbumMutations.get(key) || [];
+  // A reopen can be handed an album from before the pending mutations; build on what they show.
+  let baseAlbum = mutations.at(-1)?.shownAlbum || mutation.album;
+  if (mutation.isSave) {
+    while (mutations.at(-1)?.isSave && !mutations.at(-1).sent) {
+      const replaced = mutations.pop();
+      replaced.superseded = true;
+      allowCoverLookupArtChosen(replaced);
+      hideCoverLookupMutation(replaced);
+      baseAlbum = replaced.before?.album || baseAlbum;
+      replaced.release();
+    }
+    if (mutations.at(-1)?.choice === mutation.choice) return null;
+  }
+  const previous = mutations.at(-1) || null;
+  const begun = { ...mutation, key, baseAlbum, previous, sent: !previous, superseded: false };
+  begun.done = new Promise((resolve) => { begun.release = resolve; });
+  mutations.push(begun);
+  coverLookupAlbumMutations.set(key, mutations);
+  return begun;
+}
+
+async function waitForCoverLookupMutationTurn(mutation) {
+  await mutation.previous.done;
+  mutation.previous = null;
+  if (mutation.superseded) return false;
+  mutation.sent = true;
+  return true;
+}
+
+function releaseCoverLookupMutation(mutation) {
+  const mutations = coverLookupAlbumMutations.get(mutation.key) || [];
+  const index = mutations.indexOf(mutation);
+  if (index >= 0) mutations.splice(index, 1);
+  if (!mutations.length) coverLookupAlbumMutations.delete(mutation.key);
+  mutation.release();
+  if (!mutation.isSave || mutation.superseded) return;
+  allowCoverLookupArtChosen(mutation);
+  // An acceptance or refusal changes what each of the album's cards may say.
+  if (mutation.cardIds?.size) renderCoverLookupDrawer({ taskIds: [...mutation.cardIds], preserveInteraction: false });
+}
+
+async function finishCoverLookupMutation(mutation) {
+  releaseCoverLookupMutation(mutation);
+  if (mutation.superseded) return;
+  const { key: mutationKey, session } = mutation;
+  if (buildCoverLookupMutationKey(state.coverLookup.modal.album) !== mutationKey) return;
   state.coverLookup.modal.saving = false;
   syncCoverLookupSaveButton();
   const overlay = getCoverLookupModalElements().overlay;
@@ -39721,60 +45446,550 @@ async function finishCoverLookupLocalMutation(mutationKey, session) {
   }
 }
 
-async function refreshCoverLookupGallery(showLoading = true) {
+// BUGFIX-05 (owner): a running search's progress polls join the gallery read in flight and ask for
+// one more after it, instead of discarding it; otherwise an open from a Queued or Searching card
+// waits until a read outlives the poll interval.
+let coverLookupGalleryFlight = null;
+
+async function refreshCoverLookupGallery(showLoading = true, { includeLocal = true, coalesce = false } = {}) {
   const album = state.coverLookup.modal.album;
   if (!album) return;
+  if (coalesce && coverLookupGalleryFlight?.album === album) {
+    coverLookupGalleryFlight.queued = true;
+    return;
+  }
+  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
+  const flight = { album, queued: false };
+  coverLookupGalleryFlight = flight;
   const request = ++coverLookupGalleryRequest;
   const isCurrent = () => request === coverLookupGalleryRequest;
-  if (showLoading) state.coverLookup.modal.loading = true;
-  renderCoverLookupModal();
+  // Background refreshes keep the current gallery and any shown error until the response settles,
+  // so an unchanged failure stays steady instead of flashing on every refresh.
+  if (showLoading) {
+    if (!state.coverLookup.modal.localInventoryLoaded) state.coverLookup.modal.loading = true;
+    state.coverLookup.modal.galleryError = '';
+    renderCoverLookupModal();
+  }
   try {
     const response = await fetch('/utilities/cover-lookup/gallery', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ album, task_id: state.coverLookup.modal.taskId || '' }),
+      body: JSON.stringify({ album, task_id: state.coverLookup.modal.taskId || '', ...(!includeLocal ? { include_local: false } : {}) }),
     });
     const data = await response.json().catch(() => ({}));
-    if (!isCurrent()) return;
-    if (!response.ok || !data.ok) {
-      if (
-        data.resolution_kind === 'album_split'
-        && Array.isArray(data.current_releases)
-        && data.current_releases.length > 1
-      ) {
-        state.coverLookup.modal.currentReleases = data.current_releases;
-        state.coverLookup.modal.loading = false;
-        renderCoverLookupModal();
+    const isSplit = !response.ok && data.resolution_kind === 'album_split'
+      && Array.isArray(data.current_releases) && data.current_releases.length > 1;
+    // UI-5 (owner): a split is a fact about this lookup, not this request. While a search runs, each progress
+    // poll starts a newer request, so a split answer must not be dropped as stale or the chooser waits for
+    // the search to end.
+    if (isSplit && state.coverLookup.modal.album === album) {
+      // Owner (UI-5): an optimistic merge wins; the server still sees the split until the tags are written.
+      // One retry at a time (the gallery's one retry timer, which the next read and closing the lookup cancel);
+      // it joins a read in flight.
+      if (hasPendingCoverLookupMerge(album)) {
+        if (typeof setTimeout === 'function') {
+          clearTimeout(coverLookupGalleryRetryTimer);
+          coverLookupGalleryRetryTimer = setTimeout(() => {
+            if (state.coverLookup.modal.album === album) void refreshCoverLookupGallery(false, { coalesce: true });
+          }, 2000);
+        }
         return;
       }
+      handleCoverLookupSplitResponse(data.current_releases);
+      return;
+    }
+    if (!isCurrent()) return;
+    if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to load cover art gallery');
     }
     console.log('[AlbumHaven][CoverLookup] Gallery response.', data);
-    state.coverLookup.modal.currentReleases = [];
-    applyCoverLookupGalleryPayload(data);
+    state.coverLookup.modal.galleryError = '';
+      applyCoverLookupGalleryPayload(data);
     state.coverLookup.modal.loading = false;
     renderCoverLookupModal();
+    if (state.coverLookup.modal.localInventoryPending && typeof setTimeout === 'function') {
+      coverLookupGalleryRetryTimer = setTimeout(() => {
+        if (isCurrent()) void refreshCoverLookupGallery(false);
+      }, 1000);
+    }
     void markCoverLookupAutomaticImprovementSeen(state.coverLookup.modal.candidateSnapshot);
   } catch (error) {
     if (!isCurrent()) return;
+    const previousError = state.coverLookup.modal.galleryError;
     state.coverLookup.modal.loading = false;
+    state.coverLookup.modal.galleryError = error.message || 'Could not load cover art. Reopen to retry.';
     console.error('[AlbumHaven][CoverLookup] Failed to load gallery.', error);
     renderCoverLookupModal();
-    showToast(error.message || 'Failed to load cover art gallery.', 'error', 2800);
+    if (previousError !== state.coverLookup.modal.galleryError) {
+      showToast(error.message || 'Failed to load cover art gallery.', 'error', 2800);
+    }
+  } finally {
+    if (coverLookupGalleryFlight === flight) {
+      coverLookupGalleryFlight = null;
+      if (flight.queued && isCurrent() && state.coverLookup.modal.album === album) {
+        void refreshCoverLookupGallery(false, { coalesce: true });
+      }
+    }
   }
 }
 
-async function chooseCoverLookupCurrentRelease(albumId) {
-  const release = (state.coverLookup.modal.currentReleases || []).find((candidate) => (
-    String(candidate?.album_id || '') === String(albumId || '')
-  ));
-  if (!release) return;
-  const taskId = state.coverLookup.modal.taskId;
-  const overlay = getCoverLookupModalElements().overlay;
-  await openCoverLookupModal(release, {
-    taskId,
-    mobileSheet: Boolean(overlay && isCoverLookupMobileSheet(overlay)),
+const coverLookupSplitReleasesByTask = new Map();
+// UI-5 (owner): once the user chooses a split release for a notification, that choice is final.
+const coverLookupSplitChoiceByTask = new Map();
+const coverLookupOptimisticIdentityByTrackSignature = new Map();
+
+function buildCoverLookupTrackSetSignature(paths) {
+  return Array.from(paths || []).sort().join('\n');
+}
+
+function reconcileCoverLookupOptimisticIdentityTasks(tasks) {
+  const incomingTasks = Array.isArray(tasks) ? tasks : [];
+  if (!coverLookupOptimisticIdentityByTrackSignature.size) return incomingTasks;
+  return incomingTasks.map((task) => {
+    const taskId = String(task?.id || '');
+    const signature = buildCoverLookupTrackSetSignature(getAlbumTrackPaths(task?.album_payload));
+    const transition = coverLookupOptimisticIdentityByTrackSignature.get(signature)
+      || Array.from(coverLookupOptimisticIdentityByTrackSignature.values()).find((candidate) => (
+        candidate?.originalAlbum
+        && (
+          coverLookupTaskShowsAlbum(task, candidate.originalAlbum)
+          || findCoverLookupAlbumReplacement(task?.album_payload, candidate.priorReleases || [])
+        )
+      ));
+    if (!taskId || !transition) return task;
+    if (transition.releases) {
+      coverLookupSplitReleasesByTask.set(taskId, transition.releases);
+      return task;
+    }
+    if (!transition.replacement) return task;
+    coverLookupSplitReleasesByTask.delete(taskId);
+    coverLookupSplitChoiceByTask.delete(taskId);
+    const optimisticTask = {
+      ...task,
+      artist: String(transition.replacement.album_artist || task.artist || ''),
+      album: String(transition.replacement.name || task.album || ''),
+      year: transition.replacement.year ?? task.year,
+      album_payload: transition.replacement,
+    };
+    const previousRequestKey = typeof getAlbumRequestKey === 'function'
+      ? String(getAlbumRequestKey(task?.album_payload) || '') : '';
+    const replacementRequestKey = typeof getAlbumRequestKey === 'function'
+      ? String(getAlbumRequestKey(transition.replacement) || '') : '';
+    if (
+      Array.isArray(transition.replacedTasks)
+      && !transition.replacedTasks.some((entry) => entry.taskId === taskId)
+      && (!previousRequestKey || !replacementRequestKey || previousRequestKey !== replacementRequestKey)
+    ) {
+      transition.replacedTasks.push({ taskId, previousTask: task, optimisticTask });
+    }
+    return optimisticTask;
   });
+}
+
+// One release, however its key was spelled: the page builds keys with and without "::year::N".
+function sameCoverLookupAlbumIdentity(left, right) {
+  const norm = (value) => String(value ?? '').trim().toLowerCase();
+  const key = (album) => norm(album?.album_ref || album?.key);
+  if (key(left) && key(left) === key(right)) return true;
+  return Boolean(norm(left?.name))
+    && norm(left?.name) === norm(right?.name)
+    && norm(left?.album_artist) === norm(right?.album_artist)
+    && (!left?.year || !right?.year || String(left.year) === String(right.year));
+}
+
+// UI-5 (owner): the server lists tasks without track paths and may spell the key without the year,
+// so a task without paths is the album when its id, or else its name, artist and year, match.
+function coverLookupTaskShowsAlbum(task, album, albumPaths = getAlbumTrackPaths(album)) {
+  const taskPaths = getAlbumTrackPaths(task?.album_payload);
+  if (taskPaths.size) {
+    return taskPaths.size === albumPaths.size && Array.from(taskPaths).every((path) => albumPaths.has(path));
+  }
+  const taskAlbumId = Number(task?.album_payload?.album_id);
+  const albumId = Number(album?.album_id);
+  if (taskAlbumId > 0 && albumId > 0) return taskAlbumId === albumId;
+  return sameCoverLookupAlbumIdentity(task?.album_payload, album);
+}
+
+function hasPendingCoverLookupMerge(album) {
+  return Array.from(coverLookupOptimisticIdentityByTrackSignature.values()).some((transition) => (
+    transition?.replacement && sameCoverLookupAlbumIdentity(transition.replacement, album)
+  ));
+}
+
+function recordCoverLookupOptimisticSplit(originalAlbum, updatedAlbums) {
+  const originalPaths = getAlbumTrackPaths(originalAlbum);
+  if (!originalPaths.size) return null;
+  const candidates = Array.isArray(updatedAlbums) ? updatedAlbums.filter(Boolean) : [];
+  const releasesByPaths = new Map();
+  candidates.forEach((album) => {
+    const paths = getAlbumTrackPaths(album);
+    if (
+      paths.size > 0
+      && paths.size < originalPaths.size
+      && Array.from(paths).every((path) => originalPaths.has(path))
+    ) {
+      releasesByPaths.set(Array.from(paths).sort().join('\n'), {
+        ...album,
+        track_count: Number(album?.track_count || 0) || paths.size,
+      });
+    }
+  });
+  const releases = Array.from(releasesByPaths.values());
+  const coveredPaths = new Set(releases.flatMap((album) => Array.from(getAlbumTrackPaths(album))));
+  const isSplit = originalPaths.size >= 2
+    && releases.length >= 2
+    && coveredPaths.size === originalPaths.size;
+  let identitySignature = buildCoverLookupTrackSetSignature(originalPaths);
+  let previousIdentity = coverLookupOptimisticIdentityByTrackSignature.get(identitySignature);
+  let mergedReplacement = null;
+  let updatedSplitReleases = null;
+  if (!isSplit) {
+    const priorTransition = Array.from(coverLookupOptimisticIdentityByTrackSignature.entries())
+      .find(([, transition]) => {
+        if (!transition?.releases || !transition.paths) return false;
+        const matchingReleaseIndex = transition.releases.findIndex((release) => {
+          const releasePaths = getAlbumTrackPaths(release);
+          return releasePaths.size === originalPaths.size
+            && Array.from(originalPaths).every((path) => releasePaths.has(path));
+        });
+        if (matchingReleaseIndex < 0) return false;
+        mergedReplacement = candidates.find((album) => {
+          const paths = getAlbumTrackPaths(album);
+          return Array.from(transition.paths).every((path) => paths.has(path));
+        }) || null;
+        if (mergedReplacement) return true;
+        const renamedRelease = candidates.find((album) => {
+          const paths = getAlbumTrackPaths(album);
+          return paths.size === originalPaths.size
+            && Array.from(originalPaths).every((path) => paths.has(path));
+        });
+        if (!renamedRelease) return false;
+        // Owner (UI-5): renaming a split release to its sibling's identity merges them back, even when the
+        // edited album only knew the moved tracks (compact gallery card), so no split chooser remains.
+        const sibling = transition.releases.find((release, index) => (
+          index !== matchingReleaseIndex && sameCoverLookupAlbumIdentity(release, renamedRelease)
+        ));
+        if (sibling) {
+          const tracks = [...(sibling.tracks || []), ...(renamedRelease.tracks || [])];
+          mergedReplacement = {
+            ...sibling,
+            tracks,
+            track_paths: Array.from(transition.paths),
+            track_count: transition.paths.size,
+          };
+          return true;
+        }
+        updatedSplitReleases = transition.releases.map((release, index) => (
+          index === matchingReleaseIndex ? renamedRelease : release
+        ));
+        return true;
+      });
+    if (priorTransition) {
+      [identitySignature, previousIdentity] = priorTransition;
+    }
+  }
+  if (mergedReplacement) {
+    mergedReplacement = { ...mergedReplacement };
+    delete mergedReplacement.identity_resolution;
+    delete mergedReplacement._identity_split_choices;
+  }
+  const nextIdentity = isSplit
+    ? { originalAlbum, releases, paths: new Set(originalPaths) }
+    : mergedReplacement ? {
+      originalAlbum: previousIdentity.originalAlbum || originalAlbum,
+      replacement: mergedReplacement,
+      paths: previousIdentity.paths,
+      priorReleases: previousIdentity.releases || previousIdentity.priorReleases || [],
+    } : updatedSplitReleases ? {
+      ...previousIdentity,
+      releases: updatedSplitReleases,
+    } : null;
+  if (nextIdentity) coverLookupOptimisticIdentityByTrackSignature.set(identitySignature, nextIdentity);
+  const taskIds = [];
+  const replacedTasks = [];
+  const removedSplits = [];
+  const removedChoices = [];
+  if (nextIdentity) nextIdentity.replacedTasks = replacedTasks;
+  const nextTasks = (state.coverLookup.tasks || []).map((task) => {
+    const taskPaths = getAlbumTrackPaths(task?.album_payload);
+    const taskId = String(task?.id || '');
+    if (isSplit && task?.id && coverLookupTaskShowsAlbum(task, originalAlbum, originalPaths)) {
+      coverLookupSplitReleasesByTask.set(taskId, releases);
+      taskIds.push(taskId);
+      return task;
+    }
+    let knownSplit = coverLookupSplitReleasesByTask.get(taskId);
+    if (updatedSplitReleases && knownSplit === previousIdentity?.releases) {
+      knownSplit = updatedSplitReleases;
+      coverLookupSplitReleasesByTask.set(taskId, knownSplit);
+      const chosen = coverLookupSplitChoiceByTask.get(taskId);
+      if (chosen) {
+        coverLookupSplitChoiceByTask.set(
+          taskId,
+          findCoverLookupAlbumReplacement(chosen, knownSplit) || chosen,
+        );
+      }
+      taskIds.push(taskId);
+      return task;
+    }
+    const knownSplitPaths = new Set(
+      (knownSplit || []).flatMap((album) => Array.from(getAlbumTrackPaths(album))),
+    );
+    const replacement = (mergedReplacement ? [mergedReplacement, ...candidates] : candidates).find((album) => {
+      const paths = getAlbumTrackPaths(album);
+      const coversOriginal = Array.from(originalPaths).every((path) => paths.has(path));
+      const coversTask = taskPaths.size > 0
+        && Array.from(taskPaths).every((path) => paths.has(path));
+      const coversKnownSplit = knownSplitPaths.size > 0
+        && Array.from(knownSplitPaths).every((path) => paths.has(path));
+      return coversOriginal && (coversTask || coversKnownSplit);
+    });
+    if (!taskId || !replacement) return task;
+    if (knownSplit) {
+      removedSplits.push([taskId, knownSplit]);
+      coverLookupSplitReleasesByTask.delete(taskId);
+    }
+    if (coverLookupSplitChoiceByTask.has(taskId)) {
+      removedChoices.push([taskId, coverLookupSplitChoiceByTask.get(taskId)]);
+      coverLookupSplitChoiceByTask.delete(taskId);
+    }
+    const optimisticTask = {
+      ...task,
+      artist: String(replacement.album_artist || task.artist || ''),
+      album: String(replacement.name || task.album || ''),
+      year: replacement.year ?? task.year,
+      album_payload: replacement,
+    };
+    replacedTasks.push({ taskId, previousTask: task, optimisticTask });
+    taskIds.push(taskId);
+    return optimisticTask;
+  });
+  if (!taskIds.length && !nextIdentity) return null;
+  if (replacedTasks.length) {
+    state.coverLookup.tasks = nextTasks;
+    if (typeof persistCoverLookupNotificationTasks === 'function') {
+      persistCoverLookupNotificationTasks(state.coverLookup.tasks || []);
+    }
+    if (typeof renderCoverLookupDrawer === 'function') {
+      renderCoverLookupDrawer({ taskIds, preserveInteraction: false });
+    }
+  }
+  return {
+    taskIds,
+    releases,
+    replacedTasks,
+    removedSplits,
+    removedChoices,
+    identitySignature,
+    previousIdentity,
+    nextIdentity,
+  };
+}
+
+function clearCoverLookupOptimisticSplit(recordedSplit) {
+  if (
+    recordedSplit?.nextIdentity
+    && coverLookupOptimisticIdentityByTrackSignature.get(recordedSplit.identitySignature)
+      === recordedSplit.nextIdentity
+  ) {
+    if (recordedSplit.previousIdentity) {
+      coverLookupOptimisticIdentityByTrackSignature.set(
+        recordedSplit.identitySignature,
+        recordedSplit.previousIdentity,
+      );
+    } else {
+      coverLookupOptimisticIdentityByTrackSignature.delete(recordedSplit.identitySignature);
+    }
+  }
+  if (recordedSplit?.nextIdentity?.releases) {
+    coverLookupSplitReleasesByTask.forEach((releases, taskId) => {
+      if (releases !== recordedSplit.nextIdentity.releases) return;
+      if (recordedSplit.previousIdentity?.releases) {
+        coverLookupSplitReleasesByTask.set(taskId, recordedSplit.previousIdentity.releases);
+        const chosen = coverLookupSplitChoiceByTask.get(taskId);
+        if (chosen) {
+          const restoredChoice = findCoverLookupAlbumReplacement(
+            chosen,
+            recordedSplit.previousIdentity.releases,
+          ) || chosen;
+          coverLookupSplitChoiceByTask.set(taskId, {
+            ...restoredChoice,
+            identity_resolution: 'album_split_choice',
+          });
+        }
+      } else {
+        coverLookupSplitReleasesByTask.delete(taskId);
+        coverLookupSplitChoiceByTask.delete(taskId);
+      }
+    });
+  }
+  (recordedSplit?.taskIds || []).forEach((taskId) => {
+    if (coverLookupSplitReleasesByTask.get(taskId) === recordedSplit.releases) {
+      coverLookupSplitReleasesByTask.delete(taskId);
+    }
+  });
+  let restoredTask = false;
+  (recordedSplit?.replacedTasks || []).forEach(({ taskId, previousTask, optimisticTask }) => {
+    state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => {
+      if (String(task?.id || '') !== taskId) return task;
+      const stillShowsOptimisticAlbum = task === optimisticTask
+        || findCoverLookupAlbumReplacement(
+          task?.album_payload,
+          [optimisticTask.album_payload],
+        ) === optimisticTask.album_payload;
+      if (!stillShowsOptimisticAlbum) return task;
+      restoredTask = true;
+      return {
+        ...task,
+        artist: previousTask.artist,
+        album: previousTask.album,
+        year: previousTask.year,
+        album_payload: previousTask.album_payload,
+      };
+    });
+  });
+  if (recordedSplit?.previousIdentity?.releases) {
+    (recordedSplit?.replacedTasks || []).forEach(({ taskId }) => {
+      if (!coverLookupSplitReleasesByTask.has(taskId)) {
+        coverLookupSplitReleasesByTask.set(taskId, recordedSplit.previousIdentity.releases);
+      }
+    });
+  }
+  (recordedSplit?.removedSplits || []).forEach(([taskId, releases]) => {
+    if (!coverLookupSplitReleasesByTask.has(taskId)) {
+      coverLookupSplitReleasesByTask.set(taskId, releases);
+    }
+  });
+  (recordedSplit?.removedChoices || []).forEach(([taskId, choice]) => {
+    if (!coverLookupSplitChoiceByTask.has(taskId)) {
+      coverLookupSplitChoiceByTask.set(taskId, choice);
+    }
+  });
+  if (restoredTask) {
+    if (typeof persistCoverLookupNotificationTasks === 'function') {
+      persistCoverLookupNotificationTasks(state.coverLookup.tasks || []);
+    }
+    if (typeof renderCoverLookupDrawer === 'function') {
+      renderCoverLookupDrawer({
+        taskIds: recordedSplit.taskIds || [],
+        preserveInteraction: false,
+      });
+    }
+  }
+}
+
+function handleCoverLookupSplitResponse(releases) {
+  const taskId = String(state.coverLookup.modal.taskId || '');
+  const album = state.coverLookup.modal.album;
+  const overlay = getCoverLookupModalElements().overlay;
+  const mobileSheet = Boolean(overlay && isCoverLookupMobileSheet(overlay));
+  coverLookupGalleryRequest += 1;
+  if (taskId) coverLookupSplitReleasesByTask.set(taskId, releases);
+  const chosen = coverLookupSplitChoiceByTask.get(taskId);
+  if (chosen && album?.identity_resolution !== 'album_split_choice') {
+    // The open album lost its chosen identity (a task update replaced it): restore it and reload, never re-ask.
+    state.coverLookup.modal.album = { ...album, ...chosen };
+    void refreshCoverLookupGallery(false);
+    return;
+  }
+  if (chosen) {
+    state.coverLookup.modal.galleryError = 'This release changed again. Reopen the notification to choose it.';
+    coverLookupSplitChoiceByTask.delete(taskId);
+    renderCoverLookupModal();
+    return;
+  }
+  closeCoverLookupModal();
+  void presentCoverLookupSplitChoice(releases, { taskId, mobileSheet });
+}
+
+function buildCoverLookupSplitReleaseItemsHtml(releases) {
+  return releases.map((release) => {
+    const album = (typeof getIndexedAlbum === 'function' && getIndexedAlbum(release.key)) || release;
+    const label = String(release.name || album.name || 'Album');
+    return window.NavigationTree.renderItem({
+      variant: 'wide',
+      action: true,
+      key: String(release.album_id || release.key || ''),
+      label,
+      subtitle: [release.album_artist, release.edition].filter(Boolean).join(' · '),
+      year: String(release.year || ''),
+      artworkHtml: buildUtilityAlbumArtbox(album, { label: `Artwork for ${label}` }),
+      count: `${Number(release.track_count || 0)} ${Number(release.track_count) === 1 ? 'track' : 'tracks'}`,
+      attributes: { 'data-cover-lookup-split-release': String(release.album_id || release.key || '') },
+    });
+  }).join('');
+}
+
+// A notification whose album was split asks which current release it belongs to in a compact
+// dialog, then opens Cover Look Up for that release only.
+async function presentCoverLookupSplitChoice(releases, { taskId = '', mobileSheet = false } = {}) {
+  let chosenId = '';
+  const chosen = await showAppFormDialog({
+    title: 'Choose the current release',
+    contentHtml: `<p class="confirm-modal-text">This album was split. Choose the release this notification belongs to.</p><nav class="navigation-tree navigation-tree--choice" aria-label="Split releases">${buildCoverLookupSplitReleaseItemsHtml(releases)}</nav>`,
+    submitLabel: 'Open Cover Look Up',
+    submitEnabled: false,
+    onMount: (content, dialog) => {
+      content.addEventListener('click', (event) => {
+        const item = event.target.closest('[data-cover-lookup-split-release]');
+        if (!item) return;
+        event.preventDefault();
+        chosenId = item.getAttribute('data-cover-lookup-split-release') || '';
+        content.querySelectorAll('[data-cover-lookup-split-release]')
+          .forEach((node) => window.NavigationTree.setItemSelected(node, node === item));
+        dialog?.setSubmitEnabled(Boolean(chosenId));
+      });
+    },
+    onSubmit: () => chosenId,
+  });
+  const found = releases.find((candidate) => (
+    String(candidate?.album_id || candidate?.key || '') === String(chosen || '')
+  ));
+  if (!found) return false;
+  const release = { ...found, identity_resolution: 'album_split_choice' };
+  if (taskId) coverLookupSplitChoiceByTask.set(taskId, release);
+  await openCoverLookupModal(release, { taskId, mobileSheet });
+  return true;
+}
+
+// As for the navigation drawer: a keyboard open moves focus to the panel's first enabled
+// control, and closing it while focus is inside (or on its trigger) returns it to the trigger.
+function toggleCoverLookupDrawer({ fromKeyboard = false } = {}) {
+  if (state.coverLookup.drawerOpen) {
+    closeCoverLookupDrawer();
+    return;
+  }
+  state.coverLookup.drawerOpen = true;
+  ensureCoverLookupPolling();
+  loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
+  renderCoverLookupDrawer();
+  if (!fromKeyboard) return;
+  Array.from(document.querySelectorAll('#cover-lookup-drawer :is(button, [href], input, select, textarea, [tabindex])'))
+    .find(control => !control.disabled && control.tabIndex >= 0 && !control.closest('[hidden], [inert]'))
+    ?.focus({ preventScroll: true });
+}
+
+function closeCoverLookupDrawer() {
+  if (!state.coverLookup.drawerOpen) return false;
+  const drawer = document.getElementById('cover-lookup-drawer');
+  const trigger = document.getElementById('cover-lookup-drawer-button');
+  const active = document.activeElement;
+  const restoreFocus = Boolean(active && (drawer?.contains(active) || active === trigger));
+  state.coverLookup.drawerOpen = false;
+  renderCoverLookupDrawer();
+  stopCoverLookupPollingIfIdle();
+  if (restoreFocus) trigger?.focus({ preventScroll: true });
+  return true;
+}
+
+function handleCoverLookupDrawerKeyDown(event) {
+  if (event.key !== 'Escape' || !state.coverLookup.drawerOpen) return false;
+  const drawer = document.getElementById('cover-lookup-drawer');
+  const trigger = document.getElementById('cover-lookup-drawer-button');
+  if (!drawer?.contains(event.target) && event.target !== trigger) return false;
+  event.preventDefault();
+  closeCoverLookupDrawer();
+  return true;
 }
 
 function restoreCoverLookupDrawerScroll() {
@@ -39787,16 +46002,43 @@ function restoreCoverLookupDrawerScroll() {
   window.requestAnimationFrame?.(restore);
 }
 
+// Owner (round 13): from the click on a notification card until Cover Look Up is on screen, the card's artbox
+// shows the shared spinner. Returns the function that removes it (on open, failure or no opening at all).
+function showCoverLookupTaskOpening(opener) {
+  const cover = opener?.querySelector?.('.cover-lookup-task-cover');
+  if (!cover) return () => {};
+  const busy = document.createElement('span');
+  busy.className = 'cover-lookup-task-cover-busy';
+  busy.innerHTML = '<span class="ui-spinner" role="status" aria-label="Opening Cover Look Up"></span>';
+  cover.after(busy);
+  opener.setAttribute('aria-busy', 'true');
+  return () => {
+    busy.remove();
+    opener.removeAttribute('aria-busy');
+  };
+}
+
 async function openCoverLookupModal(album, options = {}) {
   if (window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allows('library.covers.lookup')) return;
   coverLookupModalSession += 1;
   const els = getCoverLookupModalElements();
   if (!els.overlay || !album) return;
+  // Lookup responses are identity previews; never downgrade the caller's hydrated album/cache.
+  state.coverLookup.modal.sourceAlbum = album;
+  album = { ...album };
   const mobileSheet = Boolean(options.mobileSheet) && (
     typeof usesMobilePageLayout === 'function'
       ? usesMobilePageLayout()
       : Number(window.innerWidth || 0) > 0 && Number(window.innerWidth) <= 900
   );
+  const knownSplit = coverLookupSplitReleasesByTask.get(String(options.taskId || ''));
+  const chosenSplit = coverLookupSplitChoiceByTask.get(String(options.taskId || ''));
+  if (knownSplit && chosenSplit && album.identity_resolution !== 'album_split_choice') album = { ...chosenSplit };
+  else if (knownSplit && album.identity_resolution !== 'album_split_choice') {
+    await presentCoverLookupSplitChoice(knownSplit, { taskId: String(options.taskId), mobileSheet });
+    return;
+  }
+  if (typeof cancelBottomSheetExit === 'function') cancelBottomSheetExit(els.overlay);
   els.overlay.classList?.toggle?.('is-mobile-sheet', mobileSheet);
   if (!mobileSheet && typeof presentMobileCoverLookupPage === 'function') presentMobileCoverLookupPage(album);
   if (mobileSheet) bindCoverLookupMobileSheetSwipe(els.overlay);
@@ -39808,8 +46050,10 @@ async function openCoverLookupModal(album, options = {}) {
       : albumTrackSignature
         && buildTrackPathSignature(task?.album_payload) === albumTrackSignature
   ));
-  const cachedCandidateGeneration = String(matchingTask?.id || '').trim();
-  const cachedCandidates = sanitizeCoverLookupPossibleMatches(matchingTask?.possible_matches).map((candidate) => ({
+  const savedCandidateSnapshot = normalizeCoverLookupCandidateSnapshot(album.cover_candidate_snapshot);
+  const savedCandidateSource = getCoverLookupCandidateSource(matchingTask, savedCandidateSnapshot);
+  const cachedCandidateGeneration = String(savedCandidateSource?.generation || matchingTask?.id || '').trim();
+  const cachedCandidates = sanitizeCoverLookupPossibleMatches(savedCandidateSource?.candidates).map((candidate) => ({
     ...candidate,
     _coverLookupGeneration: cachedCandidateGeneration,
   }));
@@ -39819,27 +46063,38 @@ async function openCoverLookupModal(album, options = {}) {
     cachedCandidates.length,
   );
   state.coverLookup.modal.album = album;
+  // Slot 1 means the lookup chooses art for the second artbox, not the album cover.
+  state.coverLookup.modal.artboxSlot = Number(options.artboxSlot) || 0;
   state.coverLookup.modal.taskId = String(requestedTaskId || matchingTask?.id || '');
+  // A new opening of an interrupted card shows its notice again.
+  coverLookupDismissedInterruptionNotices.delete(state.coverLookup.modal.taskId);
   state.coverLookup.modal.remoteCover = null;
+  state.coverLookup.modal.localInventoryLoaded = false;
   state.coverLookup.modal.localCovers = [];
   revokeCoverLookupPastedImageUrls();
   state.coverLookup.modal.pastedImages = [];
   state.coverLookup.modal.manualImageAttachments = [];
   state.coverLookup.modal.otherArt = [];
   state.coverLookup.modal.pendingLocalRef = '';
+  state.coverLookup.modal.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingPastedImageId = '';
   state.coverLookup.modal.selectedRemoteId = '';
   state.coverLookup.modal.possibleMatches = cachedCandidates;
-  state.coverLookup.modal.currentReleases = [];
   state.coverLookup.modal.candidateSnapshot = null;
   state.coverLookup.modal.candidateGeneration = cachedCandidates.length
-    ? String(matchingTask?.id || '')
+    ? cachedCandidateGeneration
     : '';
   state.coverLookup.modal.candidateRevision = cachedCandidates.length
-    ? Math.max(0, Number(matchingTask?.candidate_revision || 0) || 0)
+    ? Math.max(0, Number(savedCandidateSource?.revision || matchingTask?.candidate_revision || 0) || 0)
     : 0;
   state.coverLookup.modal.expectedRemoteCount = expectedRemoteCount;
   state.coverLookup.modal.activeLocalSelectionRef = '';
+  // UI-14: the second artbox's lookup starts with its own saved art selected; deselecting it lets Save empty it.
+  state.coverLookup.modal.artboxCleared = false;
+  state.coverLookup.modal.suggestedCardKey = '';
+  if (state.coverLookup.modal.artboxSlot && typeof getAlbumAdditionalArtwork === 'function') {
+    state.coverLookup.modal.activeLocalSelectionRef = String(getAlbumAdditionalArtwork(album)?.cover_ref || '');
+  }
   state.coverLookup.modal.remoteSelectionOverrideGeneration = '';
   state.coverLookup.modal.remoteSelectionOverrideCandidateId = '';
   state.coverLookup.modal.remoteSelectionOverrideUrl = '';
@@ -39853,25 +46108,56 @@ async function openCoverLookupModal(album, options = {}) {
   state.coverLookup.modal.manualStatusText = '';
   state.coverLookup.modal.manualStatusTone = 'neutral';
   state.coverLookup.modal.initialScrollPending = true;
-  state.coverLookup.modal.loading = !cachedGallery;
+  state.coverLookup.modal.refreshedStalledSnapshotToken = '';
+  state.coverLookup.modal.initialScrollTop = null;
+  state.coverLookup.modal.galleryError = '';
+  state.coverLookup.modal.loading = !cachedGallery
+    || !(cachedGallery.local_covers?.length || cachedGallery.other_art?.length);
   state.coverLookup.modal.saving = false;
-  if (cachedGallery) applyCoverLookupGalleryPayload(cachedGallery);
+  if (cachedGallery) applyCoverLookupGalleryPayload(cachedGallery, { confirmLocalInventory: false });
+  // Owner (round 13): a notification opens like Album Details, at once with what is known. Only a card whose
+  // tracks now belong to two or more albums (the summary's possible_split) stays invisible until the gallery
+  // answers, so a split goes straight to the release chooser without a flash of the lookup; that wait has no
+  // timeout, because showing the lookup and then removing it is the flash. A split known here never opens it.
+  // A gallery cached before the split (an earlier opening) does not show the album is still one (FTC-COVERS-046).
+  const awaitIdentity = Boolean(requestedTaskId)
+    && matchingTask?.possible_split === true
+    && album.identity_resolution !== 'album_split_choice';
+  els.overlay.toggleAttribute?.('data-awaiting-identity', awaitIdentity);
+  const openSession = coverLookupModalSession;
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (els.saveRemote instanceof HTMLButtonElement) {
     els.saveRemote.hidden = false;
-    els.saveRemote.disabled = true;
+    ButtonComponent.setDisabled(els.saveRemote, true);
+  }
+  // The gallery request leaves before the first render and the drawer's scroll restore (a forced layout),
+  // so its round trip overlaps that work instead of following it.
+  const galleryLoaded = refreshCoverLookupGallery(false);
+  // Kept pasted images are listed once LOCAL is known, so one already among them is not shown twice.
+  const pastedSession = coverLookupModalSession;
+  if (!state.coverLookup.modal.artboxSlot) {
+    galleryLoaded.finally(() => loadCoverLookupPastedImages(album, pastedSession));
   }
   renderCoverLookupModal();
+  if (!awaitIdentity) options.onVisible?.();
   restoreCoverLookupDrawerScroll();
-  await refreshCoverLookupGallery(false);
+  await galleryLoaded;
+  if (awaitIdentity && openSession === coverLookupModalSession) {
+    els.overlay.removeAttribute?.('data-awaiting-identity');
+    if (!els.overlay.hidden) options.onVisible?.();
+  }
   if (!els.overlay.hidden) {
     restoreCoverLookupDrawerScroll();
     ensureCoverLookupPolling();
   }
 }
 
-function closeCoverLookupModal() {
+function closeCoverLookupModal({ immediate = false } = {}) {
+  const sheetOverlay = getCoverLookupModalElements().overlay;
+  if (!immediate && isCoverLookupMobileSheet(sheetOverlay) && !sheetOverlay.hidden && typeof runBottomSheetExit === 'function'
+      && runBottomSheetExit(sheetOverlay, () => closeCoverLookupModal({ immediate: true }))) return;
+  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
   coverLookupGalleryRequest += 1;
   coverLookupModalSession += 1;
   const els = getCoverLookupModalElements();
@@ -39882,6 +46168,7 @@ function closeCoverLookupModal() {
   els.overlay.classList?.remove?.('is-mobile-sheet');
   els.overlay.style?.removeProperty?.('--cover-lookup-sheet-drag-y');
   state.coverLookup.modal.pendingLocalRef = '';
+  state.coverLookup.modal.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingPastedImageId = '';
   state.coverLookup.modal.selectedRemoteId = '';
   state.coverLookup.modal.remoteCover = null;
@@ -39889,17 +46176,19 @@ function closeCoverLookupModal() {
   revokeCoverLookupPastedImageUrls();
   state.coverLookup.modal.pastedImages = [];
   state.coverLookup.modal.manualImageAttachments = [];
+  state.coverLookup.modal.suggestedCardKey = '';
   state.coverLookup.modal.manualBusy = false;
   state.coverLookup.modal.manualPendingCount = 0;
   state.coverLookup.modal.manualStatusText = '';
   state.coverLookup.modal.manualStatusTone = 'neutral';
   state.coverLookup.modal.saving = false;
   state.coverLookup.modal.album = null;
+  state.coverLookup.modal.artboxSlot = 0;
+  state.coverLookup.modal.sourceAlbum = null;
   state.coverLookup.modal.taskId = '';
   state.coverLookup.modal.localCovers = [];
   state.coverLookup.modal.otherArt = [];
   state.coverLookup.modal.possibleMatches = [];
-  state.coverLookup.modal.currentReleases = [];
   state.coverLookup.modal.candidateSnapshot = null;
   state.coverLookup.modal.candidateGeneration = '';
   state.coverLookup.modal.candidateRevision = 0;
@@ -39911,7 +46200,7 @@ function closeCoverLookupModal() {
   if (els.body) els.body.innerHTML = '';
   if (els.saveRemote instanceof HTMLButtonElement) {
     els.saveRemote.hidden = false;
-    els.saveRemote.disabled = true;
+    ButtonComponent.setDisabled(els.saveRemote, true);
   }
   const trackModalOpen = !document.getElementById('track-modal')?.hidden;
   const utilityModalOpen = !document.getElementById('utility-modal')?.hidden;
@@ -39924,7 +46213,7 @@ function closeCoverLookupModal() {
 
 function openCoverLookupDeleteConfirm(path) {
   const els = getCoverLookupDeleteConfirmElements();
-  if (!els.overlay || !path || isCoverLookupLocalMutationPending()) return;
+  if (!els.overlay || !path || isCoverLookupMutationBlockingControls()) return;
   state.coverLookup.modal.pendingDeletePath = String(path || '');
   if (els.text) {
     els.text.textContent = 'Are you sure you want to delete this local cover art?';
@@ -39972,7 +46261,7 @@ async function startCoverLookupForAlbum(album, options = {}) {
   }
   try {
     if (triggerButton) {
-      triggerButton.disabled = true;
+      ButtonComponent.setDisabled(triggerButton, true);
       triggerButton.setAttribute?.('aria-busy', 'true');
     }
     if (backgroundOnly && retryTask) {
@@ -39981,10 +46270,15 @@ async function startCoverLookupForAlbum(album, options = {}) {
         String(task?.id || '') === retryTaskId
           ? {
             ...task,
-            status: 'pending',
+            status: 'running',
+            job_kind: 'candidate_lookup',
+            job_contract: {
+              ...(task.job_contract || {}),
+              job_kind: 'candidate_lookup',
+            },
             result_kind: '',
             progress: 0,
-            progress_label: 'Queued',
+            progress_label: 'Searching...',
             message: '',
             created_at: queuedAt,
             started_at: '',
@@ -40006,7 +46300,7 @@ async function startCoverLookupForAlbum(album, options = {}) {
     const manualUrls = !backgroundOnly ? collectManualCoverLookupUrls() : [];
     const reusableTaskId = backgroundOnly
       ? retryTaskId
-      : reusableManualCoverLookupTaskId(album, manualUrls);
+      : reusableCoverLookupTaskId(album);
     const response = await fetch('/utilities/cover-lookup/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -40021,13 +46315,31 @@ async function startCoverLookupForAlbum(album, options = {}) {
       throw new Error(data.error || 'Failed to start cover lookup');
     }
     console.log('[AlbumHaven][CoverLookup] Start lookup response.', data);
-    const acceptedTask = data.task && typeof data.task === 'object' ? data.task : null;
+    const acceptedTask = data.task && typeof data.task === 'object'
+      ? (String(data.task.status || '').toLowerCase() === 'pending'
+        ? {
+          ...data.task,
+          status: 'running',
+        job_kind: 'candidate_lookup',
+        job_contract: {
+          ...(data.task.job_contract || {}),
+          job_kind: 'candidate_lookup',
+        },
+          result_kind: '',
+          progress_label: 'Searching...',
+          started_at: data.task.started_at || new Date().toISOString(),
+        }
+        : data.task)
+      : null;
     if (acceptedTask?.id) {
       const acceptedTaskId = String(acceptedTask.id);
-      state.coverLookup.tasks = mergeCoverLookupTasksWithNotifications([
-        ...(state.coverLookup.tasks || []).filter((task) => String(task?.id || '') !== acceptedTaskId),
-        acceptedTask,
-      ]);
+      const existingTasks = state.coverLookup.tasks || [];
+      const alreadyListed = existingTasks.some((task) => String(task?.id || '') === acceptedTaskId);
+      // Owner (2026-11-18): a new search's card is in the panel at once, on top as the server lists it;
+      // appended last it sat under every other notification until a reload re-sorted the list.
+      state.coverLookup.tasks = mergeCoverLookupTasksWithNotifications(alreadyListed
+        ? existingTasks.map((task) => String(task?.id || '') === acceptedTaskId ? { ...task, ...acceptedTask } : task)
+        : [acceptedTask, ...existingTasks]);
       if (!backgroundOnly) {
         state.coverLookup.modal.taskId = acceptedTaskId;
       }
@@ -40053,7 +46365,7 @@ async function startCoverLookupForAlbum(album, options = {}) {
     showToast(error.message || 'Failed to start cover art lookup.', 'error', 2800);
   } finally {
     if (triggerButton) {
-      triggerButton.disabled = triggerWasDisabled;
+      ButtonComponent.setDisabled(triggerButton, triggerWasDisabled);
       triggerButton.removeAttribute?.('aria-busy');
     }
     if (!backgroundOnly) {
@@ -40065,6 +46377,19 @@ async function startCoverLookupForAlbum(album, options = {}) {
 
 function selectLocalCoverFromLookup(sourceRef) {
   if (window.AlbumHavenCapabilities?.clientSurface === 'tv') return;
+  const modalState = state.coverLookup.modal;
+  // UI-14 (owner): clicking the second artbox's saved art deselects it (Save then empties the artbox);
+  // clicking it again selects it back.
+  if (modalState.artboxSlot && String(sourceRef || '') === String(modalState.activeLocalSelectionRef || '')
+      && !modalState.pendingLocalRef && !modalState.selectedRemoteId) {
+    modalState.artboxCleared = !modalState.artboxCleared;
+    syncCoverLookupSelectionUi();
+    syncCoverLookupSaveButton();
+    return;
+  }
+  modalState.artboxCleared = false;
+  // A deletion already applied its fallback; any other choice is a new draft that still has to be saved.
+  if (String(sourceRef || '') !== String(modalState.pendingLocalRef || '')) modalState.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingLocalRef = String(sourceRef || '');
   state.coverLookup.modal.pendingPastedImageId = '';
   state.coverLookup.modal.selectedRemoteId = '';
@@ -40076,25 +46401,51 @@ function selectLocalCoverFromLookup(sourceRef) {
 
 async function saveLocalCoverFromLookup(sourceRef) {
   const session = coverLookupModalSession;
-  const ownsModal = () => coverLookupModalSession === session;
   const album = state.coverLookup.modal.album;
   const taskId = String(state.coverLookup.modal.taskId || '');
-  if (!album || !sourceRef || state.coverLookup.modal.saving || isCoverLookupLocalMutationPending(album)) return;
-  const mutationKey = buildTrackPathSignature(album);
-  const previousAlbum = deepCloneJson(album);
-  const optimisticAlbum = buildOptimisticCoverUpdatedAlbum(album, sourceRef);
-  coverLookupPendingLocalMutations.add(mutationKey);
-  coverLookupGalleryRequest += 1;
-  try {
-    state.coverLookup.modal.saving = true;
-    syncCoverLookupSaveButton();
-    applyOptimisticLocalCoverSelection(album, sourceRef);
-    markTrackModalCoverTransitionPending(album);
+  const choice = `local:${sourceRef}`;
+  if (!album || !sourceRef || state.coverLookup.modal.saving || isCoverLookupMutationBlockingControls(album)
+      || repeatsPendingCoverLookupSave(album, choice)) return;
+  const inventoryKey = buildCoverLookupGalleryCacheKey(album);
+  // An Other art picture chosen as the cover keeps its name in the reopened LOCAL section (FTC-COVERS-061).
+  const listedCovers = [...(state.coverLookup.modal.localCovers || []), ...(state.coverLookup.modal.otherArt || [])];
+  let previousAlbum = null;
+  let previousGallery = null;
+  let previousInventoryMutationSnapshot = null;
+  let predictedBackup = null;
+  let replacesCover = false;
+  const present = (before, replayed) => {
+    ({ album: previousAlbum, gallery: previousGallery, inventory: previousInventoryMutationSnapshot } = before);
+    const optimisticAlbum = buildOptimisticCoverUpdatedAlbum(previousAlbum, sourceRef);
+    const replacedCoverPath = coverLookupAlbumCoverJpgRef(previousGallery);
+    predictedBackup = predictedCoverBackup(previousGallery);
+    replacesCover = replacedCoverPath && knowsCoverBackup(previousGallery)
+      && !coverLookupLocalPathMatches(sourceRef, replacedCoverPath);
+    if (replacesCover) cacheReplacedLocalCoverBackup(album, replacedCoverPath, predictedBackup);
+    const optimisticSrc = applyOptimisticLocalCoverSelection(album, sourceRef, listedCovers);
+    // The optimistic cover is already visible and a failure rolls back with an
+    // error alert, so Save closes at once instead of waiting for promotion.
+    if (!replayed) closeCoverLookupModal();
+    markTrackModalCoverTransitionPending(album, optimisticSrc);
     if (optimisticAlbum) {
       markAlbumCoverRefsFresh([optimisticAlbum]);
       syncCoverLookupAlbumReferences([optimisticAlbum]);
       refreshCoverLookupAlbumArtwork(album, [optimisticAlbum], { updateTrackModal: false });
     }
+    return optimisticAlbum;
+  };
+  const mutation = beginCoverLookupMutation({ album, taskId, session, choice, isSave: true, present });
+  if (!mutation) {
+    closeCoverLookupModal();
+    return;
+  }
+  const mutationKey = mutation.key;
+  coverLookupGalleryRequest += 1;
+  try {
+    state.coverLookup.modal.saving = true;
+    syncCoverLookupSaveButton();
+    showCoverLookupMutation(mutation, mutation.baseAlbum);
+    if (mutation.previous && !(await waitForCoverLookupMutationTurn(mutation))) return;
     const response = await fetch('/utilities/cover-lookup/local-select', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -40104,10 +46455,16 @@ async function saveLocalCoverFromLookup(sourceRef) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to select local cover art');
     }
+    allowCoverLookupArtChosen(mutation);
     const updatedAlbums = Array.isArray(data.updated_albums) && data.updated_albums.length
       ? data.updated_albums
       : [data.updated_album].filter(Boolean);
-    if (buildTrackPathSignature(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
+    const showLater = rewindLaterCoverLookupMutations(mutation);
+    if (replacesCover && predictedBackup?.candidate_cover_ref !== data.replaced_cover_backup?.candidate_cover_ref) {
+      // The server chose another backup name than announced: rename the card once, in place.
+      cacheReplacedLocalCoverBackup(album, predictedBackup?.candidate_cover_ref || data.selected_cover_ref, data.replaced_cover_backup);
+    }
+    if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
     markAlbumCoverRefsFresh(updatedAlbums);
     syncCoverLookupAlbumReferences(updatedAlbums);
     refreshCoverLookupAlbumArtwork(album, updatedAlbums);
@@ -40115,26 +46472,43 @@ async function saveLocalCoverFromLookup(sourceRef) {
       markCoverLookupTaskActionTaken(taskId, updatedAlbums[0] || album);
       renderCoverLookupDrawer({ taskIds: [taskId] });
     }
-    if (ownsModal()) closeCoverLookupModal();
+    const hasLater = getLaterCoverLookupMutations(mutation).length > 0;
+    // Hidden beneath a newer choice, this cover needs no preload before its optimistic picture is dropped.
+    if (hasLater) clearOptimisticAlbumCovers(updatedAlbums);
+    showLater(updatedAlbums[0]);
+    if (hasLater) return;
     const preloadResult = updatedAlbums[0]
       ? await preloadCoverLookupAlbumImageWithTimeout(updatedAlbums[0])
       : false;
-    if (preloadResult !== null) {
+    if (preloadResult !== null && !getLaterCoverLookupMutations(mutation).length) {
       clearOptimisticAlbumCovers(updatedAlbums);
       refreshCoverLookupAlbumArtwork(album, updatedAlbums);
     }
   } catch (error) {
-    if (buildTrackPathSignature(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
+    const showLater = rewindLaterCoverLookupMutations(mutation);
+    if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
+    const currentInventoryMutation = coverLookupLocalInventoryMutations.get(inventoryKey);
+    if (currentInventoryMutation
+        && coverLookupLocalPathMatches(currentInventoryMutation.selectedPath, sourceRef)) {
+      if (previousInventoryMutationSnapshot) {
+        coverLookupLocalInventoryMutations.set(inventoryKey, previousInventoryMutationSnapshot);
+      } else {
+        coverLookupLocalInventoryMutations.delete(inventoryKey);
+      }
+    }
+    if (previousGallery) cacheCoverLookupGalleryPayload(album, previousGallery);
+    else invalidateCoverLookupGalleryCache(album);
     if (previousAlbum) {
       clearOptimisticAlbumCovers([previousAlbum]);
       markAlbumCoverRefsFresh([previousAlbum]);
       syncCoverLookupAlbumReferences([previousAlbum]);
       refreshCoverLookupAlbumArtwork(previousAlbum, [previousAlbum]);
     }
+    showLater(previousAlbum);
     console.error('[AlbumHaven][CoverLookup] Failed to select local cover.', error);
     showToast(error.message || 'Failed to select local cover art.', 'error', 2800);
   } finally {
-    await finishCoverLookupLocalMutation(mutationKey, session);
+    await finishCoverLookupMutation(mutation);
   }
 }
 
@@ -40142,18 +46516,61 @@ async function deleteLocalCoverFromLookup(sourceRef) {
   const session = coverLookupModalSession;
   const ownsModal = () => coverLookupModalSession === session;
   const album = state.coverLookup.modal.album;
-  if (!album || !sourceRef || isCoverLookupLocalMutationPending(album)) return;
-  const mutationKey = buildTrackPathSignature(album);
+  if (!album || !sourceRef) return;
+  const mutationKey = buildCoverLookupMutationKey(album);
+  const choice = `delete:${sourceRef}`;
+  const pendingMutations = getCoverLookupAlbumMutations(album);
+  if (pendingMutations.some((pending) => pending.choice === choice)) {
+    closeCoverLookupDeleteConfirm();
+    return;
+  }
+  // A delete during a save is queued behind it (owner 2026-11-15); a second one in the same opening waits its turn.
+  if (isCoverLookupMutationBlockingControls(album) && !pendingMutations.some((pending) => pending.isSave)) return;
   const previousLocalCovers = Array.isArray(state.coverLookup.modal.localCovers)
     ? state.coverLookup.modal.localCovers.slice()
     : [];
-  const previousAlbum = deepCloneJson(album);
+  const previousPendingLocalPath = String(state.coverLookup.modal.pendingLocalRef || '');
+  const previousActiveLocalSelectionPath = String(state.coverLookup.modal.activeLocalSelectionRef || '');
+  const previousFallbackLocalSelectionPending = Boolean(state.coverLookup.modal.fallbackLocalSelectionPending);
+  let previousAlbum = null;
   const remainingLocalCovers = previousLocalCovers.filter((item) => String(item?.candidate_cover_ref || '') !== String(sourceRef || ''));
-  const fallbackLocalCoverRef = String(remainingLocalCovers[0]?.candidate_cover_ref || '').trim();
-  const optimisticAlbum = buildOptimisticCoverDeleteUpdatedAlbum(album, sourceRef, fallbackLocalCoverRef);
-  coverLookupPendingLocalMutations.add(mutationKey);
-  invalidateCoverLookupGalleryCache(album);
+  const fallbackLocalCoverPath = String(remainingLocalCovers[0]?.candidate_cover_ref || '').trim();
+  const deletedPendingLocalSelection = Boolean(previousPendingLocalPath)
+    && coverLookupLocalPathMatches(previousPendingLocalPath, sourceRef);
+  const deletedActiveLocalSelection = coverLookupLocalPathMatches(
+    previousActiveLocalSelectionPath || album?.cover_ref,
+    sourceRef,
+  );
+  const inventoryKey = buildCoverLookupGalleryCacheKey(album);
+  const present = (before) => {
+    previousAlbum = before.album;
+    invalidateCoverLookupGalleryCache(album);
+    // A listing that answers before the folder index catches up still names the file: hide it, and keep the
+    // fallback selected, from the first render on.
+    const inventoryMutation = coverLookupLocalInventoryMutations.get(inventoryKey)
+      || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+    inventoryMutation.addedCovers.delete(String(sourceRef));
+    inventoryMutation.deletedPaths.add(String(sourceRef));
+    if (deletedActiveLocalSelection) inventoryMutation.selectedPath = fallbackLocalCoverPath;
+    coverLookupLocalInventoryMutations.set(inventoryKey, inventoryMutation);
+    const optimisticAlbum = buildOptimisticCoverDeleteUpdatedAlbum(previousAlbum, sourceRef, fallbackLocalCoverPath);
+    if (optimisticAlbum) {
+      markAlbumCoverRefsFresh([optimisticAlbum]);
+      syncCoverLookupAlbumReferences([optimisticAlbum]);
+      refreshCoverLookupAlbumArtwork(album, [optimisticAlbum]);
+    }
+    return optimisticAlbum;
+  };
+  const mutation = beginCoverLookupMutation({ album, session, choice, isSave: false, deletedRef: String(sourceRef), present });
   coverLookupGalleryRequest += 1;
+  const currentSelection = () => [
+    state.coverLookup.modal.pendingLocalRef,
+    state.coverLookup.modal.pendingPastedImageId,
+    state.coverLookup.modal.selectedRemoteId,
+  ].map((value) => String(value || '')).join('\n');
+  let selectionAfterDelete = currentSelection();
+  // Whatever was selected while the deletion ran is the newer choice and outlives both of its outcomes.
+  const keepsSelection = () => ownsModal() && currentSelection() === selectionAfterDelete;
   try {
     closeCoverLookupDeleteConfirm();
     state.coverLookup.modal.localCovers = remainingLocalCovers;
@@ -40163,28 +46580,61 @@ async function deleteLocalCoverFromLookup(sourceRef) {
     if (String(state.coverLookup.modal.activeLocalSelectionRef || '') === String(sourceRef || '')) {
       state.coverLookup.modal.activeLocalSelectionRef = '';
     }
+    if (
+      fallbackLocalCoverPath
+      && (deletedPendingLocalSelection
+        || (deletedActiveLocalSelection && !previousPendingLocalPath))
+    ) {
+      state.coverLookup.modal.pendingLocalRef = fallbackLocalCoverPath;
+      state.coverLookup.modal.fallbackLocalSelectionPending = true;
+    }
     state.coverLookup.modal.pendingPastedImageId = '';
     state.coverLookup.modal.selectedRemoteId = '';
-    if (optimisticAlbum) {
-      markAlbumCoverRefsFresh([optimisticAlbum]);
-      syncCoverLookupAlbumReferences([optimisticAlbum]);
-      refreshCoverLookupAlbumArtwork(album, [optimisticAlbum]);
-    }
+    selectionAfterDelete = currentSelection();
+    showCoverLookupMutation(mutation, mutation.baseAlbum);
     renderCoverLookupModal();
+    if (mutation.previous && !(await waitForCoverLookupMutationTurn(mutation))) return;
     const response = await fetch('/utilities/cover-lookup/local-delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ album, source_cover_ref: sourceRef }),
+      // The server selects the card this lookup already shows selected (owner, 2026-11-24).
+      body: JSON.stringify({
+        album,
+        source_cover_ref: sourceRef,
+        ...(deletedActiveLocalSelection && fallbackLocalCoverPath ? { next_cover_ref: fallbackLocalCoverPath } : {}),
+      }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to delete local cover art');
     }
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
-    if (buildTrackPathSignature(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
+    // The selection is the card the new cover came from; the album's cover is cover.jpg's copy of it. A listing
+    // that lags behind the deletion still names the deleted file.
+    const gallerySource = String(data.gallery?.selected_source_cover_ref || '');
+    const selectedFallbackPath = String(
+      (gallerySource && !coverLookupLocalPathMatches(gallerySource, sourceRef) ? gallerySource : '')
+      || updatedAlbums[0]?.cover_ref
+      || fallbackLocalCoverPath,
+    );
+    const showLater = rewindLaterCoverLookupMutations(mutation);
+    const inventoryMutation = coverLookupLocalInventoryMutations.get(inventoryKey)
+      || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+    inventoryMutation.addedCovers.delete(String(sourceRef));
+    inventoryMutation.deletedPaths.add(String(sourceRef));
+    if (deletedActiveLocalSelection) {
+      inventoryMutation.selectedPath = selectedFallbackPath;
+      if (!previousPendingLocalPath && keepsSelection()) {
+        state.coverLookup.modal.pendingLocalRef = selectedFallbackPath;
+        state.coverLookup.modal.fallbackLocalSelectionPending = Boolean(selectedFallbackPath);
+      }
+    }
+    coverLookupLocalInventoryMutations.set(inventoryKey, inventoryMutation);
+    if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
     markAlbumCoverRefsFresh(updatedAlbums);
     syncCoverLookupAlbumReferences(updatedAlbums);
     refreshCoverLookupAlbumArtwork(album, updatedAlbums);
+    showLater(updatedAlbums[0]);
     if (ownsModal()) {
       if (data.gallery && typeof data.gallery === 'object') {
         applyCoverLookupGalleryPayload(data.gallery);
@@ -40194,18 +46644,29 @@ async function deleteLocalCoverFromLookup(sourceRef) {
       }
     }
   } catch (error) {
-    if (buildTrackPathSignature(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
-    if (ownsModal()) state.coverLookup.modal.localCovers = previousLocalCovers;
+    const showLater = rewindLaterCoverLookupMutations(mutation);
+    if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) coverLookupGalleryRequest += 1;
+    if (mutation.before?.inventory) coverLookupLocalInventoryMutations.set(inventoryKey, mutation.before.inventory);
+    else coverLookupLocalInventoryMutations.delete(inventoryKey);
+    if (ownsModal()) {
+      state.coverLookup.modal.localCovers = previousLocalCovers;
+      if (keepsSelection()) {
+        state.coverLookup.modal.pendingLocalRef = previousPendingLocalPath;
+        state.coverLookup.modal.activeLocalSelectionRef = previousActiveLocalSelectionPath;
+        state.coverLookup.modal.fallbackLocalSelectionPending = previousFallbackLocalSelectionPending;
+      }
+    }
     if (previousAlbum) {
       markAlbumCoverRefsFresh([previousAlbum]);
       syncCoverLookupAlbumReferences([previousAlbum]);
       refreshCoverLookupAlbumArtwork(previousAlbum, [previousAlbum]);
     }
+    showLater(previousAlbum);
     if (ownsModal()) renderCoverLookupModal();
     console.error('[AlbumHaven][CoverLookup] Failed to delete local cover.', error);
     showToast(error.message || 'Failed to delete local cover art.', 'error', 2800);
   } finally {
-    await finishCoverLookupLocalMutation(mutationKey, session);
+    await finishCoverLookupMutation(mutation);
   }
 }
 
@@ -40215,7 +46676,19 @@ function selectRemoteCoverFromLookup(candidateId) {
   ));
   if (!isSelectableRemoteCoverCandidate(selectedCandidate)) return;
   if (window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsCoverCandidate(selectedCandidate)) return;
+  const modalState = state.coverLookup.modal;
+  // UI-14 (owner): clicking the second artbox's saved remote art deselects it (Save then empties the artbox);
+  // clicking it again selects it back.
+  if (typeof isSecondArtboxSavedRemote === 'function' && isSecondArtboxSavedRemote(selectedCandidate)
+      && !modalState.selectedRemoteId && !modalState.pendingLocalRef && !modalState.pendingPastedImageId) {
+    modalState.artboxCleared = !modalState.artboxCleared;
+    syncCoverLookupSelectionUi();
+    syncCoverLookupSaveButton();
+    return;
+  }
+  modalState.artboxCleared = false;
   state.coverLookup.modal.pendingLocalRef = '';
+  state.coverLookup.modal.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.pendingPastedImageId = '';
   state.coverLookup.modal.selectedRemoteId = String(candidateId || '');
   state.coverLookup.modal.activeLocalSelectionRef = '';
@@ -40249,6 +46722,7 @@ function selectRemoteCoverFromLookup(candidateId) {
 
 function selectPastedCoverFromLookup(imageId) {
   state.coverLookup.modal.pendingLocalRef = '';
+  state.coverLookup.modal.fallbackLocalSelectionPending = false;
   state.coverLookup.modal.selectedRemoteId = '';
   state.coverLookup.modal.pendingPastedImageId = String(imageId || '');
   state.coverLookup.modal.activeLocalSelectionRef = '';
@@ -40266,24 +46740,54 @@ async function saveRemoteCoverFromLookup() {
   const selectionOwnerGeneration = String(
     state.coverLookup.modal.remoteSelectionOverrideGeneration || '',
   ).trim();
-  const taskId = selectionOwnerGeneration || state.coverLookup.modal.taskId;
+  // A search's generation is not its task id. Send the owning task's id so the server saves on that task and
+  // stops its remaining provider work instead of opening a second task (FTC-COVERS-013).
+  const generationOwnerTask = selectionOwnerGeneration
+    ? (state.coverLookup.tasks || []).find((task) => coverLookupCandidateGenerationKey(task?.search_generation || task?.id)
+      === coverLookupCandidateGenerationKey(selectionOwnerGeneration))
+    : null;
+  // A repeated search reuses the album's task under a new generation (FTC-COVERS-031). When the modal's task
+  // has moved on to another generation, the choice came from that task's earlier run, so it saves on that task.
+  const modalTask = (state.coverLookup.tasks || []).find((task) => String(task?.id || '') === String(state.coverLookup.modal.taskId || ''));
+  const reusedModalTask = !generationOwnerTask && selectionOwnerGeneration && String(modalTask?.search_generation || '').trim()
+    ? modalTask : null;
+  const taskId = String(generationOwnerTask?.id || reusedModalTask?.id || selectionOwnerGeneration || state.coverLookup.modal.taskId || '');
   const snapshotGeneration = selectionOwnerGeneration || String(
     state.coverLookup.modal.candidateSnapshot?.search_generation || '',
   ).trim();
-  if (!album || (!taskId && !snapshotGeneration) || !candidateId || state.coverLookup.modal.saving) return;
-  const previousAlbum = deepCloneJson(album);
+  if (!album || (!taskId && !snapshotGeneration) || !candidateId || state.coverLookup.modal.saving
+      || isCoverLookupMutationBlockingControls(album)) return;
   const selectedMatch = (state.coverLookup.modal.possibleMatches || []).find((item) => String(item?.id || '') === String(candidateId || ''));
   if (!isSelectableRemoteCoverCandidate(selectedMatch)) return;
   if (window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsCoverCandidate(selectedMatch)) return;
-  state.coverLookup.modal.saving = true;
-  syncCoverLookupSaveButton();
-  const previousOptimisticCovers = { ...(state.coverLookup.optimisticAlbumCovers || {}) };
+  const choice = `remote:${selectedMatch.url || candidateId}`;
+  if (repeatsPendingCoverLookupSave(album, choice)) return;
+  let previousAlbum = null;
+  let previousOptimisticCovers = {};
   let optimisticAlbum = null;
   let optimisticEntry = null;
-  try {
-    optimisticAlbum = applyOptimisticRemoteCoverSelection(album, selectedMatch, '');
+  const present = (before, replayed) => {
+    previousAlbum = before.album;
+    previousOptimisticCovers = { ...(state.coverLookup.optimisticAlbumCovers || {}) };
+    // Remote saves continue as a task; Save closes at once on every layout.
+    if (!replayed) closeCoverLookupModal();
+    optimisticAlbum = applyOptimisticRemoteCoverSelection(previousAlbum, selectedMatch, '');
     optimisticEntry = Object.entries(state.coverLookup.optimisticAlbumCovers || {})
       .find(([signature, cover]) => previousOptimisticCovers[signature] !== cover) || null;
+    return optimisticAlbum;
+  };
+  const mutation = beginCoverLookupMutation({ album, taskId, session, choice, isSave: true, present });
+  if (!mutation) {
+    closeCoverLookupModal();
+    return;
+  }
+  const mutationKey = mutation.key;
+  let waitsForWorker = false;
+  state.coverLookup.modal.saving = true;
+  syncCoverLookupSaveButton();
+  try {
+    showCoverLookupMutation(mutation, mutation.baseAlbum);
+    if (mutation.previous && !(await waitForCoverLookupMutationTurn(mutation))) return;
     const requestPayload = { album, task_id: taskId, candidate_id: candidateId };
     if (snapshotGeneration) requestPayload.snapshot_generation = snapshotGeneration;
     const response = await fetch('/utilities/cover-lookup/save-remote', {
@@ -40295,10 +46799,16 @@ async function saveRemoteCoverFromLookup() {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to save selected cover art');
     }
+    allowCoverLookupArtChosen(mutation);
+    const showLater = rewindLaterCoverLookupMutations(mutation);
     const optimisticCoverRef = String(data.optimistic_cover_ref || '').trim();
     if (optimisticEntry?.[1]) optimisticEntry[1].coverRef = optimisticCoverRef;
     const acceptedTaskId = String(data.task?.id || taskId || '').trim();
+    let previousGallery = null;
     if (acceptedTaskId && selectedMatch) {
+      previousGallery = optimisticCoverRef
+        ? cacheOptimisticRemoteCoverGallery(album, selectedMatch, optimisticCoverRef, acceptedTaskId)
+        : cacheOptimisticLinkedRemoteCoverGallery(album, data.optimistic_remote_cover);
       const acceptedTask = data.task && typeof data.task === 'object' ? data.task : null;
       if (acceptedTask) {
         const optimisticPreviewUrl = String(
@@ -40319,27 +46829,36 @@ async function saveRemoteCoverFromLookup() {
             : task
         ));
       }
+      // Until the worker is done it can still overwrite a save sent after it. An internal task is never
+      // listed, so its end cannot be observed and is not waited for.
+      waitsForWorker = ['pending', 'running'].includes(String(acceptedTask?.status || '')) && !acceptedTask.internal;
       coverLookupPendingRemoteSaves.set(acceptedTaskId, {
+        mutation: waitsForWorker ? mutation : null,
         previousAlbum,
         signature: optimisticEntry?.[0] || '',
         optimisticCover: optimisticEntry?.[1],
         previousOptimisticCover: optimisticEntry
           ? previousOptimisticCovers[optimisticEntry[0]]
           : undefined,
+        previousGallery,
         saveGeneration: String(data.task?.save_generation || ''),
       });
       markCoverLookupTaskActionTaken(acceptedTaskId, optimisticAlbum || album, { persist: false });
     }
+    showLater(optimisticAlbum);
     if (ownsModal()) {
       state.coverLookup.modal.saving = false;
       state.coverLookup.modal.manualBusy = false;
       state.coverLookup.modal.pendingLocalRef = '';
       state.coverLookup.modal.selectedRemoteId = '';
-      closeCoverLookupModal();
     }
     ensureCoverLookupPolling();
-    renderCoverLookupDrawer({ taskIds: acceptedTaskId ? [acceptedTaskId] : [] });
+    renderCoverLookupDrawer({
+      taskIds: acceptedTaskId ? [...new Set([acceptedTaskId, ...(mutation.cardIds || [])])] : [],
+    });
   } catch (error) {
+    waitsForWorker = false;
+    const showLater = rewindLaterCoverLookupMutations(mutation);
     if (
       optimisticEntry
       && state.coverLookup.optimisticAlbumCovers[optimisticEntry[0]] === optimisticEntry[1]
@@ -40352,12 +46871,16 @@ async function saveRemoteCoverFromLookup() {
       syncCoverLookupAlbumReferences([previousAlbum]);
       refreshCoverLookupAlbumArtwork(previousAlbum, [previousAlbum]);
     }
+    showLater(previousAlbum);
     if (ownsModal()) {
       state.coverLookup.modal.saving = false;
       syncCoverLookupSaveButton();
     }
     console.error('[AlbumHaven][CoverLookup] Failed to save remote cover.', error);
     showToast(error.message || 'Failed to save selected cover art.', 'error', 2800);
+  } finally {
+    if (!waitsForWorker) releaseCoverLookupMutation(mutation);
+    if (buildCoverLookupMutationKey(state.coverLookup.modal.album) === mutationKey) syncCoverLookupSaveButton();
   }
 }
 
@@ -40368,11 +46891,12 @@ async function addRemoteCoverLinksFromLookup() {
   const attachmentCount = Array.isArray(state.coverLookup.modal.manualImageAttachments)
     ? state.coverLookup.modal.manualImageAttachments.length : 0;
   if (!album || (!urls.length && !attachmentCount)) return;
-  extractCoverLookupPendingAttachments();
+  const matchedCardKey = extractCoverLookupPendingAttachments();
   if (!urls.length) {
     state.coverLookup.modal.manualStatusText = '';
     state.coverLookup.modal.manualStatusTone = 'neutral';
     renderCoverLookupModal();
+    revealCoverLookupCard(matchedCardKey);
     return;
   }
   try {
@@ -40382,6 +46906,7 @@ async function addRemoteCoverLinksFromLookup() {
     state.coverLookup.modal.manualStatusText = '';
     state.coverLookup.modal.manualStatusTone = 'neutral';
     renderCoverLookupModal();
+    revealCoverLookupCard(matchedCardKey);
     const response = await fetch('/utilities/cover-lookup/add-remote', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -40400,7 +46925,7 @@ async function addRemoteCoverLinksFromLookup() {
     }
     if (data.gallery && typeof data.gallery === 'object') {
       state.coverLookup.modal.remoteCover = data.gallery.remote_cover && typeof data.gallery.remote_cover === 'object' ? data.gallery.remote_cover : null;
-      state.coverLookup.modal.localCovers = Array.isArray(data.gallery.local_covers) ? data.gallery.local_covers : [];
+      state.coverLookup.modal.localCovers = sortCoverLookupLocalCovers(data.gallery.local_covers);
       state.coverLookup.modal.otherArt = Array.isArray(data.gallery.other_art) ? data.gallery.other_art : [];
     }
     if (data.task && typeof data.task === 'object') {
@@ -40424,26 +46949,84 @@ async function addRemoteCoverLinksFromLookup() {
   }
 }
 
+// The server could not forget a pasted image it saved as the cover: ask once more, and say so if it still fails.
+function forgetSavedCoverLookupPastedImage(album, pastedItem) {
+  const albumId = coverLookupAlbumId(album);
+  if (!albumId || !pastedItem.stored_id) return;
+  fetch('/utilities/cover-lookup/pasted-images/delete', coverLookupPastedImagesRequest({
+    album_id: albumId, image_id: pastedItem.stored_id,
+  })).then(readCoverLookupPastedImagesResponse).catch((error) => {
+    console.warn('[AlbumHaven][CoverLookup] Failed to forget a pasted image saved as the cover.', error);
+    showToast('The saved image is still listed under PASTED IMAGES. Delete it there.', 'error', 4000);
+  });
+}
+
 async function savePastedCoverFromLookup(imageId) {
+  const session = coverLookupModalSession;
   const album = state.coverLookup.modal.album;
   const taskId = String(state.coverLookup.modal.taskId || '');
   const pastedItem = (state.coverLookup.modal.pastedImages || []).find((item) => String(item?.id || '') === String(imageId || ''));
-  if (!album || !pastedItem?.data_url) return;
-  const previousAlbum = deepCloneJson(album);
-  const previousTask = taskId
-    ? deepCloneJson((state.coverLookup.tasks || []).find((task) => String(task?.id || '') === taskId) || null)
-    : null;
-  try {
-    const optimisticAlbum = applyOptimisticPastedCoverSelection(album, pastedItem);
-    if (taskId && optimisticAlbum) {
-      markCoverLookupTaskActionTaken(taskId, optimisticAlbum, { persist: false });
-      renderCoverLookupDrawer({ taskIds: [taskId] });
+  if (!album || !coverLookupPastedImageUrl(pastedItem) || state.coverLookup.modal.saving
+      || isCoverLookupMutationBlockingControls(album)) return;
+  const choice = `pasted:${pastedItem.data_url || pastedItem.stored_id}`;
+  if (repeatsPendingCoverLookupSave(album, choice)) return;
+  const inventoryKey = buildCoverLookupGalleryCacheKey(album);
+  let previousAlbum = null;
+  let previousGallery = null;
+  let previousInventoryMutationSnapshot = null;
+  const restorePreviousInventory = () => {
+    if (previousInventoryMutationSnapshot) {
+      coverLookupLocalInventoryMutations.set(inventoryKey, previousInventoryMutationSnapshot);
+    } else {
+      coverLookupLocalInventoryMutations.delete(inventoryKey);
     }
-    state.coverLookup.modal.manualBusy = false;
-    state.coverLookup.modal.pendingLocalRef = '';
-    state.coverLookup.modal.selectedRemoteId = '';
-    state.coverLookup.modal.pendingPastedImageId = '';
+    if (previousGallery) cacheCoverLookupGalleryPayload(album, previousGallery);
+    else invalidateCoverLookupGalleryCache(album);
+  };
+  const present = (before, replayed) => {
+    ({ album: previousAlbum, gallery: previousGallery, inventory: previousInventoryMutationSnapshot } = before);
+    // Owner (2026-11-15): the temporary card already has the final file's path and name.
+    const finalCoverPath = coverLookupAlbumCoverJpgRef(previousGallery);
+    const optimisticPath = finalCoverPath || `pasted-image:${String(pastedItem.id || '')}`;
+    const optimisticFilename = finalCoverPath ? 'cover.jpg' : pastedItem.filename;
+    const optimisticAlbum = applyOptimisticPastedCoverSelection(previousAlbum, pastedItem);
+    if (finalCoverPath && knowsCoverBackup(previousGallery)) {
+      cacheReplacedLocalCoverBackup(album, finalCoverPath, predictedCoverBackup(previousGallery));
+    }
+    cacheOptimisticLocalCoverGallery(album, {
+      candidate_cover_ref: optimisticPath,
+      preview_url: coverLookupPastedImageUrl(pastedItem),
+      filename: optimisticFilename,
+      width: pastedItem.width,
+      height: pastedItem.height,
+      pending_save: true,
+    });
+    const optimisticGallery = replayed ? null : cachedCoverLookupGalleryPayload(album);
+    if (optimisticGallery) {
+      applyCoverLookupGalleryPayload(optimisticGallery, { confirmLocalInventory: false });
+      renderCoverLookupModal();
+    }
+    if (!replayed) {
+      state.coverLookup.modal.manualBusy = false;
+      state.coverLookup.modal.pendingLocalRef = '';
+      state.coverLookup.modal.selectedRemoteId = '';
+      state.coverLookup.modal.pendingPastedImageId = '';
+      closeCoverLookupModal();
+    }
+    return optimisticAlbum;
+  };
+  const mutation = beginCoverLookupMutation({ album, taskId, session, choice, isSave: true, present });
+  if (!mutation) {
     closeCoverLookupModal();
+    return;
+  }
+  state.coverLookup.modal.saving = true;
+  syncCoverLookupSaveButton();
+  const keptImageKey = pastedItem.stored_id ? `${coverLookupAlbumId(album)}:${pastedItem.stored_id}` : '';
+  if (keptImageKey) coverLookupKeptImagesBeingSaved.add(keptImageKey);
+  try {
+    showCoverLookupMutation(mutation, mutation.baseAlbum);
+    if (mutation.previous && !(await waitForCoverLookupMutationTurn(mutation))) return;
     const response = await fetch('/utilities/cover-lookup/pasted-image-save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -40452,6 +47035,7 @@ async function savePastedCoverFromLookup(imageId) {
         task_id: taskId,
         image_id: String(pastedItem.id || ''),
         data_url: String(pastedItem.data_url || ''),
+        pasted_image_id: String(pastedItem.stored_id || ''),
         mime_type: String(pastedItem.mime_type || ''),
         filename: String(pastedItem.filename || 'pasted-image'),
       }),
@@ -40460,35 +47044,76 @@ async function savePastedCoverFromLookup(imageId) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to save pasted image.');
     }
+    allowCoverLookupArtChosen(mutation);
+    if (data.pasted_image_kept) forgetSavedCoverLookupPastedImage(album, pastedItem);
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
+    const updatedAlbum = updatedAlbums[0];
+    const selectedCoverPath = String(data.selected_cover_ref || updatedAlbum?.cover_ref || '').trim();
+    const selectedCoverRevision = String(data.cover_revision || updatedAlbum?.cover_revision || '').trim();
+    const laterMutations = getLaterCoverLookupMutations(mutation);
+    const showLater = rewindLaterCoverLookupMutations(mutation);
+    restorePreviousInventory();
+    if (laterMutations.some((later) => later.deletedRef && later.deletedRef === selectedCoverPath)) {
+      // Deleted before this save landed: the queued delete owns the outcome.
+      cacheReplacedLocalCoverBackup(album, selectedCoverPath, data.replaced_cover_backup);
+      showLater(updatedAlbum);
+      return;
+    }
+    if (selectedCoverPath) {
+      cacheReplacedLocalCoverBackup(album, selectedCoverPath, data.replaced_cover_backup);
+      cacheOptimisticLocalCoverGallery(album, {
+        candidate_cover_ref: selectedCoverPath,
+        // The kept copy is forgotten by this save: the card shows the saved cover itself.
+        preview_url: String(pastedItem.data_url || ''),
+        // A pasted image is always saved as the album folder's cover.jpg.
+        filename: 'cover.jpg',
+        width: pastedItem.width,
+        height: pastedItem.height,
+        cover_revision: selectedCoverRevision,
+      });
+    }
     clearOptimisticAlbumCovers(updatedAlbums);
     markAlbumCoverRefsFresh(updatedAlbums);
     syncCoverLookupAlbumReferences(updatedAlbums);
     refreshCoverLookupAlbumArtwork(album, updatedAlbums);
-    const actionedTaskIds = data.notification_action_taken_task_ids || [];
+    showLater(updatedAlbum);
+    const actionedTaskIds = (data.notification_action_taken_task_ids || []).map((id) => String(id || ''));
+    const tasksBeforeMark = state.coverLookup.tasks || [];
     actionedTaskIds.forEach((actionedTaskId) => {
       markCoverLookupTaskActionTaken(actionedTaskId, updatedAlbums[0] || album, { persist: false });
     });
+    // Marking also matches by album; only the notifications the server actioned keep the mark.
+    state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task, index) => (
+      actionedTaskIds.includes(String(task?.id || '')) ? task : tasksBeforeMark[index]
+    ));
     renderCoverLookupDrawer({ taskIds: actionedTaskIds });
   } catch (error) {
+    const showLater = rewindLaterCoverLookupMutations(mutation);
+    restorePreviousInventory();
     if (previousAlbum) {
+      clearOptimisticAlbumCovers([previousAlbum]);
       markAlbumCoverRefsFresh([previousAlbum]);
       syncCoverLookupAlbumReferences([previousAlbum]);
       refreshCoverLookupAlbumArtwork(previousAlbum, [previousAlbum]);
     }
-    if (previousTask) {
-      state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => (
-        String(task?.id || '') === taskId ? previousTask : task
-      ));
-      renderCoverLookupDrawer({ taskIds: [taskId] });
-    }
+    showLater(previousAlbum);
     console.error('[AlbumHaven][CoverLookup] Failed to save pasted image.', error);
     showToast(error.message || 'Failed to save pasted image.', 'error', 2800);
+  } finally {
+    if (keptImageKey) coverLookupKeptImagesBeingSaved.delete(keptImageKey);
+    await finishCoverLookupMutation(mutation);
   }
 }
 
 async function saveCoverFromLookup() {
-  if (isCoverLookupLocalMutationPending()) return;
+  if (isCoverLookupMutationBlockingControls()) {
+    if (state.coverLookup.modal.fallbackLocalSelectionPending) closeCoverLookupModal();
+    return;
+  }
+  if (state.coverLookup.modal.artboxSlot) {
+    await saveAdditionalArtworkFromLookup();
+    return;
+  }
   if (String(state.coverLookup.modal.selectedRemoteId || '')) {
     await saveRemoteCoverFromLookup();
     return;
@@ -40503,6 +47128,862 @@ async function saveCoverFromLookup() {
 }
 
 // END js/runtime/cover-lookup-modal-and-drawer.js
+
+// BEGIN js/runtime/preview-move-attention.js
+
+/* Owner (11-10): a preview move that needs the owner (files failed, the move was canceled, or it stopped making
+   progress) shows in the notification panel and as a pop-up alert; the notice opens Settings › Server. */
+const PREVIEW_MOVE_ACTION = 'Move album previews';
+const PREVIEW_MOVE_STALL_MS = 5 * 60 * 1000;
+const PREVIEW_MOVE_POLL_MS = { idle: 60 * 1000, active: 15 * 1000 };
+const previewMoveAttention = { notice: null, lastProgress: null, alerted: new Set(), timer: 0, started: false };
+
+// Why a move needs the owner, or null. A move that runs without progress for five minutes has stalled.
+function getPreviewMoveAttention(storage, now = Date.now()) {
+  if (!storage || typeof storage !== 'object') return null;
+  const operationState = String(storage.operation_state || 'idle');
+  const operationId = String(storage.operation_id || '');
+  const failed = Number(storage.failed_count || 0);
+  if (['queued', 'running', 'cancel_requested'].includes(operationState)) {
+    const done = Number(storage.completed_count || 0) + failed;
+    const last = previewMoveAttention.lastProgress;
+    if (!last || last.operationId !== operationId || last.done !== done) {
+      previewMoveAttention.lastProgress = { operationId, done, at: now };
+      return null;
+    }
+    return now - last.at >= PREVIEW_MOVE_STALL_MS
+      ? { key: `${operationId}:stalled`, detail: 'No progress for 5 minutes' }
+      : null;
+  }
+  previewMoveAttention.lastProgress = null;
+  if (!storage.requested_mode) return null;
+  if (operationState === 'canceled') return { key: `${operationId}:canceled`, detail: 'The move was canceled' };
+  if (failed > 0) {
+    return { key: `${operationId}:failed:${failed}`, detail: `${failed} ${failed === 1 ? 'file' : 'files'} failed` };
+  }
+  return null;
+}
+
+function buildPreviewMoveAttentionHtml(notice) {
+  // The notification panel's own card: same layout and failed state as a cover lookup notification.
+  return `<div class="cover-lookup-task-card is-failed">
+    <a class="cover-lookup-task-open" href="/admin/server" data-preview-move-attention aria-label="${escapeHtml(`${PREVIEW_MOVE_ACTION} failed. Your attention is needed. Open Server settings`)}">
+      <span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>
+      <span class="cover-lookup-task-copy">
+        <span class="cover-lookup-task-title">${escapeHtml(`${PREVIEW_MOVE_ACTION} failed`)}</span>
+        <span class="cover-lookup-task-byline">Your attention is needed</span>
+        <span class="cover-lookup-task-meta"><span class="cover-lookup-task-status-label is-failed">${escapeHtml(notice.detail)}</span></span>
+      </span>
+    </a>
+  </div>`;
+}
+
+function applyPreviewMoveAttention(storage, now = Date.now()) {
+  const notice = getPreviewMoveAttention(storage, now);
+  previewMoveAttention.notice = notice;
+  const slot = document.getElementById('preview-move-attention');
+  if (slot) {
+    slot.innerHTML = notice ? buildPreviewMoveAttentionHtml(notice) : '';
+    slot.hidden = !notice;
+  }
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+  // One pop-up per failure, cancel or stall of a move, so the owner notices even with the panel closed.
+  if (notice && !previewMoveAttention.alerted.has(notice.key) && typeof showToast === 'function') {
+    previewMoveAttention.alerted.add(notice.key);
+    showToast(`${PREVIEW_MOVE_ACTION} failed. Your attention is needed.`, 'error', 8000);
+  }
+  return notice;
+}
+
+async function refreshPreviewMoveAttention() {
+  previewMoveAttention.timer = 0;
+  let storage = null;
+  try {
+    const response = await fetch('/admin/server/preview-storage', { headers: { Accept: 'application/json' } });
+    if (response.ok) storage = await response.json();
+  } catch (_error) {
+    storage = null;
+  }
+  if (storage) applyPreviewMoveAttention(storage);
+  const active = ['queued', 'running', 'cancel_requested'].includes(String(storage?.operation_state || ''));
+  previewMoveAttention.timer = setTimeout(refreshPreviewMoveAttention, active ? PREVIEW_MOVE_POLL_MS.active : PREVIEW_MOVE_POLL_MS.idle);
+}
+
+// Only an account that may read preview storage watches it (the slot is rendered for it alone).
+function startPreviewMoveAttention() {
+  if (previewMoveAttention.started || !document.getElementById('preview-move-attention')) return;
+  previewMoveAttention.started = true;
+  void refreshPreviewMoveAttention();
+}
+
+function getPreviewMoveAttentionCount() {
+  return previewMoveAttention.notice ? 1 : 0;
+}
+
+// END js/runtime/preview-move-attention.js
+
+// BEGIN js/runtime/pending-tag-edits.js
+
+// Owner (2026-11-17): an Edit Tags save the page got no answer for (lost connection, overloaded server) is
+// never rolled back or dropped. The edit stays as shown and the save waits here until the server confirms
+// it: each save carries the page's id, which the server records once and refuses twice, so asking about it
+// and sending it again are both safe. The Edit Queue (MusicBrainz Delivery 2) lists these entries through
+// window.AlbumHavenPendingTagEdits; nothing else reads the storage key directly.
+const PENDING_TAG_EDITS_STORAGE_KEY = 'albumHaven.pendingTagEdits';
+const PENDING_TAG_EDITS_EVENT = 'albumhaven:pending-tag-edits-changed';
+const PENDING_TAG_EDIT_SAVED = new Set(['completed', 'reconciled_external']);
+const PENDING_TAG_EDIT_FAILED = new Set(['rolled_back', 'recovery_failed']);
+const PENDING_TAG_EDIT_FIRST_DELAY_MS = 2000;
+const PENDING_TAG_EDIT_MAX_DELAY_MS = 60000;
+// 6.5 (11-23): a save with no final answer after a day is dropped and logged, never checked forever.
+const PENDING_TAG_EDIT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Owner (2026-11-23): a "finishing" save (files written and verified, the library still catching up) stays
+// here so a reload or another tab still shows its values; it is never resent, only checked.
+const PENDING_TAG_EDIT_SHOWN_STATES = new Set(['finishing', 'waiting', 'resending']);
+// 6.5 (11-22): a retry pass asks about its waiting saves in requests of at most this many ids (the route's cap).
+const PENDING_TAG_EDIT_STATUS_BATCH = 500;
+
+// T3: the account and library this page belongs to (an opaque key the page carries); entries of another
+// scope stay in storage for their own pages and are neither shown nor checked here.
+function currentPendingTagEditScope() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return '';
+  return String(document.querySelector('meta[name="album-haven-edit-scope"]')?.content || '');
+}
+
+const pendingTagEdits = (() => {
+  const scope = currentPendingTagEditScope();
+  // Ids this tab settled, discarded or expired: never written back from another tab's older copy.
+  const removedIds = new Set();
+  let entries = readEntries();
+  let timer = 0;
+  let delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
+  let running = false;
+  const listeners = new Set();
+
+  function readStoredEntries() {
+    try {
+      const stored = JSON.parse(getLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, '[]') || '[]');
+      return Array.isArray(stored) ? stored.filter((entry) => entry && entry.id && entry.payload) : [];
+    } catch (_error) {
+      return [];
+    }
+  }
+
+  // A save belongs to the one account and library that made it; an entry without a scope (an older
+  // build's) is never shown or sent by a signed-in page.
+  function inScope(entry) {
+    return String(entry.scope || '') === scope;
+  }
+
+  function expired(entry) {
+    const created = Number(entry.created_at || 0);
+    return entry.state !== 'failed' && created > 0 && Date.now() - created > PENDING_TAG_EDIT_MAX_AGE_MS;
+  }
+
+  function readEntries() {
+    return readStoredEntries().filter((entry) => {
+      if (!inScope(entry) || removedIds.has(entry.id)) return false;
+      if (!expired(entry)) return true;
+      removedIds.add(entry.id);
+      console.warn(`[AlbumHaven][PendingTagEdits] Dropped a pending save with no answer for 24 hours (${entry.id}).`);
+      return false;
+    });
+  }
+
+  function snapshot() {
+    return entries.map((entry) => ({ ...entry, payload: undefined }));
+  }
+
+  function notifyListeners(current) {
+    listeners.forEach((listener) => {
+      try { listener(current); } catch (error) { console.error('[AlbumHaven][PendingTagEdits] Listener failed.', error); }
+    });
+  }
+
+  function publish() {
+    // T4: merge per entry, so another tab's saves (and other scopes' saves) survive this tab's write.
+    const ownIds = new Set(entries.map((entry) => entry.id));
+    const others = readStoredEntries().filter((entry) => !ownIds.has(entry.id) && !removedIds.has(entry.id));
+    const stored = JSON.stringify([...others, ...entries]);
+    // An unchanged write would still wake every other tab (a storage event, a render, a restarted timer).
+    if (stored === getLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, '[]')) return;
+    setLocalStorageItem(PENDING_TAG_EDITS_STORAGE_KEY, stored);
+    const current = snapshot();
+    notifyListeners(current);
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PENDING_TAG_EDITS_EVENT, { detail: { entries: current } }));
+    }
+  }
+
+  function schedule(ms) {
+    if (typeof clearTimeout === 'function') clearTimeout(timer);
+    if (!entries.some((entry) => entry.state !== 'failed') || typeof setTimeout !== 'function') return;
+    timer = setTimeout(() => { void run(); }, ms);
+  }
+
+  async function readJson(response) {
+    return response.json().catch(() => ({}));
+  }
+
+  // The server's answer for each waiting save, by id, one request per chunk; throws when it cannot be reached.
+  async function readStatuses(ids) {
+    const statuses = {};
+    for (let start = 0; start < ids.length; start += PENDING_TAG_EDIT_STATUS_BATCH) {
+      const status = await fetch('/utilities/edit-tags/requests/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ ids: ids.slice(start, start + PENDING_TAG_EDIT_STATUS_BATCH) }),
+      });
+      const answer = await readJson(status);
+      if (!status.ok || answer.ok !== true) throw new Error(answer.error || `Save status answered ${status.status}`);
+      Object.assign(statuses, answer.requests);
+    }
+    return statuses;
+  }
+
+  // 'saved', 'failed' or 'waiting' from the server's answer for this save; throws when a resend cannot reach it.
+  async function settle(entry, known) {
+    if (!known) throw new Error('The server did not accept this save id.');
+    if (known.found && PENDING_TAG_EDIT_SAVED.has(known.status)) return 'saved';
+    if (known.found && PENDING_TAG_EDIT_FAILED.has(known.status)) return 'failed';
+    // A finishing save is already held by the server: it is only ever checked, never sent again.
+    if (known.found || entry.state === 'finishing') return 'waiting';
+    // The server never received it: send it again under the same id.
+    Object.assign(entry, { state: 'resending', attempts: Number(entry.attempts || 0) + 1, last_attempt_at: Date.now() });
+    publish();
+    // A listener may have discarded it just now: a discarded save is never sent.
+    if (removedIds.has(entry.id)) return 'waiting';
+    const resent = await fetch('/utilities/edit-tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // The server refuses it when its files changed after the page made it: a late resend never
+      // overwrites a newer save.
+      body: JSON.stringify({ ...entry.payload, resend: true, client_saved_at: Number(entry.created_at) || 0 }),
+    });
+    const result = await readJson(resent);
+    if (result.code === 'duplicate_request') return 'waiting';
+    if (typeof result.ok !== 'boolean') throw new Error(`Save answered ${resent.status}`);
+    if (!resent.ok || !result.ok) {
+      entry.last_error = String(result.error || 'The server refused this save.');
+      return 'failed';
+    }
+    // A save without a file write keeps no journal entry, so its accepted answer is final.
+    const taskStatus = String(result.save_task_status || '').trim().toLowerCase();
+    return !result.save_task_id || taskStatus === 'completed' ? 'saved' : 'waiting';
+  }
+
+  // A save with no answer this pass keeps waiting; a finishing one stays finishing, so it is never resent.
+  function keepWaiting(entry, error) {
+    if (entry.state !== 'finishing') entry.state = 'waiting';
+    entry.last_error = String(error?.message || error || '');
+  }
+
+  async function run() {
+    if (running) return;
+    running = true;
+    let reachedServer = false;
+    let settledAny = false;
+    let resentAny = false;
+    // Entries are looked up by id after every wait: a save discarded meanwhile is skipped, and another tab's
+    // write may have replaced the entry objects.
+    const current = (id) => (removedIds.has(id) ? null : entries.find((item) => item.id === id) || null);
+    try {
+      const waitingIds = entries.filter((item) => item.state !== 'failed').map((item) => item.id);
+      let statuses;
+      try {
+        statuses = await readStatuses(waitingIds);
+        reachedServer = true;
+      } catch (error) {
+        waitingIds.map(current).filter(Boolean).forEach((entry) => keepWaiting(entry, error));
+        return;
+      }
+      for (const id of waitingIds) {
+        let entry = current(id);
+        if (!entry) continue;
+        let outcome;
+        try {
+          outcome = await settle(entry, statuses[id]);
+        } catch (error) {
+          entry = current(id);
+          if (entry) keepWaiting(entry, error);
+          continue;
+        }
+        entry = current(id);
+        if (!entry) continue;
+        if (outcome === 'saved') {
+          entries = entries.filter((item) => item.id !== id);
+          removedIds.add(id);
+          settledAny = true;
+        } else if (outcome === 'failed') {
+          entry.state = 'failed';
+          entry.last_error = entry.last_error || 'The server could not save this edit.';
+          settledAny = true;
+          if (typeof showToast === 'function') {
+            showToast(`Tag edit for “${entry.album?.name || 'an album'}” was not saved. It is in the Edit Queue.`, 'error', 5200);
+          }
+        } else if (entry.state !== 'finishing') {
+          resentAny ||= entry.state === 'resending';
+          entry.state = 'waiting';
+        }
+      }
+    } finally {
+      running = false;
+      // T6: saves the server holds but has not finished are checked less and less often, up to a minute;
+      // only a pass that settled or sent a save checks again soon.
+      delayMs = reachedServer && (settledAny || resentAny)
+        ? PENDING_TAG_EDIT_FIRST_DELAY_MS
+        : Math.min(delayMs * 2, PENDING_TAG_EDIT_MAX_DELAY_MS);
+      publish();
+      // What the library holds now replaces the kept edit once the server has decided.
+      if (settledAny && typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+        void refreshCurrentViewAfterBackgroundCompletion();
+      }
+      schedule(delayMs);
+    }
+  }
+
+  // The Save's own optimistic path lays each shown save's values over the loaded view (every display site).
+  // Each update commits the patched view as already laid, so the commit never calls back in here.
+  function overlayCurrentView() {
+    let laid = 0;
+    for (const entry of entries) {
+      const updates = entry.payload?.updates;
+      if (!PENDING_TAG_EDIT_SHOWN_STATES.has(entry.state) || !entry.display_album || !updates) continue;
+      if (typeof buildOptimisticUpdatedAlbumsFromEdits !== 'function' || typeof applyUpdatedAlbumsToCurrentView !== 'function') break;
+      applyUpdatedAlbumsToCurrentView(buildOptimisticUpdatedAlbumsFromEdits(entry.display_album, updates), {
+        skipRender: true, originalAlbum: entry.display_album, preserveScroll: true, tagEdits: updates,
+      });
+      if (typeof applyTagEditsToNonAlbumView === 'function') applyTagEditsToNonAlbumView(entry.display_album, updates);
+      laid += 1;
+    }
+    return laid;
+  }
+
+  function overlayAlbumDetails(albumPayload) {
+    if (!albumPayload || !Array.isArray(albumPayload.tracks)) return albumPayload;
+    const values = {};
+    for (const entry of entries) {
+      if (!PENDING_TAG_EDIT_SHOWN_STATES.has(entry.state)) continue;
+      Object.entries(entry.payload?.updates || {}).forEach(([path, fields]) => {
+        values[path] = { ...(values[path] || {}), ...fields };
+      });
+    }
+    if (!Object.keys(values).length) return albumPayload;
+    return {
+      ...albumPayload,
+      tracks: albumPayload.tracks.map((track) => (values[track?.path] ? { ...track, ...values[track.path] } : track)),
+    };
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    // Another tab wrote: show its saves here too (the storage event never fires in the writing tab). Only a
+    // change to this page's saves is shown, in place, and only then is the next check moved.
+    window.addEventListener('storage', (event) => {
+      if (event?.key !== PENDING_TAG_EDITS_STORAGE_KEY) return;
+      const before = JSON.stringify(snapshot());
+      entries = readEntries();
+      const current = snapshot();
+      if (JSON.stringify(current) === before) return;
+      notifyListeners(current);
+      if (overlayCurrentView() && typeof renderView === 'function') renderView({ preserveScroll: true });
+      schedule(delayMs);
+    });
+  }
+
+  function track({ id, payload, album = {} }, fields) {
+    if (!id || !payload || entries.some((entry) => entry.id === id)) return;
+    entries.push({
+      id,
+      payload,
+      album: {
+        key: String(album.key || ''), name: String(album.name || ''),
+        album_artist: String(album.album_artist || ''), year: album.year ?? null,
+      },
+      scope,
+      created_at: Date.now(),
+      attempts: 0,
+      last_attempt_at: null,
+      last_error: '',
+      ...fields,
+    });
+    delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
+    publish();
+    schedule(delayMs);
+  }
+
+  return {
+    list: snapshot,
+    overlayCurrentView,
+    overlayAlbumDetails,
+    addFinishing(save) {
+      const album = save.album || {};
+      track(save, {
+        display_album: JSON.parse(JSON.stringify(album)),
+        track_count: Array.isArray(album.tracks) ? album.tracks.length : 0,
+        state: 'finishing',
+      });
+    },
+    add(save) {
+      track(save, { track_count: Number(save.trackCount) || 0, state: 'waiting' });
+    },
+    retry(id) {
+      const entry = entries.find((item) => item.id === id);
+      if (!entry) return;
+      Object.assign(entry, { state: 'waiting', last_error: '' });
+      delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
+      publish();
+      schedule(0);
+    },
+    discard(id) {
+      entries = entries.filter((item) => item.id !== id);
+      removedIds.add(id);
+      publish();
+      // A discarded edit may still have landed; show what the library holds.
+      if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') void refreshCurrentViewAfterBackgroundCompletion();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    resume() {
+      if (entries.some((entry) => entry.state !== 'failed')) schedule(1000);
+    },
+  };
+})();
+
+if (typeof window !== 'undefined') {
+  window.AlbumHavenPendingTagEdits = pendingTagEdits;
+}
+pendingTagEdits.resume();
+
+// END js/runtime/pending-tag-edits.js
+
+// BEGIN js/runtime/save-fold-decisions.js
+
+// Owner (2026-11-22): cards change at the Save click, before anything is written. Whether a save folds a
+// copy into another album is the server's one rule: it is asked when the confirmation opens, shown in
+// the save's first render, or as soon as it answers after a fast click. A failed or outdated decision
+// keeps that copy's card and says so; it never waits for the save to finish to change the other cards,
+// and the copy folds at once when the save completes (owner, 2026-11-29).
+const SAVE_FOLD_STORAGE_KEY = 'albumHaven.savingTagEdits';
+const SAVE_FOLD_FIELDS = ['album', 'album_artist', 'artist', 'year', 'edition', 'title', 'track_number', 'disc_number'];
+const SAVE_FOLD_REQUEST_TIMEOUT_MS = 4000;
+// Longer than any save is waited for; a page closed mid-save leaves nothing behind for longer.
+const SAVE_FOLD_PENDING_MS = 120000;
+const SAVE_FOLD_UNCHECKED = 'The fold couldn’t be checked, so that copy keeps its card for now.';
+
+const saveFoldDecisions = (() => {
+  let asked = null;
+  let saves = readSaves();
+  let showing = false;
+  // Finished saves whose fold the library may not show yet: its view right after the commit can still
+  // list the copy as its own card. Kept in this page only, until a view holds the fold itself.
+  let settling = [];
+  // The view the saves were last laid over: a render of the same view finds nothing new to lay.
+  let shownView = null;
+
+  function readSaves() {
+    try {
+      const stored = JSON.parse(getLocalStorageItem(SAVE_FOLD_STORAGE_KEY, '[]') || '[]');
+      return Array.isArray(stored)
+        ? stored.filter((save) => save?.album && save?.updates && Date.now() - Number(save.at) < SAVE_FOLD_PENDING_MS)
+        : [];
+    } catch (_error) {
+      return [];
+    }
+  }
+
+  function storeSaves() {
+    setLocalStorageItem(SAVE_FOLD_STORAGE_KEY, JSON.stringify(saves.map(({ own, ...save }) => save)));
+  }
+
+  function knownRevision() {
+    return Number(state.status?.inventory_mutation_revision) || 0;
+  }
+
+  function ask(updates) {
+    if (!Object.values(updates || {}).some((values) => SAVE_FOLD_FIELDS.some((field) => field in (values || {})))) {
+      asked = null;
+      return null;
+    }
+    const question = { key: JSON.stringify(updates), revision: knownRevision(), decision: undefined };
+    question.answer = fetch('/utilities/tag-editor/fold-decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ updates }),
+      ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? { signal: AbortSignal.timeout(SAVE_FOLD_REQUEST_TIMEOUT_MS) } : {}),
+    }).then(async (response) => {
+      const data = await response.json();
+      return response.ok && data?.ok === true && Array.isArray(data.albums) ? data : null;
+    }).catch(() => null).then((decision) => {
+      question.decision = decision;
+      return decision;
+    });
+    asked = question;
+    return question;
+  }
+
+  // The confirmation's question, if it asked about exactly these updates and this inventory.
+  function questionFor(updates) {
+    const current = asked && asked.key === JSON.stringify(updates) && asked.revision >= knownRevision();
+    const question = current ? asked : ask(updates);
+    asked = null;
+    return question;
+  }
+
+  // A card is an album when it has the album's key, or when every track it lists is one of the album's.
+  function albumMatcher(key, paths) {
+    const keyText = String(key || '');
+    const albumPaths = new Set(paths || []);
+    return (card, cardPaths) => (Boolean(keyText) && String(card?.key || '') === keyText)
+      || (cardPaths().length > 0 && cardPaths().every((path) => albumPaths.has(path)));
+  }
+
+  // Each card's track paths are read at most once per scan.
+  function cardPathsReader(card) {
+    let paths = null;
+    return () => (paths ||= Array.from(getAlbumTrackPaths(card)));
+  }
+
+  function foldMatchers(decision) {
+    const folds = decision.albums.filter((album) => album.folds_into);
+    return folds.map((album) => ({
+      target: albumMatcher(album.folds_into_key, album.folds_into),
+      copy: albumMatcher(album.album_key, album.track_paths),
+    }));
+  }
+
+  function showFolds(decision) {
+    const folds = foldMatchers(decision);
+    const unfolds = decision.albums.filter((album) => album.card);
+    if (!folds.length && !unfolds.length) return false;
+    const unfoldTargets = unfolds.map((album) => albumMatcher(album.was_folded_into_key, album.was_folded_into));
+    const owns = (card, paths) => folds.some((fold) => fold.target(card, paths));
+    const owned = (card, paths) => unfoldTargets.some((matches) => matches(card, paths));
+    const isFolded = (card, paths) => !owns(card, paths) && folds.some((fold) => fold.copy(card, paths));
+    const removed = new Set();
+    let changed = false;
+    const patch = {};
+    for (const field of ['artist_groups', 'primary_artist_groups', 'family_artist_groups']) {
+      if (!Array.isArray(state.view[field])) continue;
+      patch[field] = state.view[field].map((group) => ({
+        ...group,
+        albums: (group.albums || []).flatMap((card) => {
+          const paths = cardPathsReader(card);
+          if (isFolded(card, paths)) {
+            removed.add(String(card.key || card.name));
+            changed = true;
+            return [];
+          }
+          const marked = owns(card, paths) ? true : (owned(card, paths) ? false : null);
+          if (marked === null || (card.has_duplicate_files === true) === marked) return [card];
+          changed = true;
+          return [{ ...card, has_duplicate_files: marked }];
+        }),
+      })).filter((group) => group.albums.length);
+    }
+    if (changed) {
+      mergeViewPayload({
+        ...patch,
+        ...(removed.size ? { album_count: Math.max(0, Number(state.view.album_count || 0) - removed.size) } : {}),
+      }, { trackSidebarReveal: false });
+      synchronizeCurrentViewAlbumIndex();
+    }
+    const visible = collectVisibleAlbumsUnique().map((card) => [card, cardPathsReader(card)]);
+    const appearing = unfolds
+      .filter((album) => {
+        const matches = albumMatcher(album.album_key, album.track_paths);
+        return !visible.some(([card, paths]) => matches(card, paths));
+      })
+      .map((album) => album.card);
+    if (appearing.length) applyUpdatedAlbumsToCurrentView(appearing, { skipRender: true });
+    return changed || appearing.length > 0;
+  }
+
+  function listsFoldedCopy(decision) {
+    const folds = foldMatchers(decision);
+    return ['artist_groups', 'primary_artist_groups', 'family_artist_groups'].some((field) => (
+      (Array.isArray(state.view[field]) ? state.view[field] : []).some((group) => (group.albums || []).some((card) => {
+        const paths = cardPathsReader(card);
+        return folds.some((fold) => !fold.target(card, paths) && fold.copy(card, paths));
+      }))
+    ));
+  }
+
+  // A view read while the save is being written still holds the album as it was. After a partial move
+  // the source keeps its name, so only an edited track still in it means the view holds it as it was.
+  function showEdit(save) {
+    if (!Object.values(save.updates).some((values) => 'album' in values || 'album_artist' in values)) return false;
+    const edited = new Set(Object.keys(save.updates));
+    const unedited = collectVisibleAlbumsUnique().some((card) => {
+      if (String(card.key || '') !== String(save.album.key || '')
+        || String(card.name || '') !== String(save.album.name || '')
+        || String(card.album_artist || '') !== String(save.album.album_artist || '')) return false;
+      const paths = Array.from(getAlbumTrackPaths(card));
+      if (paths.length) return paths.some((path) => edited.has(path));
+      // A card without paths can only tell when the whole album was edited.
+      return Array.from(getAlbumTrackPaths(save.album)).every((path) => edited.has(path));
+    });
+    if (!unedited) return false;
+    applyUpdatedAlbumsToCurrentView(buildOptimisticUpdatedAlbumsFromEdits(save.album, save.updates), {
+      skipRender: true, originalAlbum: save.album, tagEdits: save.updates,
+    });
+    return true;
+  }
+
+  function show() {
+    // Another page's save is over once the library moves past it; that page may have closed before saying so.
+    saves = saves.filter((save) => save.own || !save.revision || knownRevision() <= save.revision);
+    settling = settling.filter((save) => Date.now() - save.at < SAVE_FOLD_PENDING_MS);
+    if (showing || (!saves.length && !settling.length) || state.view === shownView) return false;
+    showing = true;
+    try {
+      const changedSaves = saves.reduce((changed, save) => {
+        const edited = showEdit(save);
+        const folded = save.decision ? showFolds(save.decision) : false;
+        return changed || edited || folded;
+      }, false);
+      let changedSettled = false;
+      settling = settling.filter((save) => {
+        // A view this page did not patch that already leaves the copy out holds the fold itself.
+        if (state.view !== save.patchedView && !listsFoldedCopy(save.decision)) return false;
+        changedSettled = showFolds(save.decision) || changedSettled;
+        save.patchedView = state.view;
+        return true;
+      });
+      return changedSaves || changedSettled;
+    } finally {
+      showing = false;
+      shownView = state.view;
+    }
+  }
+
+  return {
+    prepare(updates) {
+      ask(updates);
+    },
+    // Called in the click, before its first render. `stillOwns` says the view is still this save's.
+    start({ album, updates, stillOwns, render }) {
+      const question = questionFor(updates);
+      const save = {
+        id: `${Date.now()}:${Math.random()}`, own: true, at: Date.now(),
+        album, updates, revision: knownRevision(), decision: question?.decision || null,
+      };
+      saves.push(save);
+      storeSaves();
+      shownView = null;
+      let failed = false;
+      const shown = {
+        fail() {
+          failed = true;
+          shown.finish();
+        },
+        // Owner (2026-11-29, "Fold immediately"): a save whose decision failed or was outdated folds its copy
+        // at once from its own answer's committed folds. True when that changed the cards.
+        finish(committedFolds = null) {
+          if (!saves.includes(save)) return false;
+          saves = saves.filter((item) => item !== save);
+          storeSaves();
+          shownView = null;
+          let folded = false;
+          if (!failed && !save.decision && Array.isArray(committedFolds?.albums) && committedFolds.albums.length) {
+            save.decision = { albums: committedFolds.albums };
+            folded = stillOwns() && showFolds(save.decision);
+            // This page folded this view: a render of it is not the library holding the fold.
+            if (folded) save.patchedView = state.view;
+          }
+          if (!failed && save.decision) settling.push(save);
+          return folded;
+        },
+        // The save's own answer lists a folded copy as an album: its card must not come back.
+        keep() {
+          if (save.decision && stillOwns()) showFolds(save.decision);
+        },
+        // After the click's render and its saving alert, so neither hides this.
+        follow() {
+          if (!question) return;
+          void question.answer.then((decision) => {
+            if (failed || !stillOwns()) return;
+            if (!decision) {
+              showRepairAlert(SAVE_FOLD_UNCHECKED, 'warning', 8000, { title: 'Fold not checked' });
+              return;
+            }
+            if (save.decision === decision) return;
+            save.decision = decision;
+            storeSaves();
+            shownView = null;
+            if (showFolds(decision)) render();
+          });
+        },
+      };
+      return shown;
+    },
+    show,
+    // Another page started, decided or finished a save.
+    readOtherPages() {
+      const before = saves;
+      const own = before.filter((save) => save.own);
+      saves = [...own, ...readSaves().filter((save) => !own.some((item) => item.id === save.id))];
+      shownView = null;
+      const ended = before.some((save) => !saves.some((item) => item.id === save.id));
+      if (ended && typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+        void refreshCurrentViewAfterBackgroundCompletion();
+      } else if (show()) {
+        renderView({ preserveScroll: true });
+      }
+    },
+  };
+})();
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === SAVE_FOLD_STORAGE_KEY) saveFoldDecisions.readOtherPages();
+  });
+}
+
+// END js/runtime/save-fold-decisions.js
+
+// BEGIN js/runtime/optimistic-artist-tree.js
+
+// Owner (2026-11-22): a save changes the Artist Tree at the Save click, as it changes the cards, and every
+// tree drawn while it is written shows it. A failed save takes it back out.
+
+function optimisticTreeKey(artist) {
+  return artist.toLocaleLowerCase();
+}
+
+function optimisticAlbumKey(album) {
+  return String(album?.key || '').trim().toLocaleLowerCase();
+}
+
+// A credit the server may split into several artists ("A feat. B", "A / B"): only the server can count it.
+const SPLIT_CREDIT = /[,;]|\s(?:\/|&|\+|x|feat\.?|ft\.?|featuring|with|vs\.?|and)\s/iu;
+
+// The artists the tree counts the album under, as the server's album credits do: its album artist and
+// every plain track artist.
+function optimisticTreeArtists(album) {
+  const artists = new Map();
+  const add = (name, { track = false } = {}) => {
+    const artist = String(name || '').trim();
+    if (!artist || (track && SPLIT_CREDIT.test(artist))) return;
+    if (!artists.has(optimisticTreeKey(artist))) artists.set(optimisticTreeKey(artist), artist);
+  };
+  add(album?.album_artist || album?.artist);
+  (Array.isArray(album?.tracks) ? album.tracks : []).forEach((track) => add(track?.artist, { track: true }));
+  return artists;
+}
+
+function knownAlbum(key) {
+  const album = key && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null;
+  return album && typeof album === 'object' ? album : null;
+}
+
+// Per artist, the albums crediting it after the save less those before. Before: the edited album and any
+// album the save joins. After: the albums the save leaves, and the edited album too when its card stays
+// (``kept``). One key is one album.
+function artistTreeDeltas(original, updatedAlbums, kept) {
+  if (!Array.isArray(updatedAlbums) || !updatedAlbums.length) return [];
+  const originalKey = optimisticAlbumKey(original);
+  const before = new Map();
+  const after = new Map();
+  const credit = (albums, key, album) => {
+    const artists = albums.get(key) || new Map();
+    optimisticTreeArtists(album).forEach((artist, artistKey) => artists.set(artistKey, artist));
+    albums.set(key, artists);
+  };
+  credit(before, originalKey || 'edited album', original);
+  // The save's own albums hold every file of the edited album: the card it keeps is one they already list.
+  if (kept && !updatedAlbums.some((album) => originalKey && optimisticAlbumKey(album) === originalKey)) {
+    credit(after, originalKey || 'edited album', original);
+  }
+  updatedAlbums.forEach((album, index) => {
+    const key = optimisticAlbumKey(album);
+    const joined = key && key !== originalKey ? knownAlbum(key) : null;
+    if (joined) credit(before, key, joined);
+    credit(after, key || `new album ${index}`, album);
+  });
+  const deltas = new Map();
+  const count = (albums, delta) => albums.forEach((artists) => artists.forEach((artist, key) => {
+    const entry = deltas.get(key) || { artist, delta: 0 };
+    entry.delta += delta;
+    deltas.set(key, entry);
+  }));
+  count(after, 1);
+  count(before, -1);
+  return Array.from(deltas.entries()).filter(([, { delta }]) => delta);
+}
+
+// ``sign`` -1 takes a save's changes back out.
+function applyArtistTreeDeltas(sidebar, changes, sign = 1) {
+  // No artist gains or loses an album: the tree keeps its list, so nothing redraws.
+  if (!Array.isArray(sidebar) || !changes.length) return sidebar;
+  const next = sidebar.map((entry) => ({ ...entry }));
+  changes.forEach(([key, { artist, delta: change }]) => {
+    const delta = change * sign;
+    const index = next.findIndex((entry) => optimisticTreeKey(String(entry?.artist || '').trim()) === key);
+    if (index >= 0) {
+      next[index].count = Math.max(0, Number(next[index].count || 0) + delta);
+      if (!next[index].count) next.splice(index, 1);
+    } else if (delta > 0) {
+      const at = next.findIndex((entry) => String(entry?.artist_display || entry?.artist || '')
+        .localeCompare(artist, undefined, { sensitivity: 'base', numeric: true }) > 0);
+      next.splice(at < 0 ? next.length : at, 0, { artist, artist_display: artist, count: delta });
+    }
+  });
+  return next;
+}
+
+// Before the optimistic apply: the edited album keeps its card when its visible card holds a file the
+// save doesn't edit (some of its tracks), or has duplicate copies (a card lists one copy, and the save
+// edits only the files it lists).
+function artistTreeKeepsEditedAlbum(album, updates) {
+  const paths = getAlbumTrackPaths(album);
+  const card = (typeof findVisibleAlbumByTrackPaths === 'function' ? findVisibleAlbumByTrackPaths(paths) : null)
+    || album;
+  return Boolean(card?.has_duplicate_files)
+    || Array.from(getAlbumTrackPaths(card)).some((path) => !updates?.[path]);
+}
+
+// The saves this page is writing: a tree the server sends meanwhile doesn't hold them yet.
+const pendingArtistTreeEdits = new Map();
+let nextArtistTreeEditId = 0;
+
+function changeArtistTreeLists(changes, sign) {
+  const view = state.view || {};
+  view.artists_sidebar = applyArtistTreeDeltas(view.artists_sidebar, changes, sign);
+  if (Array.isArray(state.gallery?.sidebarArtistsOverride) && state.gallery.sidebarArtistsOverride.length) {
+    state.gallery.sidebarArtistsOverride = applyArtistTreeDeltas(state.gallery.sidebarArtistsOverride, changes, sign);
+  }
+}
+
+// At the Save click; the id ends it with settleArtistTreeEdit.
+function applyTagEditToArtistTree(original, updatedAlbums, kept) {
+  const changes = artistTreeDeltas(original, updatedAlbums, kept);
+  if (!changes.length) return 0;
+  const id = ++nextArtistTreeEditId;
+  pendingArtistTreeEdits.set(id, changes);
+  changeArtistTreeLists(changes, 1);
+  return id;
+}
+
+// A tree the server sends while saves are written shows them, as the cards do.
+function withPendingArtistTreeEdits(sidebar) {
+  let next = sidebar;
+  pendingArtistTreeEdits.forEach((changes) => { next = applyArtistTreeDeltas(next, changes, 1); });
+  return next;
+}
+
+// When the save ends. A failed save takes its changes back out; a saved one stays until the library's
+// own tree replaces it.
+function settleArtistTreeEdit(id, { failed = false } = {}) {
+  const changes = pendingArtistTreeEdits.get(id);
+  if (!changes) return;
+  pendingArtistTreeEdits.delete(id);
+  if (failed) changeArtistTreeLists(changes, -1);
+}
+
+// END js/runtime/optimistic-artist-tree.js
 
 // BEGIN js/runtime/tag-editor-and-optimistic-updates.js
 
@@ -40544,13 +48025,37 @@ function getAlbumTrackDisplayNumber(track, index) {
   const filenameTrackNumber = getPositiveAlbumTrackSortNumber(filenameMatch?.[1]);
   if (filenameTrackNumber !== null) return filenameTrackNumber;
 
-  return index + 1;
+  // Owner (11-17): no number rather than the row position, which duplicated real numbers after a split.
+  return '';
+}
+
+// A disc marker in the file's folder name: "CD1", "cd2 (bonus)", "Disc 2", "Adam & Eve CD2".
+const ALBUM_TRACK_DISC_FOLDER_PATTERN = /(?:^|[^a-z])(?:cd|disc|disk)\s*[-_.]?\s*(\d{1,2})(?!\d)/i;
+
+// The album folder a track lives in, as the server names it (`folder_id`: a "CD 2" style subfolder
+// belongs to its parent). A track path is an opaque reference and names no folder.
+function getAlbumTrackPhysicalFolder(track) {
+  return String(track?.folder_id || '');
+}
+
+// The name of the folder holding a track, from its real location: only an actor who may read paths
+// gets `display_path`, so for anyone else it is ''.
+function getAlbumTrackFolderName(track) {
+  const parts = String(track?.display_path || '').split(/[\\/]/);
+  return parts.length > 1 ? parts[parts.length - 2] : '';
+}
+
+// The tagged disc number, or the disc marker in the file's folder when the tag is empty.
+function getAlbumTrackDiscNumber(track) {
+  const tagged = getPositiveAlbumTrackSortNumber(track?.disc_number);
+  if (tagged !== null) return tagged;
+  return getPositiveAlbumTrackSortNumber(getAlbumTrackFolderName(track).match(ALBUM_TRACK_DISC_FOLDER_PATTERN)?.[1]);
 }
 
 function compareAlbumTracks(left, right) {
   const discCompare = compareAlbumTrackSortNumbers(
-    getPositiveAlbumTrackSortNumber(left?.disc_number),
-    getPositiveAlbumTrackSortNumber(right?.disc_number),
+    getAlbumTrackDiscNumber(left),
+    getAlbumTrackDiscNumber(right),
   );
   if (discCompare) return discCompare;
 
@@ -40799,11 +48304,7 @@ function openTagEditor(album, options = {}) {
     autoNumberTrackNumberSnapshots: {},
   };
   state.tagEditor = tagEditor;
-  const folderLoadButton = document.getElementById?.('tag-editor-folder-load');
-  if (folderLoadButton) {
-    folderLoadButton.disabled = false;
-    folderLoadButton.removeAttribute?.('aria-busy');
-  }
+  if (typeof refreshTagEditorFolderCompleteness === 'function') void refreshTagEditorFolderCompleteness(tagEditor);
   if (els.list) els.list.hidden = true;
   if (els.form) els.form.hidden = true;
   if (els.applyButton) els.applyButton.disabled = true;
@@ -40907,28 +48408,6 @@ function closeTagEditor() {
   }
 }
 
-function restoreTagEditorDraftAfterFailedSave(tagEditor) {
-  if (
-    !tagEditor
-    || state.tagEditor !== tagEditor
-    || typeof getTagEditorElements !== 'function'
-  ) return;
-  const els = getTagEditorElements();
-  if (!els.overlay) return;
-  settleTagEditorSessionMutationClaim(tagEditor);
-  tagEditor.sessionMutationClaim = claimTagEditViewMutation(tagEditor.album);
-  state.tagEditor = tagEditor;
-  if (els.list) els.list.hidden = true;
-  if (els.form) els.form.hidden = true;
-  if (els.applyButton) els.applyButton.disabled = true;
-  els.overlay.setAttribute?.('aria-busy', 'true');
-  els.overlay.hidden = false;
-  document.body.classList.add('modal-open');
-  if (typeof renderTagEditor === 'function') {
-    scheduleTagEditorRenderAfterPaint(tagEditor, els);
-  }
-}
-
 function openTagEditConfirmModal() {
   const els = getTagEditConfirmElements();
   if (!els.overlay) return;
@@ -40959,6 +48438,7 @@ function openTagEditConfirmModal() {
     : null;
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
+  if (typeof saveFoldDecisions !== 'undefined') saveFoldDecisions.prepare(updates);
 }
 
 function closeTagEditConfirmModal() {
@@ -41332,7 +48812,6 @@ async function confirmManualTagEdit() {
   const originatingViewRequestUrl = typeof buildApiUrl === 'function'
     ? String(buildApiUrl(state.view) || '').trim()
     : '';
-  const originatingSearchContext = { ...(state.view?.search_context || {}) };
   const tagEditMutationClaim = claimTagEditViewMutation(album, editedPaths, updates);
   settleTagEditorSessionMutationClaim();
   const optimisticUpdatedAlbums = buildOptimisticUpdatedAlbumsFromEdits(album, updates);
@@ -41372,19 +48851,73 @@ async function confirmManualTagEdit() {
     ...(absoluteScrollPosition ? { absoluteScrollPosition } : {}),
   };
   closeTagEditor();
+  const artistTreeKeepsAlbum = typeof artistTreeKeepsEditedAlbum === 'function'
+    && artistTreeKeepsEditedAlbum(album, updates);
+  // Before the cards: the album index still holds the albums as they were, so an album the save joins is
+  // one the library already had, not the save's own new album.
+  const artistTreeEdit = typeof applyTagEditToArtistTree === 'function'
+    ? applyTagEditToArtistTree(album, optimisticUpdatedAlbums, artistTreeKeepsAlbum)
+    : 0;
+  // The artist whose page this save leaves with nothing: the save's end opens the artist its albums went to.
+  let emptiedArtistDestination = '';
+  const onSelectedArtistEmptied = (destination) => { emptiedArtistDestination = destination; };
   const reconciledOptimisticAlbums = applyUpdatedAlbumsToCurrentView(
     optimisticUpdatedAlbums,
     {
       skipRender: true,
       originalAlbum: album,
       tagEdits: updates,
+      onSelectedArtistEmptied,
     },
   );
+  // Before the first render, so no frame shows both cards of a fold that is already decided.
+  const saveFolds = typeof saveFoldDecisions !== 'undefined'
+    ? saveFoldDecisions.start({
+      album,
+      updates,
+      stillOwns: () => tagEditOriginStillOwnsView(originatingViewStateRevision)
+        && tagEditViewMutationStillOwnsResources(tagEditMutationClaim),
+      render: () => renderView(renderOptions),
+    })
+    : null;
+  saveFolds?.keep();
+  const coverLookupOptimisticSplit = typeof recordCoverLookupOptimisticSplit === 'function'
+    ? recordCoverLookupOptimisticSplit(album, optimisticUpdatedAlbums)
+    : null;
   if (typeof applyTagEditsToNonAlbumView === 'function') {
     applyTagEditsToNonAlbumView(album, updates);
   }
   updateOpenTrackModalAfterTagEdit(album, reconciledOptimisticAlbums, {
     tagEditMutationClaim,
+  });
+  let failedLogHistoryEntryId = '';
+  let failedSaveTaskError = '';
+  let failedSaveStage = '';
+  let failedSaveKeptNewTags = false;
+  let failedRefusalText = '';
+  // No server verdict (connection lost, server restarted): the save may have landed.
+  let saveOutcomeUnknown = false;
+  // Owner (2026-11-17): the save's own id lets the server recognise it if it is sent again.
+  const clientRequestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID() : '';
+  const requestPayload = {
+    confirmed: true,
+    album,
+    updates,
+    ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+    ...(problematicMutationOriginKey ? { problematic_files_origin: true } : {}),
+  };
+  if (typeof rememberLocallyEditedAlbum === 'function') {
+    [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);
+  }
+  // The save is sent before the optimistic Gallery is drawn, so the server starts on it at once.
+  const responsePromise = fetch('/utilities/edit-tags', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(requestPayload),
+  }).catch((error) => {
+    saveOutcomeUnknown = true;
+    throw error;
   });
   renderView(renderOptions);
   showRepairAlert(
@@ -41393,24 +48926,14 @@ async function confirmManualTagEdit() {
     2000,
     { title: 'Saving tags', dismissible: false },
   );
-  let failedLogHistoryEntryId = '';
-  let failedSaveTaskError = '';
-  let failedSavePreservesDraft = false;
+  saveFolds?.follow();
   try {
-    const requestPayload = { confirmed: true, album, updates };
-    if (problematicMutationOriginKey) {
-      requestPayload.problematic_files_origin = true;
-    }
-    if (typeof rememberLocallyEditedAlbum === 'function') {
-      [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);
-    }
-    const response = await fetch('/utilities/edit-tags', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestPayload),
-    });
+    const response = await responsePromise;
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) {
+      saveFolds?.fail();
+      saveOutcomeUnknown = typeof data.ok !== 'boolean';
+      failedSaveStage = String(data.failure_stage || '').trim();
       if (
         data.save_task_id
         && String(data.save_task_status || '').trim().toLowerCase() === 'failed'
@@ -41425,8 +48948,10 @@ async function confirmManualTagEdit() {
           console.warn('[AlbumHaven][Utilities] Could not persist the failed tag edit in browser history.', historyError);
         }
       }
-      failedSavePreservesDraft = data.failure_stage === 'persistence'
-        && data.edit_outcome === 'failed_rolled_back';
+      failedSaveKeptNewTags = data.edit_outcome === 'recovery_pending';
+      // Owner (2026-11-23), "Name the songs": a refusal for tracks the library no longer holds shows the
+      // server's text, which names them by title, never by path.
+      if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
     const updatedAlbums = Array.isArray(data.updated_albums)
@@ -41435,6 +48960,16 @@ async function confirmManualTagEdit() {
     const saveTaskCompleted = Boolean(data.save_task_id)
       && String(data.save_task_status || '').trim().toLowerCase() === 'completed';
     const responseIsTerminal = !data.save_task_id || saveTaskCompleted;
+    // Owner (2026-11-23): the files are written, so the save has succeeded; the library is still catching up.
+    // Kept so a reload or another tab still shows the new values until the library holds them.
+    if (
+      String(data.save_task_status || '').trim().toLowerCase() === 'finishing'
+      && clientRequestId && typeof window !== 'undefined' && window.AlbumHavenPendingTagEdits
+    ) {
+      window.AlbumHavenPendingTagEdits.addFinishing({ id: clientRequestId, payload: requestPayload, album });
+    }
+    // Before anything is awaited: a page left during the refresh must not leave the save as pending.
+    if (responseIsTerminal && saveFolds?.finish(data.folds)) renderView(renderOptions);
     const terminalResponseNeedsCanonicalRefresh = responseIsTerminal
       && Boolean(data.requires_view_refresh);
     const committedValues = data.committed_values
@@ -41461,9 +48996,11 @@ async function confirmManualTagEdit() {
           originalAlbum: album,
           preserveScroll: true,
           tagEdits: authoritativeTagEdits,
+          onSelectedArtistEmptied,
         },
       );
       updateOpenTrackModalAfterTagEdit(album, reconciledUpdatedAlbums);
+      saveFolds?.keep();
       renderView(renderOptions);
     }
     const saveTaskWatchOptions = {
@@ -41471,7 +49008,6 @@ async function confirmManualTagEdit() {
       tagEditorDraft,
       originatingViewStateRevision,
       originatingViewRequestUrl,
-      originatingSearchContext,
       tagEditMutationClaim,
       tagEdits: authoritativeTagEdits,
       preserveAbsoluteScroll: true,
@@ -41480,9 +49016,11 @@ async function confirmManualTagEdit() {
         ? { absoluteScrollOwnerGeneration }
         : {}),
       problematicMutationOriginKey,
+      emptiedArtistDestination,
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
       tagEditAlert,
+      coverLookupOptimisticSplit,
     };
     if (
       provisionalProblematicMutation
@@ -41490,6 +49028,20 @@ async function confirmManualTagEdit() {
       && String(provisionalProblematicMutation.taskId || '') === pendingProblematicEntry.key
     ) {
       provisionalProblematicMutation.taskId = String(data.save_task_id);
+    }
+    if (provisionalProblematicMutation) {
+      // The detail overlay ends with the acknowledgement. A completed save carries its album's own
+      // Problematic Files entry, which updates the list at the same moment; the watch below then only
+      // reconciles the Gallery.
+      saveTaskWatchOptions.problematicMutationOriginKey = '';
+      saveTaskWatchOptions.problematicEntryApplied = responseIsTerminal
+        && Object.prototype.hasOwnProperty.call(data, 'updated_problematic_album');
+      await settleProblematicSaveTaskMutation(String(provisionalProblematicMutation.taskId || ''), {
+        reconcileSelection: true,
+        ...(saveTaskWatchOptions.problematicEntryApplied
+          ? { problematicAlbum: data.updated_problematic_album }
+          : {}),
+      });
     }
     if (terminalResponseNeedsCanonicalRefresh) {
       pendingProblematicEntry.accept();
@@ -41501,7 +49053,8 @@ async function confirmManualTagEdit() {
       pendingProblematicEntry.accept();
       scheduleTagEditSaveTaskWatch(data.save_task_id, saveTaskWatchOptions);
     } else if (
-      Object.prototype.hasOwnProperty.call(data, 'updated_problematic_album')
+      !provisionalProblematicMutation
+      && Object.prototype.hasOwnProperty.call(data, 'updated_problematic_album')
       && responseOwnsVisibleResources
     ) {
       applyRepairResultToProblematicFiles(album, data.updated_problematic_album);
@@ -41523,21 +49076,19 @@ async function confirmManualTagEdit() {
     if (responseIsTerminal) {
       pendingProblematicEntry.accept();
       pendingProblematicEntry.settle();
-      if (
-        provisionalProblematicMutation
-        && !terminalResponseNeedsCanonicalRefresh
-        && typeof settleProblematicSaveTaskMutation === 'function'
-      ) {
-        await settleProblematicSaveTaskMutation(
-          String(provisionalProblematicMutation.taskId || ''),
-          { reconcileSelection: true },
-        );
-      }
       if (!terminalResponseNeedsCanonicalRefresh) {
         settleTagEditViewMutation(tagEditMutationClaim);
       }
     }
   } catch (error) {
+    saveFolds?.fail();
+    if (
+      coverLookupOptimisticSplit
+      && tagEditViewMutationStillOwnsResources(tagEditMutationClaim)
+      && typeof clearCoverLookupOptimisticSplit === 'function'
+    ) {
+      clearCoverLookupOptimisticSplit(coverLookupOptimisticSplit);
+    }
     pendingProblematicEntry.settle();
     if (
       provisionalProblematicMutation
@@ -41548,6 +49099,27 @@ async function confirmManualTagEdit() {
       );
     }
     console.error('[AlbumHaven][Utilities] Failed to apply manual tag edits.', error);
+    if (saveOutcomeUnknown) {
+      releaseFailedTagEditViewMutation(tagEditMutationClaim);
+      // Owner (2026-11-17): no answer is not a failure. The edit stays as shown and the save waits in the
+      // Edit Queue until the server confirms or refuses it; it is never rolled back here.
+      if (clientRequestId && typeof window !== 'undefined' && window.AlbumHavenPendingTagEdits) {
+        window.AlbumHavenPendingTagEdits.add({
+          id: clientRequestId, payload: requestPayload, album, trackCount: editedPaths.length,
+        });
+        showToast('Couldn’t reach the server. Your tag edit is kept and will be sent when it answers.', 'info', 5200);
+        return;
+      }
+      showRepairAlert(
+        'The connection to the server was lost while saving. The tags may already be saved, so the Gallery is reloading to show what the library now holds.',
+        'error',
+      );
+      if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+        await refreshCurrentViewAfterBackgroundCompletion();
+      }
+      return;
+    }
+    if (typeof settleArtistTreeEdit === 'function') settleArtistTreeEdit(artistTreeEdit, { failed: true });
     if (
       tagEditOriginStillOwnsView(originatingViewStateRevision)
       && tagEditViewMutationStillOwnsResources(tagEditMutationClaim)
@@ -41566,15 +49138,13 @@ async function confirmManualTagEdit() {
       }
       updateOpenTrackModalAfterTagEdit(album, restoredAlbums);
       renderView(renderOptions);
-      if (
-        !failedLogHistoryEntryId
-        || failedSavePreservesDraft
-      ) {
-        restoreTagEditorDraftAfterFailedSave(tagEditorDraft);
-      }
     }
     showRepairAlert(
-      failedSaveTaskError || 'Failed to edit tags.',
+      failedSaveKeptNewTags
+        ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
+        // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
+        : (failedSaveStage === 'media_write' ? 'Save failed: Read-only files' : '')
+          || failedRefusalText || failedSaveTaskError || 'Failed to edit tags.',
       'error',
       null,
       {
@@ -41583,6 +49153,20 @@ async function confirmManualTagEdit() {
       },
     );
     releaseFailedTagEditViewMutation(tagEditMutationClaim);
+    // Owner (2026-11-18): a refused save leaves the Gallery exactly as the library is, without a page reload.
+    // Undoing only the edited album cannot restore an album an optimistic merge or split absorbed
+    // (a refused Ремиксы2 → Ремиксы merge left one "Ремиксы2" card and lost Ремиксы), so the view re-reads it.
+    if (
+      tagEditOriginStillOwnsView(originatingViewStateRevision)
+      && typeof refreshCurrentViewAfterBackgroundCompletion === 'function'
+    ) {
+      // Owner (2026-11-29, FAILED-SAVE-GALLERY): the restored Gallery stays on screen while it is re-read; the
+      // re-read never covers it with the Loading selection page.
+      await refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+    }
+  } finally {
+    saveFolds?.finish();
+    if (typeof settleArtistTreeEdit === 'function') settleArtistTreeEdit(artistTreeEdit);
   }
 }
 
@@ -41682,7 +49266,23 @@ function isInstrumentalVariant(album) {
   return /instrumental/i.test(name);
 }
 
+// Release title case, matching the server's title_case_tag_value: capitalise each
+// word, keep all-caps (CD, MTV) and inner-capital words (iTunes) as tagged.
+function titleCaseReleaseText(text) {
+  // A word glued to digits (the "th" of "20th") is not a new word (owner, 2026-11-25).
+  return String(text || '').replace(/(?<![\p{L}\p{N}])\p{L}+(?:['’]\p{L}+)?/gu, (word) => {
+    const letters = word.replace(/['’]/g, '');
+    if (letters.length > 1 && letters === letters.toUpperCase() && letters !== letters.toLowerCase()) return word;
+    if (word.length > 1 && /\p{Lu}/u.test(word.slice(1))) return word;
+    return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+  });
+}
+
 function extractVariantLabel(album, baseName, isFirst) {
+  return titleCaseReleaseText(buildVariantLabel(album, baseName, isFirst));
+}
+
+function buildVariantLabel(album, baseName, isFirst) {
   const yearSuffix = album.year ? ` - ${album.year}` : '';
   const instrumental = isInstrumentalVariant(album);
 
@@ -41867,11 +49467,24 @@ function replaceMatchingReleaseCandidate(albums, preferredAlbum) {
   return nextAlbums;
 }
 
+function getAlbumReleaseRules(album) {
+  const view = state.view;
+  const fallback = album?.release_candidate_rules;
+  return {
+    ignored_version_keys: view?.version_rules_loaded?.ignored === false && fallback
+      ? fallback.ignored_version_keys : view?.ignored_version_keys,
+    manual_version_links: view?.version_rules_loaded?.manual === false && fallback
+      ? fallback.manual_version_links : view?.manual_version_links,
+  };
+}
+
 function getAlbumReleaseSet(album) {
   const visibleAlbums = flattenVisibleAlbums();
-  const sameArtistAlbums = visibleAlbums.filter((item) => String(item.album_artist || '') === String(album.album_artist || ''));
-  const ignoredVersionKeys = new Set(Array.isArray(state.view.ignored_version_keys) ? state.view.ignored_version_keys.map(String) : []);
-  const manualVersionLinks = getManualVersionLinks();
+  const candidates = Array.isArray(album.release_candidates) ? album.release_candidates : visibleAlbums;
+  const sameArtistAlbums = candidates.filter((item) => String(item.album_artist || '') === String(album.album_artist || ''));
+  const rules = getAlbumReleaseRules(album);
+  const ignoredVersionKeys = new Set(Array.isArray(rules?.ignored_version_keys) ? rules.ignored_version_keys.map(String) : []);
+  const manualVersionLinks = rules?.manual_version_links || {};
   const manualFamilyKeys = getManualVersionFamilyKeys(String(album.key || ''), manualVersionLinks);
   const hasManualFamily = manualFamilyKeys.size > 1;
   if (ignoredVersionKeys.has(String(album.key || '')) && !hasManualFamily) {
@@ -41886,16 +49499,19 @@ function getAlbumReleaseSet(album) {
   const targetBase = normalizeAlbumBaseName(album.name);
   const grouped = [];
   if (hasManualFamily) {
-    visibleAlbums.forEach((item) => {
+    [...candidates, ...visibleAlbums].forEach((item) => {
       if (manualFamilyKeys.has(String(item.key || ''))) {
         grouped.push(item);
       }
     });
   }
+  // Owner (11-08): a same-name album is a version only when the server found it shares at least half of the
+  // tracks (shares_tracks); manual links above group regardless.
   sameArtistAlbums.forEach((item) => {
     if (
       normalizeAlbumBaseName(item.name) === targetBase
       && !ignoredVersionKeys.has(String(item.key || ''))
+      && item.shares_tracks !== false
     ) {
       grouped.push(item);
     }
@@ -41930,21 +49546,11 @@ function getAlbumReleaseSet(album) {
   return { releases, selectedIndex };
 }
 
-function isPlainDuplicateVersionTab(release, index, releases) {
-  if (index <= 0 || !release || !Array.isArray(releases) || !releases.length) return false;
-  const original = releases[0] || {};
-  const releaseName = String(release.name || '').trim();
-  const originalName = String(original.name || '').trim();
-  if (!releaseName || releaseName.localeCompare(originalName, undefined, { sensitivity: 'base' }) !== 0) return false;
-  if (String(release.edition || '').trim()) return false;
-  if (isInstrumentalVariant(release)) return false;
-  if (findVariantSuffixIndex(releaseName) > 0) return false;
-  return true;
-}
-
-async function ignoreAlbumVersion(albumKey) {
+// Each version change below takes `quiet`: a caller saving several changes shows one toast and one gallery
+// refresh for all of them; a quiet change returns its success message and throws its failure.
+async function ignoreAlbumVersion(albumKey, { quiet = false } = {}) {
   const key = String(albumKey || '');
-  if (!key) return;
+  if (!key) return '';
   try {
     const response = await fetch('/versions/ignore', {
       method: 'POST',
@@ -41967,11 +49573,16 @@ async function ignoreAlbumVersion(albumKey) {
       state.modalReleaseIndex = Math.min(releaseSet.selectedIndex, Math.max(0, state.modalReleases.length - 1));
       renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
     }
-    await fetchAndRender(buildApiUrl(state.view), false);
-    showToast('Album will no longer be counted as a version.', 'success', 2600);
+    const message = 'Release separated. The rule is listed in Settings › Rules.';
+    if (quiet) return message;
+    await refreshGalleryAfterVersionChange();
+    showToast(message, 'success', 2600);
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to ignore album version.', error);
+    if (quiet) throw error;
     showToast(error.message || 'Failed to update version setting.', 'error', 3200);
+    return '';
   }
 }
 
@@ -41992,11 +49603,17 @@ function refreshOpenTrackModalVersionState(preferredAlbumKey = '', preferredAlbu
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
 }
 
+// UI-11 (owner): a version change updates the gallery in the background, like albums the watcher finds:
+// the mounted gallery and its scroll stay; no Loading page.
+function refreshGalleryAfterVersionChange() {
+  return fetchAndRender(buildApiUrl(viewForSearchRefresh(state.view)), false, { preserveScroll: true });
+}
+
 function scheduleVersionGalleryRefresh() {
   scheduleBrowserAnimationFrame(() => {
     scheduleBrowserTimeout(() => {
       Promise.resolve()
-        .then(() => fetchAndRender(buildApiUrl(state.view), false))
+        .then(() => refreshGalleryAfterVersionChange())
         .catch((error) => {
           console.error('[AlbumHaven][Versions] Failed to refresh the gallery after saving.', error);
         });
@@ -42004,10 +49621,10 @@ function scheduleVersionGalleryRefresh() {
   });
 }
 
-async function markAlbumVersion(albumKey, parentAlbumKey) {
+async function markAlbumVersion(albumKey, parentAlbumKey, { quiet = false } = {}) {
   const childKey = String(albumKey || '');
   const targetKey = String(parentAlbumKey || '');
-  if (!childKey || !targetKey || childKey === targetKey) return;
+  if (!childKey || !targetKey || childKey === targetKey) return '';
   try {
     const response = await fetchRetryingPendingProjection('/versions/mark', {
       method: 'POST',
@@ -42022,20 +49639,26 @@ async function markAlbumVersion(albumKey, parentAlbumKey) {
       manual_version_links: data.manual_version_links && typeof data.manual_version_links === 'object'
         ? data.manual_version_links
         : {},
+      // Owner (11-09): marking albums as versions removes their Separate release exceptions.
+      ...(Array.isArray(data.ignored_version_keys) ? { ignored_version_keys: data.ignored_version_keys } : {}),
     }, { trackSidebarReveal: false });
+    if (state.utility) state.utility.rulesLoaded = false;
     refreshOpenTrackModalVersionState(childKey);
-    showToast('Album marked as a version.', 'success', 2600);
+    const message = 'Album marked as a version.';
+    if (quiet) return message;
+    showToast(message, 'success', 2600);
     scheduleVersionGalleryRefresh();
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to mark album as a version.', error);
-    showToast(error.message || 'Failed to mark album as a version.', 'error', 3200);
+    if (!quiet) showToast(error.message || 'Failed to mark album as a version.', 'error', 3200);
     throw error;
   }
 }
 
-async function unmarkAlbumVersion(albumKey) {
+async function unmarkAlbumVersion(albumKey, { quiet = false } = {}) {
   const key = String(albumKey || '');
-  if (!key) return;
+  if (!key) return '';
   try {
     const response = await fetch('/versions/unmark', {
       method: 'POST',
@@ -42052,11 +49675,14 @@ async function unmarkAlbumVersion(albumKey) {
         : {},
     }, { trackSidebarReveal: false });
     refreshOpenTrackModalVersionState(key);
-    showToast('Album is no longer manually marked as a version.', 'success', 2600);
+    const message = 'Album is no longer manually marked as a version.';
+    if (quiet) return message;
+    showToast(message, 'success', 2600);
     scheduleVersionGalleryRefresh();
+    return message;
   } catch (error) {
     console.error('[AlbumHaven][Versions] Failed to unmark album version.', error);
-    showToast(error.message || 'Failed to unmark album version.', 'error', 3200);
+    if (!quiet) showToast(error.message || 'Failed to unmark album version.', 'error', 3200);
     throw error;
   }
 }
@@ -42082,7 +49708,7 @@ async function revertVersionException(albumKey) {
       }, { trackSidebarReveal: false });
     }
     renderUtilityModalContent();
-    await fetchAndRender(buildApiUrl(state.view), false);
+    await refreshGalleryAfterVersionChange();
     showToast('Rule reverted.', 'success', 2400);
     return true;
   } catch (error) {
@@ -42117,65 +49743,35 @@ function renderTrackModalTabs(els) {
   const tablist = els.tabs.querySelector('.in-page-tabs');
   tablist?.querySelectorAll('[data-in-page-tab]').forEach((button, index) => {
     button.dataset.trackTabIndex = String(index);
-    if (isPlainDuplicateVersionTab(releases[index], index, releases)) {
-      button.dataset.versionContextKey = releases[index].key || '';
-    }
+    // Every version after the original can be separated into its own release.
+    if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
   });
   mountInPageTabs(tablist);
   if (restoreTabFocus) tablist?.querySelector('[aria-selected="true"]')?.focus();
-  renderVersionContextMenu();
 }
 
-function ensureVersionContextMenu() {
-  let menu = document.getElementById('track-modal-version-context-menu');
-  if (menu) return menu;
-  menu = document.createElement('div');
-  menu.id = 'track-modal-version-context-menu';
-  menu.className = 'track-modal-version-context-menu';
-  menu.hidden = true;
-  menu.innerHTML = '<button type="button" data-ignore-version-context="1">Don\'t count as a version</button>';
-  document.body.appendChild(menu);
-  return menu;
-}
-
-function renderVersionContextMenu() {
-  const menu = ensureVersionContextMenu();
-  const stateMenu = state.modalVersionContextMenu || {};
-  if (!stateMenu.visible || !stateMenu.albumKey) {
-    menu.hidden = true;
-    return;
-  }
-  menu.style.left = `${stateMenu.x}px`;
-  menu.style.top = `${stateMenu.y}px`;
-  menu.dataset.albumKey = stateMenu.albumKey;
-  menu.hidden = false;
-  if (typeof activateTriggerSurface === 'function') {
-    activateTriggerSurface(menu, hideVersionContextMenu);
-  }
-}
-
+// Version releases reuse the shared album context menu; "Separate release" records a version rule.
 function showVersionContextMenu(albumKey, x, y) {
-  state.modalVersionContextMenu = {
-    albumKey: String(albumKey || ''),
-    x,
-    y,
-    visible: true,
-  };
-  renderVersionContextMenu();
+  const key = String(albumKey || '');
+  if (!key || isMobileClient() || usesMobilePageLayout()) return;
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.albumKey = key;
+  menu.dataset.menuKind = 'release';
+  menu.innerHTML = `<button type="button" class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="${escapeHtml(key)}">Separate release</button>`;
+  menu.hidden = false;
+  placePointerMenu(menu, x, y);
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideAlbumCardContextMenu);
 }
 
 function hideVersionContextMenu() {
-  state.modalVersionContextMenu = {
-    albumKey: '',
-    x: 0,
-    y: 0,
-    visible: false,
-  };
-  const menu = document.getElementById('track-modal-version-context-menu');
-  if (menu) {
-    menu.hidden = true;
-    if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
-  }
+  const menu = document.getElementById('album-card-context-menu');
+  if (menu?.dataset?.menuKind === 'release') hideAlbumCardContextMenu();
+}
+
+function separateAlbumRelease(albumKey) {
+  const key = String(albumKey || '');
+  if (!key) return Promise.resolve();
+  return getManualVersionLinks()[key] ? unmarkAlbumVersion(key) : ignoreAlbumVersion(key);
 }
 
 function buildTrackModalCoverVisualHtml({
@@ -42363,20 +49959,176 @@ const applyMissingAlbumRemovalToViewDefault = function applyMissingAlbumRemovalT
       ? state.utility.problematicFiles
       : []).filter((album) => String(album?.key || '').trim() !== normalizedKey);
     if (String(state.utility.selectedProblematicKey || '').trim() === normalizedKey) {
+      // Nothing stays selected; the list does not pick another album (clearProblematicSelection).
       state.utility.selectedProblematicKey = '';
+      state.utility.problematicSelectionCleared = true;
     }
   }
-  if (typeof renderView === 'function') {
-    const renderOptions = typeof payload?.constructor === 'function'
-      ? new payload.constructor()
-      : {};
-    renderOptions.preserveScroll = true;
-    renderView(renderOptions);
-  }
+  if (typeof renderView === 'function') renderView({ preserveScroll: true });
   return true;
 };
 if (typeof applyMissingAlbumRemovalToView !== 'function') {
   var applyMissingAlbumRemovalToView = applyMissingAlbumRemovalToViewDefault;
+}
+
+function getPendingMissingAlbumRefreshRequest() {
+  return state.ui?.pendingViewRequest || (
+    state.busy && state.ui?.activeViewRequestUrl
+      ? { url: state.ui.activeViewRequestUrl, push: state.ui.activeViewRequestPush }
+      : null
+  );
+}
+
+// Re-render the gallery and, if its Album Details is still open, the album itself.
+async function refreshMissingAlbumView(album, albumKey, pendingRefreshRequest) {
+  if (typeof fetchAndRender === 'function' && typeof buildUrl === 'function') {
+    const refreshOptions = { preserveScroll: true };
+    if (pendingRefreshRequest) {
+      Object.assign(refreshOptions, pendingRefreshRequest.options, {
+        preserveScroll: pendingRefreshRequest.options?.preserveScroll ?? true,
+        interruptCurrent: true,
+        restartIfSameUrl: true,
+      });
+      if (typeof claimLocalViewStateNavigation === 'function') claimLocalViewStateNavigation();
+    }
+    await fetchAndRender(
+      pendingRefreshRequest?.url || buildUrl(state.view),
+      Boolean(pendingRefreshRequest?.push),
+      refreshOptions,
+    );
+  }
+  if (typeof loadProblematicFiles === 'function') await loadProblematicFiles(true);
+  const modal = typeof getTrackModalElements === 'function' ? getTrackModalElements() : null;
+  const currentAlbum = typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null;
+  if (modal?.overlay && !modal.overlay.hidden
+    && getTrackModalAlbumRequestKey(currentAlbum) === albumKey) {
+    invalidateHydratedTrackModalAlbumDetails([currentAlbum]);
+    const loadToken = invalidatePendingTrackModalLoad();
+    const refreshedAlbum = await loadTrackModalAlbumDetails(albumKey);
+    if (refreshedAlbum && !modal.overlay.hidden
+      && loadToken === state.ui.pendingTrackModalLoadToken
+      && getTrackModalAlbumRequestKey(getCurrentTrackModalAlbum()) === albumKey) {
+      openTrackModal(refreshedAlbum, { coverLightboxGallery: state.ui.trackModalCoverLightboxGallery });
+    }
+  }
+}
+
+// Owner wording, 2026-11-22 (case 59).
+const MISSING_ALBUM_RESCAN_MESSAGES = {
+  restored: ['Album found and restored.', 'success'],
+  moved: ['Album found in its new folder and restored.', 'success'],
+  searching: ['Album is not found. Searching your library folders for it...', 'info'],
+  deleted: [
+    'Album must have been deleted or moved out of the library. Add it back to one of the library paths to see it in the app',
+    'info',
+  ],
+  unreachable: ['Still missing: its drive or network share cannot be reached.', 'info'],
+};
+// The background search's result is asked for about every 1.5 s, for at most 30 s.
+const MISSING_ALBUM_SEARCH_POLL_MS = 1500;
+const MISSING_ALBUM_SEARCH_POLLS = 20;
+// The last Re-scan's message, shown in that album's missing alert (or its found alert) until Album Details closes.
+let missingAlbumRescanResult = null;
+// Albums with a Re-scan running: one at a time per album, and its button renders disabled until it ends.
+const missingAlbumRescansRunning = new Set();
+
+function isMissingAlbumRescanRunning(albumKey) {
+  return missingAlbumRescansRunning.has(albumKey);
+}
+
+function getMissingAlbumRescanResult(albumKey) {
+  return missingAlbumRescanResult && missingAlbumRescanResult.albumKey === albumKey ? missingAlbumRescanResult : null;
+}
+
+function clearMissingAlbumRescanResult() {
+  missingAlbumRescanResult = null;
+}
+
+async function keepMissingAlbum(album) {
+  const albumKey = getTrackModalAlbumRequestKey(album) || String(album?.key || '').trim();
+  if (typeof closeTrackModal === 'function') closeTrackModal();
+  if (!albumKey) return false;
+  try {
+    const response = await fetch(`/api/library/albums/${encodeURIComponent(albumKey)}/keep-missing`, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error('Unable to keep this album.');
+    return true;
+  } catch (error) {
+    if (typeof showToast === 'function') showToast(error?.message || 'Unable to keep this album.', 'error', 3600);
+    return false;
+  }
+}
+
+async function rescanMissingAlbum(album, button) {
+  if (!album || String(album?.inventory_status || '').trim().toLowerCase() !== 'missing') return false;
+  const albumKey = getTrackModalAlbumRequestKey(album) || String(album?.key || '').trim();
+  if (missingAlbumRescansRunning.has(albumKey)) return false;
+  missingAlbumRescansRunning.add(albumKey);
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
+  const url = `/api/library/albums/${encodeURIComponent(albumKey)}/rescan`;
+  const request = async (method) => {
+    const response = await fetch(url, { method, headers: { Accept: 'application/json' } });
+    let payload = {};
+    try {
+      payload = await response.json();
+    } catch (_error) {
+      payload = {};
+    }
+    if (!response.ok) throw new Error((method === 'POST' && payload.error) || 'Unable to re-scan this album.');
+    return payload;
+  };
+  // Each message stays in the album's alert (renders keep it); a toast carries it only when no alert shows it.
+  const toastUnlessShown = ([message, tone], shown) => {
+    if (!shown && typeof showToast === 'function') showToast(message, tone, 3600);
+  };
+  const report = ([message, tone]) => {
+    missingAlbumRescanResult = { albumKey, message, tone };
+    const alertMessage = button?.closest?.('.on-page-alert')?.querySelector('.on-page-alert__message');
+    if (alertMessage) alertMessage.textContent = message;
+    toastUnlessShown([message, tone], Boolean(alertMessage));
+  };
+  const reportAfterRefresh = async ([message, tone]) => {
+    missingAlbumRescanResult = { albumKey, message, tone };
+    // The refresh renders the album's alert again: its Re-scan is usable once more.
+    missingAlbumRescansRunning.delete(albumKey);
+    await refreshMissingAlbumView(album, albumKey, getPendingMissingAlbumRefreshRequest());
+    toastUnlessShown([message, tone], typeof document !== 'undefined'
+      && [...document.querySelectorAll('.missing-album-rescan-result')].some(node => node.checkVisibility?.() ?? true));
+  };
+  try {
+    let payload = await request('POST');
+    if (payload.status === 'searching') {
+      report(MISSING_ALBUM_RESCAN_MESSAGES.searching);
+      for (let poll = 0; payload.status === 'searching'; poll += 1) {
+        // Still searching after 30 s: the button is freed with no further message.
+        if (poll >= MISSING_ALBUM_SEARCH_POLLS) return false;
+        await new Promise(resolve => scheduleBrowserTimeout(resolve, MISSING_ALBUM_SEARCH_POLL_MS));
+        payload = await request('GET');
+      }
+    }
+    await reportAfterRefresh(MISSING_ALBUM_RESCAN_MESSAGES[payload.status === 'missing' ? payload.reason : payload.status]
+      || MISSING_ALBUM_RESCAN_MESSAGES.deleted);
+    return payload.status !== 'missing';
+  } catch (error) {
+    report([error?.message || 'Unable to re-scan this album.', 'error']);
+    return false;
+  } finally {
+    missingAlbumRescansRunning.delete(albumKey);
+    // A render during the Re-scan drew its button disabled; that one is freed too.
+    const rendered = typeof document !== 'undefined'
+      ? [...(document.querySelectorAll?.('[data-rescan-missing-album="1"][aria-busy="true"]') || [])] : [];
+    new Set([button, ...rendered]).forEach((control) => {
+      if (!control?.isConnected) return;
+      control.disabled = false;
+      control.removeAttribute('aria-disabled');
+      control.removeAttribute('aria-busy');
+    });
+  }
 }
 
 async function confirmMissingAlbumRemoval(album, options = {}) {
@@ -42401,45 +50153,9 @@ async function confirmMissingAlbumRemoval(album, options = {}) {
     } catch (_error) {
       payload = {};
     }
-    const pendingRefreshRequest = state.ui?.pendingViewRequest || (
-      state.busy && state.ui?.activeViewRequestUrl
-        ? { url: state.ui.activeViewRequestUrl, push: state.ui.activeViewRequestPush }
-        : null
-    );
+    const pendingRefreshRequest = getPendingMissingAlbumRefreshRequest();
     if (response.status === 409) {
-      if (typeof fetchAndRender === 'function' && typeof buildUrl === 'function') {
-        const refreshOptions = typeof album?.constructor === 'function'
-          ? new album.constructor()
-          : {};
-        refreshOptions.preserveScroll = true;
-        if (pendingRefreshRequest) {
-          Object.assign(refreshOptions, pendingRefreshRequest.options, {
-            preserveScroll: pendingRefreshRequest.options?.preserveScroll ?? true,
-            interruptCurrent: true,
-            restartIfSameUrl: true,
-          });
-          if (typeof claimLocalViewStateNavigation === 'function') claimLocalViewStateNavigation();
-        }
-        await fetchAndRender(
-          pendingRefreshRequest?.url || buildUrl(state.view),
-          Boolean(pendingRefreshRequest?.push),
-          refreshOptions,
-        );
-      }
-      if (typeof loadProblematicFiles === 'function') await loadProblematicFiles(true);
-      const modal = typeof getTrackModalElements === 'function' ? getTrackModalElements() : null;
-      const currentAlbum = typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null;
-      if (modal?.overlay && !modal.overlay.hidden
-        && getTrackModalAlbumRequestKey(currentAlbum) === albumKey) {
-        invalidateHydratedTrackModalAlbumDetails([currentAlbum]);
-        const loadToken = invalidatePendingTrackModalLoad();
-        const refreshedAlbum = await loadTrackModalAlbumDetails(albumKey);
-        if (refreshedAlbum && !modal.overlay.hidden
-          && loadToken === state.ui.pendingTrackModalLoadToken
-          && getTrackModalAlbumRequestKey(getCurrentTrackModalAlbum()) === albumKey) {
-          openTrackModal(refreshedAlbum, { coverLightboxGallery: state.ui.trackModalCoverLightboxGallery });
-        }
-      }
+      await refreshMissingAlbumView(album, albumKey, pendingRefreshRequest);
       const conflictMessage = String(
         payload.error || payload.detail || 'Album Haven found this album again.'
       ).trim() || 'Album Haven found this album again.';
@@ -42477,6 +50193,24 @@ async function confirmMissingAlbumRemoval(album, options = {}) {
     }
     return false;
   }
+}
+
+const renderedTrackModalHeaderHtml = new WeakMap();
+
+// The Album Details header in the chosen layout. The loading state renders it too, so the dialog takes
+// that layout at once instead of after the details arrive (INT-040).
+function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
+  return buildAlbumDetailsHeaderHtml({
+    layout: String(document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar').trim().toLowerCase(),
+    artist: albumDisplayArtist(album),
+    album: album.display_name || album.name || 'Album',
+    year: album.display_year || album.year || '',
+    releaseType: album.release_type || 'ALBUM',
+    sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
+    tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
+    poorArtQuality: album.poor_art_quality === true,
+    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
+  });
 }
 
 function renderTrackModalRelease(album) {
@@ -42528,22 +50262,19 @@ function renderTrackModalRelease(album) {
   const coverSourceBadge = typeof buildTrackModalCoverSourceBadge === 'function'
     ? buildTrackModalCoverSourceBadge(album?.remote_cover_source || '')
     : '';
-  const coverSourceMarkersHtml = buildAlbumCoverSourceMarkersHtml(album);
-  const albumDetailsLayout = String(
-    document.documentElement?.getAttribute('data-album-details-layout') || 'classic_bar'
-  ).trim().toLowerCase();
   if (els.header) {
-    els.header.innerHTML = buildAlbumDetailsHeaderHtml({
-      layout: albumDetailsLayout,
-      artist: albumDisplayArtist(album),
-      album: album.display_name || album.name || 'Album',
-      year: album.display_year || album.year || '',
-      releaseType: album.release_type || 'ALBUM',
-      tags: [hasVersionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), albumMissing ? 'Missing' : ''].filter(Boolean),
-      poorArtQuality: album.poor_art_quality === true,
-      actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing: albumMissing }),
-    });
-    els = getTrackModalElements();
+    const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
+    // The summary render and the hydrated details usually build the same header;
+    // rewriting it replaced Close and the header actions under the pointer
+    // (a close click then waited ~500 ms for the new button). Other owners edit
+    // the header in place (closing clears the title), so the live DOM must
+    // still be exactly what this render wrote.
+    const rendered = renderedTrackModalHeaderHtml.get(els.header);
+    if (!rendered || rendered.built !== headerHtml || rendered.dom !== els.header.innerHTML) {
+      els.header.innerHTML = headerHtml;
+      renderedTrackModalHeaderHtml.set(els.header, { built: headerHtml, dom: els.header.innerHTML });
+      els = getTrackModalElements();
+    }
   }
   if (els.folder) {
     els.folder.dataset.album = '';
@@ -42554,20 +50285,27 @@ function renderTrackModalRelease(album) {
     els.editTags.dataset.albumKey = resolvedAlbumKey;
   }
   if (els.missingWarning) {
-    els.missingWarning.hidden = !albumMissing;
-    els.missingWarning.innerHTML = albumMissing
-      ? buildMissingAlbumDetailsHtml({
+    const rescanResult = getMissingAlbumRescanResult(resolvedAlbumKey);
+    let missingWarningHtml = '';
+    if (albumMissing) {
+      missingWarningHtml = buildMissingAlbumDetailsHtml({
         canRemove: canConfirmMissingAlbumRemoval(album),
         albumKey,
-      })
-      : '';
+        reason: album.missing_reason,
+        rescanMessage: rescanResult?.message,
+        rescanRunning: isMissingAlbumRescanRunning(resolvedAlbumKey),
+      });
+    } else if (rescanResult?.tone === 'success') {
+      missingWarningHtml = buildMissingAlbumRescanFoundHtml(rescanResult.message);
+    }
+    els.missingWarning.hidden = !missingWarningHtml;
+    els.missingWarning.innerHTML = missingWarningHtml;
   }
   if (albumMissing) {
     els.cover.innerHTML = `
       <div class="track-modal-cover-shell">
         ${renderAlbumArtbox({ state: 'missing', label: `${album.name || 'Album'} artwork unavailable` })}
       </div>
-      ${coverSourceMarkersHtml}
     `;
   } else if (albumHasDisplayCover(album)) {
     const coverSrc = buildAlbumDisplayCoverUrl(album);
@@ -42618,7 +50356,6 @@ function renderTrackModalRelease(album) {
       })}
       ${coverSourceBadge}
       </div>
-      ${coverSourceMarkersHtml}
     `;
     const coverImageSlot = typeof els.cover?.querySelector === 'function'
       ? els.cover.querySelector('.track-modal-cover-image-slot')
@@ -42686,9 +50423,13 @@ function renderTrackModalRelease(album) {
         overlayHtml: coverToolsHtml,
       })}
       </div>
-      ${coverSourceMarkersHtml}
     `;
   }
+  if (!albumMissing && typeof renderAlbumAdditionalArtbox === 'function') renderAlbumAdditionalArtbox(els.cover, album);
+  if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);
+  const serviceLinksHtml = albumMissing || typeof buildAlbumServiceLinksHtml !== 'function'
+    ? '' : buildAlbumServiceLinksHtml(album.external_links);
+  if (serviceLinksHtml) els.cover.insertAdjacentHTML('beforeend', serviceLinksHtml);
   const duplicateSources = albumMissing ? [] : getAlbumDuplicateSources(album);
   const duplicateSourceIndex = getTrackModalDuplicateSourceIndex(album, duplicateSources);
   const activeDuplicateSource = duplicateSources[duplicateSourceIndex] || null;
@@ -42705,20 +50446,32 @@ function renderTrackModalRelease(album) {
   const bonusLength = bonusSeconds > 0 ? (formatTrackDuration(bonusSeconds) || formatAlbumDuration(bonusSeconds)) : '';
   if (els.duplicateWarning && els.duplicateTabs) {
     if (duplicateSources.length > 1) {
+      // Folders open in File Explorer only from a browser on the computer running Album Haven; elsewhere the
+      // numbered folder buttons stay visible but disabled, so every copy is still identified.
+      const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
+      const canOpenFolders = !capabilities || capabilities.allows('library.files.open_location');
       els.duplicateWarning.hidden = false;
       els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
         severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
-        actionsHtml: duplicateSources.map((source, index) => ButtonComponent.renderButton({
-          label: `Folder ${index + 1}`,
-          variant: index === duplicateSourceIndex ? 'primary' : 'secondary',
-          title: String(source.folder_path || source.folder_name || `Folder ${index + 1}`),
-          attributes: {
-            'data-open-track-modal-duplicate-folder': '1',
-            'data-album-key': resolvedAlbumKey,
-            'data-duplicate-source-index': String(index),
-            'aria-pressed': String(index === duplicateSourceIndex),
-          },
-        })).join(''),
+        actionsPlacement: 'inline',
+        // Copies of one folder (FLAC and MP3 side by side) share its single folder button.
+        actionsHtml: duplicateSources.map((source, index) => {
+          const folder = String(source.folder_path || source.folder_name || `Folder ${index + 1}`);
+          if (duplicateSources.findIndex((other) => String(other.folder_path || other.folder_name || '') === folder) !== index) return '';
+          return ButtonComponent.renderActionButton({
+            icon: 'folder',
+            badge: String(index + 1),
+            ariaLabel: canOpenFolders ? `Open folder ${index + 1}` : `Folder ${index + 1}`,
+            className: 'track-modal-duplicate-folder',
+            title: canOpenFolders ? folder : `${folder} (folders open only on the computer running Album Haven)`,
+            disabled: !canOpenFolders,
+            attributes: canOpenFolders ? {
+              'data-open-track-modal-duplicate-folder': '1',
+              'data-album-key': resolvedAlbumKey,
+              'data-duplicate-source-index': String(index),
+            } : { 'data-duplicate-source-index': String(index) },
+          });
+        }).join(''),
       });
       els.duplicateTabs.hidden = false;
       els.duplicateTabs.innerHTML = duplicateSources.map((source, index) => {
@@ -42730,7 +50483,7 @@ function renderTrackModalRelease(album) {
             type="button"
             data-track-duplicate-source-index="${index}"
             title="${sourceTitle}">
-            Files ${index + 1}
+            Files ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
           </button>
         `;
       }).join('');
@@ -42743,6 +50496,7 @@ function renderTrackModalRelease(album) {
   }
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
   els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
+  if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (els.footer) {
     els.footer.textContent = '';
     els.footer.hidden = true;
@@ -42761,6 +50515,12 @@ function formatDiscDisplayLabel(value) {
     return cleaned;
   }
   return `${cleaned} Disc`;
+}
+
+function fallbackTrackSecondaryArtist(track, album) {
+  const artist = String(track?.artist || '').trim();
+  const albumArtist = String(track?.album_artist || album?.album_artist || '').trim();
+  return artist && albumArtist && artist.toLocaleLowerCase() !== albumArtist.toLocaleLowerCase() ? artist : '';
 }
 
 function getTrackDiscLabel(track) {
@@ -42819,6 +50579,14 @@ function groupAlbumTracks(tracks) {
   const hasExplicitCd1 = explicitDiscs.includes(1);
   const hasLaterExplicitDiscs = explicitDiscs.some((disc) => disc > 1);
   const inferredCd1FromMissingTags = hasLaterExplicitDiscs && !hasExplicitCd1;
+  // One CD in one folder, some tracks missing the disc tag, is still one CD. Copies in
+  // other folders (a duplicate or another edition) are never pooled into it.
+  const soleDisc = explicitDiscs.length === 1
+    && explicitLabels.length === 1
+    && explicitLabels[0] === `CD${explicitDiscs[0]}`
+    && new Set(safeTracks.map(getAlbumTrackPhysicalFolder)).size === 1
+    ? explicitDiscs[0]
+    : null;
 
   const groups = new Map();
 
@@ -42830,6 +50598,9 @@ function groupAlbumTracks(tracks) {
     if (!discLabel && inferredCd1FromMissingTags) {
       discLabel = 'CD1';
       effectiveDisc = 1;
+    } else if (!discLabel && soleDisc != null) {
+      discLabel = `CD${soleDisc}`;
+      effectiveDisc = soleDisc;
     }
 
     const key = discLabel || (effectiveDisc ? `CD${effectiveDisc}` : 'single');
@@ -42862,6 +50633,11 @@ function groupAlbumTracks(tracks) {
     return String(ga.discLabel || '').localeCompare(String(gb.discLabel || ''), undefined, { sensitivity: 'base' });
   });
 
+  // Tracks inferred onto a disc sorted apart from it; within a disc, track order rules.
+  const withoutDisc = (track) => ({ ...track, disc_number: null });
+  groups.forEach((group) => group.tracks.sort((left, right) => (
+    compareAlbumTracks(withoutDisc(left), withoutDisc(right))
+  )));
   const multiDisc = orderedKeys.length > 1;
 
   return {
@@ -42893,6 +50669,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   );
 
   const query = String(state.view?.query || '').trim().toLocaleLowerCase();
+  const sectionTitleByFirstTrack = new Map((Array.isArray(album?.track_sections) ? album.track_sections : [])
+    .map((section) => [String(section?.first_track_path || '').trim(), String(section?.title || '').trim()])
+    .filter(([path, title]) => path && title));
   const albumPreference = album?.album_preference || {};
   const discRatingByKey = new Map(
     (Array.isArray(albumPreference.disc_ratings) ? albumPreference.disc_ratings : [])
@@ -42909,6 +50688,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     } else if (group.isBonus) {
       discLabel = discLabel && !/^CD\s*\d+$/i.test(discLabel) ? discLabel : 'Bonus CD';
     }
+    // Search also matches CD names, so every track on a matching disc is a search match.
+    const discMatchesSearch = matchesAlbumTrackSearch(query, group.discSubtitle, '');
     const componentTracks = group.tracks.map((track, index) => {
       const src = `/track?path=${encodeURIComponent(track.path)}`;
       const duration = formatTrackDuration(track.duration_seconds);
@@ -42921,7 +50702,11 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const trackValue = getAlbumTrackDisplayNumber(track, index);
       const trackRow = trackRowByPath.get(trackPath) || null;
       const displayTitle = String(trackRow?.title || track.title || '').trim();
-      const secondaryArtist = String(trackRow?.secondary_artist || '').trim();
+      // Owner (2026-11-29, TRACK-ARTIST-FEATURED): a track without the server's row (an edited credit not yet read
+      // back) still shows its own artist when that artist is not the album's.
+      const secondaryArtist = trackRow
+        ? String(trackRow.secondary_artist || '').trim()
+        : fallbackTrackSecondaryArtist(track, album);
       return {
         path: trackPath,
         trackId: String(track.track_id || ''),
@@ -42941,13 +50726,22 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),
-        isSearchMatch: Boolean(query && displayTitle.toLocaleLowerCase().includes(query)),
+        problemReasons: Array.isArray(track.problem_reasons) ? track.problem_reasons : [],
+        problemTrackPath: String(track.problem_track_path || ''),
+        isSearchMatch: discMatchesSearch || matchesAlbumTrackSearch(query, displayTitle, secondaryArtist),
+        sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
+    const discSeconds = componentTracks.reduce((seconds, track) => (
+      seconds + (Number.isFinite(track.durationSeconds) ? Math.max(0, track.durationSeconds) : 0)
+    ), 0);
     return {
       discNumber: group.discNumber,
       discLabel,
+      discSubtitle: group.discSubtitle,
+      discMatchesSearch,
       isBonus: Boolean(group.isBonus),
+      lengthDisplay: discSeconds > 0 ? (formatTrackDuration(discSeconds) || formatAlbumDuration(discSeconds)) : '',
       discRating: discRatingByKey.get(getTrackDiscRatingKey(group.tracks[0])) ?? null,
       tracks: componentTracks,
     };
@@ -42959,6 +50753,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   }
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
     && componentGroups.some((group) => !group.isBonus);
+  // A later disc with its own name (e.g. Kultivator CD 2 "Waiting Paths") gets its own length.
+  const hasNamedLaterDisc = componentGroups.some((group, index) => index > 0 && Boolean(group.discSubtitle));
   const durationForGroups = (isBonus) => componentGroups
     .filter((group) => group.isBonus === isBonus)
     .reduce((total, group) => total + group.tracks.reduce((seconds, track) => (
@@ -42969,6 +50765,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     albumRating: albumPreference.rating ?? null,
 
     multiDisc: grouped.multiDisc,
+    perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),
     mainLength: hasMainAndBonusDiscs && durationForGroups(false) > 0 ? (formatTrackDuration(durationForGroups(false)) || formatAlbumDuration(durationForGroups(false))) : '',
     bonusLength: hasMainAndBonusDiscs && durationForGroups(true) > 0 ? (formatTrackDuration(durationForGroups(true)) || formatAlbumDuration(durationForGroups(true))) : '',
@@ -43160,102 +50957,29 @@ function getNextQueuedTrack() {
   return nextTrack;
 }
 
-function refreshTrackModalPlaybackState() {
-  const trackModal = document.getElementById('track-modal');
-  if (!trackModal || trackModal.hidden) return;
+// Album Details and Loose Tracks show playback through the same AlbumTrackTable rows.
+function refreshTrackTablePlaybackState(pageId) {
+  const page = document.getElementById(pageId);
+  if (!page || page.hidden) return;
   const playback = getPlayerPlaybackSnapshot();
-  const selectedTrackPath = String(state.player.selectedTrack?.path || '');
-  const currentTrackPath = selectedTrackPath || String(state.player.current?.path || '');
-  const activeCurrent = selectedTrackPath
-    ? '0:00'
-    : formatTrackDuration(Math.floor(playback.currentTime || 0)) || '0:00';
-  const activeDuration = selectedTrackPath
-    ? formatTrackDuration(state.player.selectedTrack.durationSeconds) || '0:00'
-    : formatTrackDuration(playback.duration) || '0:00';
-
-  document.querySelectorAll('#track-modal [data-track-row-path]').forEach((row) => {
-    const rowPath = String(row.getAttribute('data-track-row-path') || '');
-    const isCurrentTrack = currentTrackPath && currentTrackPath === rowPath;
-    const isActivelyPlaying = isCurrentTrack
-      && (Boolean(selectedTrackPath) || (!playback.paused && !playback.ended));
-    row.classList.toggle('is-current', isCurrentTrack);
-    row.classList.toggle('is-playing', isActivelyPlaying);
-    row.classList.toggle('album-track-table__row--current', isCurrentTrack);
-    row.classList.toggle('album-track-table__row--playing', isActivelyPlaying);
-    row.classList.toggle(
-      'album-track-table__row--animated',
-      Boolean(isActivelyPlaying && document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled'),
-    );
-    if (row.dataset) row.dataset.trackPlaying = isActivelyPlaying ? 'true' : '';
-
-    const button = row.querySelector('.play-track-button');
-    if (button) {
-      const iconName = isActivelyPlaying ? 'pause' : 'play';
-      const label = isActivelyPlaying ? 'Pause track' : 'Play track';
-      if (button.getAttribute('aria-label') !== label) {
-        button.innerHTML = ButtonComponent.renderIconSvg(iconName, {
-          className: `album-track-table__play-icon ui-icon--${iconName}`,
-        });
-        button.setAttribute('aria-label', label);
-      }
-    }
-
-    const durationEl = row.querySelector('[data-track-duration-path]');
-    if (durationEl) {
-      const originalDuration = durationEl.dataset.originalDuration || '';
-      const displayedTime = isCurrentTrack ? `${activeCurrent} / ${activeDuration || originalDuration || '0:00'}` : originalDuration;
-      durationEl.innerHTML = displayedTime ? escapeHtml(displayedTime) : '';
-    }
+  const selected = state.player.selectedTrack;
+  const selectedTrackPath = String(selected?.path || '');
+  const elapsed = selectedTrackPath ? '0:00' : formatTrackDuration(Math.floor(playback.currentTime || 0)) || '0:00';
+  const total = formatTrackDuration(selectedTrackPath ? selected.durationSeconds : playback.duration) || '0:00';
+  syncAlbumTrackTablePlayback(page, {
+    trackPath: selectedTrackPath || String(state.player.current?.path || ''),
+    playing: Boolean(selectedTrackPath) || (!playback.paused && !playback.ended),
+    currentTime: `${elapsed} / ${total}`,
+    animated: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   });
 }
 
+function refreshTrackModalPlaybackState() {
+  refreshTrackTablePlaybackState('track-modal');
+}
+
 function refreshNonAlbumModalPlaybackState() {
-  const nonAlbumModal = document.getElementById('non-album-modal');
-  if (!nonAlbumModal || nonAlbumModal.hidden) return;
-  const playback = getPlayerPlaybackSnapshot();
-  const selectedTrackPath = String(state.player.selectedTrack?.path || '');
-  const currentTrackPath = selectedTrackPath || String(state.player.current?.path || '');
-  const activeCurrent = selectedTrackPath
-    ? '0:00'
-    : formatTrackDuration(Math.floor(playback.currentTime || 0)) || '0:00';
-  const activeDuration = selectedTrackPath
-    ? formatTrackDuration(state.player.selectedTrack.durationSeconds) || '0:00'
-    : formatTrackDuration(playback.duration) || '0:00';
-
-  document.querySelectorAll('#non-album-modal [data-track-row-path]').forEach((row) => {
-    const rowPath = String(row.getAttribute('data-track-row-path') || '');
-    const isCurrentTrack = currentTrackPath && currentTrackPath === rowPath;
-    const isActivelyPlaying = isCurrentTrack
-      && (Boolean(selectedTrackPath) || (!playback.paused && !playback.ended));
-    row.classList.toggle('is-current', isCurrentTrack);
-    row.classList.toggle('is-playing', isActivelyPlaying);
-    row.classList.toggle('album-track-table__row--current', isCurrentTrack);
-    row.classList.toggle('album-track-table__row--playing', isActivelyPlaying);
-    row.classList.toggle(
-      'album-track-table__row--animated',
-      Boolean(isActivelyPlaying && document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled'),
-    );
-    if (row.dataset) row.dataset.trackPlaying = isActivelyPlaying ? 'true' : '';
-
-    const button = row.querySelector('.play-track-button');
-    if (button) {
-      const iconName = isActivelyPlaying ? 'pause' : 'play';
-      const label = isActivelyPlaying ? 'Pause track' : 'Play track';
-      if (button.getAttribute('aria-label') !== label) {
-        button.innerHTML = ButtonComponent.renderIconSvg(iconName, {
-          className: `album-track-table__play-icon ui-icon--${iconName}`,
-        });
-        button.setAttribute('aria-label', label);
-      }
-    }
-
-    const durationEl = row.querySelector('[data-track-duration-path]');
-    if (durationEl) {
-      const originalDuration = durationEl.dataset.originalDuration || '';
-      const displayedTime = isCurrentTrack ? `${activeCurrent} / ${activeDuration || originalDuration || '0:00'}` : originalDuration;
-      durationEl.innerHTML = displayedTime ? escapeHtml(displayedTime) : '';
-    }
-  });
+  refreshTrackTablePlaybackState('non-album-modal');
 }
 
 
@@ -44986,6 +52710,7 @@ const GALLERY_COVER_PRIORITY_HEADER = 'X-Album-Haven-Cover-Priority';
 const GALLERY_COVER_VERSION_HEADER = 'X-Album-Haven-Cover-Version';
 const GALLERY_COVER_KEY_PREFIX = '/__album-haven-cover/';
 const MAX_REMEMBERED_COVER_KEYS = 4096;
+const MAX_PAGE_DECODED_COVER_URLS = 16;
 const GALLERY_COVER_SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -45083,6 +52808,7 @@ class GalleryCoverPreviewCache {
     // Each production URL's stored key and version, and each cover's key whatever its version.
     this.coverKeys = new Map();
     this.unversionedCoverKeys = new Map();
+    this.pageDecodedUrls = new Set();
     this.openPromise = null;
     this.generation = 0;
     this.requestSequence = 0;
@@ -45363,6 +53089,19 @@ class GalleryCoverPreviewCache {
   syncActiveDiagnostics() {
     this.diagnostics.activeCount = this.activeObjectUrls.size;
     this.diagnostics.activeProductionUrls = [...this.activeObjectUrls.keys()];
+  }
+
+  // An address a page image already decoded (a chosen Cover Look Up card) is shown by that address. Fetching it
+  // would evict the decoded picture from the browser's image memory, so the card would repaint empty when the
+  // lookup reopens (FTC-COVERS-048).
+  showDecodedAddress(productionUrl) {
+    const normalizedUrl = this.normalizeProductionUrl(productionUrl);
+    if (!normalizedUrl) return;
+    this.pageDecodedUrls.delete(normalizedUrl);
+    this.pageDecodedUrls.add(normalizedUrl);
+    if (this.pageDecodedUrls.size > MAX_PAGE_DECODED_COVER_URLS) {
+      this.pageDecodedUrls.delete(this.pageDecodedUrls.values().next().value);
+    }
   }
 
   hasActive(productionUrl) {
@@ -45704,6 +53443,7 @@ class GalleryCoverPreviewCache {
   async prefetch(productionUrl, options = {}) {
     const normalizedUrl = this.normalizeProductionUrl(productionUrl);
     if (!normalizedUrl) return { productionUrl: String(productionUrl || ''), cached: false };
+    if (this.pageDecodedUrls.has(normalizedUrl)) return { productionUrl: normalizedUrl, cached: false };
     const snapshot = this.snapshotGeneration(normalizedUrl);
     try {
       const entry = this.ensureBlob(normalizedUrl, { ...options, priority: 'background' });
@@ -45729,6 +53469,9 @@ class GalleryCoverPreviewCache {
     const normalizedUrl = this.normalizeProductionUrl(productionUrl);
     if (!normalizedUrl) {
       return { displayUrl: String(productionUrl || ''), productionUrl: String(productionUrl || ''), cached: false };
+    }
+    if (this.pageDecodedUrls.has(normalizedUrl)) {
+      return { displayUrl: normalizedUrl, productionUrl: normalizedUrl, cached: false };
     }
     const signal = options.signal || null;
     this.throwIfAborted(signal);
@@ -45811,6 +53554,27 @@ class GalleryCoverPreviewCache {
 const galleryCoverPreviewCache = new GalleryCoverPreviewCache();
 globalThis.__ALBUM_HAVEN_GALLERY_COVER_CACHE__ = galleryCoverPreviewCache.diagnostics;
 const galleryCoverImageRequestTokens = new WeakMap();
+
+// Covers the server's startup preview has already decoded, by production URL. The gallery card
+// that replaces a preview card shows the same decoded image at once, instead of blanking it until
+// the cover's cached copy resolves. Read once, before the first gallery render replaces the preview.
+const startupDecodedGalleryCovers = new Map();
+globalThis.document?.querySelectorAll?.('[data-startup-preview-card] .cover img[src]').forEach((image) => {
+  if (!(image instanceof HTMLImageElement) || !image.complete || Number(image.naturalWidth || 0) <= 0) return;
+  const productionUrl = galleryCoverPreviewCache.normalizeProductionUrl(image.getAttribute('src'));
+  if (productionUrl) startupDecodedGalleryCovers.set(productionUrl, image.currentSrc || image.src);
+});
+
+function takeStartupDecodedGalleryCover(productionUrl) {
+  const normalizedUrl = galleryCoverPreviewCache.normalizeProductionUrl(productionUrl);
+  const displayUrl = startupDecodedGalleryCovers.get(normalizedUrl) || '';
+  startupDecodedGalleryCovers.delete(normalizedUrl);
+  return displayUrl;
+}
+
+function releaseStartupDecodedGalleryCovers() {
+  startupDecodedGalleryCovers.clear();
+}
 
 function beginGalleryCoverImageRequest(image, productionUrl) {
   if (!(image instanceof HTMLImageElement)) return null;
@@ -46582,6 +54346,7 @@ function albumCardHtml(album, options = {}) {
     cover_ref: String(album?.cover_ref || ''),
     cover_preview_url: String(album?.cover_preview_url || ''),
     cover_revision: String(album?.cover_revision || ''),
+    cover_file_sha256: String(album?.cover_file_sha256 || ''),
     remote_cover_url: String(album?.remote_cover_url || ''),
     remote_cover_thumbnail_url: String(album?.remote_cover_thumbnail_url || ''),
     inventory_status: String(album?.inventory_status || ''),
@@ -46648,6 +54413,18 @@ function getAlbumCardSourceCategories(album) {
       : [album?.library_root_category || 'main_library']);
   const normalized = categories.map((category) => category === 'main_library' ? 'main' : category);
   return ['main', 'hoard', 'new_arrivals'].filter((category) => normalized.includes(category));
+}
+
+function refreshRetainedAlbumCardActions(retainedCard, nextCard) {
+  const freshAction = nextCard.querySelector?.('[data-open-tracklist="1"]');
+  if (!freshAction) return;
+  retainedCard.querySelectorAll?.('[data-open-tracklist="1"]').forEach((action) => {
+    ['data-album', 'data-album-key', 'data-album-version-key'].forEach((name) => {
+      const value = freshAction.getAttribute(name);
+      if (value === null) action.removeAttribute(name);
+      else action.setAttribute(name, value);
+    });
+  });
 }
 
 function getAlbumCardRenderKey(album) {
@@ -46826,6 +54603,25 @@ function getIndexedAlbum(albumKey) {
   return state.gallery.albumIndex.get(String(albumKey || '').trim()) || null;
 }
 
+// A card gesture acts on the album its card shows. Invalidating a hydrated copy can drop the card's
+// key from the index while the mounted card stays, so a miss looks the key up in the current view.
+function resolveGalleryCardAlbum(albumKey) {
+  const key = String(albumKey || '').trim();
+  if (!key) return null;
+  const indexed = getIndexedAlbum(key);
+  if (indexed) return indexed;
+  const view = state.view || {};
+  for (const groups of [view.primary_artist_groups, view.family_artist_groups, view.artist_groups]) {
+    for (const group of Array.isArray(groups) ? groups : []) {
+      for (const album of Array.isArray(group?.albums) ? group.albums : []) {
+        if (getAlbumRequestKey(album) === key || getAlbumIdentity(album) === key
+            || getAlbumCardVersionKey(album) === key) return album;
+      }
+    }
+  }
+  return null;
+}
+
 var CARD_GALLERY_LAYOUT_CONFIG = Object.freeze({
   mode: 'cards',
   cardMinWidth: 240,
@@ -46859,6 +54655,8 @@ const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
+// A wheel's scroll lands a frame or more after its wheel event; a render in between must not revert it.
+const VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS = 250;
 const VIRTUAL_GRID_SCROLL_SETTLE_MS = 96;
 // How late the settle timer may fire before a blocked main thread is assumed.
 const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
@@ -46993,6 +54791,7 @@ class VirtualArtistGrid {
     this._touchScrollGestureTarget = null;
     this._scrollAnchorVisualPhase = 0;
     this._userScrollIntentGeneration = 0;
+    this._wheelIntentAt = -Infinity;
     this._deferredSetGroups = null;
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
@@ -48005,15 +55804,38 @@ class VirtualArtistGrid {
                 uniqueAlbums[existingIndex] = album;
             }
         });
-        const ownedAlbums = uniqueAlbums.filter((album) => album?.artist_relationship !== 'featured');
-        const featuredAlbums = uniqueAlbums.filter((album) => album?.artist_relationship === 'featured');
+        // A split release belongs to each of its equally main artists, never under Featured On.
+        const isFeaturedOnly = (album) => album?.artist_relationship === 'featured'
+          && !(typeof isGallerySplitAlbum === 'function' && isGallerySplitAlbum(album));
+        const ownedAlbums = uniqueAlbums.filter((album) => !isFeaturedOnly(album));
+        const featuredAlbums = uniqueAlbums.filter(isFeaturedOnly);
+        // Separate: split albums leave the artist's own rows for one section per release type.
+        const splitAlbums = state?.gallery?.mainState?.splitAlbums === 'separate'
+          ? ownedAlbums.filter((album) => isGallerySplitAlbum(album)) : [];
+        const artistAlbums = splitAlbums.length ? ownedAlbums.filter((album) => !splitAlbums.includes(album)) : ownedAlbums;
     const blocks = [];
         const appendRows = (rowAlbums) => {
             for (let start = 0; start < rowAlbums.length; start += this.columns) {
                 blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + this.columns) });
             }
         };
-        appendRows(ownedAlbums);
+        // With split sections present, the artist's own releases are labelled by type too ("Studio Albums").
+        if (splitAlbums.length) {
+            GALLERY_RELEASE_TYPES.forEach((type) => {
+                const typedAlbums = artistAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
+                if (!typedAlbums.length) return;
+                blocks.push({ kind: 'subheading', title: GALLERY_RELEASE_TYPE_SECTION_TITLES[type], count: typedAlbums.length });
+                appendRows(typedAlbums);
+            });
+        } else {
+            appendRows(artistAlbums);
+        }
+        GALLERY_RELEASE_TYPES.forEach((type) => {
+            const typedSplits = splitAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
+            if (!typedSplits.length) return;
+            blocks.push({ kind: 'subheading', title: `${GALLERY_RELEASE_TYPE_LABELS[type]} Split`, count: typedSplits.length });
+            appendRows(typedSplits);
+        });
         if (featuredAlbums.length) {
             blocks.push({ kind: 'subheading', title: 'Featured On', count: featuredAlbums.length });
             appendRows(featuredAlbums);
@@ -48273,10 +56095,12 @@ class VirtualArtistGrid {
   }
 
   onScroll() {
-    const ownsPendingAbsoluteRestore = Boolean(
-      this._absoluteScrollRestore,
-    );
     const isOwnedStabilizationScroll = this.isPendingStabilizationScroll();
+    // The user's wheel scroll, even when a restoration was taken after its wheel event.
+    const isWheelScroll = !isOwnedStabilizationScroll
+      && Date.now() - this._wheelIntentAt <= VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS;
+    if (isWheelScroll) this._wheelIntentAt = -Infinity;
+    const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
       this._userScrollIntentGeneration += 1;
     }
@@ -48347,6 +56171,7 @@ class VirtualArtistGrid {
     if (event?.type === 'pointerdown' && event.target !== this.scrollEl) return;
     if (event?.type !== 'touchstart') this._userScrollIntentGeneration += 1;
     if (event?.type === 'wheel') {
+      this._wheelIntentAt = Date.now();
       if (this._measureRaf) {
         cancelBrowserAnimationFrame(this._measureRaf);
         this._measureRaf = null;
@@ -48745,6 +56570,22 @@ class VirtualArtistGrid {
       if (!(image instanceof HTMLImageElement)) return;
       const productionUrl = String(image.getAttribute('data-gallery-cover-src') || '').trim();
       if (!productionUrl || image.getAttribute('data-gallery-cover-loading') === '1') return;
+      const startupDisplayUrl = typeof takeStartupDecodedGalleryCover === 'function'
+        ? takeStartupDecodedGalleryCover(productionUrl)
+        : '';
+      if (startupDisplayUrl) {
+        // The startup preview already decoded this cover: show it now, and still store it for later visits.
+        image.removeAttribute('data-gallery-cover-src');
+        image.loading = 'eager';
+        image.setAttribute('src', startupDisplayUrl);
+        if (typeof galleryCoverLoadScheduler !== 'undefined') {
+          galleryCoverLoadScheduler.enqueue(productionUrl, {
+            generation: this._coverLoadGeneration,
+            priority: 'background',
+          });
+        }
+        return;
+      }
       image.setAttribute('data-gallery-cover-loading', '1');
       image.removeAttribute('data-gallery-cover-src');
       if (typeof galleryCoverLoadScheduler !== 'undefined') {
@@ -48759,6 +56600,9 @@ class VirtualArtistGrid {
         image.setAttribute('src', productionUrl);
       }
     });
+    if (rootEl === this.containerEl && typeof releaseStartupDecodedGalleryCovers === 'function') {
+      releaseStartupDecodedGalleryCovers();
+    }
   }
 
   scheduleSelectedFamilyCoverPrefetch() {
@@ -48875,6 +56719,7 @@ class VirtualArtistGrid {
         return;
       }
       const retainedImage = retainedCard.querySelector?.('img[data-production-cover-src]');
+      refreshRetainedAlbumCardActions(retainedCard, nextCard);
       if (retainedCard.getAttribute?.('data-gallery-card-cover-only') === '1') {
         const retainedCover = retainedCard.querySelector?.('.cover');
         const nextCover = nextCard.querySelector?.('.cover');
@@ -48955,6 +56800,7 @@ class VirtualArtistGrid {
           existingCard.innerHTML = nextCard.innerHTML;
         }
       }
+      refreshRetainedAlbumCardActions(existingCard, nextCard);
       nextCard.replaceWith(existingCard);
       existingCardsByIdentity.delete(identity);
     });
@@ -49031,6 +56877,12 @@ class VirtualArtistGrid {
   }
 
   patchRenderedSections(records, options = {}) {
+    // A gallery with nothing to show (Sources or Artist Family selection, unreachable view, artist
+    // without albums in the selected sources) keeps its notice through every repaint.
+    if (!records.length && this.emptyStateHtml && this.containerEl) {
+      this.containerEl.innerHTML = this.emptyStateHtml;
+      return;
+    }
     // An uninitialized model must not clear the server-rendered startup preview.
     if (this._renderGeneration === 0 && !records.length) return;
     if (
@@ -49553,7 +57405,24 @@ function renderArtistGroups(options = {}) {
   // Home hides the gallery; restore its visibility before measuring virtual rows.
   if (typeof syncMobileHome === 'function') syncMobileHome();
   const model = getFilteredGalleryMainModel();
-  const modeConfig = getGalleryModeConfig(state.gallery.mainState.view);
+  const mainState = state.gallery.mainState;
+  const modeConfig = getGalleryModeConfig(mainState.view);
+  const emptySelectionMessage = galleryEmptySourcesMessage({
+    mainState,
+    view: state.view,
+    albumCount: model.totals.albumCount,
+    hydrationPending: Boolean(state.gallery.pendingSourceHydrationCategories),
+  }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
+    ? 'Select at least one artist in Artist Family.'
+    : '');
+  let emptyStateHtml = '';
+  if (emptySelectionMessage) emptyStateHtml = buildGalleryEmptySelectionHtml(emptySelectionMessage);
+  else if (state.ui?.galleryUnreachable) emptyStateHtml = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
+  else if (
+    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
+    && activeGallerySourceCategories(mainState).length < 3
+  ) emptyStateHtml = buildGallerySourceFilterEmptyHtml();
+  if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
     showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
@@ -49564,22 +57433,9 @@ function renderArtistGroups(options = {}) {
     renderOptions,
     modeConfig.layoutConfig,
   );
-  if (
-    state.gallery.mainState.familySelectionExplicit === true
-    && state.gallery.mainState.familyArtists.length === 0
-    && virtualGrid.containerEl
-  ) {
+  if (emptyStateHtml && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml();
-  } else if (state.ui?.galleryUnreachable && virtualGrid.containerEl) {
-    rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
-  } else if (
-    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
-    && activeGallerySourceCategories(state.gallery.mainState).length < 3 && virtualGrid.containerEl
-  ) {
-    rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGallerySourceFilterEmptyHtml();
+    virtualGrid.containerEl.innerHTML = emptyStateHtml;
   }
   if (typeof updateGalleryMainChrome === 'function' && typeof document?.querySelector === 'function') updateGalleryMainChrome();
 }
@@ -49608,11 +57464,10 @@ function syncGlobalPlayerMetadataMotion(els, mobile) {
       frame = 0;
       for (const [row, text] of entries) {
         const motion = !media?.matches && !row.hidden
-          ? resolveCompactPlayerMetadataRowMotion({ scrollWidth: text.scrollWidth, clientWidth: row.clientWidth })
+          ? resolveRunningLineMotion({ scrollWidth: text.scrollWidth, clientWidth: row.clientWidth })
           : { overflowing: false, distance: 0, durationMs: 0 };
         row.classList.toggle('is-metadata-overflowing', motion.overflowing);
-        row.style.setProperty('--player-metadata-distance', `${motion.distance}px`);
-        row.style.setProperty('--player-metadata-duration', `${motion.durationMs}ms`);
+        applyRunningLineMotion(row, motion);
       }
     };
     const schedule = () => {
@@ -49647,8 +57502,7 @@ function syncGlobalPlayerMetadataMotion(els, mobile) {
         window.removeEventListener('resize', schedule);
         for (const row of entries.keys()) {
           row.classList.remove('is-metadata-overflowing');
-          row.style.removeProperty('--player-metadata-distance');
-          row.style.removeProperty('--player-metadata-duration');
+          clearRunningLineMotion(row);
         }
         entries.clear();
       },
@@ -51014,6 +58868,9 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
     album: btn.getAttribute('data-track-album') || '',
     coverRef: btn.getAttribute('data-track-cover') || '',
     durationSeconds: Number(btn.getAttribute('data-track-duration-seconds')) || 0,
+    ...(btn.closest?.('#non-album-modal')
+      ? { looseTracksOrigin: { libraryWide: state.ui?.nonAlbumLibraryWide === true } }
+      : {}),
   });
   if (currentAlbum) {
     setAlbumPlaybackQueue(currentAlbum, trackPath);
@@ -51315,11 +59172,10 @@ function refreshCompactPlayerMetadataRows(els = compactPlayerElements()) {
   for (const [row, text] of [[els.titleRow, els.titleText], [els.artistRow, els.artistText]]) {
     if (!row || !text) continue;
     const motion = compactPlayerPresentation === 'docked' && !reducedMotion
-      ? resolveCompactPlayerMetadataRowMotion({ scrollWidth: text.scrollWidth, clientWidth: row.clientWidth })
+      ? resolveRunningLineMotion({ scrollWidth: text.scrollWidth, clientWidth: row.clientWidth })
       : { overflowing: false, distance: 0, durationMs: 0 };
     row.classList.toggle('is-overflowing', motion.overflowing);
-    row.style.setProperty('--compact-player-row-pan-distance', `${motion.distance}px`);
-    row.style.setProperty('--compact-player-row-pan-duration', `${motion.durationMs}ms`);
+    applyRunningLineMotion(row, motion);
   }
 }
 
@@ -51365,7 +59221,8 @@ function syncDockedCompactGeometry() {
 
 let dockedCompactGeometryFrame = null;
 
-// Reading the rail's position forces a layout. Presentation also syncs from a class change on
+// Reading the rail's position forces a layout (owner, 11-29: 257 ms on a large library inside the click
+// that opened an overlay). Presentation also syncs from a class change on
 // <body>, such as Album Details opening, while the page is mid-update, when that layout is of the
 // whole gallery: so the read waits for the next frame, which lays the page out for painting anyway,
 // and is skipped unless the player is docked to the rail.
@@ -51884,10 +59741,8 @@ function attachUtilityModalEvents() {
     clearTimeout(searchRenderTimer);
     const owner = state.utility;
     const tab = owner.activeTab;
-    searchRenderTimer = setTimeout(async () => {
+    searchRenderTimer = setTimeout(() => {
       searchRenderTimer = null;
-      if (tab === 'problematic-files' && owner.problematicFilesComplete === false
-          && !(await waitForProblematicFilesComplete())) return;
       if (state.utility === owner && owner.activeTab === tab && !els.overlay.hidden) render();
     }, 80);
   };
@@ -51908,8 +59763,10 @@ function attachUtilityModalEvents() {
       return;
     }
     if (state.utility.activeTab === 'rules') state.utility.rulesSearchQuery = els.search.value || '';
-    else if (state.utility.activeTab === 'problematic-files') state.utility.searchQuery = els.search.value || '';
-    else return;
+    else if (state.utility.activeTab === 'problematic-files') {
+      state.utility.searchQuery = els.search.value || '';
+      scheduleProblematicServerSearch();
+    } else return;
     scheduleSearchRender();
   });
   els.search?.addEventListener('search', () => {
@@ -51929,8 +59786,10 @@ function attachUtilityModalEvents() {
       return;
     }
     if (state.utility.activeTab === 'rules') state.utility.rulesSearchQuery = els.search.value || '';
-    else if (state.utility.activeTab === 'problematic-files') state.utility.searchQuery = els.search.value || '';
-    else return;
+    else if (state.utility.activeTab === 'problematic-files') {
+      state.utility.searchQuery = els.search.value || '';
+      scheduleProblematicServerSearch();
+    } else return;
     scheduleSearchRender();
   });
   els.overlay.addEventListener('click', (event) => {
@@ -51972,16 +59831,39 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  const openTagEditorFolderButton = event.target.closest('[data-open-tag-editor-folder]');
+  if (openTagEditorFolderButton) {
+    event.preventDefault();
+    if (openTagEditorFolderButton.disabled) return;
+    const trackPath = openTagEditorFolderButton.getAttribute('data-open-tag-editor-folder') || '';
+    void openAlbumInExplorer({ name: '', tracks: [{ path: trackPath }] });
+    return;
+  }
+
   const exceptionOption = event.target.closest('[data-tag-editor-exception-option]');
   if (exceptionOption) {
     event.preventDefault();
-    selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+    void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
     return;
   }
   const exceptionInput = event.target.closest('#tag-editor-form [data-tag-field="exception_type"]');
-  if (exceptionInput) openTagEditorExceptionMenu();
+  if (exceptionInput) toggleTagEditorExceptionMenu(exceptionInput);
   else if (!event.target.closest('[data-tag-editor-exception-anchor]')) closeTagEditorExceptionMenu();
 
+  const keepMissingAlbumButton = event.target.closest('#utility-modal [data-keep-missing-album="1"]');
+  if (keepMissingAlbumButton) {
+    event.preventDefault();
+    void keepMissingAlbum(getSelectedProblematicAlbum());
+    return;
+  }
+  const rescanMissingAlbumButton = event.target.closest('#utility-modal [data-rescan-missing-album="1"]');
+  if (rescanMissingAlbumButton) {
+    event.preventDefault();
+    if (!rescanMissingAlbumButton.disabled) {
+      void rescanMissingAlbum(getSelectedProblematicAlbum(), rescanMissingAlbumButton);
+    }
+    return;
+  }
   const removeMissingAlbumButton = event.target.closest('#utility-modal [data-remove-missing-album="1"]');
   if (removeMissingAlbumButton) {
     event.preventDefault();
@@ -52014,12 +59896,12 @@ async function handleUtilityBootstrapClick(event) {
     });
   }
 
-  if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu, .utility-problem-filter-chips') && state.utility.problemDropdownOpen) {
+  if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu') && state.utility.problemDropdownOpen) {
     state.utility.problemDropdownOpen = false;
     renderProblemFilterControls(getUtilityModalElements());
   }
   if (
-    !event.target.closest('#cover-lookup-drawer, [data-toggle-cover-lookup-drawer="1"], #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #image-lightbox, #track-modal')
+    !event.target.closest('#cover-lookup-drawer, [data-toggle-cover-lookup-drawer="1"], #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #image-lightbox, #track-modal, #tag-editor-modal, #tag-edit-confirm-modal, #app-form-modal')
     && state.coverLookup.drawerOpen
   ) {
     state.coverLookup.drawerOpen = false;
@@ -52127,10 +60009,14 @@ async function handleUtilityBootstrapClick(event) {
       state.utility.selectedProblemFilters = nextSelectedFilters;
       state.utility.deferProblematicAutoSelection = true;
       reconcileProblematicSelectionForFilters(nextSelectedFilters);
-      state.utility.problemDropdownOpen = false;
+      scheduleProblematicServerSearch();
+      state.utility.problemDropdownOpen = true;
       state.utility.showRepairedDisplay = true;
       renderUtilityModalContent();
-      if (event.detail === 0) getUtilityModalElements().problemFilterButton?.focus();
+      if (event.detail === 0) {
+        Array.from(getUtilityModalElements().problemFilterMenu?.querySelectorAll?.('[data-problem-filter-value]') || [])
+          .find((option) => option.getAttribute('data-problem-filter-value') === value)?.focus();
+      }
     }
     return;
   }
@@ -52143,6 +60029,7 @@ async function handleUtilityBootstrapClick(event) {
     state.utility.selectedProblemFilters = nextSelectedFilters;
     state.utility.deferProblematicAutoSelection = true;
     reconcileProblematicSelectionForFilters(nextSelectedFilters);
+    scheduleProblematicServerSearch();
     state.utility.problemDropdownOpen = false;
     state.utility.showRepairedDisplay = true;
     renderUtilityModalContent();
@@ -52459,6 +60346,12 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (event.target.closest('[data-open-problematic-album-details="1"]')) {
+    event.preventDefault();
+    openTrackModal(getSelectedProblematicAlbum(), { foreground: true });
+    return;
+  }
+
   const tagEditorOpenButton = event.target.closest('[data-open-tag-editor="1"]');
   if (tagEditorOpenButton) {
     event.preventDefault();
@@ -52678,7 +60571,7 @@ async function handleUtilityBootstrapClick(event) {
   const trackModalCoverLookupButton = event.target.closest('[data-open-track-modal-cover-lookup="1"]');
   if (trackModalCoverLookupButton) {
     event.preventDefault();
-    const album = await resolveHydratedTrackModalActionAlbum(trackModalCoverLookupButton);
+    const album = resolveTrackModalActionAlbum(trackModalCoverLookupButton);
     if (album) openCoverLookupModal(album);
     return;
   }
@@ -52699,17 +60592,13 @@ async function handleUtilityBootstrapClick(event) {
   const toggleCoverLookupDrawerButton = event.target.closest('[data-toggle-cover-lookup-drawer="1"]');
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
-    state.coverLookup.drawerOpen = !state.coverLookup.drawerOpen;
-    ensureCoverLookupPolling();
-    loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
-    renderCoverLookupDrawer();
+    toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
     return;
   }
 
   if (event.target.closest('[data-close-cover-lookup-drawer="1"]')) {
     event.preventDefault();
-    state.coverLookup.drawerOpen = false;
-    renderCoverLookupDrawer();
+    closeCoverLookupDrawer();
     return;
   }
 
@@ -52754,7 +60643,10 @@ async function handleUtilityBootstrapClick(event) {
       state.coverLookup.drawerScrollTop = Number(
         document.getElementById?.('cover-lookup-drawer-body')?.scrollTop || 0,
       );
-      openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true });
+      const finishOpening = showCoverLookupTaskOpening(openCoverLookupTaskButton);
+      Promise.resolve(openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true, onVisible: finishOpening }))
+        .catch((error) => console.error('[AlbumHaven][CoverLookup] Opening failed.', error))
+        .finally(finishOpening);
     }
     return;
   }
@@ -52796,7 +60688,7 @@ async function handleUtilityBootstrapClick(event) {
 
   if (event.target.closest('[data-dismiss-cover-lookup-notice="1"]')) {
     event.preventDefault();
-    state.coverLookup.modal.failureNotice = '';
+    dismissCoverLookupInterruptionNotice();
     renderCoverLookupModal();
     return;
   }
@@ -52908,14 +60800,6 @@ async function handleUtilityBootstrapClick(event) {
     selectRemoteCoverFromLookup(candidateId);
     return;
   }
-  const currentReleaseButton = event.target.closest('[data-cover-lookup-current-release]');
-  if (currentReleaseButton) {
-    event.preventDefault();
-    void chooseCoverLookupCurrentRelease(
-      currentReleaseButton.getAttribute('data-cover-lookup-current-release') || '',
-    );
-    return;
-  }
 
   const trackProblematicButton = event.target.closest('[data-open-track-problematic="1"]');
   if (trackProblematicButton) {
@@ -52993,6 +60877,12 @@ function handleUtilityBootstrapInput(event) {
   if (!field) return;
   const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
   if (!selectedPaths.length) return;
+  // The Album the tracks had before this edit, restored when the exception rule's confirm is declined.
+  if (field === 'album' && !state.tagEditor.albumBeforeEdit) {
+    state.tagEditor.albumBeforeEdit = Object.fromEntries(selectedPaths.map((path) => (
+      [path, String(state.tagEditor.values[path]?.album ?? '')]
+    )));
+  }
   selectedPaths.forEach((path) => {
     state.tagEditor.values[path] = {
       ...(state.tagEditor.values[path] || {}),
@@ -53147,6 +61037,11 @@ function handleUtilityBootstrapChange(event) {
   if (handleLibrarySettingsChange(event)) {
     return;
   }
+  const albumInput = event.target.closest('#tag-editor-form input[data-tag-field="album"]');
+  if (albumInput && typeof confirmTagEditorAlbumChange === 'function') {
+    void confirmTagEditorAlbumChange(albumInput);
+    return;
+  }
   const input = event.target.closest('#tag-editor-form select[data-tag-field]');
   if (!input) return;
   const field = input.getAttribute('data-tag-field') || '';
@@ -53279,6 +61174,7 @@ function handleUtilityBootstrapKeyDown(event) {
   ) {
     return false;
   }
+  if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');
   if (exceptionInput || exceptionOption) {
@@ -53290,7 +61186,12 @@ function handleUtilityBootstrapKeyDown(event) {
     }
     if (event.key === 'Enter' && exceptionOption) {
       event.preventDefault();
-      selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+      void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+      return true;
+    }
+    if (exceptionInput && ['Enter', ' '].includes(event.key)) {
+      event.preventDefault();
+      toggleTagEditorExceptionMenu(exceptionInput);
       return true;
     }
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -53562,6 +61463,20 @@ function handleGalleryBootstrapClick(event) {
     void scrollRootGalleryToArtist(artist);
     return;
   }
+  const keepMissingAlbumButton = event.target.closest('[data-keep-missing-album="1"]');
+  if (keepMissingAlbumButton) {
+    event.preventDefault();
+    void keepMissingAlbum(resolveTrackModalActionAlbum(keepMissingAlbumButton));
+    return;
+  }
+  const rescanMissingAlbumButton = event.target.closest('[data-rescan-missing-album="1"]');
+  if (rescanMissingAlbumButton) {
+    event.preventDefault();
+    if (!rescanMissingAlbumButton.disabled) {
+      void rescanMissingAlbum(resolveTrackModalActionAlbum(rescanMissingAlbumButton), rescanMissingAlbumButton);
+    }
+    return;
+  }
   const removeMissingAlbumButton = event.target.closest('[data-remove-missing-album="1"]');
   if (removeMissingAlbumButton) {
     event.preventDefault();
@@ -53570,17 +61485,6 @@ function handleGalleryBootstrapClick(event) {
     runtimeOptions.source = 'album-details';
     void confirmMissingAlbumRemoval(album, runtimeOptions);
     return;
-  }
-  const ignoreVersionButton = event.target.closest('[data-ignore-version-context="1"]');
-  if (ignoreVersionButton) {
-    event.preventDefault();
-    const menu = document.getElementById('track-modal-version-context-menu');
-    ignoreAlbumVersion(menu?.dataset.albumKey || '');
-    return;
-  }
-
-  if (!event.target.closest('#track-modal-version-context-menu')) {
-    hideVersionContextMenu();
   }
   const toggleCombineSimilarArtistsButton = event.target.closest('[data-toggle-combine-similar-artists="1"]');
   if (toggleCombineSimilarArtistsButton && !toggleCombineSimilarArtistsButton.disabled) {
@@ -53601,7 +61505,10 @@ function handleGalleryBootstrapClick(event) {
   }
 
   const closeNonAlbumModalButton = event.target.closest('[data-close-non-album-modal="1"]');
-  if (closeNonAlbumModalButton || overlayClickStartedOnOverlay(document.getElementById('non-album-modal'), event)) {
+  const nonAlbumOverlay = document.getElementById('non-album-modal');
+  // The desktop Loose Tracks page has no backdrop; only the modal presentation closes on an outside click.
+  if (closeNonAlbumModalButton || (!nonAlbumOverlay?.classList?.contains('non-album-modal--page')
+      && overlayClickStartedOnOverlay(nonAlbumOverlay, event))) {
     event.preventDefault();
     closeNonAlbumModal();
     return;
@@ -53650,10 +61557,22 @@ function handleGalleryBootstrapClick(event) {
     return;
   }
 
+  if (event.target.closest('[data-open-additional-artbox="1"]')) {
+    event.preventDefault();
+    openAlbumAdditionalArtboxLookup();
+    return;
+  }
+
+  if (event.target.closest('[data-additional-artbox-quick-search="1"]')) {
+    event.preventDefault();
+    void quickSearchAlbumAdditionalArtbox();
+    return;
+  }
+
   const trackModalEditTagsButton = event.target.closest('[data-open-track-modal-editor="1"]');
   if (trackModalEditTagsButton) {
     event.preventDefault();
-    openTagEditor(resolveTrackModalActionAlbum(trackModalEditTagsButton), { tracksMode: 'all' });
+    openTagEditor(resolveTrackModalDuplicateSourceAlbum(trackModalEditTagsButton), { tracksMode: 'all' });
     return;
   }
 
@@ -53662,9 +61581,25 @@ function handleGalleryBootstrapClick(event) {
     event.preventDefault();
     const action = albumAction.getAttribute('data-album-card-action') || '';
     const menu = document.getElementById('album-card-context-menu');
-    const album = getIndexedAlbum(menu?.dataset.albumKey || '');
+    const menuAlbumKey = menu?.dataset.albumKey || '';
+    const album = menu?.albumContext || resolveGalleryCardAlbum(menuAlbumKey);
 
     hideAlbumCardContextMenu();
+
+    if (action === 'add-artbox') {
+      beginAlbumAdditionalArtbox();
+      return;
+    }
+
+    if (action === 'remove-artbox') {
+      void removeAlbumAdditionalArtbox();
+      return;
+    }
+
+    if (action === 'separate-release') {
+      void separateAlbumRelease(albumAction.getAttribute('data-separate-release-key') || menuAlbumKey);
+      return;
+    }
 
     if (action === 'open-explorer') {
       openAlbumInExplorer(album);
@@ -53672,7 +61607,7 @@ function handleGalleryBootstrapClick(event) {
     }
 
     if (action === 'edit-tags') {
-      if (album?.allowed_actions?.['library.files.edit_tags']) {
+      if (canEditAlbumTags(album)) {
         openTagEditor(album, { tracksMode: 'all' });
       }
       return;
@@ -53684,49 +61619,10 @@ function handleGalleryBootstrapClick(event) {
     }
 
     if (action === 'mark-version') {
-      openVersionPickerModal(album);
+      void openVersionPickerModal(album);
       return;
     }
 
-    if (action === 'unmark-version') {
-      unmarkAlbumVersion(album?.key || '');
-      return;
-    }
-
-    return;
-  }
-
-  const versionPickerOption = event.target.closest('[data-version-picker-target]');
-  if (versionPickerOption) {
-    event.preventDefault();
-    state.versionPicker.selectedTargetKey = versionPickerOption.getAttribute('data-version-picker-target') || '';
-    renderVersionPickerModal();
-    return;
-  }
-
-  const closeVersionPickerButton = event.target.closest('[data-close-version-picker="1"]');
-  if (closeVersionPickerButton || overlayClickStartedOnOverlay(document.getElementById('version-picker-modal'), event)) {
-    event.preventDefault();
-    closeVersionPickerModal();
-    return;
-  }
-
-  const saveVersionPickerButton = event.target.closest('[data-save-version-picker="1"]');
-  if (saveVersionPickerButton) {
-    event.preventDefault();
-    const sourceAlbum = state.versionPicker.album;
-    const targetKey = String(state.versionPicker.selectedTargetKey || '');
-    if (!sourceAlbum || !targetKey || state.versionPicker.saving) return;
-    state.versionPicker.saving = true;
-    renderVersionPickerModal();
-    markAlbumVersion(sourceAlbum.key || '', targetKey)
-      .then(() => {
-        closeVersionPickerModal();
-      })
-      .catch(() => {
-        state.versionPicker.saving = false;
-        renderVersionPickerModal();
-      });
     return;
   }
 
@@ -53864,11 +61760,22 @@ function handleGalleryBootstrapClick(event) {
       && usesMobilePageLayout()
     );
     const activeSearchQuery = isLibraryHome ? '' : String(state.view?.query || '').trim();
+    if (isLibraryHome) {
+      resetLibraryHomeNavigation();
+      clearMobileSearchResultsMarker();
+      state.ui.gallerySearchGeneration = Number(state.ui.gallerySearchGeneration || 0) + 1;
+      state.ui.preSearchView = null;
+      state.ui.preSearchViewOrigin = null;
+      state.ui.failedGallerySearch = null;
+    }
     clearPendingGallerySearchCommit();
     updateGallerySearchDraftQuery(activeSearchQuery);
     state.ui.pendingSearchClearOnBlur = false;
     const searchInput = document.getElementById('search-input');
     if (searchInput) searchInput.value = activeSearchQuery;
+    if (isLibraryHome && typeof syncMobileSearchQueryIndicator === 'function') {
+      syncMobileSearchQueryIndicator();
+    }
     closeRecentSearchPopover();
     // A freshly loaded root gallery says all_artists_active: false yet shows exactly what Home shows;
     // only the view's surface decides whether Home has anything to load.
@@ -53889,8 +61796,8 @@ function handleGalleryBootstrapClick(event) {
     );
     if (alreadyAtLibraryHome) {
       releasePendingGallerySearchSuspensions();
-      const galleryScroll = document.getElementById('albums-scroll');
-      if (galleryScroll) galleryScroll.scrollTop = 0;
+      renderSidebar();
+      renderArtistGroups({ preserveScroll: true });
       closeArtistsDrawer({ restoreFocus: false });
       state.view.search_context = null;
       pushBrowserViewState({
@@ -53952,6 +61859,13 @@ function handleGalleryBootstrapClick(event) {
     state.ui.pendingSidebarSelectedArtist = '';
     state.ui.pendingSidebarAllArtistsActive = !opensMobileHome;
     if (opensMobileHome) {
+      const reusableHomeBrowseView = typeof getReusableRootBrowseView === 'function'
+        ? getReusableRootBrowseView({ ...nextView, surface: { active: 'albums' }, surface_request: 'albums' })
+        : null;
+      if (Array.isArray(reusableHomeBrowseView?.artists_sidebar)) {
+        nextView.artists_sidebar = reusableHomeBrowseView.artists_sidebar;
+        nextView.show_all_artists_sidebar_link = reusableHomeBrowseView.show_all_artists_sidebar_link;
+      }
       applyViewPayload(nextView, { trackSidebarReveal: false });
       pushBrowserViewState(nextView);
       renderSidebar();
@@ -54181,6 +62095,41 @@ function scrollRootGalleryToArtist(artist) {
   });
 }
 
+// Home is an in-app restart: leave every surface the user navigated into and
+// land on the default library page with the Artist Tree at All artists.
+function resetLibraryHomeNavigation() {
+  // The library's link guard has already let an unsaved Appearance editor confirm leaving.
+  if (typeof returnMobilePagesToGallery === 'function') returnMobilePagesToGallery();
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const surface = typeof getDismissibleForegroundSurface === 'function'
+      ? getDismissibleForegroundSurface()
+      : null;
+    if (!surface) break;
+    surface.dismiss();
+    if (typeof getDismissibleForegroundSurface === 'function'
+        && getDismissibleForegroundSurface()?.surface === surface.surface) break;
+  }
+  if (state.ui.scanPageReturnContext || state.ui.forceScanPageVisible) {
+    abandonScanPageForNavigation({ clearSelection: true });
+  }
+  if (state.gallery.mainState) {
+    state.gallery.mainState.familyArtists = [];
+    delete state.gallery.mainState.familySelectionExplicit;
+  }
+  if (typeof syncLibraryNavigationMode === 'function') syncLibraryNavigationMode('artists');
+  state.ui.pendingSidebarRevealArtist = '';
+  const sidebarList = document.getElementById('sidebar-list');
+  if (sidebarList) {
+    sidebarList.albumHavenSidebarVirtualScrollTop = 0;
+    const sidebarScroll = typeof resolveSidebarScrollContainer === 'function'
+      ? resolveSidebarScrollContainer(sidebarList)
+      : sidebarList;
+    if (sidebarScroll) sidebarScroll.scrollTop = 0;
+  }
+  const galleryScroll = document.getElementById('albums-scroll');
+  if (galleryScroll) galleryScroll.scrollTop = 0;
+}
+
 function beginSidebarArtistCoverLoadSuspension() {
   if (
     typeof virtualGrid === 'undefined'
@@ -54242,6 +62191,7 @@ function handleSidebarArtistSelectionClick(event) {
   state.ui.pendingSidebarAllArtistsActive = false;
   const currentSelectedArtist = String(state.view?.selected_artist || '').trim();
   const primaryArtistChanged = String(artist || '').trim() !== currentSelectedArtist;
+  if (primaryArtistChanged && typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
   const activeSearchQuery = String(state.view?.query || '').trim();
   const previousGalleryMainState = state.gallery.mainState;
   const previousAlbumTypes = new Set(previousGalleryMainState?.albumTypes || ['studio', 'ep', 'compilation']);
@@ -54253,7 +62203,7 @@ function handleSidebarArtistSelectionClick(event) {
     || !previousAlbumTypes.has('compilation')
     || previousGalleryMainState.familySelectionExplicit === true
     || (previousGalleryMainState.familyArtists || []).length
-    || previousGalleryMainState.showSplitAlbums === false
+    || previousGalleryMainState.splitAlbums === 'hide'
   ));
   if (primaryArtistChanged) {
     clearPendingSelectedArtistReconcile();
@@ -54336,9 +62286,11 @@ function handleSidebarArtistSelectionClick(event) {
     });
   }
   const resumeCoverLoads = beginSidebarArtistCoverLoadSuspension();
+  // The chosen artist shows as selected now, so the address names it when the request starts, as the
+  // optimistic path does: a reload before the response keeps the choice.
   Promise.resolve(fetchAndRender(buildApiUrl(nextView, {
     omitSidebar: true,
-  }), true)).then(resumeCoverLoads, () => resumeCoverLoads(true));
+  }), true, { pushViewNow: nextView })).then(resumeCoverLoads, () => resumeCoverLoads(true));
   if (!sidebarSelectionUpdated) {
     renderSidebar();
   }
@@ -54726,7 +62678,7 @@ function getAlbumCardLongPressTarget(target) {
   const card = target?.closest?.('.album-card');
   const trigger = card?.querySelector?.('[data-album-key]');
   const key = String(trigger?.getAttribute?.('data-album-key') || '').trim();
-  const album = key && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null;
+  const album = key && typeof resolveGalleryCardAlbum === 'function' ? resolveGalleryCardAlbum(key) : null;
   return album ? { key } : null;
 }
 
@@ -54753,7 +62705,7 @@ function beginAlbumCardLongPress(event) {
   albumCardLongPressGesture = gesture;
   gesture.timeoutId = scheduleBrowserTimeout(() => {
     if (albumCardLongPressGesture !== gesture) return;
-    const currentAlbum = typeof getIndexedAlbum === 'function' ? getIndexedAlbum(gesture.key) : null;
+    const currentAlbum = typeof resolveGalleryCardAlbum === 'function' ? resolveGalleryCardAlbum(gesture.key) : null;
     if (!currentAlbum) {
       clearAlbumCardLongPressGesture();
       return;
@@ -55242,6 +63194,23 @@ function revealArtistTreeForSearch() {
   }
 }
 
+// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
+// Loose Tracks tab's search-match dot in the same frame (INT-016/INT-021).
+function clearMobileSearchResultsMarker() {
+  const button = document?.getElementById?.('mobile-library-button');
+  button?.removeAttribute('data-search-results');
+  button?.removeAttribute('aria-description');
+  // The ended search's loose-track answers go with it, so no later control update shows its dot again.
+  for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
+    if (state.view?.[key]) state.view[key] = false;
+  }
+  const looseTracks = document?.querySelector?.('.mobile-artists-mode-button[data-navigation-mode="collections"]');
+  if (looseTracks) {
+    looseTracks.dataset.searchMatch = 'false';
+    looseTracks.setAttribute('aria-description', '');
+  }
+}
+
 function handleGalleryBootstrapSearchSubmit(event) {
   event.preventDefault();
   if (typeof handleMobileSearchSubmit === 'function' && handleMobileSearchSubmit()) return;
@@ -55252,21 +63221,11 @@ function handleGalleryBootstrapSearchSubmit(event) {
   }
   const input = document.getElementById('search-input');
   const nextQuery = input?.value || '';
-  // On phones an empty search is the way out of a search: it goes home exactly as the logo does,
-  // clearing the query and the artist the search selected.
-  const libraryHome = document?.querySelector?.('.app-bar-brand[data-library-home="1"]');
-  if (!String(nextQuery).trim() && libraryHome
-      && typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) {
-    libraryHome.click();
-    return;
-  }
+  // Owner (2026-11-18): an empty search clears the query on phones exactly as on web: the full artist
+  // tree returns with the selected artist kept. Home stays the logo's job.
   applyImmediateExactSearchArtistSelection(nextQuery);
-  const mobileArtistsButton = document?.getElementById?.('mobile-library-button');
   if (String(nextQuery).trim()) revealArtistTreeForSearch();
-  else {
-    mobileArtistsButton?.removeAttribute('data-search-results');
-    mobileArtistsButton?.removeAttribute('aria-description');
-  }
+  else clearMobileSearchResultsMarker();
   closeRecentSearchPopover();
   beginAlbumDetailPrewarmSearchSuspension();
   beginSearchCoverLoadSuspension();
@@ -55301,6 +63260,8 @@ function handleGalleryBootstrapSearchInput(nextQuery) {
     cancelTrackModalAlbumDetailsPrewarms();
   }
   const normalizedQuery = updateGallerySearchDraftQuery(nextQuery);
+  state.ui.pendingSearchClearOnBlur = !String(normalizedQuery).trim()
+    && Boolean(String(state.view?.query || '').trim());
   if (
     String(normalizedQuery || '').trim()
     && normalizedQuery !== String(state.view?.query || '')
@@ -55349,6 +63310,12 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     abandonScanPageForNavigation({ clearSelection: true });
   }
   const normalizedQuery = String(nextQuery || '');
+  // Owner (11-08): a new search never sits on Loose Tracks showing the previous search's matches. It returns to
+  // the artist tree so the gallery opens the best matching artist; a Loose Tracks match shows as the dot on the
+  // Loose Tracks side-bar button.
+  if (normalizedQuery.trim() && normalizedQuery.trim() !== String(state.view.query || '').trim()
+      && document.getElementById('non-album-modal')?.hidden === false
+      && typeof closeNonAlbumModal === 'function') closeNonAlbumModal();
   const searchGeneration = Number(state.ui.gallerySearchGeneration || 0) + 1;
   state.ui.gallerySearchGeneration = searchGeneration;
   state.ui.failedGallerySearch = null;
@@ -55404,6 +63371,7 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
     const next = withActiveGallerySources(buildClearedSearchView(), state.gallery.mainState);
     const reusableRootBrowseView = readReusableRootBrowseViewForClearedSearch(next);
     const retainsSelectedArtist = Boolean(String(next?.selected_artist || '').trim());
+    const preserveSelectedGallery = options.preserveSelectedGallery === true && retainsSelectedArtist;
     const mountedSelectedGalleryComplete = Boolean(
       retainsSelectedArtist
       && isMountedSelectedGalleryComplete(next.selected_artist, reusableRootBrowseView)
@@ -55459,9 +63427,9 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
       }), true, { completePageEntryBrowseContext: true });
     } else {
       const retainMountedSelectedArtist = Boolean(
-        retainsSelectedArtist
+        preserveSelectedGallery || (retainsSelectedArtist
         && mountedSelectedGalleryComplete
-        && clearScopeMatches
+        && clearScopeMatches)
       );
       if (retainMountedSelectedArtist) {
         fetchAndRender(buildApiUrl({
@@ -55681,6 +63649,16 @@ function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
   return restoredSidebar;
 }
 
+function mountedGalleryShowsOnlyArtist(artist) {
+  const gallery = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById('artist-groups')
+    : null;
+  if (!gallery || typeof gallery.querySelectorAll !== 'function') return true;
+  return Array.from(gallery.querySelectorAll('.artist-section .artist-name'))
+    .map((heading) => String(heading?.textContent || '').trim())
+    .every((name) => !name || name === artist);
+}
+
 function buildOptimisticSidebarArtistSelectionGroups(artist) {
   const normalizedArtist = String(artist || '').trim();
   if (!normalizedArtist) return null;
@@ -55777,6 +63755,11 @@ function buildOptimisticSidebarArtistSelectionGroups(artist) {
     && String(state.view?.payload_tier || '').trim().toLowerCase() !== 'sidebar'
     && !Boolean(state.view?.primary_filter_active)
     && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
+    // The view state names this artist, but the gallery on screen must be that view too: while a transition is
+    // pending, or another artist's section is mounted (FTC-ALBUM-DETAILS-023: an all-artists copy stayed on
+    // screen), reusing it would keep the wrong gallery. The artist's gallery is then read again.
+    && !state.ui?.pendingViewTransition
+    && mountedGalleryShowsOnlyArtist(normalizedArtist)
   );
   const canReuseCurrentSelectedArtistFamilyContext = query
     ? Boolean(
@@ -55911,7 +63894,16 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
     && state.view?.search_context?.artist_name_match_artists?.includes(selectedArtist)
     && Array.isArray(selectedAlbums)
     && selectedAlbums.length === expectedAlbumCount
-  ) return true;
+  ) {
+    // The gallery already shows exactly this artist's matches, so it stays mounted; only the selection becomes
+    // the user's own, which offers the artist's own controls (Non-album tracks) a search's top match does not.
+    if (nextView.search_context?.selected_artist_source === 'requested_artist'
+      && state.view.search_context?.selected_artist_source === 'auto_top_match') {
+      state.view.search_context = { ...state.view.search_context, selected_artist_source: 'requested_artist' };
+      if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+    }
+    return true;
+  }
   const reusableSelectedArtistBrowseView = query
     && (!optimisticGroups || optimisticGroups.skipFetch)
     && typeof getReusableSelectedArtistBrowseView === 'function'
@@ -56260,6 +64252,9 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     state.ui.pendingViewTransitionRequestId = 0;
     if (hadPendingTransition) renderLibraryLoader(state.status);
     renderSidebar();
+    // The mounted gallery is kept, so refresh its controls explicitly: the
+    // Loose Tracks search dot must disappear with the query.
+    if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     pushBrowserViewState(nextView);
     return true;
   }
@@ -56334,17 +64329,19 @@ function handleGalleryBootstrapSearchBlur(event) {
   const input = document.getElementById('search-input');
   if (!input) return;
   closeRecentSearchPopover();
+  if (event?.relatedTarget && document.getElementById('search-form')?.contains(event.relatedTarget)) return;
+  const applyEmptySearch = state.ui.pendingSearchClearOnBlur
+    && !String(input.value || '').trim() && Boolean(String(state.view?.query || '').trim());
   state.ui.pendingSearchClearOnBlur = false;
   // Desktop: clicking empty space outside an emptied search box applies the clear. Focus
   // moving to a control (the search button, an artist, a card) leaves that control's own
   // action in charge. Phones keep their own empty-search flow; dismissing the keyboard blurs.
   if (
-    !event?.relatedTarget
+    applyEmptySearch
+    && !event?.relatedTarget
     && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())
-    && !String(state.ui.searchDraftQuery || '').trim()
-    && String(state.view?.query || '').trim()
   ) {
-    scheduleGallerySearchCommit('', { immediate: true });
+    commitGallerySearchQuery('', { preserveSelectedGallery: true });
     return;
   }
   if (String(state.ui.searchDraftQuery || '') !== String(state.view?.query || '')) {
@@ -56368,7 +64365,8 @@ function syncSearchClear() {
   const input = document.getElementById('search-input');
   if (!input) return;
   const normalizedQuery = updateGallerySearchDraftQuery(input.value || '');
-  state.ui.pendingSearchClearOnBlur = false;
+  state.ui.pendingSearchClearOnBlur = !normalizedQuery.trim()
+    && Boolean(String(state.view?.query || '').trim());
   clearPendingGallerySearchCommit();
   releasePendingGallerySearchSuspensions();
   if (!normalizedQuery.trim()) closeRecentSearchPopover();
@@ -56410,7 +64408,7 @@ function handleGalleryBootstrapPopState(options = {}) {
 // BEGIN js/runtime/mobile-navigation.js
 
 /* Responsive shell navigation. Existing components retain their data and event owners. */
-const mobilePageState = { pages: [], originals: new Map(), restoring: false, cleaning: false, initialized: false, searchOpen: false };
+const mobilePageState = { pages: [], originals: new Map(), restoring: false, cleaning: false, initialized: false, searchOpen: false, titleBeforePages: null };
 const mobileLiveGalleryParents = new WeakMap();
 const MOBILE_PAGE_KINDS = Object.freeze({ album: 'track-modal', utilities: 'utility-modal', 'cover-lookup': 'cover-lookup-modal', 'non-album': 'non-album-modal' });
 
@@ -56420,10 +64418,14 @@ function isMobileClient() {
       platform: window.navigator?.platform, maxTouchPoints: window.navigator?.maxTouchPoints }) === 'mobile';
 }
 function usesMobilePageLayout() { return Number(window.innerWidth) <= 900; }
-function mobilePageDescriptor(kind, album = null) {
+function currentClientProfile() { return window.AlbumHavenDevicePreferences?.profile() || (isMobileClient() ? 'mobile' : 'web_desktop'); }
+// Owner (11-08 evening): the Settings page opens with its section's title; a generic "Settings" first flashed.
+function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
+function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
   const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
-  return { kind, albumKey, title: kind === 'utilities' ? 'Settings' : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Non-album tracks' : String(album?.name || 'Album'),
+  return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.name || 'Album'),
+    libraryWide: kind === 'non-album' && options.libraryWide === true,
     subtitle, coverSrc: album && typeof albumHasDisplayCover === 'function' && albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '', tab: kind === 'utilities' ? state.utility.activeTab : '' };
 }
 // An entry an earlier build wrote may name an album by its track paths: the one being loaded is rewritten
@@ -56443,7 +64445,7 @@ function forgetPathLikeAlbumKeys(url) {
   window.history.replaceState({ ...kept, mobilePages: cleaned }, '', url.toString());
 }
 
-function syncMobilePageShell() {
+function syncMobilePageShell({ syncNavigation = true } = {}) {
   const mobile = usesMobilePageLayout();
   const active = mobile ? mobilePageState.pages.at(-1) : null;
   const main = document.getElementById('shell-main-surface');
@@ -56454,19 +64456,40 @@ function syncMobilePageShell() {
   header.hidden = !active;
   outlet.hidden = !active;
   outlet.dataset.mobilePageKind = active?.kind || '';
-  document.getElementById('mobile-back-button').hidden = !active;
+  header.dataset.galleryBarLayout = active ? 'mobile-primary' : '';
+  // Library-wide Loose Tracks is a library navigation destination: its header reopens the tree instead of Back.
+  const libraryNavigationPage = active?.kind === 'non-album' && active.libraryWide;
+  document.getElementById('mobile-back-button').hidden = !active || libraryNavigationPage;
+  const pageLibraryButton = document.getElementById('mobile-page-library-button');
+  if (pageLibraryButton) pageLibraryButton.hidden = !libraryNavigationPage;
   document.getElementById('mobile-library-button').hidden = Boolean(active);
   for (const kind of mobilePageState.originals.keys()) {
     const element = document.getElementById(MOBILE_PAGE_KINDS[kind]);
     setMobilePagePresentation(kind, mobile);
     if (element) { element.hidden = mobile && kind !== active?.kind; element.inert = mobile && kind !== active?.kind; }
   }
+  const retainedPage = mobilePageState.pages.at(-1);
+  const retainedNonAlbumPage = mobilePageState.pages.find((page) => page.kind === 'non-album');
+  const nonAlbumSurface = document.getElementById(MOBILE_PAGE_KINDS['non-album']);
+  if (nonAlbumSurface && typeof setNonAlbumPagePresentation === 'function') {
+    setNonAlbumPagePresentation(
+      nonAlbumSurface,
+      Boolean(retainedNonAlbumPage),
+      retainedPage?.kind === 'non-album',
+      syncNavigation,
+    );
+  }
   if (active) {
     document.getElementById('mobile-page-title').textContent = active.title;
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.loopCount) { const count = document.createElement('span'); count.className = 'mobile-loop-count'; count.textContent = active.loopCount; summary.appendChild(count); }
+    if (mobilePageState.titleBeforePages === null) mobilePageState.titleBeforePages = document.title;
     document.title = `${active.title} — Album Haven`;
+  } else if (mobilePageState.titleBeforePages !== null) {
+    // Owner (11-08): the tab must never keep a closed page's name (it stayed "Testimony" after browsing on).
+    document.title = mobilePageState.titleBeforePages;
+    mobilePageState.titleBeforePages = null;
   }
   document.getElementById('mobile-settings-actions').hidden = active?.kind !== 'utilities';
   document.getElementById('mobile-settings-button').hidden = active?.kind !== 'utilities';
@@ -56504,9 +64527,14 @@ function setMobilePagePresentation(kind, mobile) {
 function writeMobilePageHistory(mode = 'push') {
   const url = new URL(window.location.href);
   const active = mobilePageState.pages.at(-1);
-  ['mobile_page', 'mobile_album', 'utility_tab', 'loop_song', 'loop_filter', 'utility_detail'].forEach(key => url.searchParams.delete(key));
+  if (active?.kind === 'non-album' && active.libraryWide) {
+    url.pathname = '/loose-tracks';
+    url.searchParams.delete('surface');
+  }
+  else if (url.pathname === '/loose-tracks') url.pathname = '/';
+  ['mobile_page', 'mobile_album', 'utility_tab', 'loop_song', 'loop_filter', 'utility_detail', 'loose_tracks'].forEach(key => url.searchParams.delete(key));
   if (active) {
-    url.searchParams.set('mobile_page', active.kind);
+    if (active.kind !== 'non-album' || !active.libraryWide) url.searchParams.set('mobile_page', active.kind);
     if (active.albumKey) url.searchParams.set('mobile_album', active.albumKey);
     if (active.kind === 'utilities') {
       url.searchParams.set('utility_tab', active.tab || 'appearance');
@@ -56694,11 +64722,12 @@ function restoreMobileGalleryParent(descriptor) {
   }
   handleGalleryBootstrapPopState(options);
 }
-function presentMobilePage(descriptor) {
-  if (!usesMobilePageLayout() && !mobilePageState.pages.length) return false;
+function presentMobilePage(descriptor, { syncNavigation = true } = {}) {
+  const historyOnly = descriptor.kind === 'non-album' && !usesMobilePageLayout();
+  if (!usesMobilePageLayout() && !mobilePageState.pages.length && !historyOnly) return false;
   const outlet = document.getElementById('mobile-page-outlet');
   const element = document.getElementById(MOBILE_PAGE_KINDS[descriptor.kind]);
-  if (!outlet || !element) return false;
+  if ((!outlet && !historyOnly) || !element) return false;
   const previous = mobilePageState.pages.find(page => page.kind === descriptor.kind);
   descriptor.parentPosition = resolveMobileParentPosition(descriptor, previous, window.history.state || {});
   descriptor.parentScrollPosition = resolveMobileParentScrollPosition(descriptor, previous, window.history.state || {},
@@ -56729,18 +64758,29 @@ function presentMobilePage(descriptor) {
       view: state.view, groups: state.view?.artist_groups, revision: state.status.inventory_mutation_revision,
     });
   }
-  if (active?.kind === descriptor.kind && active.albumKey === descriptor.albumKey) {
+  const needsNonAlbumMobilePromotion = active?.kind === 'non-album'
+    && descriptor.kind === 'non-album'
+    && active.albumKey === descriptor.albumKey
+    && !historyOnly
+    && !mobilePageState.originals.has(descriptor.kind);
+  if (active?.kind === descriptor.kind && active.albumKey === descriptor.albumKey
+    && !needsNonAlbumMobilePromotion) {
     Object.assign(active, descriptor);
-    syncMobilePageShell();
+    syncMobilePageShell({ syncNavigation });
     return true;
   }
-  delete outlet.dataset.pageInteracted;
-  if (!mobilePageState.originals.has(descriptor.kind)) {
+  if (!historyOnly) delete outlet.dataset.pageInteracted;
+  if (!historyOnly && !mobilePageState.originals.has(descriptor.kind)) {
     const placeholder = document.createComment(`Original ${descriptor.kind} surface`);
     element.before(placeholder);
     const dialog = element.querySelector('[role="dialog"]') || element;
     mobilePageState.originals.set(descriptor.kind, { placeholder, dialog, role: dialog.getAttribute('role'),
       modal: dialog.getAttribute('aria-modal'), label: dialog.getAttribute('aria-label'), returnFocus: document.activeElement });
+  }
+  if (active?.kind === descriptor.kind && active.albumKey === descriptor.albumKey) {
+    Object.assign(active, descriptor);
+    syncMobilePageShell({ syncNavigation });
+    return true;
   }
   // A changed album reuses one component; older history entries retain its key for Back/Forward.
   const previousIndex = mobilePageState.pages.findIndex(page => page.kind === descriptor.kind);
@@ -56754,9 +64794,9 @@ function presentMobilePage(descriptor) {
   mobilePageState.pages.push(descriptor);
   closeArtistsDrawer({ restoreFocus: false });
   closeGalleryMainSurface?.(false);
-  syncMobilePageShell();
+  syncMobilePageShell({ syncNavigation });
   if (!mobilePageState.restoring) writeMobilePageHistory();
-  requestAnimationFrame(() => {
+  if (!historyOnly) requestAnimationFrame(() => {
     const inBody = document.getElementById('mobile-page-header')?.dataset.albumIdentityInBody === 'true';
     const title = document.getElementById(inBody ? 'mobile-album-identity-title' : 'mobile-page-title');
     if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); }
@@ -56849,7 +64889,7 @@ function restoreMobilePage(descriptor) {
   const byId = String(descriptor.albumKey || '').startsWith('id:');
   const album = descriptor.albumKey ? (getIndexedAlbum(descriptor.albumKey)
     || (byId ? null : { key: descriptor.albumKey, name: descriptor.title || 'Album', preview_only: true })) : null;
-  if (descriptor.kind === 'non-album') openNonAlbumModal();
+  if (descriptor.kind === 'non-album') openNonAlbumModal({ libraryWide: descriptor.libraryWide === true });
   else if (descriptor.kind === 'album' && album) openTrackModal(album);
   else if (descriptor.kind === 'utilities') {
     setUtilityActiveTab(mobileUtilityTabAllowed(descriptor.tab) ? descriptor.tab : 'appearance');
@@ -56870,6 +64910,24 @@ function restoreMobilePage(descriptor) {
       renderUtilityModalContent();
     }
   } else if (descriptor.kind === 'cover-lookup' && album) void openCoverLookupModal(album);
+}
+
+function restoreMobilePageFromUrl() {
+  const url = new URL(window.location.href);
+  const looseTracksPath = url.pathname === '/loose-tracks';
+  const kind = url.searchParams.get('mobile_page') || (looseTracksPath ? 'non-album' : '');
+  if (!kind || (!usesMobilePageLayout() && kind !== 'non-album')) return;
+  mobilePageState.restoring = true;
+  try { restoreMobilePage({ kind, albumKey: url.searchParams.get('mobile_album') || '', title: 'Album', libraryWide: looseTracksPath || url.searchParams.get('loose_tracks') === 'library', tab: url.searchParams.get('utility_tab'), utilityDetail: url.searchParams.get('utility_detail') || '', loopSongId: url.searchParams.get('loop_song') || '', loopFilter: url.searchParams.get('loop_filter') || '' }); }
+  finally { mobilePageState.restoring = false; }
+  // A directly loaded page has no guaranteed in-app previous entry.
+  const loopPage = getMobileLoopPage();
+  if (loopPage) {
+    loopPage.parentPosition = null;
+    loopPage.loopListPosition = null;
+  }
+  // Keep the restored page as a parent for any child opened after reload.
+  writeMobilePageHistory('replace');
 }
 function handleMobilePagePopState() {
   const requested = Array.isArray(window.history.state?.mobilePages) ? window.history.state.mobilePages : [];
@@ -56912,7 +64970,7 @@ function syncMobileUtilityContext() {
   const group = resolveMobileLoopSongGroup(descriptor, state.utility.loops || []);
   const song = group?.representativeLoop || group?.loops[0];
   descriptor.title = song ? song.title || song.name || 'Saved loops'
-    : MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings';
+    : mobileUtilityPageTitle();
   descriptor.subtitle = song ? [song.artist || 'Unknown artist', song.album, song.year].filter(Boolean).join(' • ') : '';
   descriptor.loopCount = song ? `${group.loops.length} saved loop${group.loops.length === 1 ? '' : 's'}` : '';
   if (descriptor.tab === 'loops') descriptor.loopFilter = String(state.utility.loopsSearchQuery || '');
@@ -57033,6 +65091,7 @@ function handleMobileSearchOutsideClick(event) {
   setMobileSearchOpen(false);
 }
 function setMobileSearchOpen(open) {
+  const expanding = Boolean(open) && !mobilePageState.searchOpen;
   mobilePageState.searchSuggestionsReady = false;
   if (typeof closeRecentSearchPopover === 'function') closeRecentSearchPopover();
   if (open) {
@@ -57052,7 +65111,12 @@ function setMobileSearchOpen(open) {
     input.setAttribute('aria-hidden', String(!open));
   }
   syncMobileSearchQueryIndicator();
-  if (open) input?.focus();
+  if (open) {
+    input?.focus();
+    if (input && expanding && usesMobilePageLayout()) {
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
 }
 function handleMobileSearchSubmit() {
   if (!usesMobilePageLayout()) return false;
@@ -57083,6 +65147,11 @@ function promoteVisibleMobileDialogs() {
       setUtilityActiveTab('appearance');
       void loadActiveUtilityTab();
     }
+    // Loose Tracks keeps its own header (count, library-wide): repainting it presents its page (CHAT-11, 11-16).
+    if (kind === 'non-album' && typeof openNonAlbumModal === 'function') {
+      openNonAlbumModal({ libraryWide: state.ui?.nonAlbumLibraryWide === true, syncNavigation: false });
+      continue;
+    }
     const album = kind === 'album' ? getCurrentTrackModalAlbum()
       : kind === 'cover-lookup' ? state.coverLookup.modal.album : null;
     presentMobilePage(mobilePageDescriptor(kind, album));
@@ -57100,7 +65169,7 @@ function initMobileNavigation() {
   form?.before(placeholder);
   const syncLayout = () => {
     const mobile = usesMobilePageLayout();
-    document.documentElement.dataset.clientProfile = window.AlbumHavenDevicePreferences?.profile() || (isMobileClient() ? 'mobile' : 'web_desktop');
+    document.documentElement.dataset.clientProfile = currentClientProfile();
     if (form) {
       if (mobile) document.querySelector('.app-bar-brand')?.after(form);
       else {
@@ -57138,7 +65207,7 @@ function initMobileNavigation() {
     if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
   }) : null;
   if (form) searchResize?.observe(form);
-  window.matchMedia('(max-width: 900px)').addEventListener('change', () => {
+  const applyLayoutProfileChange = () => {
     if (galleryMainSurfaceController?.current?.()?.surface?.matches?.('.artist-info-overlay')) closeGalleryMainSurface(false);
     const saved = window.AlbumHavenDevicePreferences?.read('galleryDisplayPreferences', null);
     if (saved) {
@@ -57153,17 +65222,30 @@ function initMobileNavigation() {
     restorePlayerAppearance();
     updatePlayerUi();
     if (typeof renderMobileHome === 'function') renderMobileHome();
-  });
+  };
+  window.matchMedia('(max-width: 900px)').addEventListener('change', applyLayoutProfileChange);
+  // The profile also depends on touch input and the user agent, which Chrome's device toolbar can switch
+  // after the width has already crossed 900px; re-apply whenever a resize leaves the shown profile stale.
+  let layoutProfileFrame = 0;
+  window.addEventListener('resize', () => {
+    if (layoutProfileFrame) return;
+    layoutProfileFrame = requestAnimationFrame(() => {
+      layoutProfileFrame = 0;
+      if (currentClientProfile() !== document.documentElement.dataset.clientProfile) applyLayoutProfileChange();
+    });
+  }, { passive: true });
   document.addEventListener('click', handleMobileSearchOutsideClick, true);
   document.addEventListener('click', (event) => {
     if (handleMobileSettingsClick(event)) return;
     if (event.target.closest?.('[data-mobile-back]')) navigateMobileBack();
 
   });
-  // Enforce presentation restrictions at all delegated mobile action entry points.
+  // Enforce the phone layout's presentation restrictions at all delegated action entry points. They apply
+  // only while the phone layout is shown (mobile-layout.css): a desktop or wide-tablet window, mobile
+  // client or not, shows the desktop layout, where these actions stay usable.
   document.addEventListener('click', (event) => {
-    if (!isMobileClient()) return;
-    if (event.target.closest?.('[data-open-track-modal-duplicate-folder], [data-open-problematic-album-folder], [data-open-non-album-tag-editor], [data-open-tag-editor], [data-edit-tags], [data-edit-album-tags], [data-edit-track-tags], [data-revert-version-exception], [data-revert-problem-ignore], [data-delete-saved-loop]')) {
+    if (!usesMobilePageLayout()) return;
+    if (event.target.closest?.('[data-open-track-modal-duplicate-folder], [data-open-problematic-album-folder], [data-open-non-album-tag-editor], [data-open-tag-editor], [data-edit-tags], [data-edit-album-tags], [data-edit-track-tags], .is-mobile-page :is([data-revert-version-exception], [data-revert-problem-ignore], [data-delete-saved-loop])')) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
   }, true);
@@ -57194,21 +65276,8 @@ function initMobileNavigation() {
     status.hidden = !['unsaved', 'unavailable'].includes(event.detail.state);
     status.textContent = 'Settings have not synced. They will retry when you reconnect.';
   });
-  const url = new URL(window.location.href);
-  forgetPathLikeAlbumKeys(url);
-  if (usesMobilePageLayout() && url.searchParams.has('mobile_page')) {
-    mobilePageState.restoring = true;
-    try { restoreMobilePage({ kind: url.searchParams.get('mobile_page'), albumKey: url.searchParams.get('mobile_album') || '', title: 'Album', tab: url.searchParams.get('utility_tab'), utilityDetail: url.searchParams.get('utility_detail') || '', loopSongId: url.searchParams.get('loop_song') || '', loopFilter: url.searchParams.get('loop_filter') || '' }); }
-    finally { mobilePageState.restoring = false; }
-    // A directly loaded page has no guaranteed in-app previous entry.
-    const loopPage = getMobileLoopPage();
-    if (loopPage) {
-      loopPage.parentPosition = null;
-      loopPage.loopListPosition = null;
-    }
-    // Keep the restored page as a parent for any child opened after reload.
-    writeMobilePageHistory('replace');
-  }
+  forgetPathLikeAlbumKeys(new URL(window.location.href));
+  restoreMobilePageFromUrl();
 }
 
 
@@ -57259,8 +65328,8 @@ function syncMobileUtilityNavigation() {
   const choices = mobileUtilitySubsections();
   const trigger = document.getElementById('mobile-settings-section-button');
   const menu = document.getElementById('mobile-settings-subsection-menu');
-  trigger.hidden = !choices.length && state.utility.activeTab !== 'rules';
-  trigger.querySelector('[data-mobile-subsection-label]').textContent = choices.find(item => item.selected)?.label || (state.utility.activeTab === 'rules' ? 'Rules' : 'Sections');
+  (trigger.closest('.ui-dropdown-control') || trigger).hidden = !choices.length && state.utility.activeTab !== 'rules';
+  trigger.value = choices.find(item => item.selected)?.label || (state.utility.activeTab === 'rules' ? 'Rules' : 'Sections');
   const menuSignature = JSON.stringify(choices);
   if (menu.dataset.renderKey !== menuSignature) {
     menu.innerHTML = choices.map(item => `<button class="gallery-menu-action" type="button" data-mobile-subsection="${escapeHtml(item.key)}" aria-pressed="${item.selected}">${escapeHtml(item.label)}</button>`).join('');
@@ -57354,11 +65423,15 @@ function scheduleMobileAlbumThumbnail() {
   });
 }
 
+// Retires the whole page stack synchronously, so nothing a page started (album details reloads,
+// Problematic Files paging) outlives it.
 function returnMobilePagesToGallery() {
+  if (mobilePageState.cleaning || !mobilePageState.pages.length) return false;
   while (mobilePageState.pages.length) cleanupMobilePage(mobilePageState.pages.pop());
   syncMobilePageShell();
   writeMobilePageHistory('replace');
   syncMobileHome();
+  return true;
 }
 if (typeof window !== 'undefined') window.AlbumHavenReturnToGallery = returnMobilePagesToGallery;
 
@@ -57471,6 +65544,24 @@ function syncMobileUtilityDetail() {
   if (!modal) return;
   modal.dataset.mobileUtilityView = page?.utilityDetail ? 'detail' : 'list';
 }
+
+// INT-023 (owner): a bottom sheet closed by X, the backdrop or a drag slides back down with the same motion it
+// opened with. Returns true while the exit runs; `done` then finishes the close (once, unless reopened).
+const BOTTOM_SHEET_EXIT_MS = 260;
+function runBottomSheetExit(sheet, done, { backdrop = null } = {}) {
+  if (!sheet?.classList || sheet.classList.contains('is-sheet-closing')) return Boolean(sheet?.classList?.contains('is-sheet-closing'));
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return false;
+  sheet.classList.add('is-sheet-closing');
+  backdrop?.classList?.add('is-sheet-closing');
+  window.setTimeout(() => {
+    if (!sheet.classList.contains('is-sheet-closing')) return; // reopened meanwhile
+    sheet.classList.remove('is-sheet-closing');
+    backdrop?.classList?.remove('is-sheet-closing');
+    done();
+  }, BOTTOM_SHEET_EXIT_MS);
+  return true;
+}
+function cancelBottomSheetExit(sheet) { sheet?.classList?.remove('is-sheet-closing'); }
 
 // END js/runtime/mobile-navigation.js
 
@@ -57837,8 +65928,9 @@ function shouldShowMobileHome() {
 function renderMobileHome() {
   const host = document.getElementById('mobile-home');
   if (!host || !shouldShowMobileHome() || host.dataset.homeMounted === 'true') return;
-  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums'], ['artists', 'Top Artists']]
-    .map(([key, label]) => ({ key, label, panelId: `mobile-home-${key}` }));
+  // NEW-001 (owner, 11-04): Top albums and Top Artists stay disabled; only Top tracks is usable.
+  const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums', true], ['artists', 'Top Artists', true]]
+    .map(([key, label, disabled = false]) => ({ key, label, disabled, panelId: `mobile-home-${key}` }));
   host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildInPageTabsHtml({ id: 'mobile-home-tabs', label: 'Recent listening', tabs, selectedKey: 'tracks' })
     + tabs.map(tab => `<section class="mobile-home-empty" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-home-tabs-${tab.key}" tabindex="0"${tab.key === 'tracks' ? '' : ' hidden'}><p>Nothing to show yet. Work in progress.</p></section>`).join('') + '</div>';
   mountInPageTabs(host.querySelector('[role="tablist"]'));
@@ -57874,8 +65966,15 @@ function syncMobileHome() {
       bar.hidden = false;
       const name = bar.querySelector('[data-gallery-context-name]');
       const summary = bar.querySelector('[data-gallery-context-summary]');
+      const metadata = bar.querySelector('[data-gallery-context-metadata]');
       if (name) name.textContent = host.dataset.accountName || 'My music';
       if (summary) summary.textContent = '';
+      if (metadata) {
+        metadata.hidden = true;
+        metadata.innerHTML = '';
+      }
+      // Owner (11-09): Home names the account, not an artist, so the previous artist's "i" never stays beside it.
+      bar.querySelector('[data-artist-info-trigger]')?.remove();
     }
   }
   if (!show) showMobileGalleryPinchHint();
@@ -58048,9 +66147,14 @@ const STARTUP_PREVIEW_HYDRATION_DELAY_MS = 0;
 
 restorePlayerAppearance();
 attachModalEvents();
-document.querySelectorAll('[data-account-menu-component]').forEach(attachAccountMenu);
+document.querySelectorAll('[data-account-menu-component]').forEach((component) => attachAccountMenu(component, {
+  onOpen: (menu) => {
+    if (menu.querySelector('[data-open-utilities="1"]')) prefetchProblematicFilesForSettingsIntent();
+  },
+}));
 attachCoverLookupModalEvents();
 attachCoverLookupDeleteConfirmEvents();
+if (typeof startPreviewMoveAttention === 'function') startPreviewMoveAttention();
 if (typeof loadCoverLookupNotificationCounts === 'function') {
   void loadCoverLookupNotificationCounts({ toast: false });
 }
@@ -58217,11 +66321,7 @@ if (shouldTreatStartupPreviewAsVisibleReady) {
   renderView();
 }
 if (typeof initGalleryMain === 'function') initGalleryMain();
-if (hasPagedRootInitialView) {
-  scheduleBrowserAnimationFrame(() => {
-    scheduleBrowserAnimationFrame(() => { void loadNextRootGalleryPage(); });
-  });
-}
+if (hasPagedRootInitialView) holdRootGalleryContinuationUntilIdle();
 if (typeof initMobileNavigation === 'function') initMobileNavigation();
 if (typeof syncMobileHome === 'function') syncMobileHome();
 startupMetrics.markInitialRender(state.view);
@@ -58403,6 +66503,11 @@ document.addEventListener('contextmenu', (event) => {
     );
     return;
   }
+  const artboxShell = event.target.closest('#track-modal-cover .track-modal-cover-shell');
+  if (artboxShell && showAlbumArtboxContextMenu(event.clientX, event.clientY, Number(artboxShell.dataset.artboxSlot || 0))) {
+    event.preventDefault();
+    return;
+  }
   const versionTab = event.target.closest('[data-version-context-key]');
   if (versionTab) {
     event.preventDefault();
@@ -58459,7 +66564,7 @@ document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   clearAlbumCardLongPressGesture();
   const trigger = albumCard.querySelector('[data-album-key]');
-  const album = trigger ? getIndexedAlbum(trigger.getAttribute('data-album-key') || '') : null;
+  const album = trigger ? resolveGalleryCardAlbum(trigger.getAttribute('data-album-key') || '') : null;
   showAlbumCardContextMenu(event.clientX, event.clientY, album);
 }, true);
 
@@ -58570,6 +66675,12 @@ if (tagEditorFooter) {
     secondary: { label: 'Cancel', attributes: { 'data-close-tag-editor': '1' } },
     primary: { label: 'Apply', attributes: { 'data-open-tag-edit-confirm': '1' } },
   });
+}
+
+// Standalone admin pages link back to the library-owned Settings surface.
+if (new URL(window.location.href).searchParams.get("settings") === "appearance") {
+  setUtilityActiveTab("appearance");
+  openUtilityModal();
 }
 
 // END js/runtime/bootstrap-init.js

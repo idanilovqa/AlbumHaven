@@ -52,6 +52,34 @@ def test_integrity_repair_never_selects_managed_preview(tmp_path):
     assert track.cover_path is None
 
 
+def test_the_inherited_cover_check_reads_rejected_files_by_key_never_the_whole_cache(tmp_path):
+    # Measured 2026-12-02: walking the whole file cache for each album was albums x files, four minutes of every
+    # 160k-file album build when covers sit outside their album folders.
+    from music_app.services.album_local_cover_integrity import apply_scoped_local_cover
+
+    class KeyedOnly(dict):
+        def __iter__(self):
+            raise AssertionError("walked the whole file cache")
+
+        items = keys = values = __iter__
+
+    shared = tmp_path / "covers" / "shared.png"
+    shared.parent.mkdir()
+    Image.new("RGB", (200, 200), "blue").save(shared)
+    track = SimpleNamespace(path=tmp_path / "Artist" / "Album" / "01.mp3", cover_path=shared,
+                            local_cover_width=200, local_cover_height=200)
+    track.path.parent.mkdir(parents=True)
+    album = SimpleNamespace(tracks=[track], cover_path=shared, local_cover_width=200, local_cover_height=200,
+                            cover_selection_origin="automatic", cover_selection_provenance=None,
+                            remote_cover_url=None, cover_revision="kept")
+    unrelated = str(tmp_path / "Other" / "02.mp3")
+    cache = KeyedOnly({str(track.path): {"cover_path": str(shared)}, unrelated: {"cover_path": str(shared)}})
+
+    apply_scoped_local_cover(album, cache, {unrelated, str(tmp_path / "gone.mp3")})
+
+    assert album.cover_path == shared and album.cover_revision == "kept", "not inherited: the cover stays"
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_contaminated_inherited_cover_is_repaired_but_explicit_user_choice_is_preserved(tmp_path, explicit):
     from music_app.services.album_local_cover_integrity import apply_scoped_local_cover
@@ -396,3 +424,48 @@ def test_album_build_contract_repairs_only_contaminated_albums_at_production_tra
         assert counts.stat_calls <= 8 and counts.media_parses <= 1
     assert small.stat_calls == production.stat_calls
     assert small.filesystem_enumerations == production.filesystem_enumerations
+
+
+def _strict_folder(folder, first_cover, second_cover, *, first=None, second=None):
+    """Two complete albums alone in one folder: a multi-album folder by the strict rule."""
+    cache = {}
+    for album, cover, extra in (("First Album", first_cover, first), ("Second Album", second_cover, second)):
+        for number in (1, 2):
+            track = folder / f"{album[:5]}-{number:02d}.mp3"
+            cache[str(track)] = {
+                "path": str(track), "album": album, "album_artist": "Artist", "artist": "Artist",
+                "track_number": number, "disc_number": 1, "cover_path": str(cover), "cover_revision": "rev",
+                "cover_selection_origin": "automatic", **(extra or {}),
+            }
+    return cache
+
+
+def test_a_multi_album_folder_keeps_its_one_image_on_every_album(tmp_path):
+    """Owner (11-22, strict rule 11-24): both albums of a real multi-album folder show the folder's one image
+    until a different cover is picked for one."""
+    from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
+
+    cover = tmp_path / "Shared" / "cover.jpg"
+    cache = _strict_folder(cover.parent, cover, cover)
+
+    assert clear_ambiguous_folder_covers(cache) == {}
+    assert {entry["cover_path"] for entry in cache.values()} == {str(cover)}
+
+
+def test_a_multi_album_folder_with_different_images_still_loses_them(tmp_path):
+    from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
+
+    folder = tmp_path / "Shared"
+    cache = _strict_folder(folder, folder / "cover.jpg", folder / "other.jpg")
+
+    assert set(clear_ambiguous_folder_covers(cache)) == set(cache)
+
+
+def test_a_user_pick_on_one_album_keeps_the_other_on_the_folder_image(tmp_path):
+    from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
+
+    folder = tmp_path / "Shared"
+    cache = _strict_folder(folder, folder / "picked.jpg", folder / "cover.jpg", first={"cover_selection_origin": "user"})
+
+    assert clear_ambiguous_folder_covers(cache) == {}
+    assert {entry["cover_path"] for entry in cache.values()} == {str(folder / "picked.jpg"), str(folder / "cover.jpg")}

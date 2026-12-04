@@ -34,11 +34,8 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
-  {
-    class: 'preference', area: 'localStorage', name: 'albumhaven.coverLookup.interruptionNotices.v1',
-    bound: { limit: 'COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT', file: 'runtime/cover-lookup-modal-and-drawer.js' },
-  },
-  // One key per interrupted task, which earlier versions never removed: only cleared now.
+  // One key per interrupted task, which earlier versions never removed: the notice is now the card's own
+  // (cover-lookup-modal-and-drawer.js), and these are only cleared.
   { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-app-copy-' },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-gallery-previews-' },

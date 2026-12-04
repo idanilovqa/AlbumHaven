@@ -50,6 +50,12 @@ def prepare_settings_playback_media(library_root: Path) -> dict[str, dict[str, o
     shutil.copy2(track, arrival)
     inventory[str(arrival)] = {**inventory[str(track)], "path": str(arrival),
         "album": "Boundary Arrival", "title": "Arrival Signal", "cover_path": None}
+    # INT-007 (owner, approved 11-10): "Mark as a version" is offered only beside a same-name album. An earlier
+    # pressing of Boundary Arrival with the same song gives the boundary card a genuine version to offer.
+    pressing = library_root / artist / "Boundary Arrival (2025)" / "01 - Arrival Signal.mp3"
+    pressing.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(track, pressing)
+    inventory[str(pressing)] = {**inventory[str(arrival)], "path": str(pressing), "year": 2025}
     return inventory
 
 

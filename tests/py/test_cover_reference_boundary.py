@@ -68,6 +68,9 @@ def test_lookup_candidates_are_named_as_candidates_unless_they_are_also_the_cove
     body = json.dumps({
         "active_cover_path": COVER,
         "selected_source_cover_path": CANDIDATE,
+        # The pending-save prediction: the folder's cover.jpg and the backup a save makes of it.
+        "cover_jpg_cover_path": COVER,
+        "cover_backup_cover_path": CANDIDATE,
         "local_covers": [
             {"candidate_cover_path": COVER, "is_active": True},
             {"candidate_cover_path": CANDIDATE, "duplicate_of_cover_path": COVER},
@@ -81,6 +84,8 @@ def test_lookup_candidates_are_named_as_candidates_unless_they_are_also_the_cove
     assert payload["selected_source_cover_ref"] == REFERENCES[CANDIDATE]
     assert [item["candidate_cover_ref"] for item in payload["local_covers"]] == [REFERENCES[COVER], REFERENCES[CANDIDATE]]
     assert payload["local_covers"][1]["duplicate_of_cover_ref"] == REFERENCES[COVER]
+    assert payload["cover_jpg_ref"] == REFERENCES[COVER] and payload["cover_backup_ref"] == REFERENCES[CANDIDATE]
+    assert "Broadcast" not in published
 
 
 def test_html_attributes_and_legacy_urls_in_every_encoding_become_references():
@@ -135,6 +140,7 @@ def test_request_references_become_paths_and_unknown_or_malformed_ones_become_nu
     body = json.dumps({
         "album": {"cover_ref": REFERENCES[COVER], "tracks": [{"path": "C:/Music/a.flac"}]},
         "source_cover_ref": "UnknownReference000000",
+        "next_cover_ref": REFERENCES[COVER],
         "selected_cover_ref": "../../etc/passwd",
         "coverRef": None,
     })
@@ -143,6 +149,7 @@ def test_request_references_become_paths_and_unknown_or_malformed_ones_become_nu
 
     assert resolved["album"]["cover_path"] == COVER
     assert resolved["source_path"] is None
+    assert resolved["next_cover_path"] == COVER
     assert resolved["selected_cover_path"] is None
     assert resolved["coverPath"] is None
     assert resolved["album"]["tracks"][0]["path"] == "C:/Music/a.flac"

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 import inspect
 import io
 import os
@@ -364,10 +364,10 @@ def test_queue_cover_lookup_task_registers_background_future(config, logger, lib
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
+        "admit_cover_lookup_task",
         lambda album, track_paths, manual_urls=None, *, config=None,
         preferred_task_id="", allow_preferred_path_rebind=False: (
-            queue_events.append("create-task") or ("task-123", cancel_event)
+            queue_events.append("create-task") or ("task-123", cancel_event, True)
         ),
     )
     monkeypatch.setattr(
@@ -429,10 +429,10 @@ def test_retry_queue_preserves_the_existing_notification_id(config, logger, monk
 
     def create_task(_album, _track_paths, _manual_urls=None, **kwargs):
         captured.update(kwargs)
-        return "eden-existing-task", object()
+        return "eden-existing-task", object(), True
 
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
-    monkeypatch.setattr(cover_lookup_runtime, "create_cover_lookup_task", create_task)
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", create_task)
     monkeypatch.setattr(cover_lookup_runtime, "register_cover_lookup_future", lambda *_args, **_kwargs: None)
 
     task_id = cover_lookup_runtime.queue_cover_lookup_task(
@@ -447,6 +447,114 @@ def test_retry_queue_preserves_the_existing_notification_id(config, logger, monk
     assert task_id == "eden-existing-task"
     assert captured["preferred_task_id"] == "eden-existing-task"
     assert captured["allow_preferred_path_rebind"] is True
+
+
+@pytest.mark.parametrize("times_out", [False, True])
+def test_retry_waits_for_terminal_worker_without_creating_another_notification(
+    config, logger, monkeypatch, tmp_path, times_out,
+):
+    cover_lookup_tasks.reset_cover_lookup_runtime_state()
+    path = str(tmp_path / "retry" / "01.mp3")
+    album = _album_payload(Path(path))
+    task_id, _ = cover_lookup_tasks.create_cover_lookup_task(album, {path})
+    old_future = Future()
+    old_future.set_running_or_notify_cancel()
+    cover_lookup_tasks.register_cover_lookup_future(task_id, old_future)
+    cover_lookup_tasks.update_cover_lookup_task(task_id, status="completed", progress=100)
+    waiting = Event()
+    submitted = []
+    original_wait = cover_lookup_tasks.wait_for_cover_lookup_workers
+
+    def wait_for_worker(task_id, timeout):
+        waiting.set()
+        return original_wait(task_id, timeout)
+
+    def create_task(album, paths, manual_urls=None, **kwargs):
+        kwargs.pop("config", None)
+        return (*cover_lookup_tasks.create_cover_lookup_task(album, paths, manual_urls, **kwargs), True)
+
+    class Executor:
+        def submit(self, _function, _job, *_args):
+            future = Future()
+            submitted.append(future)
+            return future
+
+    monkeypatch.setattr(cover_lookup_runtime, "wait_for_cover_lookup_workers", wait_for_worker)
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", create_task)
+    monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", Executor())
+    if times_out:
+        monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_FINISH_WAIT_SECONDS", 0)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as callers:
+            retry = callers.submit(cover_lookup_runtime.queue_cover_lookup_task,
+                album, {path}, config=config, logger=logger, preferred_task_id=task_id)
+            assert waiting.wait(2)
+            if times_out:
+                with pytest.raises(cover_lookup_runtime.CoverLookupFinishingError, match="still finishing"):
+                    retry.result(timeout=2)
+                assert submitted == []
+                assert len(cover_lookup_tasks.list_cover_lookup_tasks()) == 1
+                assert cover_lookup_tasks.cover_lookup_result(task_id)["status"] == "completed"
+            else:
+                other_path = str(tmp_path / "other" / "01.mp3")
+                other_id = cover_lookup_runtime.queue_cover_lookup_task(
+                    _album_payload(Path(other_path)), {other_path}, config=config, logger=logger,
+                )
+                assert other_id != task_id
+                assert not retry.done()
+                cover_lookup_tasks.update_cover_lookup_task(task_id, progress_label="Old worker tail")
+                old_future.set_result(None)
+                assert retry.result(timeout=2) == task_id
+                task = cover_lookup_tasks.cover_lookup_result(task_id)
+                assert task["status"] == "pending"
+                assert task["progress"] == 0
+                assert task["progress_label"] == "Queued"
+                assert len(cover_lookup_tasks.list_cover_lookup_tasks()) == 2
+    finally:
+        if not old_future.done():
+            old_future.set_result(None)
+        for future in submitted:
+            future.cancel()
+        cover_lookup_tasks.reset_cover_lookup_runtime_state()
+
+
+def test_overlapping_album_search_starts_keep_one_notification_and_worker(config, logger, monkeypatch, tmp_path):
+    cover_lookup_tasks.reset_cover_lookup_runtime_state()
+    album = _album_payload(tmp_path / "overlap" / "01.mp3")
+    paths = {str(tmp_path / "overlap" / "01.mp3")}
+    submitted = []
+    release_create = Event()
+    creation_started = Event()
+
+    class Executor:
+        def submit(self, _function, _job, *_args):
+            future = Future()
+            submitted.append(future)
+            return future
+
+    def create_task(album, paths, manual_urls=None, **kwargs):
+        creation_started.set()
+        assert release_create.wait(2)
+        return (*cover_lookup_tasks.create_cover_lookup_task(album, paths, manual_urls), True)
+
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", create_task)
+    monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", Executor())
+    try:
+        with ThreadPoolExecutor(max_workers=2) as callers:
+            first = callers.submit(cover_lookup_runtime.queue_cover_lookup_task,
+                album, paths, config=config, logger=logger)
+            assert creation_started.wait(2)
+            second = callers.submit(cover_lookup_runtime.queue_cover_lookup_task,
+                album, paths, config=config, logger=logger)
+            release_create.set()
+            assert first.result(timeout=2) == second.result(timeout=2)
+        assert len(submitted) == 1
+        assert len(cover_lookup_tasks.list_cover_lookup_tasks()) == 1
+    finally:
+        release_create.set()
+        for future in submitted:
+            future.cancel()
+        cover_lookup_tasks.reset_cover_lookup_runtime_state()
 
 
 @pytest.mark.parametrize("cancel_during_preparation", [False, True])
@@ -466,8 +574,8 @@ def test_queue_cover_lookup_task_defers_album_preparation_to_worker(
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
-        lambda *_args, **_kwargs: ("task-deferred", Event()),
+        "admit_cover_lookup_task",
+        lambda *_args, **_kwargs: ("task-deferred", Event(), True),
     )
     monkeypatch.setattr(
         cover_lookup_runtime,
@@ -532,8 +640,8 @@ def test_queue_cover_lookup_task_reports_deferred_preparation_failure(
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", FakeExecutor())
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
-        lambda *_args, **_kwargs: ("task-deferred", object()),
+        "admit_cover_lookup_task",
+        lambda *_args, **_kwargs: ("task-deferred", object(), True),
     )
     monkeypatch.setattr(
         cover_lookup_runtime,
@@ -613,7 +721,7 @@ def test_run_cover_lookup_job_starts_provider_deadline_inside_worker(monkeypatch
         runtime_job.cancel_event,
         runtime_job.manual_urls,
     )
-    assert captured["kwargs"] == {"provider_deadline_at": 765.5}
+    assert captured["kwargs"] == {"provider_deadline_at": 765.5, "search_generation": ""}
     assert captured["deadline_config"] is runtime_job.config
 
 
@@ -643,8 +751,8 @@ def test_queued_fifth_cover_lookup_gets_full_provider_budget_after_worker_satura
     monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", executor)
     monkeypatch.setattr(
         cover_lookup_runtime,
-        "create_cover_lookup_task",
-        lambda *_args, **_kwargs: ("task-fifth", Event()),
+        "admit_cover_lookup_task",
+        lambda *_args, **_kwargs: ("task-fifth", Event(), True),
     )
     monkeypatch.setattr(
         cover_lookup_runtime,
@@ -1096,6 +1204,56 @@ def test_run_cover_lookup_task_does_not_require_bandcamp_after_acceptable_manual
     }]
 
 
+def test_empty_retry_preserves_retained_cards_in_task_and_durable_snapshot(config, logger, library_state, monkeypatch, tmp_path):
+    track_path = tmp_path / "song.mp3"
+    album = {**_album_payload(track_path), "id": 41}
+    retained = [{"id": "retained", "source": "apple", "url": "https://images.example/retained.jpg"}]
+    finished = []
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def publish_generation(self, **_kwargs):
+            return True
+
+        def finish_generation(self, **kwargs):
+            finished.append(kwargs)
+            return True
+
+    monkeypatch.setattr(cover_lookup_runtime, "AlbumCoverCandidateSnapshotRepository", Repository)
+    monkeypatch.setattr(cover_lookup_runtime, "COVER_LOOKUP_PROVIDER_REGISTRY", _FakeCoverLookupProviderRegistry(
+        service_matches=[], manual_matches=[], bandcamp_matches=[],
+        discogs_archive_matches=([], []), artist_website_matches=[],
+    ))
+    monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_args, **_kwargs: None)
+    task_id, cancel_event = cover_lookup_tasks.create_cover_lookup_task(album, {str(track_path)})
+    cover_lookup_tasks.update_cover_lookup_task(task_id, possible_matches=retained)
+    cover_lookup_runtime._run_cover_lookup_task(
+        task_id, config, logger, config["MUSICBRAINZ_USER_AGENT"], album, {str(track_path)}, cancel_event,
+    )
+    result = cover_lookup_tasks.cover_lookup_result(task_id)
+    assert result["status"] == "completed"
+    assert [item["id"] for item in result["possible_matches"]] == ["retained"]
+    assert finished[-1]["status"] == "completed"
+    assert [item["id"] for item in finished[-1]["candidates"]] == ["retained"]
+
+
+def test_queue_joins_remote_execution_without_submitting_another_worker(config, logger, monkeypatch, tmp_path):
+    monkeypatch.setattr(cover_lookup_runtime, "cover_lookup_admission_state", lambda *_args, **_kwargs: ("", ""))
+    monkeypatch.setattr(cover_lookup_runtime, "admit_cover_lookup_task", lambda *_args, **_kwargs: ("remote-task", Event(), False))
+
+    class Executor:
+        def submit(self, *_args):
+            pytest.fail("A joined durable execution must not launch providers")
+
+    monkeypatch.setattr(cover_lookup_runtime, "_COVER_LOOKUP_EXECUTOR", Executor())
+    track = tmp_path / "song.mp3"
+    assert cover_lookup_runtime.queue_cover_lookup_task(
+        _album_payload(track), {str(track)}, config=config, logger=logger,
+    ) == "remote-task"
+
+
 def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapshot_generation(
     config,
     logger,
@@ -1115,6 +1273,8 @@ def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapsh
             repository_configs.append(selected_config)
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, repository, *, album_id, search_generation, search_kind):
             publisher_inits.append({
                 "repository": repository,
@@ -1170,6 +1330,11 @@ def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapsh
     )
     monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cover_lookup_runtime, "discard_cover_lookup_future", lambda *_args: None)
+    prepared_previews = []
+    monkeypatch.setattr(
+        cover_lookup_runtime, "prepare_remote_cover_card_previews",
+        lambda candidates, *, config: prepared_previews.append([candidate["id"] for candidate in candidates]),
+    )
 
     cover_lookup_runtime._run_cover_lookup_task(
         "manual-generation-1",
@@ -1195,6 +1360,8 @@ def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapsh
         ["apple", "bandcamp", "discogs", "caa", "artist-site"],
     ]
     assert terminal_calls == ["completed"]
+    # Once finished, its cards' previews are prepared so the notification's first opening reads stored rows.
+    assert prepared_previews == [["apple", "bandcamp", "discogs", "caa", "artist-site"]]
 
 
 def test_manual_lookup_task_lists_candidates_in_the_persisted_snapshot_order(
@@ -1213,6 +1380,7 @@ def test_manual_lookup_task_lists_candidates_in_the_persisted_snapshot_order(
 
     class SnapshotOrderPublisher:
         """Cover Art Archive was persisted before Discogs, as when it answers first."""
+        best_candidate_id = None
 
         def __init__(self, *_args, **_kwargs):
             pass
@@ -1272,6 +1440,82 @@ def test_manual_lookup_task_lists_candidates_in_the_persisted_snapshot_order(
     ]
 
 
+def test_manual_lookup_task_names_the_snapshot_best_candidate(
+    config,
+    logger,
+    library_state,
+    monkeypatch,
+    tmp_path: Path,
+):
+    # The notification thumbnail and the lookup suggestion both read the task's best candidate.
+    from music_app.services.album_cover_candidate_publisher import AlbumCoverCandidatePublisher
+
+    track_path = tmp_path / "song.mp3"
+    album = {**_album_payload(track_path), "id": 41}
+    updates: list[dict[str, object]] = []
+    snapshot_best: list[object] = []
+
+    class Repository:
+        def publish_generation(self, **kwargs):
+            snapshot_best.append(kwargs["best_candidate_id"])
+            return True
+
+        def finish_generation(self, **kwargs):
+            if "best_candidate_id" in kwargs:
+                snapshot_best.append(kwargs["best_candidate_id"])
+            return True
+
+    def match(source, edge):
+        return {
+            "id": source, "source": source, "art_kind": "cover",
+            "url": f"https://images.example/{source}.jpg", "width": edge, "height": edge,
+        }
+
+    monkeypatch.setattr(
+        cover_lookup_runtime, "AlbumCoverCandidateSnapshotRepository", lambda _config: Repository(),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime, "AlbumCoverCandidatePublisher", AlbumCoverCandidatePublisher, raising=False,
+    )
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "COVER_LOOKUP_PROVIDER_REGISTRY",
+        _FakeCoverLookupProviderRegistry(
+            service_matches=[match("deezer", 1800)],
+            manual_matches=[],
+            bandcamp_matches=[],
+            discogs_archive_matches=([match("apple", 2400)], []),
+            artist_website_matches=[],
+        ),
+    )
+    monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_lookup_runtime, "discard_cover_lookup_future", lambda *_args: None)
+    monkeypatch.setattr(
+        cover_lookup_runtime,
+        "update_cover_lookup_task",
+        lambda task_id, **kwargs: _capture_task_update(
+            updates, task_id, expected_config=config, **kwargs,
+        ),
+    )
+
+    cover_lookup_runtime._run_cover_lookup_task(
+        "manual-generation-best",
+        config,
+        logger,
+        config["MUSICBRAINZ_USER_AGENT"],
+        album,
+        {str(track_path)},
+        Event(),
+    )
+
+    assert updates[-1]["status"] == "completed"
+    assert snapshot_best and updates[-1]["best_candidate_id"] == snapshot_best[-1]
+    assert [candidate["id"] for candidate in updates[-1]["possible_matches"]].count(
+        updates[-1]["best_candidate_id"]
+    ) == 1
+
+
 def test_manual_lookup_resolves_snapshot_album_id_when_client_payload_omits_it(
     config,
     logger,
@@ -1293,6 +1537,8 @@ def test_manual_lookup_resolves_snapshot_album_id_when_client_payload_omits_it(
             return 41
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, _repository, *, album_id, **_kwargs):
             publisher_album_ids.append(album_id)
 
@@ -1443,6 +1689,8 @@ def test_run_cover_lookup_task_keeps_later_provider_failures_loud_for_acceptable
             pass
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, *_args, **_kwargs):
             pass
 
@@ -2386,12 +2634,14 @@ def test_run_cover_lookup_task_discards_unpublished_results_when_parallel_bandca
     terminal_events: list[str] = []
 
     class FakeCandidatePublisher:
+        best_candidate_id = None
+
         def __init__(self, _repository, *, album_id, search_generation, search_kind):
             assert album_id == 42
             assert search_generation == "task-canceled-during-provider"
             assert search_kind == "manual"
 
-        def publish_candidates(self, candidates):
+        def publish_candidates(self, candidates, *, preserve_order=False):
             assert [candidate["id"] for candidate in candidates] == ["accepted-service-result"]
             terminal_events.append("candidate-accepted")
             return True
@@ -2469,7 +2719,8 @@ def test_run_cover_lookup_task_routes_every_cancel_finalization_through_one_term
     source = inspect.getsource(cover_lookup_runtime._run_cover_lookup_task)
 
     assert "finalize_cover_lookup_task_canceled(" not in source
-    assert "_terminalize_canceled_cover_lookup_task(" in source
+    assert "partial(_terminalize_canceled_cover_lookup_task," in source
+    assert "terminalize_canceled(" in source
 
 
 def test_run_cover_lookup_save_remote_task_preserves_spotify_linked_cover_without_fetching_bytes(config, logger, library_state, monkeypatch, tmp_path: Path):
@@ -2900,6 +3151,7 @@ def test_run_cover_lookup_save_remote_task_applies_written_local_cover_path(
             "cover_path": written_cover,
             "cover_selection_origin": "user",
             "explicit_selection": True,
+            "cover_file_written": True,  # the downloaded bytes were written before the save committed (0322)
             "remote_cover_url": None,
             "remote_cover_thumbnail_url": None,
             "remote_cover_source": None,
@@ -4069,11 +4321,13 @@ def test_successful_remote_save_publishes_fetch_and_persistence_phase_metrics(co
     assert final_snapshot["phase_timings_ms"]["persistence"] > 1.5
 
 
+@pytest.mark.parametrize("retain_prior_candidates", [False, True])
 def test_progressive_service_candidates_accumulate_provider_stages(
     config,
     logger,
     monkeypatch,
     tmp_path: Path,
+    retain_prior_candidates,
 ):
     track_path = tmp_path / "song.mp3"
     album = _album_payload(track_path)
@@ -4090,6 +4344,16 @@ def test_progressive_service_candidates_accumulate_provider_stages(
         "lookup_group": "services",
     }
     published_ids: list[tuple[str, ...]] = []
+    running_ids = []
+    running_snapshot_ids = []
+    failures = []
+    prior = {"id": "previous-search", "url": "https://images.example/previous.jpg", "source": "discogs"}
+    if retain_prior_candidates:
+        from tests.py.test_album_cover_candidate_publisher import FakeSnapshotRepository
+        repository = FakeSnapshotRepository()
+        album["id"] = 41
+        monkeypatch.setattr(cover_lookup_runtime, "AlbumCoverCandidateSnapshotRepository", lambda _config: repository)
+        monkeypatch.setattr(cover_lookup_runtime, "cover_lookup_result", lambda _task_id: {"possible_matches": [prior]})
 
     class StagedServiceRegistry:
         def search_music_service_matches(self, _query, *, on_candidates=None, **_kwargs):
@@ -4104,13 +4368,19 @@ def test_progressive_service_candidates_accumulate_provider_stages(
         def search_discogs_and_cover_art_archive_matches(self, _query, **_kwargs):
             return [], []
 
-        def search_artist_website_fallback_matches(self, _query, **_kwargs):
+        def search_artist_website_matches(self, _query, **_kwargs):
             return []
 
     def capture_update(_task_id, **changes):
+        if changes.get("status") == "failed":
+            failures.append(changes.get("error") or changes.get("message"))
         possible_matches = changes.get("possible_matches")
         if possible_matches is not None:
             published_ids.append(tuple(str(candidate["id"]) for candidate in possible_matches))
+            if changes.get("status") != "completed":
+                running_ids.append(published_ids[-1])
+                if retain_prior_candidates:
+                    running_snapshot_ids.append(tuple(candidate["url"] for candidate in repository.snapshot["candidates"]))
 
     monkeypatch.setattr(cover_lookup_runtime, "COVER_LOOKUP_PROVIDER_REGISTRY", StagedServiceRegistry())
     monkeypatch.setattr(cover_lookup_runtime, "update_cover_lookup_task", capture_update)
@@ -4128,7 +4398,15 @@ def test_progressive_service_candidates_accumulate_provider_stages(
     )
 
     first_deezer_snapshot = next(ids for ids in published_ids if deezer_candidate["id"] in ids)
-    assert first_deezer_snapshot == (apple_candidate["id"], deezer_candidate["id"])
+    assert failures == []
+    expected = (apple_candidate["id"], deezer_candidate["id"])
+    assert first_deezer_snapshot == ((prior["id"], *expected) if retain_prior_candidates else expected)
+    assert published_ids[-1] == expected
+    if retain_prior_candidates:
+        assert all(prior["id"] in ids for ids in running_ids)
+        assert all(prior["url"] in urls for urls in running_snapshot_ids)
+        assert repository.snapshot["status"] == "completed"
+        assert {item["url"] for item in repository.snapshot["candidates"]} == {apple_candidate["url"], deezer_candidate["url"]}
 
 
 def test_progressive_candidate_publication_never_regresses_to_an_older_provider_subset(
@@ -4278,10 +4556,12 @@ def test_progressive_provider_cannot_publish_after_terminal_task(
             pass
 
     class FakePublisher:
+        best_candidate_id = None
+
         def __init__(self, _repository, **_kwargs):
             pass
 
-        def publish_candidates(self, candidates):
+        def publish_candidates(self, candidates, *, preserve_order=False):
             publisher_events.append(
                 "publish:" + ",".join(str(candidate["id"]) for candidate in candidates)
             )
@@ -4361,3 +4641,247 @@ def test_progressive_provider_cannot_publish_after_terminal_task(
     assert late_candidate_done.wait(timeout=1)
 
     assert publisher_events[-1] == "fail"
+
+
+def test_remote_cover_images_are_remembered_and_the_oldest_leave_first(monkeypatch):
+    """Every Cover Look Up open downloaded each REMOTE card's image from its provider again."""
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_MAX_BYTES", 10)
+
+    assert runtime.cached_remote_cover_image("https://images.example/a.jpg") is None
+    runtime.remember_remote_cover_image("https://images.example/a.jpg", b"aaaaaa", "image/jpeg")
+    assert runtime.cached_remote_cover_image("https://images.example/a.jpg") == (b"aaaaaa", "image/jpeg")
+    runtime.remember_remote_cover_image("https://images.example/b.jpg", b"bbbbbb", "image/png")
+    assert runtime.cached_remote_cover_image("https://images.example/a.jpg") is None
+    assert runtime.cached_remote_cover_image("https://images.example/b.jpg") == (b"bbbbbb", "image/png")
+    assert runtime._REMOTE_IMAGE_CACHE_BYTES == 6
+
+
+def test_a_finished_lookup_prepares_each_remote_card_preview_once_in_the_background(monkeypatch):
+    """COVER-LOOKUP-FIRST-OPEN: a notification's first opening waited on every provider for its cards."""
+    from music_app.services import cover_lookup_runtime as runtime
+
+    submitted = []
+    monkeypatch.setattr(
+        runtime, "_REMOTE_PREVIEW_PREPARATION_EXECUTOR",
+        SimpleNamespace(submit=lambda function, url, config: submitted.append(url)),
+    )
+    candidates = [
+        {"id": "a", "url": "https://images.example/a-full.jpg", "thumbnail_url": "https://images.example/a-250.jpg"},
+        {"id": "b", "url": "https://images.example/b.jpg"},
+        {"id": "b-again", "url": "https://images.example/b.jpg"},
+        {"id": "no-image", "url": ""},
+        "not a candidate",
+    ]
+    writer = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db"}
+
+    runtime.prepare_remote_cover_card_previews(candidates, config=writer)
+    runtime.prepare_remote_cover_card_previews(candidates, config={"ALBUM_HAVEN_APP_DATABASE_URL": ""})
+    runtime.prepare_remote_cover_card_previews(candidates, config={**writer, "SHARED_LIBRARY_BROWSE_ONLY": True})
+
+    # The card's own image (its thumbnail, else its original), once each; nothing without a writable database.
+    assert submitted == ["https://images.example/a-250.jpg", "https://images.example/b.jpg"]
+
+
+def test_a_remote_preview_that_cannot_be_shrunk_is_served_but_never_stored(monkeypatch):
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    writes = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            if not sql.lstrip().startswith("select"):
+                writes.append(params[0])
+            return SimpleNamespace(fetchone=lambda: None)
+
+    unshrinkable = b"not an image" * (runtime._STORED_REMOTE_PREVIEW_MAX_BYTES // 10)
+    preview = runtime.remote_cover_card_preview(
+        "https://images.example/huge.bin",
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"},
+        connect=lambda _url: Connection(),
+        fetch=lambda _url, **_kwargs: (unshrinkable, "application/octet-stream"),
+    )
+
+    assert preview == (unshrinkable, "application/octet-stream")
+    assert writes == []
+
+
+def test_storing_a_remote_card_preview_first_deletes_a_bounded_batch_of_expired_previews(monkeypatch):
+    """M8: the writer keeps the table bounded, deleting rows older than the retention through its age index."""
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            statements.append((sql, params))
+            return SimpleNamespace(fetchone=lambda: None)
+
+    original = io.BytesIO()
+    from PIL import Image
+
+    Image.new("RGB", (64, 64), (1, 2, 3)).save(original, "JPEG")
+    runtime.remote_cover_card_preview(
+        "https://images.example/front.jpg",
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"},
+        connect=lambda _url: Connection(),
+        fetch=lambda _url, **_kwargs: (original.getvalue(), "image/jpeg"),
+    )
+
+    assert [sql for sql, _params in statements] == [
+        runtime._SELECT_REMOTE_PREVIEW_SQL, runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL,
+        runtime._UPSERT_REMOTE_PREVIEW_SQL,
+    ]
+    assert statements[1][1] == (runtime.REMOTE_PREVIEW_TTL, runtime._EXPIRED_REMOTE_PREVIEWS_PER_WRITE)
+    assert runtime.REMOTE_PREVIEW_TTL == "30 days"
+
+
+def test_postgres_remote_card_preview_survives_a_restart_as_one_row_read_by_its_key(monkeypatch):
+    from collections import OrderedDict
+
+    from music_app.services import cover_lookup_runtime as runtime
+    from tests.e2e.support import isolatedPostgres
+    from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    _drop_application_schemas(setup_url)
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    try:
+        original = io.BytesIO()
+        from PIL import Image
+
+        Image.new("RGB", (900, 900), (30, 160, 90)).save(original, "JPEG", quality=90)
+        fetches = []
+
+        def fetch(image_url, **_kwargs):
+            fetches.append(image_url)
+            return original.getvalue(), "image/jpeg"
+
+        config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0"}
+        url = "https://coverartarchive.org/release/row/front-500.jpg"
+        for _process in range(2):  # the second pass is a restarted app: nothing in memory
+            monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+            monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+            preview, mime_type = runtime.remote_cover_card_preview(
+                url, config=config, connect=isolatedPostgres._connect, fetch=fetch,
+            )
+            assert mime_type == "image/jpeg" and preview
+
+        assert fetches == [url]
+        with isolatedPostgres._connect(runtime_url) as connection:
+            assert connection.execute("select count(*) as rows from library.remote_cover_previews").fetchone()["rows"] == 1
+            indexes = [row["indexdef"] for row in connection.execute(
+                "select indexdef from pg_indexes where schemaname = 'library' and tablename = 'remote_cover_previews'"
+            ).fetchall()]
+            connection.execute("set enable_seqscan = off")
+            plan = "\n".join(row["QUERY PLAN"] for row in connection.execute(
+                "explain " + runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL,
+                (runtime.REMOTE_PREVIEW_TTL, runtime._EXPIRED_REMOTE_PREVIEWS_PER_WRITE),
+            ).fetchall())
+        assert any(definition.startswith("CREATE UNIQUE INDEX") and definition.endswith("(cache_key)")
+                   for definition in indexes), indexes
+        assert "remote_cover_previews_updated_at_idx" in plan, plan
+
+        # A preview older than the retention leaves when the next preview is stored; a recent one stays.
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "update library.remote_cover_previews set updated_at = now() - %s::interval - interval '1 minute'",
+                (runtime.REMOTE_PREVIEW_TTL,),
+            )
+            connection.commit()
+        newer = "https://coverartarchive.org/release/row/back-500.jpg"
+        monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+        runtime.remote_cover_card_preview(newer, config=config, connect=isolatedPostgres._connect, fetch=fetch)
+        with isolatedPostgres._connect(runtime_url) as connection:
+            kept = [row["cache_key"] for row in connection.execute(
+                "select cache_key from library.remote_cover_previews"
+            ).fetchall()]
+        assert kept == [runtime._remote_preview_row_key(newer)]
+    finally:
+        isolatedPostgres.reset_application_tables(setup_url)
+
+
+def test_remote_cover_preview_is_card_sized_and_passes_through_what_it_cannot_shrink():
+    """Apple, Deezer and YouTube Music cards received the full original, Apple up to 6 MB."""
+    import io
+
+    from PIL import Image
+
+    from music_app.services import cover_lookup_runtime as runtime
+
+    original = io.BytesIO()
+    Image.new("RGB", (3000, 2000), (200, 40, 40)).save(original, "JPEG", quality=95)
+    preview, mime_type = runtime.remote_cover_preview(original.getvalue(), "image/jpeg")
+    with Image.open(io.BytesIO(preview)) as image:
+        assert (image.format, image.size) == ("JPEG", (480, 320))
+    assert mime_type == "image/jpeg"
+    assert len(preview) < len(original.getvalue()) / 10
+
+    transparent = io.BytesIO()
+    Image.new("RGBA", (1200, 1200), (0, 0, 0, 0)).save(transparent, "PNG")
+    preview, mime_type = runtime.remote_cover_preview(transparent.getvalue(), "image/png")
+    with Image.open(io.BytesIO(preview)) as image:
+        assert (image.format, image.size, image.mode) == ("WEBP", (480, 480), "RGBA")
+    assert mime_type == "image/webp"
+
+    rotated = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored sideways, shown turned a quarter clockwise
+    Image.new("RGB", (1000, 500)).save(rotated, "JPEG", exif=exif)
+    preview, _mime_type = runtime.remote_cover_preview(rotated.getvalue(), "image/jpeg")
+    with Image.open(io.BytesIO(preview)) as image:
+        assert image.size == (240, 480)
+
+    small = io.BytesIO()
+    Image.new("RGB", (300, 300)).save(small, "PNG")
+    assert runtime.remote_cover_preview(small.getvalue(), "image/png") == (small.getvalue(), "image/png")
+    assert runtime.remote_cover_preview(b"<svg/>", "image/svg+xml") == (b"<svg/>", "image/svg+xml")
+
+
+def test_probe_measurement_is_remembered_by_image_content(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from music_app.services import cover_provider_runtime
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (32, 32), (10, 20, 30)).save(buffer, "PNG")
+    payload = buffer.getvalue()
+    decodes = []
+    real_decode = cover_provider_runtime.decode_image_bytes
+    monkeypatch.setattr(cover_provider_runtime, "decode_image_bytes", lambda raw: decodes.append(1) or real_decode(raw))
+    monkeypatch.setattr(cover_provider_runtime, "http_get_bytes", lambda *_args, **_kwargs: payload)
+    monkeypatch.setattr(cover_provider_runtime, "_PROBE_MEASUREMENTS", type(cover_provider_runtime._PROBE_MEASUREMENTS)())
+
+    first = cover_provider_runtime.probe_candidate_metrics("https://a.example/1.png", user_agent="t", service="s", context="c")
+    second = cover_provider_runtime.probe_candidate_metrics("https://a.example/1.png?n=2", user_agent="t", service="s", context="c")
+
+    assert len(decodes) == 1
+    assert {k: first[k] for k in ("width", "height", "sharpness")} == {k: second[k] for k in ("width", "height", "sharpness")}
+    assert second["raw_bytes"] == payload

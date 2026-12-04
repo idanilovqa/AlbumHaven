@@ -50,6 +50,15 @@ class OperationCounts:
     provider_calls: int = 0
     transactions: int = 0
     worker_wakes: int = 0
+    # Time a request spent waiting for a lock another transaction holds (a held inventory publication):
+    # 6.5's ruling allows no unbounded wait on a request (deadlock part 3).
+    lock_wait_ms: float = 0.0
+    # Rows a read of the pending ignored-repair intents returned: only the intents its own rows name
+    # (plus any pending replacement of every rule), never the whole table (6.5, deadlock part 3).
+    pending_intent_rows: int = 0
+    # Statements the response boundary runs to name a response's track paths (publish_track_references): bounded
+    # apart from the route's own reads, since every response that carries track paths pays them.
+    track_reference_statements: int = 0
 
     def count(self, field_name: str, amount: int | float = 1) -> None:
         if field_name not in _FIELD_NAMES:
@@ -186,12 +195,16 @@ def _check_budgets(interaction_id: str, label: str, size: int, counts: Operation
         if metric not in values:
             violations.append(f"{interaction_id}: unknown budget metric {metric}")
         elif values[metric] > budget:
-            threads = getattr(counts, "by_thread", {}).get(metric)
-            breakdown = f" (by thread: {', '.join(f'{name}={count}' for name, count in sorted(threads.items()))})" if threads else ""
             violations.append(
-                f"{interaction_id}: {metric}={values[metric]} at cardinality {size} ({label}) exceeds budget {budget}{breakdown}"
+                f"{interaction_id}: {metric}={values[metric]} at cardinality {size} ({label}) exceeds budget {budget}"
+                f"{_thread_breakdown(counts, metric)}"
             )
     return violations
+
+
+def _thread_breakdown(counts: OperationCounts, metric: str) -> str:
+    threads = getattr(counts, "by_thread", {}).get(metric)
+    return f" (by thread: {', '.join(f'{name}={count}' for name, count in sorted(threads.items()))})" if threads else ""
 
 
 @functools.cache
@@ -229,6 +242,24 @@ def _registry_mismatches(
     ]
 
 
+# 6.5 (11-24): a contract for a Problematic Files route or the index's own work measures the server's path, the
+# persisted index. tests/py/conftest.py switches the index off for every other test, so such a contract must
+# switch it on (ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED); each one also asserts what it read came from the index.
+PROBLEMATIC_INDEX_CONTRACT_PREFIXES = (
+    "py:routes/api_read_asgi_routes.py#utilities_problematic_file",
+    "py:services/problematic_index.py#",
+)
+
+
+def _problematic_index_mismatches(interaction_id: str) -> list[str]:
+    if not interaction_id.startswith(PROBLEMATIC_INDEX_CONTRACT_PREFIXES):
+        return []
+    enabled = os.environ.get("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1").strip().casefold()
+    if enabled in {"0", "false", "no"}:
+        return [f"{interaction_id}: measured with the Problematic Files index off; the server reads the index"]
+    return []
+
+
 def measure_scale_pair(
     *,
     interaction_id: str,
@@ -243,7 +274,7 @@ def measure_scale_pair(
     if not (0 < small < large):
         raise ValueError(f"{interaction_id}: scale pair needs 0 < small < large")
     actual = {"small": small, "large": large, "budgets": dict(budgets), "growth": None if growth is None else tuple(growth)}
-    mismatches = _registry_mismatches(interaction_id, actual, registry)
+    mismatches = [*_registry_mismatches(interaction_id, actual, registry), *_problematic_index_mismatches(interaction_id)]
     if mismatches:
         raise AssertionError("\n".join(mismatches))
     small_counts = run(small)
@@ -258,7 +289,8 @@ def measure_scale_pair(
         if delta > allowed:
             violations.append(
                 f"{interaction_id}: {metric} grew from {getattr(small_counts, metric)} at {small} "
-                f"to {getattr(large_counts, metric)} at {large}; allowed growth {allowed}"
+                f"to {getattr(large_counts, metric)} at {large}{_thread_breakdown(large_counts, metric)}; "
+                f"allowed growth {allowed}"
             )
     if violations:
         raise AssertionError("\n".join(violations))

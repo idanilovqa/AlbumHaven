@@ -44,7 +44,7 @@ test.describe(`${RULES_CASE_ID} synthetic-large utilities rules and sibling-tab 
       let timingMs = 0;
       rulesPayloads = await collectJsonResponsesDuringAction(
         page,
-        (response) => new URL(response.url()).pathname === RULES_PATHNAME,
+        (request) => new URL(request.url()).pathname === RULES_PATHNAME,
         async () => {
           timingMs = await measureRulesOpen(
             settingsModalAppBarActions,

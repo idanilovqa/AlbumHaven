@@ -1,11 +1,14 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
-import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { createWatchedAlbumFixture, resolveWatcherFixtureMediaRoot } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { removeLegacyIgnoredRepairRule, stageLegacyIgnoredRepairRule } from '../helpers/legacyIgnoredRepairRule.js';
 import {
   queryPersistedAlbumIdentity,
   queryPersistedAlbumTrackMetadata,
 } from '../helpers/postgresAlbumIdentityHelpers.js';
 import { coverPathForReference } from '../helpers/coverReferences.js';
+import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -88,11 +91,441 @@ test('FTC-COVERS-034 watcher prefers front-named local art over a larger booklet
     else if (originalFailure) throw originalFailure;
   }
 });
+const DISC_FOLDER_TARGET = Object.freeze({
+  artist: 'Watcher Disc Folder Artist',
+  album: 'Watcher Disc Folder Album',
+  bonusAlbum: 'Watcher Disc Folder Bonus',
+  partsAlbum: 'Watcher Named Parts Album',
+  year: 2008,
+});
+
+test('FTC-COVERS-045 a cover beside the CD folders saves, and the second artbox owns its selection', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const albumDetails = trackModalActions.trackModal;
+  const mainShell = albumDetails.mainCoverShell;
+  const secondShell = albumDetails.additionalCoverShell;
+  const artboxMenu = galleryActions.galleryPage.albumCard.contextMenu;
+  // Every LOCAL card, including the dimmed ones another artbox holds (those lose their select attribute).
+  const localCard = (name) => lookup.localArtCardByName(name);
+  const openMainLookup = async () => {
+    await albumDetails.coverShellArtbox(mainShell).hover();
+    await albumDetails.coverShellLookupButton(mainShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const openSecondLookup = async () => {
+    await albumDetails.coverShellArtbox(secondShell).hover();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const addSecondArtbox = async () => {
+    await mainShell.click({ button: 'right' });
+    await artboxMenu.getByRole('button', { name: 'Add another artbox', exact: true }).click();
+    await albumDetails.coverShellAdditionalArtboxButton(secondShell).click();
+    await coverLookupActions.waitForModalResultsReady();
+  };
+  const saveLookup = async (pathname) => {
+    const response = page.waitForResponse((candidate) => candidate.request().method() === 'POST'
+      && new URL(candidate.url()).pathname === pathname);
+    await lookup.saveRemoteButton.click();
+    const saved = await response;
+    expect(saved.status(), `${pathname} answered ${saved.status()}`).toBe(200);
+    await expect(lookup.modal).toBeHidden();
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add an album holding CD1 whose art sits in the album folder beside CD1 and CD2', async () => {
+      await coverLookupActions.setProviderFixtureMode('no-results');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        artist: DISC_FOLDER_TARGET.artist,
+        album: DISC_FOLDER_TARGET.album,
+        year: DISC_FOLDER_TARGET.year,
+        trackTitles: ['Disc Folder One', 'Disc Folder Two', 'Disc Folder Bonus'],
+        discNumbers: [1, 1, 2],
+        trackAlbums: [null, null, DISC_FOLDER_TARGET.bonusAlbum],
+        createLocalArt: true,
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      // Owner (11-09): Последнее Испытание keeps its tracks in "Часть 1".."Часть 4" and cover.jpg above them.
+      const partsStatus = await libraryFilesystemWatcherActions.readStatus();
+      await fixture.createSiblingAlbum({
+        album: DISC_FOLDER_TARGET.partsAlbum,
+        year: DISC_FOLDER_TARGET.year,
+        trackTitles: ['Named Part One', 'Named Part Two'],
+        discNumbers: [1, 2],
+        discFolderPrefix: 'Часть ',
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(partsStatus.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(DISC_FOLDER_TARGET.album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({
+          artist: DISC_FOLDER_TARGET.artist, album: DISC_FOLDER_TARGET.album, year: String(DISC_FOLDER_TARGET.year),
+        }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+    });
+
+    // UI-2 (owner, 11-08 evening): the cover outside CD1..CD4 was listed, but saving it said it was outside the
+    // album folder and it never became selected.
+    await stepLogger.step('UI-2: save the booklet image beside the disc folders; reopening shows it selected, no alert', async () => {
+      await openMainLookup();
+      await expect(localCard('booklet-page.jpg')).toBeVisible();
+      await localCard('booklet-page.jpg').click();
+      await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
+      await saveLookup('/utilities/cover-lookup/local-select');
+      await expect(page.getByText(/outside the album folder/i)).toHaveCount(0);
+      await openMainLookup();
+      await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
+      await expect(localCard('booklet-page.jpg')).toHaveAttribute('data-cover-lookup-local-active', '1');
+      await expect(lookup.modal.getByText(/outside the album folder/i)).toHaveCount(0);
+      await coverLookupActions.closeModal();
+    });
+
+    // UI-14 (owner, 11-08 evening): the second artbox's own lookup frames its saved art in blue, deselecting it and
+    // saving empties the box, and the album cover's lookup greys that art with the hover text.
+    await stepLogger.step('UI-14: give the second artbox the front image through its own lookup', async () => {
+      await addSecondArtbox();
+      await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-disabled\b/);
+      await localCard('front-scan.jpg').click();
+      await expect(localCard('front-scan.jpg')).toHaveClass(/\bis-active\b/);
+      await saveLookup('/utilities/cover-lookup/additional-artwork');
+      await expect(albumDetails.coverShellCoverButton(secondShell)).toBeVisible();
+    });
+
+    await stepLogger.step('UI-14: the second artbox lookup frames its saved art; deselect and Save empties the box', async () => {
+      await openSecondLookup();
+      const saved = localCard('front-scan.jpg');
+      await expect(saved).toHaveClass(/\bis-active\b/);
+      await expect(lookup.artCardCheck(saved)).toBeVisible();
+      await saved.click();
+      await expect(saved).not.toHaveClass(/\bis-active\b/);
+      await expect(lookup.saveRemoteButton).toBeEnabled();
+      await saveLookup('/utilities/cover-lookup/additional-artwork/remove');
+      await expect(secondShell).toHaveCount(0);
+    });
+
+    await stepLogger.step('UI-14: art in the second artbox is greyed in the album cover lookup with its hover text', async () => {
+      await addSecondArtbox();
+      await localCard('front-scan.jpg').click();
+      await saveLookup('/utilities/cover-lookup/additional-artwork');
+      await openMainLookup();
+      const held = localCard('front-scan.jpg');
+      await expect(held).toHaveClass(/\bis-disabled\b/);
+      await expect(held).toHaveAttribute('aria-disabled', 'true');
+      await expect(held).toHaveAttribute('title', 'Deselect cover in the second artbox first');
+      // The held card is disabled, so a pick is a no-op: it stays unselected and the album cover keeps its art.
+      await expect(held).toBeDisabled();
+      await expect(held).not.toHaveClass(/\bis-active\b/);
+      await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
+      await coverLookupActions.closeModal();
+    });
+
+    // Owner (11-09): with part folders named "Часть N" the save failed as outside the album folder, and the open
+    // Album Details never showed the cover the gallery had already taken.
+    await stepLogger.step('Named part folders: the cover above them saves and the open Album Details shows it', async () => {
+      await page.keyboard.press('Escape');
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(DISC_FOLDER_TARGET.partsAlbum)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload({
+          artist: DISC_FOLDER_TARGET.artist, album: DISC_FOLDER_TARGET.partsAlbum, year: String(DISC_FOLDER_TARGET.year),
+        }, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await openMainLookup();
+      await localCard('booklet-page.jpg').click();
+      await saveLookup('/utilities/cover-lookup/local-select');
+      await expect(page.getByText(/outside the album folder/i)).toHaveCount(0);
+      const detailsCover = albumDetails.coverShellImage(mainShell);
+      await expect(detailsCover).toBeVisible();
+      // booklet-page.jpg is solid red and front-scan.jpg solid navy: the decoded Album Details art must be the red one.
+      await expect.poll(() => albumDetails.readCoverImageTone(detailsCover), { timeout: 15000 }).toBe('booklet');
+      await openMainLookup();
+      await expect(localCard('booklet-page.jpg')).toHaveClass(/\bis-active\b/);
+      await coverLookupActions.closeModal();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const SPLIT_CHOOSER_TARGET = Object.freeze({
+  artist: 'Watcher Split Chooser Artist',
+  album: 'Watcher Split Chooser Album',
+  splitAlbum: 'Watcher Split Chooser Part Two',
+  year: 2009,
+});
+
+test('FTC-COVERS-046 a split notification asks during the running search and keeps the chosen release', {
+  tag: '@area:cover-providers',
+}, async ({
+  context,
+  coverLookupActions,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const lookup = coverLookupActions.coverLookup;
+  const identity = {
+    artist: SPLIT_CHOOSER_TARGET.artist, album: SPLIT_CHOOSER_TARGET.album, year: String(SPLIT_CHOOSER_TARGET.year),
+  };
+  let fixture;
+  let originalFailure;
+  let taskStarted = false;
+  try {
+    await stepLogger.step('Start a cover search for a watched album and hold its later provider', async () => {
+      await coverLookupActions.setProviderFixtureMode('watcher-split-chooser');
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...SPLIT_CHOOSER_TARGET,
+        trackTitles: ['Split Chooser One', 'Split Chooser Two', 'Split Chooser Three', 'Split Chooser Four'],
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(SPLIT_CHOOSER_TARGET.album)}`);
+        await galleryActions.waitForGalleryReady();
+        await galleryActions.selectAlbumDetailsByIdentityAndReadPayload(identity, 60000);
+      }).toPass({ timeout: 60000, intervals: [250, 500, 1000] });
+      await trackModalActions.waitForLoadedSummary();
+      await trackModalActions.openCoverLookup();
+      await coverLookupActions.waitForModalResultsReady();
+      await coverLookupActions.holdLaterProviderFixture();
+      await coverLookupActions.startSearch();
+      taskStarted = true;
+      await coverLookupActions.waitForRemoteCandidateCountAtLeast(1, { timeout: 120_000 });
+      await coverLookupActions.closeModal();
+      await trackModalActions.closeIfOpen();
+    });
+
+    await stepLogger.step('Split the album on disk while the search is still running', async () => {
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      await fixture.retagTrackAlbum(2, SPLIT_CHOOSER_TARGET.splitAlbum);
+      await fixture.retagTrackAlbum(3, SPLIT_CHOOSER_TARGET.splitAlbum);
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      const evidence = await coverLookupActions.readProviderFixtureEvidence();
+      expect(evidence.later_provider_completed, 'the search is still running').toBe(0);
+    });
+
+    // UI-5 point 1 (owner, 11-08 evening): the chooser must show while the search runs, not when it ends.
+    await stepLogger.step('UI-5: the notification opens the split chooser while the search is still running', async () => {
+      await coverLookupActions.openDrawer();
+      // Owner (11-09): Cover Look Up must not show for a moment before the chooser.
+      await lookup.startLookupBeforeChooserObservation();
+      await coverLookupActions.openTask(SPLIT_CHOOSER_TARGET.album);
+      await expect(lookup.splitReleaseChooser).toBeVisible({ timeout: 10_000 });
+      await expect(lookup.splitReleaseChoices).toHaveCount(2);
+      const frames = await lookup.finishLookupBeforeChooserObservation();
+      expect(frames.filter((frame) => frame.lookup), JSON.stringify(frames.slice(-20))).toEqual([]);
+      const evidence = await coverLookupActions.readProviderFixtureEvidence();
+      expect(evidence.later_provider_completed, 'the chooser came before the search finished').toBe(0);
+    });
+
+    // UI-5 point 2: once a release is chosen, that's it; Cover Look Up never switches back to the chooser.
+    await stepLogger.step('UI-5: the chosen release stays open through search updates, completion and a reopen', async () => {
+      await lookup.splitReleaseChoiceByTitle(SPLIT_CHOOSER_TARGET.splitAlbum).click();
+      await lookup.splitReleaseOpenButton.click();
+      await expect(lookup.modal).toBeVisible();
+      await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
+      // Every rendered frame of the window shows Cover Look Up on the chosen release and never the chooser.
+      const stays = async (milliseconds) => {
+        const frames = await lookup.recordSplitReleaseFrames(milliseconds);
+        expect(frames.length).toBeGreaterThan(0);
+        expect(frames.filter((frame) => frame.chooserCount !== 0 || !frame.lookupVisible
+          || !frame.subtitle.includes(SPLIT_CHOOSER_TARGET.splitAlbum)), JSON.stringify(frames.slice(-20))).toEqual([]);
+        await expect(lookup.splitReleaseChooser).toHaveCount(0);
+        await expect(lookup.modal).toBeVisible();
+        await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
+      };
+      await stays(6000);
+      await coverLookupActions.releaseLaterProviderFixture();
+      await expect.poll(async () => (await coverLookupActions.readProviderFixtureEvidence()).later_provider_completed,
+        { timeout: 60_000 }).toBeGreaterThan(0);
+      await stays(6000);
+      await coverLookupActions.closeModal();
+      await coverLookupActions.openDrawer();
+      await coverLookupActions.openTask(SPLIT_CHOOSER_TARGET.album);
+      await expect(lookup.modal).toBeVisible();
+      await expect(lookup.modalSubtitle).toContainText(SPLIT_CHOOSER_TARGET.splitAlbum);
+      await expect(lookup.splitReleaseChooser).toHaveCount(0);
+      await coverLookupActions.closeModal();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    try {
+      await coverLookupActions.releaseLaterProviderFixture();
+      if (taskStarted) {
+        await coverLookupActions.openDrawer();
+        await coverLookupActions.clearTask(SPLIT_CHOOSER_TARGET.album);
+        await coverLookupActions.closeDrawer();
+      }
+    } catch (cleanupError) {
+      originalFailure = originalFailure || cleanupError;
+    }
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Version exceptions outlive the media folders, so each run owns uniquely named albums.
+const VERSION_RULE_RUN = Date.now().toString(36);
+const VERSION_RULE_TARGET = Object.freeze({
+  artist: `Watcher Version Rule Artist ${VERSION_RULE_RUN}`,
+  album: `Watcher Version Rule Album With A Very Long Twentieth Anniversary Edition Remix Title ${VERSION_RULE_RUN}`,
+  year: 2001,
+  remasterFolder: 'Watcher Version Rule Remaster',
+  remasterYear: 2011,
+});
+
+test('FTC-ALBUM-DETAILS-030 marking a separated release as a version again removes its version exception', {
+  tag: '@area:album-details',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  settingsModalAppBarActions,
+  stepLogger,
+  utilityRulesActions,
+  utilityTabBarActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const rules = utilityRulesActions.utilityRulesTab;
+  const menu = galleryActions.galleryPage.albumCard.contextMenu;
+  const exceptionRow = rules.versionExceptionRow(VERSION_RULE_TARGET.album);
+  const openVersionExceptions = async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('rules');
+    await utilityRulesActions.waitForReady();
+    await rules.listItems.filter({ hasText: 'Version exceptions' }).first().click();
+    await rules.ruleTitle.filter({ hasText: 'Version exceptions' }).waitFor({ state: 'visible', timeout: 60000 });
+  };
+  const showAlbum = async () => {
+    await galleryActions.goto(`/?surface=albums&q=${encodeURIComponent(VERSION_RULE_TARGET.artist)}`);
+    await galleryActions.waitForGalleryReady();
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add two same-name releases that share their tracks, so they group as versions', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        artist: VERSION_RULE_TARGET.artist,
+        album: VERSION_RULE_TARGET.album,
+        year: VERSION_RULE_TARGET.year,
+        trackTitles: ['Version Rule One', 'Version Rule Two'],
+        removeEmbeddedArtwork: true,
+        context,
+        managedAppLifecycle,
+      });
+      await fixture.createSiblingAlbum({
+        album: VERSION_RULE_TARGET.album,
+        folderName: VERSION_RULE_TARGET.remasterFolder,
+        year: VERSION_RULE_TARGET.remasterYear,
+        trackTitles: ['Version Rule One', 'Version Rule Two'],
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await expect(async () => {
+        await showAlbum();
+        // Both releases show as cards; the card's menu offers Separate release once they group as versions.
+        await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(VERSION_RULE_TARGET.album)).toHaveCount(2);
+        await galleryActions.openAlbumContextMenu(VERSION_RULE_TARGET.album);
+        await expect(menu).toContainText('Separate release', { timeout: 1000 });
+      }).toPass({ timeout: 60000, intervals: [500, 1000, 2000] });
+    });
+
+    await stepLogger.step('Separate release creates a version exception listed in Rules, truncated in its column', async () => {
+      await galleryActions.openAlbumContextMenu(VERSION_RULE_TARGET.album);
+      await menu.getByRole('button', { name: /^Separate release/ }).first().click();
+      await expect(page.getByText('Release separated. The rule is listed in Settings › Rules.')).toBeVisible();
+      await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(VERSION_RULE_TARGET.album)).toHaveCount(2);
+      await openVersionExceptions();
+      await expect(exceptionRow).toHaveCount(1);
+      // Owner (11-09): a long name is cut with an ellipsis inside its column instead of running under the Rule text.
+      const title = rules.versionExceptionAlbumTitle(exceptionRow);
+      const ruleCell = exceptionRow.getByText('Excluded from album version tabs', { exact: true });
+      const [titleBox, ruleBox] = await Promise.all([title.boundingBox(), ruleCell.boundingBox()]);
+      expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(ruleBox.x);
+      // parity-check: allow-read-only-measurement-evaluate -- the long title is clipped with an ellipsis
+      expect(await title.evaluate((node) => node.scrollWidth > node.clientWidth
+        && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);
+      await expect(title).toHaveAttribute('title', VERSION_RULE_TARGET.album);
+      await settingsModalAppBarActions.closeSettings();
+    });
+
+    // Owner (11-09): "I already returned them to be a version, so this rule should have been reverted and removed."
+    await stepLogger.step('Mark as a version again removes the exception from Rules', async () => {
+      await showAlbum();
+      await galleryActions.openAlbumContextMenu(VERSION_RULE_TARGET.album);
+      await menu.getByRole('button', { name: 'Mark as a version', exact: true }).click();
+      const albumCard = galleryActions.galleryPage.albumCard;
+      const dialog = albumCard.versionPickerDialog;
+      await expect(dialog).toBeVisible();
+      const other = albumCard.versionPickerTargets.first();
+      await expect(other).toBeVisible();
+      await other.click();
+      await albumCard.versionPickerSave.click();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText('Album marked as a version.')).toBeVisible();
+      await openVersionExceptions();
+      await expect(exceptionRow).toHaveCount(0);
+      await settingsModalAppBarActions.closeSettings();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
 const PUNCTUATION_BAND_TARGET = Object.freeze({
   artist: 'Fire',
   trackArtist: 'Fire & Ash',
   album: 'Watcher Punctuation Identity',
   year: 2007,
+});
+const DISC_SUBTITLE_TARGET = Object.freeze({
+  artist: 'Watcher Disc Name Artist',
+  album: 'Watcher Pirate Copies',
+  year: 2016,
+  trackTitles: ['Moscow Opener', 'Moscow Closer', 'Festival Opener', 'Festival Closer'],
+  discNumbers: [1, 1, 2, 2],
+  discSubtitles: ['Moscow Club 2014', 'Moscow Club 2014', 'V-ROX Festival 2015', 'V-ROX Festival 2015'],
 });
 const POSSESSIVE_PROJECT_TARGET = Object.freeze({
   artist: "Luca Turilli's Rhapsody",
@@ -119,38 +552,29 @@ const GROUPED_FEATURE_TARGET = Object.freeze({
   trackTitle: 'Grouped Feature Signal',
   trackArtist: 'Feature Credit Owner / Guest One / Guest Two / Guest One',
 });
-// A Various Artists tag names up to three real artists, so these need a fourth to stay a compilation.
-const COMPILATION_PERFORMERS = Object.freeze([
-  'Watcher Compilation Performer',
-  'Watcher Compilation Second Performer',
-  'Watcher Compilation Third Performer',
-]);
-const COMPILATION_TRACK_TITLES = Object.freeze([
-  'Featured Signal', 'Owner Signal', 'Third Signal', 'Fourth Signal',
-]);
 const FEATURED_OWNERSHIP_TARGETS = Object.freeze([
   Object.freeze({
     artist: 'Belle Stars',
     album: 'Rain Man',
     albumArtist: 'Various Artists',
-    trackArtists: ['Belle Stars', ...COMPILATION_PERFORMERS],
-    trackTitles: COMPILATION_TRACK_TITLES,
+    isCompilation: true,
+    trackArtists: ['Belle Stars', 'Watcher Compilation Performer'],
     year: 1988,
   }),
   Object.freeze({
     artist: 'Ben Del Maestro',
     album: 'The Lord Of The Rings: The Return Of The King',
     albumArtist: 'Various Artists',
-    trackArtists: ['Ben Del Maestro', ...COMPILATION_PERFORMERS],
-    trackTitles: COMPILATION_TRACK_TITLES,
+    isCompilation: true,
+    trackArtists: ['Ben Del Maestro', 'Watcher Compilation Performer'],
     year: 2003,
   }),
   Object.freeze({
     artist: 'Beny Moré',
     album: 'Dexter: Music From The Showtime Original Series',
     albumArtist: 'Various Artists',
-    trackArtists: ['Beny Moré', ...COMPILATION_PERFORMERS],
-    trackTitles: COMPILATION_TRACK_TITLES,
+    isCompilation: true,
+    trackArtists: ['Beny Moré', 'Watcher Compilation Performer'],
     year: 2007,
   }),
   Object.freeze({
@@ -158,9 +582,24 @@ const FEATURED_OWNERSHIP_TARGETS = Object.freeze([
     album: 'Hilda: Season 2 (Original Series Soundtrack)',
     albumArtist: 'Ryan Carlson',
     trackArtists: ['Bella Ramsey', 'RYAN CARLSON.'],
-    trackTitles: ['Featured Signal', 'Owner Signal'],
     year: 2020,
   }),
+]);
+
+const FEATURED_SECTION_ARTIST = 'Watcher Spirit Composer';
+const FEATURED_SECTION_TARGETS = Object.freeze([
+  { album: 'Watcher Spirit', folderName: 'Spirit Songs', year: 2002,
+    albumArtist: `Watcher Spirit Vocalist / ${FEATURED_SECTION_ARTIST}`,
+    trackArtists: ['Watcher Spirit Vocalist', FEATURED_SECTION_ARTIST] },
+  { album: 'Watcher Spirit', folderName: 'Spirit Score', year: 2002,
+    albumArtist: FEATURED_SECTION_ARTIST,
+    trackArtists: [FEATURED_SECTION_ARTIST, FEATURED_SECTION_ARTIST] },
+  { album: 'Watcher Later Guest Release', folderName: 'Later Guest', year: 2020,
+    albumArtist: 'Watcher Owner A & Watcher Owner B',
+    trackArtists: [FEATURED_SECTION_ARTIST, 'Watcher Owner A & Watcher Owner B'] },
+  { album: 'Watcher Earlier Guest Release', folderName: 'Earlier Guest', year: 1989,
+    albumArtist: 'Various Artists',
+    trackArtists: [FEATURED_SECTION_ARTIST, 'Watcher Guest Performer', 'Watcher Compilation Performer'] },
 ]);
 
 async function viewResponseHasAlbumTrackCount(response, albumName, expectedCount) {
@@ -247,6 +686,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
   test.setTimeout(240000);
   const latencySamples = [];
   let fixture;
+  let laterAlbum;
   let originalFailure;
   try {
     await stepLogger.step('Open the production gallery and record the current inventory revision', async () => {
@@ -264,7 +704,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
         year: 2001,
         trackTitles: ['Earlier Signal'],
       });
-      await fixture.createSiblingAlbum({
+      laterAlbum = await fixture.createSiblingAlbum({
         album: LATER_ALBUM,
         year: 2009,
         trackTitles: ['Later Signal'],
@@ -442,6 +882,27 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
       await galleryActions.waitForGalleryReady();
       await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(TARGET_ALBUM)).toHaveCount(0);
     });
+
+    // Owner rule (2026-11-08, corrected 2026-11-18): only New Arrivals removes an untouched deleted album
+    // by itself. These albums are in the Main Library, so after a confirmed removal the next deletion
+    // still reconciles live and leaves an "Album not found" card for the owner to confirm.
+    await stepLogger.step('Delete an untouched Main Library album after a removal and show its missing card live', async () => {
+      await searchToolbarActions.search(ARTIST, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(ARTIST);
+      await galleryActions.waitForAlbumVisible(LATER_ALBUM, { timeout: 60000 });
+      const previousRevision = (await libraryFilesystemWatcherActions.readStatus()).inventory_mutation_revision;
+      fs.rmSync(laterAlbum.albumDirectory, { recursive: true });
+      status = await libraryFilesystemWatcherActions.waitForRevisionAfter(previousRevision);
+      await expect(galleryActions.galleryPage.albumCard.artboxByAlbumName(LATER_ALBUM))
+        .toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
+      const alert = galleryActions.galleryPage.albumCard.missingAlertByAlbumName(LATER_ALBUM);
+      await alert.root.hover();
+      await expect(alert.text).toHaveText('Album not found');
+      await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(EARLIER_ALBUM)).toHaveCount(1);
+      await expect(appBarActions.appBar.errorToasts).toHaveCount(0);
+      const identity = await queryPersistedAlbumIdentity({ artist: ARTIST, album: LATER_ALBUM, year: 2009 });
+      expect(identity.album_ids).toHaveLength(1);
+    });
   } catch (error) {
     originalFailure = error;
   } finally {
@@ -491,14 +952,14 @@ test('FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity', {
     });
 
     await stepLogger.step('Expose one intact band identity and no punctuation fragment', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
-      await expect.poll(
-        () => navigationPanelActions.readSidebarArtistLabelCount(
+      // The library tree takes a new artist on its next full load, as a reload gives.
+      await expect.poll(async () => {
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        return navigationPanelActions.readSidebarArtistLabelCount(
           PUNCTUATION_BAND_TARGET.trackArtist,
-        ),
-        { timeout: 60000, intervals: [250, 500, 1000] },
-      ).toBe(1);
+        );
+      }, { timeout: 60000, intervals: [1000, 2000] }).toBe(1);
       expect(await navigationPanelActions.readSidebarArtistLabelCount('Ash')).toBe(0);
 
       await searchToolbarActions.search(PUNCTUATION_BAND_TARGET.trackArtist, {
@@ -524,6 +985,259 @@ test('FTC-SEARCH-NAV-029 watcher preserves punctuation-only band identity', {
   } catch (error) {
     originalFailure = error;
   } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+test('FTC-SEARCH-NAV-037 a CD name search finds its album and highlights that disc', {
+  tag: '@area:gallery-search',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  searchToolbarActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const { artist, album, year, trackTitles, discNumbers, discSubtitles } = DISC_SUBTITLE_TARGET;
+  const [firstDiscName, secondDiscName] = [discSubtitles[0], discSubtitles.at(-1)];
+  const rows = trackModalActions.trackModal.albumTrackTable.rows;
+
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add a two-CD album whose second CD has its own name', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      expect(status.scan_in_progress).toBe(false);
+      fixture = await createWatchedAlbumFixture({
+        artist, album, year, trackTitles, discNumbers, discSubtitles,
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    });
+
+    await stepLogger.step('An unrelated CD name does not find the album', async () => {
+      await searchToolbarActions.search('Tallinn Festival 2016', { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery('Tallinn Festival 2016');
+      await galleryActions.expectAlbumAbsentFromSettledGallery({ artist, album, query: 'Tallinn Festival 2016' });
+    });
+
+    await stepLogger.step('Search the second CD name and open the album it finds', async () => {
+      await searchToolbarActions.search(secondDiscName, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(secondDiscName);
+      await galleryActions.waitForAlbumVisible(album, { timeout: 60000 });
+      await galleryActions.clickAlbumDetailsByAlbumName(album);
+      await trackModalActions.waitForReady();
+    });
+
+    await stepLogger.step('Album Details names both CDs and highlights only the second CD tracks', async () => {
+      await expect(trackModalActions.trackModal.albumTrackTable.discHeadings).toHaveText([
+        `CD 1 • ${firstDiscName}`,
+        `CD 2 • ${secondDiscName}`,
+      ]);
+      await expect(rows).toHaveCount(trackTitles.length);
+      for (const [index, title] of trackTitles.entries()) {
+        await expect(trackModalActions.trackModal.trackTitleAt(index)).toContainText(title);
+        const row = expect(rows.nth(index));
+        await (discNumbers[index] === 2 ? row : row.not).toHaveAttribute('data-track-search-match', 'true');
+      }
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Owner (2026-11-24): with the second CD far below the first, Album Details opens on the CD the search matched.
+test('FTC-SEARCH-NAV-038 a CD name search opens Album Details scrolled to that CD', {
+  tag: '@area:gallery-search',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  searchToolbarActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  const album = 'Watcher Long First CD';
+  const firstDiscName = 'Moscow Club 2014';
+  const secondDiscName = 'V-ROX Festival 2015';
+  const firstDiscTitles = Array.from({ length: 30 }, (_, index) => `Moscow Song ${index + 1}`);
+  const secondDiscTitles = ['Festival Opener', 'Festival Second', 'Festival Closer'];
+  const trackTitles = [...firstDiscTitles, ...secondDiscTitles];
+  const discNumbers = trackTitles.map((_, index) => (index < firstDiscTitles.length ? 1 : 2));
+  const discSubtitles = discNumbers.map(disc => (disc === 1 ? firstDiscName : secondDiscName));
+  const { trackModal } = trackModalActions;
+
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add a two-CD album whose second CD starts below a 30-track first CD', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      expect(status.scan_in_progress).toBe(false);
+      fixture = await createWatchedAlbumFixture({
+        artist: 'Watcher Long Disc Artist', album, year: 2016, trackTitles, discNumbers, discSubtitles,
+        context, managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    });
+
+    await stepLogger.step('Search the second CD name and open the album it finds', async () => {
+      await searchToolbarActions.search(secondDiscName, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(secondDiscName);
+      await galleryActions.waitForAlbumVisible(album, { timeout: 60000 });
+      await galleryActions.clickAlbumDetailsByAlbumName(album);
+      await trackModalActions.waitForReady();
+      await expect(trackModal.trackRows).toHaveCount(trackTitles.length);
+    });
+
+    await stepLogger.step('Album Details shows the matched CD heading and its first matches, unobscured', async () => {
+      await expect(trackModal.header).toContainText(album);
+      await expect(trackModal.searchMatchDisc).toHaveCount(1);
+      // Settled: two reads 500 ms apart agree.
+      let placement;
+      await expect.poll(async () => {
+        const first = await trackModal.readSearchMatchDiscPlacement();
+        await page.waitForTimeout(500);
+        placement = await trackModal.readSearchMatchDiscPlacement();
+        return placement.scrollTop === first.scrollTop && placement.headingTop === first.headingTop;
+      }, { timeout: 10000 }).toBe(true);
+      expect(placement.headingText).toBe(`CD 2 • ${secondDiscName}`);
+      expect(placement.scrollTop).toBeGreaterThan(0);
+      expect(placement.headingTop).toBeGreaterThanOrEqual(placement.viewTop);
+      // The heading reaches the top of the track area unless the list ends first: a short last CD leaves the
+      // list scrolled to its end, with the heading and every match of that CD in view.
+      expect(Math.min(placement.headingTop - placement.viewTop, placement.maxScrollTop - placement.scrollTop))
+        .toBeLessThanOrEqual(1);
+      expect(placement.headingUncovered).toBe(true);
+      expect(placement.rows.map(row => row.title)).toEqual(secondDiscTitles.slice(0, 2));
+      for (const row of placement.rows) {
+        expect(row.top).toBeGreaterThan(placement.headingTop);
+        expect(row.bottom).toBeLessThanOrEqual(placement.viewBottom);
+        expect(row.uncovered).toBe(true);
+      }
+      await expect(trackModal.discHeaders.nth(1)).toBeInViewport({ ratio: 1 });
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Owner (2026-11-24): Re-scan answers in the Album Details alert and the answer stays there, for an album
+// still deleted, one whose drive cannot be reached, and one found again.
+test('FTC-LIBROOTS-021 Re-scan answers in the Album Details alert for each outcome', {
+  tag: '@area:album-details',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  searchToolbarActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform !== 'win32', 'The unreachable drive is a dangling Windows junction.');
+  test.setTimeout(300000);
+  const artist = 'Watcher Rescan Artist';
+  const album = 'Watcher Rescan Album';
+  const notFound = 'Album must have been deleted or moved out of the library. '
+    + 'Add it back to one of the library paths to see it in the app';
+  const unreachable = 'Still missing: its drive or network share cannot be reached.';
+  const found = 'Album found and restored.';
+  const { trackModal } = trackModalActions;
+  // The answer outlives the 3.6 s a toast showed it for.
+  const expectAnswerStays = async (alertMessage, text) => {
+    await expect(alertMessage).toHaveText(text, { timeout: 60000 });
+    await expect(trackModal.toastWithText(text)).toHaveCount(0);
+    await page.waitForTimeout(4500);
+    await expect(alertMessage).toHaveText(text);
+  };
+
+  // The folder moves to a stand-in drive outside the library; renaming that drive away unplugs it.
+  let fixture;
+  let drive;
+  let unpluggedDrive;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add an album, then move its folder out of the library', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      let status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        artist, album, year: 2011, context, managedAppLifecycle,
+      });
+      status = await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      drive = path.join(path.dirname(fixture.mediaRoot), `.watcher-rescan-drive-${process.pid}`);
+      unpluggedDrive = `${drive}-unplugged`;
+      fs.renameSync(fixture.albumDirectory, drive);
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await searchToolbarActions.search(artist, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(artist);
+      await expect(galleryActions.galleryPage.albumCard.artboxByAlbumName(album))
+        .toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
+    });
+
+    await stepLogger.step('Re-scan an album still gone: the alert says it must have been deleted or moved', async () => {
+      await galleryActions.clickAlbumDetailsByAlbumName(album);
+      await expect(trackModal.missingAlert).toContainText('Album details unavailable', { timeout: 60000 });
+      await trackModal.rescanMissingAlbumButton.click();
+      await expectAnswerStays(trackModal.missingAlertMessage, notFound);
+      await expect(trackModal.missingAlert).toContainText('Album details unavailable');
+      await expect(trackModal.rescanMissingAlbumButton).toBeEnabled();
+    });
+
+    await stepLogger.step('Re-scan with its drive unreachable: the alert says the drive cannot be reached', async () => {
+      // The album folder becomes a junction onto the drive, and the drive is unplugged.
+      fs.renameSync(drive, unpluggedDrive);
+      fs.symlinkSync(drive, fixture.albumDirectory, 'junction');
+      await trackModal.rescanMissingAlbumButton.click();
+      await expectAnswerStays(trackModal.missingAlertMessage, unreachable);
+      await expect(trackModal.rescanMissingAlbumButton).toBeEnabled();
+    });
+
+    await stepLogger.step('Re-scan once the drive is back: the alert says the album was found, and its tracks show', async () => {
+      // Plugging the drive back changes nothing the library watcher sees; only the Re-scan finds it.
+      fs.renameSync(unpluggedDrive, drive);
+      await trackModal.rescanMissingAlbumButton.click();
+      await expect(trackModal.rescanFoundAlert).toBeVisible({ timeout: 60000 });
+      await expectAnswerStays(trackModal.rescanFoundMessage, found);
+      await expect(trackModal.missingAlert).toHaveCount(0);
+      await expect(trackModal.trackRows).toHaveCount(2);
+      await expect(trackModal.header).toContainText(album);
+    });
+
+    await stepLogger.step('Closing Album Details clears the answer', async () => {
+      await trackModalActions.close();
+      await galleryActions.clickAlbumDetailsByAlbumName(album);
+      await expect(trackModal.trackRows).toHaveCount(2, { timeout: 15000 });
+      await expect(trackModal.rescanFoundAlert).toHaveCount(0);
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture && fs.lstatSync(fixture.albumDirectory, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      fs.unlinkSync(fixture.albumDirectory);
+    }
+    for (const folder of [drive, unpluggedDrive]) if (folder && fs.existsSync(folder)) fs.rmSync(folder, { recursive: true });
     if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
     else if (originalFailure) throw originalFailure;
   }
@@ -616,7 +1330,8 @@ test('FTC-SEARCH-NAV-030 watcher keeps possessive project identity separate from
   }
 });
 
-test("FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing display names", {
+for (const apostrophe of ["'", '\u2019']) {
+test(`FTC-SEARCH-NAV-032 watcher sorts I${apostrophe}m with Her before IZZ without changing display names`, {
   tag: '@area:gallery-search',
 }, async ({
   appBarActions,
@@ -630,7 +1345,11 @@ test("FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing 
   test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
   test.setTimeout(240000);
 
-  const expectedArtists = ARTIST_COLLATION_TARGETS.map(({ artist }) => artist);
+  const collationTargets = ARTIST_COLLATION_TARGETS.map(target => ({
+    ...target,
+    artist: target.artist === "I'm with Her" ? `I${apostrophe}m with Her` : target.artist,
+  }));
+  const expectedArtists = collationTargets.map(({ artist }) => artist);
   const targetArtists = new Set(expectedArtists);
   const readTargetOrder = async () => (await navigationPanelActions.readSidebarArtistNames())
     .filter((artist) => targetArtists.has(artist));
@@ -643,7 +1362,7 @@ test("FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing 
       const status = await libraryFilesystemWatcherActions.readStatus();
       expect(status.scan_in_progress).toBe(false);
 
-      const [initial, ...siblings] = ARTIST_COLLATION_TARGETS;
+      const [initial, ...siblings] = collationTargets;
       fixture = await createWatchedAlbumFixture({
         artist: initial.artist,
         trackArtist: initial.artist,
@@ -652,6 +1371,7 @@ test("FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing 
         year: initial.year,
         trackTitles: ['Collation Signal'],
         fixtureDirectory: 'watcher-artist-collation',
+        ...(apostrophe === '\u2019' ? { ownedDirectoryName: 'watcher-artist-collation-curly' } : {}),
         context,
         managedAppLifecycle,
       });
@@ -699,6 +1419,7 @@ test("FTC-SEARCH-NAV-032 watcher sorts I'm with Her before IZZ without changing 
     else if (originalFailure) throw originalFailure;
   }
 });
+}
 
 test('FTC-SEARCH-NAV-033 watcher projects one joint-credit release under both constituent artists', {
   tag: '@area:gallery-search',
@@ -967,9 +1688,10 @@ test('FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured O
         artist: 'Watcher Soundtracks',
         trackArtist: initial.artist,
         albumArtist: initial.albumArtist,
+        isCompilation: initial.isCompilation,
         album: initial.album,
         year: initial.year,
-        trackTitles: initial.trackTitles,
+        trackTitles: ['Featured Signal', 'Owner Signal'],
         trackArtists: initial.trackArtists,
         fixtureDirectory: 'watcher-featured-ownership',
         context,
@@ -980,9 +1702,16 @@ test('FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured O
           album: target.album,
           folderName: target.album.replaceAll(':', ' -'),
           year: target.year,
-          trackTitles: target.trackTitles,
+          trackTitles: ['Featured Signal', 'Owner Signal'],
           trackArtists: target.trackArtists,
           albumArtist: target.albumArtist,
+          isCompilation: target.isCompilation,
+        });
+      }
+      for (const target of FEATURED_SECTION_TARGETS) {
+        await fixture.createSiblingAlbum({
+          ...target,
+          trackTitles: ['Composer Signal', 'Release Owner Signal', 'Compilation Guest Signal'].slice(0, target.trackArtists.length),
         });
       }
       await libraryFilesystemWatcherActions.waitForRevisionAfter(
@@ -1000,7 +1729,7 @@ test('FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured O
             year: target.year,
           });
           return identity.track_counts;
-        }, { timeout: 60000, intervals: [250, 500, 1000] }).toEqual([target.trackTitles.length]);
+        }, { timeout: 60000, intervals: [250, 500, 1000] }).toEqual([2]);
       }
     });
 
@@ -1025,6 +1754,26 @@ test('FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured O
         galleryActions,
         navigationPanelActions,
       });
+    });
+
+    await stepLogger.step('Keep distinct Spirit releases owned and all guest releases under one chronological heading', async () => {
+      await navigationPanelActions.selectSidebarArtistByName(FEATURED_SECTION_ARTIST);
+      await navigationPanelActions.waitForSidebarSelection(FEATURED_SECTION_ARTIST);
+      await galleryActions.waitForArtistHeadings([FEATURED_SECTION_ARTIST]);
+      await galleryActions.waitForAlbumVisible('Watcher Spirit', 60000);
+      await galleryActions.waitForAlbumVisible('Watcher Later Guest Release', 60000);
+      await expect.poll(async () => {
+        const sections = await galleryActions.readArtistDiscographySections(FEATURED_SECTION_ARTIST);
+        return sections.map(({ title, albums }) => ({ title, names: albums.map(({ name }) => name) }));
+      }).toEqual([
+        { title: null, names: ['Watcher Spirit', 'Watcher Spirit'] },
+        { title: 'Featured On', names: ['Watcher Earlier Guest Release', 'Watcher Later Guest Release'] },
+      ]);
+      const [owned] = await galleryActions.readArtistDiscographySections(FEATURED_SECTION_ARTIST);
+      expect(new Set(owned.albums.map(({ key }) => key)).size).toBe(2);
+      expect(owned.albums.map(({ subtitle }) => subtitle).join('\n')).toContain(
+        `Watcher Spirit Vocalist / ${FEATURED_SECTION_ARTIST}`,
+      );
     });
 
     await stepLogger.step('Keep an album-title search under its selected track performer', async () => {
@@ -1204,6 +1953,305 @@ test('FTC-COVERS-033 watcher indexes a new album and applies one automatic cover
         discogs_detail_requests: 0,
         candidate_image_requests: 0,
       });
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+// Cyrillic read as cp1251 inside UTF-8: Problematic Files lists the album for its encoding.
+const WATCHER_PROBLEM_ALBUM = 'Watcher Р“Р°РјРјР° Live';
+
+test('FTC-UTIL-PROBLEMS-014 a watcher-found problem album appears in the open Problematic Files list without a reload', {
+  tag: '@area:problematic-files',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  settingsModalAppBarActions,
+  stepLogger,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  let fixture;
+  let originalFailure;
+  try {
+    let documentMarker;
+    let status;
+    await stepLogger.step('Open Problematic Files on the indexed list', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('problematic-files');
+      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+      expect((await utilityProblematicFilesActions.readCompleteListItems()).map((item) => item.title))
+        .not.toContain(WATCHER_PROBLEM_ALBUM);
+      // A reload starts a new document, and every document has its own time origin.
+      // parity-check: allow-read-only-measurement-evaluate -- proves the document is never reloaded
+      documentMarker = await page.evaluate(() => performance.timeOrigin);
+      status = await libraryFilesystemWatcherActions.readStatus();
+      expect(status.scan_in_progress).toBe(false);
+    });
+
+    await stepLogger.step('The watcher indexes a new album with garbled tags', async () => {
+      fixture = await createWatchedAlbumFixture({
+        artist: 'Watcher Problem Artist',
+        album: WATCHER_PROBLEM_ALBUM,
+        albumFolderName: 'Watcher Problem Live',
+        year: 2011,
+        ownedDirectoryName: 'watcher-problematic-live',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    });
+
+    await stepLogger.step('The open list shows it, with its reason, in place', async () => {
+      // The list is updating live while it is read; a walk that met a change reads again.
+      let listed = null;
+      await expect.poll(async () => {
+        const matches = (await utilityProblematicFilesActions.readCompleteListItems().catch(() => []))
+          .filter((item) => item.title === WATCHER_PROBLEM_ALBUM);
+        listed = matches[0] || null;
+        return matches.length;
+      }, {
+        timeout: 30000, intervals: [500, 1000, 2000],
+      }).toBe(1);
+      expect(listed.meta).toContain('Watcher Problem Artist');
+      const detail = await utilityProblematicFilesActions.selectAlbumByTitle(WATCHER_PROBLEM_ALBUM);
+      expect(detail.artist).toContain('Watcher Problem Artist');
+      expect(detail.problemReasons.length).toBeGreaterThan(0);
+      // parity-check: allow-read-only-measurement-evaluate -- same document, no reload
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentMarker);
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const RULE_GONE_ALBUM = 'Watcher Rule Gone Album';
+const LEGACY_RULE_FILE = '01 - Removed Before References.mp3';
+const GONE_LINE = (name) => `${name} is no longer in your library. This rule applies to nothing. Revert rule?`;
+
+// Owner (11-24): a rule whose file left the library says so and can be reverted. Two such rules: one made in
+// Problematic Files (its file was named, so its reference names it still), and one saved before track
+// references for a file since lost, which no reference ever named: it is keyed by its own id, never its path.
+test("FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)", {
+  tag: '@area:problematic-files',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  settingsModalAppBarActions,
+  stepLogger,
+  utilityProblematicFilesActions,
+  utilityRulesActions,
+  utilityTabBarActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  let fixture;
+  let originalFailure;
+  let excluded;
+  let legacyKey = '';
+  const readRules = async (names) => {
+    // Rules keeps what it read while the page is open: a new page reads it again from the server.
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('rules');
+    await utilityRulesActions.waitForReady();
+    await utilityRulesActions.openProblemExclusions();
+    const fileRows = (await utilityRulesActions.readProblemExclusionRows()).file;
+    const goneLines = await utilityRulesActions.readTargetGoneLines();
+    return Object.fromEntries(names.map((name) => [name, {
+      rows: fileRows.filter((row) => row.includes(name)),
+      goneLines: goneLines.filter((line) => line.includes(name)),
+    }]));
+  };
+  try {
+    await stepLogger.step('A rule saved before track references for a file the library has since lost', async () => {
+      // Its folder is the watcher fixture's own, which no file of the library has ever been in.
+      const legacyPath = path.join(resolveWatcherFixtureMediaRoot(),
+        'cases', 'watcher-rule-gone', 'Legacy Rule Artist', 'Legacy Rule Album', LEGACY_RULE_FILE);
+      legacyKey = `${legacyPath}::problem-file::invalid-track-number`;
+      await stageLegacyIgnoredRepairRule(legacyKey);
+    });
+
+    await stepLogger.step('The watcher indexes an album with one invalid track number', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      expect(status.scan_in_progress).toBe(false);
+      fixture = await createWatchedAlbumFixture({
+        artist: 'Watcher Rule Gone Artist',
+        album: RULE_GONE_ALBUM,
+        year: 2012,
+        trackTitles: ['Watcher Rule Gone Signal', 'Watcher Rule Kept Signal'],
+        trackNumbers: ['A', 2],
+        ownedDirectoryName: 'watcher-rule-gone',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+    });
+
+    await stepLogger.step('Problematic Files excludes that file\'s problem', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('problematic-files');
+      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+      await utilityProblematicFilesActions.selectAlbumByTitle(RULE_GONE_ALBUM);
+      const rows = await utilityProblematicFilesActions.readDetectedTrackRows();
+      const withProblems = rows.filter((row) => row.reasons.length);
+      expect(withProblems.map(({ filename }) => filename), 'the file with the invalid number has a file problem')
+        .toEqual([fixture.tracks[0].filename]);
+      [excluded] = withProblems;
+      await utilityProblematicFilesActions.selectFileProblem(excluded.filename, excluded.reasons[0]);
+      await utilityProblematicFilesActions.openExclusionConfirmation();
+      await utilityProblematicFilesActions.confirmExclusion();
+      const ruled = (await readRules([excluded.filename]))[excluded.filename];
+      expect(ruled.rows).toHaveLength(1);
+      expect(ruled.goneLines, 'the file is still in the library').toEqual([]);
+      expect((await utilityRulesActions.readExclusionRowLook(excluded.filename)).target.ariaDisabled,
+        'a rule whose file is in the library is not inactive').toBeNull();
+    });
+
+    await stepLogger.step('The file leaves the library', async () => {
+      const previous = (await libraryFilesystemWatcherActions.readStatus()).inventory_mutation_revision;
+      fixture.deleteTrack(0);
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(previous);
+    });
+
+    await stepLogger.step('Rules shows both rules by their file names, says their files are gone, and names no folder', async () => {
+      let rules;
+      await expect.poll(async () => {
+        rules = await readRules([excluded.filename, LEGACY_RULE_FILE]);
+        return [rules[excluded.filename].goneLines, rules[LEGACY_RULE_FILE].goneLines];
+      }, { timeout: 30000, intervals: [500, 1000, 2000] })
+        .toEqual([[GONE_LINE(excluded.filename)], [GONE_LINE(LEGACY_RULE_FILE)]]);
+      for (const name of [excluded.filename, LEGACY_RULE_FILE]) {
+        expect(rules[name].rows, name).toHaveLength(1);
+        expect(rules[name].rows[0]).not.toContain(fixture.mediaRoot);
+      }
+      expect(rules[excluded.filename].rows[0]).toContain(excluded.reasons[0]);
+      for (const name of [excluded.filename, LEGACY_RULE_FILE]) {
+        // Owner (12-03): the row looks disabled, as shared disabled controls do; Revert rule stays enabled and as ever.
+        const look = await utilityRulesActions.readExclusionRowLook(name);
+        expect(look, name).toEqual({
+          target: { ariaDisabled: 'true', opacity: '0.38' },
+          reason: { ariaDisabled: 'true', opacity: '0.38' },
+          action: { ariaDisabled: null, opacity: '1' },
+          revertEnabled: true,
+          revertAriaDisabled: null,
+        });
+      }
+    });
+
+    await stepLogger.step('Revert rule removes each, and they stay gone when Rules is read again', async () => {
+      await utilityRulesActions.revertRuleContaining(LEGACY_RULE_FILE);
+      await utilityRulesActions.revertRuleContaining(excluded.filename);
+      const empty = { rows: [], goneLines: [] };
+      expect(await readRules([excluded.filename, LEGACY_RULE_FILE]))
+        .toEqual({ [excluded.filename]: empty, [LEGACY_RULE_FILE]: empty });
+      legacyKey = '';
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    // A legacy rule left behind fails the test, beside any failure the scenario already had.
+    if (legacyKey) {
+      try {
+        await removeLegacyIgnoredRepairRule(legacyKey);
+      } catch (cleanupFailure) {
+        originalFailure = originalFailure
+          ? new AggregateError([originalFailure, cleanupFailure], 'Rules scenario and legacy rule cleanup failed.')
+          : cleanupFailure;
+      }
+    }
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+const YEAR_IDENTITY_TARGET = Object.freeze({
+  artist: 'Watcher Year Identity Artist',
+  album: 'Watcher Year Identity Album',
+  year: 2006,
+});
+
+// Owner-approved 2026-11-29 (REC-001 / S-ROOT-2): when an external tag editor drops the year from one
+// file, the watcher keeps the album as one card with its established year and never shows a second,
+// yearless card.
+test('FTC-LIBROOTS-025 a retag that drops one file year keeps one album card with its year', {
+  tag: '@area:album-details',
+}, async ({
+  context,
+  galleryActions,
+  libraryFilesystemWatcherActions,
+  managedAppLifecycle,
+  page,
+  searchToolbarActions,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(240000);
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('The watcher indexes a two-track album with one year', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      fixture = await createWatchedAlbumFixture({
+        ...YEAR_IDENTITY_TARGET,
+        fixtureDirectory: 'watcher-year-identity',
+        context,
+        managedAppLifecycle,
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await searchToolbarActions.search(YEAR_IDENTITY_TARGET.artist, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(YEAR_IDENTITY_TARGET.artist);
+      await galleryActions.waitForAlbumVisible(YEAR_IDENTITY_TARGET.album, { timeout: 60000 });
+      expect(await galleryActions.readAlbumYearByName(YEAR_IDENTITY_TARGET.album)).toBe('2006');
+    });
+
+    await stepLogger.step('Dropping the year from one file keeps one card, with its year and both tracks', async () => {
+      const { albumCard } = galleryActions.galleryPage;
+      const recording = await recordAlbumCardFrames(albumCard, YEAR_IDENTITY_TARGET.album);
+      let frames;
+      try {
+        const { inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus();
+        await fixture.retagTrackYear(0, '');
+        await libraryFilesystemWatcherActions.waitForRevisionAfter(revision);
+        await expect(albumCard.trackCountByAlbumName(YEAR_IDENTITY_TARGET.album)).toHaveText('2 tracks', { timeout: 15000 });
+      } finally {
+        frames = await recording.finish();
+      }
+      expect(frames.some((frame) => frame.cards === 1)).toBe(true);
+      expect(frames.filter((frame) => frame.cards > 1)).toEqual([]);
+      expect(await galleryActions.readAlbumYearByName(YEAR_IDENTITY_TARGET.album)).toBe('2006');
+      await page.reload();
+      await galleryActions.waitForGalleryReady();
+      await searchToolbarActions.search(YEAR_IDENTITY_TARGET.artist, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(YEAR_IDENTITY_TARGET.artist);
+      await expect(albumCard.cardByAlbumName(YEAR_IDENTITY_TARGET.album)).toHaveCount(1, { timeout: 60000 });
+      expect(await galleryActions.readAlbumYearByName(YEAR_IDENTITY_TARGET.album)).toBe('2006');
+      await galleryActions.clickAlbumDetailsByAlbumName(YEAR_IDENTITY_TARGET.album);
+      await trackModalActions.waitForReady();
+      await expect(trackModalActions.trackModal.trackRows).toHaveCount(2);
+      await trackModalActions.close();
     });
   } catch (error) {
     originalFailure = error;

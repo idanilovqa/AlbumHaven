@@ -260,3 +260,21 @@ require('node:test')('Settings disclosure and its icon remain usable on the firs
     assert.equal(context.state.ui.suppressClickSequenceUntil, 0);
   }
 });
+
+require('node:test')('library-hosted Settings act on the first tap after app refocus, like standalone Settings', () => {
+  const { context } = loadHelpers();
+  const host = new FakeElement('main', { classes: ['settings-host', 'settings-shell'], dataset: { settingsHost: '' } });
+  const toggle = host.appendChild(new FakeElement('button', { classes: ['mobile-bar-action'], dataset: { settingsNavToggle: '1' } }));
+  const icon = toggle.appendChild(new FakeElement('svg'));
+  const navLink = host.appendChild(new FakeElement('a', { classes: ['settings-nav-item', 'navigation-tree-item'] }));
+  for (const target of [toggle, icon, navLink]) {
+    context.armViewportRefocusSuppression();
+    const pointer = createEvent(target);
+    assert.equal(context.suppressRefocusViewportInteraction(pointer), false);
+    assert.equal(pointer.prevented, false);
+    const click = createEvent(target);
+    assert.equal(context.suppressRefocusViewportClick(click), false);
+    assert.equal(click.prevented, false);
+    assert.equal(context.state.ui.suppressNextViewportClick, false);
+  }
+});

@@ -76,35 +76,37 @@ async function readJoinPixels(page) {
   }, imageBytes.toString('base64'));
 }
 
-async function assertMobileRowMenuContinuity(browser) {
-  for (const deviceScaleFactor of [1.25, 1.75, 2.625]) {
-    // Native scaling also exercises device-rounded CSS border widths; context
-    // emulation alone changes image density but misses the reported edge step.
-    const executablePath = String(process.env.PLAYWRIGHT_CHROME_EXECUTABLE || '').trim();
-    const nativeBrowser = await browser.browserType().launch({
-      headless: true,
-      ...(executablePath ? { executablePath } : { channel: 'chrome' }),
-      args: [`--force-device-scale-factor=${deviceScaleFactor}`],
-    });
-    try {
-      const context = await nativeBrowser.newContext({ viewport: { width: 412, height: 830 },
-        deviceScaleFactor, isMobile: true, hasTouch: true });
-      for (const dark of [false, true]) for (const above of [false, true]) {
-        const page = await context.newPage();
-        try {
-          await mountMobileRowMenu(page, { above, dark });
-          const pixels = await readJoinPixels(page);
-          const label = `scale=${deviceScaleFactor}, dark=${dark}, above=${above}`;
-          expect(pixels.leftGap, `left edge continuity: ${label}`).toEqual(pixels.leftButton);
-          expect(pixels.rightGap, `right edge continuity: ${label}`).toEqual(pixels.rightButton);
-          expect(pixels.join, `no horizontal seam: ${label}`).toEqual(pixels.join.map(() => pixels.fill));
-          await page.keyboard.press('Escape');
-          await expect(page.getByRole('menu')).toBeHidden();
-          await expect(page.getByRole('button', { name: 'Actions for fixture user' })).toBeFocused();
-        } finally { await page.close(); }
-      }
-    } finally { await nativeBrowser.close(); }
-  }
+const MOBILE_ROW_MENU_SCALES = [1.25, 1.75, 2.625];
+
+// One native-scaled browser per call: each scale is its own test, so one slow Chrome launch or
+// close on a CI runner cannot exhaust a single test's time for all three.
+async function assertMobileRowMenuContinuity(browser, deviceScaleFactor) {
+  // Native scaling also exercises device-rounded CSS border widths; context
+  // emulation alone changes image density but misses the reported edge step.
+  const executablePath = String(process.env.PLAYWRIGHT_CHROME_EXECUTABLE || '').trim();
+  const nativeBrowser = await browser.browserType().launch({
+    headless: true,
+    ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+    args: [`--force-device-scale-factor=${deviceScaleFactor}`],
+  });
+  try {
+    const context = await nativeBrowser.newContext({ viewport: { width: 412, height: 830 },
+      deviceScaleFactor, isMobile: true, hasTouch: true });
+    for (const dark of [false, true]) for (const above of [false, true]) {
+      const page = await context.newPage();
+      try {
+        await mountMobileRowMenu(page, { above, dark });
+        const pixels = await readJoinPixels(page);
+        const label = `scale=${deviceScaleFactor}, dark=${dark}, above=${above}`;
+        expect(pixels.leftGap, `left edge continuity: ${label}`).toEqual(pixels.leftButton);
+        expect(pixels.rightGap, `right edge continuity: ${label}`).toEqual(pixels.rightButton);
+        expect(pixels.join, `no horizontal seam: ${label}`).toEqual(pixels.join.map(() => pixels.fill));
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toBeHidden();
+        await expect(page.getByRole('button', { name: 'Actions for fixture user' })).toBeFocused();
+      } finally { await page.close(); }
+    }
+  } finally { await nativeBrowser.close(); }
 }
 
-module.exports = { assertMobileRowMenuContinuity };
+module.exports = { MOBILE_ROW_MENU_SCALES, assertMobileRowMenuContinuity };

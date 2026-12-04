@@ -1699,6 +1699,14 @@ function handleTrackModalCoverImageLoad(imageElement) {
   if (visual instanceof HTMLElement) {
     visual.classList.remove('is-loading');
   }
+  // Shown at the display tier, the album's own local cover then sharpens on a dense screen.
+  const album = state.modalReleases?.[state.modalReleaseIndex] || null;
+  if (album && typeof sharpenAlbumDetailsCover === 'function'
+      && String(album.cover_ref || '').trim() === imageElement.getAttribute('data-cover-ref')) {
+    void sharpenAlbumDetailsCover(imageElement, album, () => imageElement.isConnected
+      && document.querySelector('#track-modal-cover .track-modal-cover-visual img') === imageElement
+      && state.modalReleases?.[state.modalReleaseIndex] === album);
+  }
 }
 
 const trackModalCoverRenderTokens = new WeakMap();
@@ -1718,9 +1726,10 @@ function isCoverDecodedOnPage(coverSrc) {
   ));
 }
 
-// A changed cover never blanks the one on screen. One already decoded on the page, such as the
-// cover just picked in Cover Look Up, takes its place at once; any other loads and decodes off
-// the page first. One that cannot decode goes through the ordinary visible load, which owns the
+// A changed cover never blanks the one on screen: it loads and decodes off the page first. One
+// already decoded on the page, such as the cover just picked in Cover Look Up, needs no second
+// load, but its new element still decodes before the swap, since its src completes only in a
+// later task. One that cannot decode goes through the ordinary visible load, which owns the
 // retry, remote fallback and placeholder.
 async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtml, ownsSwap, ownsModalCover) {
   const createVisual = () => {
@@ -1733,9 +1742,17 @@ async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtm
     const next = createVisual();
     next.image.setAttribute('data-production-cover-src', coverSrc);
     next.image.setAttribute('src', coverSrc);
-    shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
-    if (next.image.complete && next.image.naturalWidth > 0) handleTrackModalCoverImageLoad(next.image);
-    return;
+    try {
+      if (typeof next.image.decode === 'function') await next.image.decode();
+    } catch (_error) {
+      // Not decodable after all: the off-page load below decides.
+    }
+    if (!ownsSwap()) return;
+    if (next.image.complete && next.image.naturalWidth > 0) {
+      handleTrackModalCoverImageLoad(next.image);
+      shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
+      return;
+    }
   }
   const replacement = createVisual();
   let decoded = false;

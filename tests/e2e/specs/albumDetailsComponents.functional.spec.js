@@ -563,3 +563,48 @@ test('FTC-ALBUM-DETAILS-020 preserves search, hover, playback, and reduced-motio
     expect(await table.readRunningAnimationCount()).toBe(0);
   });
 });
+
+// After an Android update the new app loads the page Update was pressed on from its address alone:
+// cookies and local storage remain, but none of the old page's history or session storage.
+test('FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page', { tag: '@area:album-details' }, async ({
+  freshBrowserSession,
+  galleryActions,
+  navigationPanelActions,
+  page,
+  searchToolbarActions,
+  trackModalActions,
+}) => {
+  // Found by search, as the other cases here do: an earlier case of the shard may leave the gallery
+  // on another artist, and only cards near the view are rendered.
+  await galleryActions.goto('/?surface=albums');
+  await navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+  await galleryActions.waitForGalleryReady();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await new MobileLayoutPage(page).search(MULTI_DISC_ALBUM);
+  await searchToolbarActions.waitForQuery(MULTI_DISC_ALBUM);
+  await galleryActions.waitForAlbumVisible(MULTI_DISC_ALBUM);
+  await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
+  await trackModalActions.waitForReady();
+  const opened = new MobileLayoutPage(page);
+  await expect(opened.albumPage).toBeVisible();
+  await expect(opened.pageTitle).toHaveText(MULTI_DISC_ALBUM);
+  const trackCount = await opened.albumRows.count();
+  expect(trackCount).toBeGreaterThan(0);
+  const kept = new URL(page.url());
+  expect(kept.searchParams.get('mobile_page')).toBe('album');
+  const album = kept.searchParams.get('mobile_album');
+  expect(album).toBeTruthy();
+
+  // A new tab of the same browser context: its cookies and local storage, none of this tab's history.
+  const { page: fresh } = await freshBrowserSession.create({ tabOf: { context: page.context() } });
+  await fresh.setViewportSize({ width: 390, height: 844 });
+  await fresh.goto(kept.toString());
+  const reopened = new MobileLayoutPage(fresh);
+  await expect(reopened.albumPage).toBeVisible();
+  await expect(reopened.pageTitle).toHaveText(MULTI_DISC_ALBUM);
+  await expect(reopened.trackTable).toBeVisible();
+  await expect(reopened.albumRows).toHaveCount(trackCount);
+  const address = new URL(fresh.url());
+  expect(address.searchParams.get('mobile_page')).toBe('album');
+  expect(address.searchParams.get('mobile_album')).toBe(album);
+});

@@ -168,7 +168,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     private var mainFrameFailed = false
-    /** The page an in-app update kept is loading; it is let go once it shows. */
+    /** The page an in-app update kept is loading; its window (UpdatePageWindow) starts once it shows. */
     private var showingUpdatePage = false
     private var incompatibleWeb = false
     private var sandboxProbePending = false
@@ -242,7 +242,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         }
         if (origin != null) siteOrigin = origin
         // A saved page wins; after an in-app update, the page Update was pressed on.
-        val updatePage = preferences.updatePage
+        val updatePage = preferences.updatePage(System.currentTimeMillis())
         showingUpdatePage = updatePage != null
         val startUrl = origin?.let {
             if (savedInstanceState != null || updatePage == null) {
@@ -868,7 +868,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             hideLastScreen()
             if (showingUpdatePage && !mainFrameFailed) {
                 showingUpdatePage = false
-                preferences.clearUpdatePage()
+                preferences.updatePageShown(System.currentTimeMillis())
             }
             if (!mainFrameFailed && !incompatibleWeb && !recovery.choosingSandbox) recovery.hide()
         }
@@ -876,6 +876,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         // Also follows the history the page pushes, which is where the web app keeps its view.
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             page.visited(url, siteOrigin)
+            page.url?.let { preferences.followUpdatePage(it, System.currentTimeMillis()) }
         }
 
         override fun onPageFinished(view: WebView, url: String) {

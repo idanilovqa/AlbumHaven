@@ -1421,6 +1421,83 @@ test('stale navigation and close-like invalidation during decode cannot reveal a
   );
 }
 
+// Album Details draws its cover at 228-288 CSS px on desktop and the screen's width on a phone; at a
+// phone's density the 480 display variant is enlarged two to three times, so that cover takes 1000.
+test('Album Details asks for the 1000 cover only where the 480 one would be enlarged', () => {
+  const { context } = loadHelper();
+  const album = { cover_ref: 'C:/covers/front.jpg', cover_revision: 'a'.repeat(64) };
+  const sharp = context.buildAlbumDetailsSharpCoverUrl(album, 390, 3);
+  assert.equal(new URL(sharp, 'http://test').searchParams.get('size'), '1000');
+  assert.equal(new URL(sharp, 'http://test').searchParams.get('v'), 'a'.repeat(64));
+  assert.equal(context.buildAlbumDetailsSharpCoverUrl(album, 288, 1.5), '', '432 device px: 480 is enough');
+  assert.equal(context.buildAlbumDetailsSharpCoverUrl(album, 288, 2) !== '', true, '576 device px');
+  assert.equal(
+    context.buildAlbumDetailsSharpCoverUrl({ remote_cover_url: 'https://example.test/front.jpg' }, 390, 3),
+    '',
+    'a remote cover has no local tiers',
+  );
+});
+
+test('at a phone density Album Details gets 1000 while the gallery stays 480, and at density 1 both stay 480', () => {
+  const { context } = loadHelper();
+  context.devicePixelRatio = 3;
+  const album = { cover_ref: 'C:/covers/front.jpg', cover_revision: 'c'.repeat(64) };
+  const size = (url) => new URL(url, 'http://test').searchParams.get('size');
+
+  assert.equal(size(context.buildAlbumDisplayCoverUrl(album)), '480', 'gallery tiles never take the larger tier');
+  assert.equal(size(context.buildAlbumDetailsSharpCoverUrl(album, 390, 3)), '1000');
+  assert.equal(context.buildAlbumDetailsSharpCoverUrl(album, 390, 1), '', 'density 1: Album Details keeps 480');
+});
+
+function sharpenCase({ drawnWidth = 390, density = 3, decodes = true, stillShown = () => true, sharpAlready = '' } = {}) {
+  const { context } = loadHelper();
+  const album = { cover_ref: 'C:/covers/front.jpg', cover_revision: 'b'.repeat(64) };
+  const attributes = new Map(sharpAlready ? [['data-sharp-cover-src', sharpAlready]] : []);
+  const image = {
+    src: '/cover/front?size=480',
+    getBoundingClientRect: () => ({ width: drawnWidth }),
+    getAttribute: (name) => attributes.get(name) ?? null,
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+  };
+  const loads = [];
+  const createImage = () => {
+    const loader = { src: '', decode: () => (decodes ? Promise.resolve() : Promise.reject(new Error('EncodingError'))) };
+    loads.push(loader);
+    return loader;
+  };
+  const done = context.sharpenAlbumDetailsCover(image, album, stillShown, { devicePixelRatio: density, createImage });
+  return { context, image, loads, done, attributes };
+}
+
+test('a shown Album Details cover takes the 1000 tier once it has decoded off the page', async () => {
+  const { image, loads, done, attributes } = sharpenCase();
+  await done;
+  assert.equal(loads.length, 1);
+  assert.equal(new URL(loads[0].src, 'http://test').searchParams.get('size'), '1000');
+  assert.equal(image.src, loads[0].src, 'the shown image swaps to the decoded tier, never to one still loading');
+  assert.equal(attributes.get('data-sharp-cover-src'), loads[0].src);
+});
+
+test('the sharp tier is not loaded where 480 suffices, nor again, and never lands on a cover that moved on', async () => {
+  const desktop = sharpenCase({ drawnWidth: 288, density: 1.5 });
+  await desktop.done;
+  assert.equal(desktop.loads.length, 0);
+
+  const first = sharpenCase();
+  await first.done;
+  const again = sharpenCase({ sharpAlready: first.loads[0].src });
+  await again.done;
+  assert.equal(again.loads.length, 0, 'its own load after the swap asks for nothing more');
+
+  const replaced = sharpenCase({ stillShown: () => false });
+  await replaced.done;
+  assert.equal(replaced.image.src, '/cover/front?size=480');
+
+  const failed = sharpenCase({ decodes: false });
+  await failed.done;
+  assert.equal(failed.image.src, '/cover/front?size=480', 'a tier that cannot decode leaves the shown cover');
+});
+
 test('buildCoverUrl keeps one server process cover identity stable across browser epochs', () => {
   const buildUrlForProcess = (coverCacheToken, now) => {
     const { context } = loadHelper();

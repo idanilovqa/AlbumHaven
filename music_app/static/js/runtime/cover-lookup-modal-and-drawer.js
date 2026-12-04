@@ -1741,7 +1741,38 @@ function syncCoverLookupDrawerWindowMembership(body, detached) {
   });
 }
 
+// A task card the keyboard is on keeps focus through a re-render: replacing the card's markup, or
+// detaching it while the list is rebuilt, would leave focus on the page itself.
+function captureCoverLookupDrawerFocus(body) {
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!active || active === body || !body?.contains?.(active)) return null;
+  const opener = active.closest?.('.cover-lookup-task-card')?.querySelector?.('[data-open-cover-lookup-task]');
+  const taskId = String(opener?.getAttribute?.('data-open-cover-lookup-task') || '');
+  if (!taskId) return null;
+  const control = active.getAttributeNames?.().find((name) => name.startsWith('data-')) || '';
+  return { element: active, taskId, control };
+}
+
+function restoreCoverLookupDrawerFocus(body, focus) {
+  const active = document.activeElement;
+  // Only focus the render took: anywhere the user moved it since is theirs.
+  if (!focus || active === focus.element || (active && active !== document.body)) return;
+  const card = Array.from(body.querySelectorAll?.('[data-open-cover-lookup-task]') || [])
+    .find((element) => element.getAttribute?.('data-open-cover-lookup-task') === focus.taskId)
+    ?.closest?.('.cover-lookup-task-card');
+  const target = body.contains?.(focus.element)
+    ? focus.element
+    : (focus.control ? card?.querySelector?.(`[${focus.control}]`) : null);
+  target?.focus?.({ preventScroll: true });
+}
+
 function replaceCoverLookupDrawerMarkup(body, markup, taskIds = []) {
+  const focus = captureCoverLookupDrawerFocus(body);
+  rebuildCoverLookupDrawerMarkup(body, markup, taskIds);
+  restoreCoverLookupDrawerFocus(body, focus);
+}
+
+function rebuildCoverLookupDrawerMarkup(body, markup, taskIds = []) {
   const targetedTaskIds = new Set((Array.isArray(taskIds) ? taskIds : [])
     .map((taskId) => String(taskId || '').trim())
     .filter(Boolean));

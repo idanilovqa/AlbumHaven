@@ -3396,12 +3396,27 @@ function clearBrowserTimeout(timeoutId) {
   return true;
 }
 
+let browserAnimationFrameDepth = 0;
+
 function scheduleBrowserAnimationFrame(callback) {
   if (typeof window?.requestAnimationFrame === 'function') {
-    return window.requestAnimationFrame(callback);
+    return window.requestAnimationFrame((timestamp) => {
+      browserAnimationFrameDepth += 1;
+      try {
+        return callback(timestamp);
+      } finally {
+        browserAnimationFrameDepth -= 1;
+      }
+    });
   }
   if (typeof callback === 'function') callback();
   return 0;
+}
+
+// True inside a frame callback scheduled above. A layout read there costs nothing extra, because
+// the browser lays the page out for that frame's paint anyway; outside a frame it forces one.
+function isInBrowserAnimationFrame() {
+  return browserAnimationFrameDepth > 0;
 }
 
 function cancelBrowserAnimationFrame(frameId) {
@@ -8233,8 +8248,12 @@ function observeArtistFamilyPanelBounds({ panel, player } = {}) {
     const bottom = overlapsPanel ? Math.max(0, viewportHeight - Number(playerBounds.top || 0)) : 0;
     panel.style.bottom = `${Math.round(bottom)}px`;
   };
-  update();
-  if (typeof ResizeObserver !== 'function') return { disconnect() {}, refresh: update };
+  if (typeof ResizeObserver !== 'function') {
+    update();
+    return { disconnect() {}, refresh: update };
+  }
+  // observe() delivers a first measurement after the next layout and before paint, so start-up
+  // does not force a layout of the whole page here.
   const observer = new ResizeObserver(update);
   observer.observe(player);
   return { disconnect: () => observer.disconnect(), refresh: update };
@@ -25654,8 +25673,12 @@ async function fetchAndRender(url, push = true, options = {}) {
   let apiUrl = url.startsWith('/view-data') || url.startsWith('/home-data')
     ? url
     : buildApiUrl(parseBrowserUrlState(url));
-  const galleryScrollTop = Number(document.getElementById('albums-scroll')?.scrollTop || 0);
-  const rootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions)
+  // Reading scrollTop forces a layout, so only a root window refresh, which needs it, reads it.
+  const refreshesRootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions);
+  const galleryScrollTop = refreshesRootWindow
+    ? Number(document.getElementById('albums-scroll')?.scrollTop || 0)
+    : 0;
+  const rootWindow = refreshesRootWindow
     ? rootGalleryViewportArtists(
       state.view.artist_groups,
       typeof virtualGrid === 'undefined' ? null : virtualGrid?.captureScrollAnchor?.(),
@@ -54511,6 +54534,7 @@ class VirtualArtistGrid {
     this._measureRaf = null;
     this._scrollRestoreRaf = null;
     this._stabilizeRaf = null;
+    this._primeVisibleCoversRaf = 0;
     this._albumDetailPrewarmRaf = 0;
     this._albumDetailPrewarmTimeout = 0;
     this._albumDetailPrewarmGeneration = 0;
@@ -54677,6 +54701,10 @@ class VirtualArtistGrid {
     if (this._measureRaf) {
       cancelBrowserAnimationFrame(this._measureRaf);
       this._measureRaf = null;
+    }
+    if (this._primeVisibleCoversRaf) {
+      cancelBrowserAnimationFrame(this._primeVisibleCoversRaf);
+      this._primeVisibleCoversRaf = 0;
     }
     this.cancelVisibleAlbumDetailPrewarm();
     if (this._measureTimeout) {
@@ -55126,7 +55154,7 @@ class VirtualArtistGrid {
         scrollLeft: preservedAbsoluteScroll.scrollLeft,
         scrollTop: preservedAbsoluteScroll.scrollTop,
       };
-      this.primeVisibleCoverImages();
+      this.schedulePrimeVisibleCoverImages();
     };
     restoreScroll();
     this._scrollRestoreRaf = scheduleBrowserAnimationFrame(() => {
@@ -55385,7 +55413,7 @@ class VirtualArtistGrid {
         if (renderGeneration !== this._renderGeneration) return;
         this.applyScrollAnchorVisualPhase(0);
         this.scrollEl.scrollTop = 0;
-        this.primeVisibleCoverImages();
+        this.schedulePrimeVisibleCoverImages();
       };
       resetScroll();
       scheduleSettledScrollRestore(resetScroll);
@@ -55414,7 +55442,7 @@ class VirtualArtistGrid {
             scrollTop: Number(this.scrollEl.scrollTop || 0),
           };
         }
-        this.primeVisibleCoverImages();
+        this.schedulePrimeVisibleCoverImages();
       };
       restoreScroll();
       scheduleSettledScrollRestore(restoreScroll);
@@ -56236,7 +56264,7 @@ class VirtualArtistGrid {
       galleryCoverLoadScheduler.pruneObsoleteConsumerTasks(this._coverLoadGeneration);
     }
     this.scheduleSelectedFamilyCoverPrefetch();
-    this.primeVisibleCoverImages();
+    this.schedulePrimeVisibleCoverImages();
     this.scheduleMeasureRows(force);
     const completedRender = {
       bottomSpacerHeight: bottomHeight,
@@ -56267,6 +56295,21 @@ class VirtualArtistGrid {
     this.diagnostics.latestRender = completedRender;
     this.recordDiagnosticEvent('render-completed', completedRender);
     this.scheduleVisibleAlbumDetailPrewarm(rangeKey, viewportTop);
+  }
+
+  // Finding the covers on screen reads layout. Inside a frame that read is the frame's own layout;
+  // outside one, as during start-up, it would force an extra layout of the whole page right after
+  // a render or scroll write, so it waits for the next frame instead.
+  schedulePrimeVisibleCoverImages() {
+    if (typeof isInBrowserAnimationFrame === 'function' && isInBrowserAnimationFrame()) {
+      this.primeVisibleCoverImages();
+      return;
+    }
+    if (this._primeVisibleCoversRaf) return;
+    this._primeVisibleCoversRaf = scheduleBrowserAnimationFrame(() => {
+      this._primeVisibleCoversRaf = 0;
+      this.primeVisibleCoverImages();
+    });
   }
 
   primeVisibleCoverImages() {
@@ -56782,7 +56825,7 @@ class VirtualArtistGrid {
         scrollLeft: Number(this.scrollEl?.scrollLeft || 0),
         scrollTop: Number(this.scrollEl?.scrollTop || 0),
       };
-      this.primeVisibleCoverImages();
+      this.schedulePrimeVisibleCoverImages();
     };
     stabilize();
     const stabilizedScroll = this._pendingStabilizationScroll;
@@ -56792,7 +56835,7 @@ class VirtualArtistGrid {
       if (this._pendingStabilizationScroll !== stabilizedScroll) return;
       this.scrollEl.scrollLeft = stabilizedScroll.scrollLeft;
       this.scrollEl.scrollTop = stabilizedScroll.scrollTop;
-      this.primeVisibleCoverImages();
+      this.schedulePrimeVisibleCoverImages();
     });
   }
 
@@ -58775,10 +58818,9 @@ function attachPlayerEvents() {
   window.addEventListener('resize', () => {
     updateWaveformAppearance();
   });
-  if (!state.player.current) {
-    setCurrentPlayerTrack(null, { persist: false });
-  }
-  updatePlayerUi();
+  // Setting the empty track draws the player already; drawing it twice costs start-up time.
+  if (!state.player.current) setCurrentPlayerTrack(null, { persist: false });
+  else updatePlayerUi();
   restorePlayerState();
 }
 

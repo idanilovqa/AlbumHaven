@@ -10,6 +10,9 @@ import pytest
 from music_app.services import library_browse_postgres as browse
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 def membership(artist, key, *, year=2000):
     return dict(artist_name=artist, artist_id=artist, album_id=len(key),
                     album_key=key, album_title=key, album_release_year=year)
@@ -705,6 +708,9 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
     def forbidden(*args, **kwargs):
         pytest.fail("ready page recomputed whole membership or alias readiness")
     monkeypatch.setattr(repository, "_load_relation_alias_maps", forbidden)
+    # The page reads its artists' aliases by key (owner, 12-04); these artists have none.
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps",
+                        lambda _query="", *, connection: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot", forbidden)
     missing_calls = []
     def load_missing(*, album_keys, connection):

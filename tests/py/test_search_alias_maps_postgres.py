@@ -60,7 +60,7 @@ def test_live_a_search_with_keyed_aliases_answers_as_the_whole_alias_map_did(lib
     keyed = repository.build_search_payload(query_params={"q": query, "surface": "albums"})
     with monkeypatch.context() as whole:
         whole.setattr(
-            repository, "_load_search_alias_maps",
+            repository, "_load_keyed_alias_maps",
             lambda _query, **kwargs: repository._load_relation_alias_maps(**kwargs),
         )
         expected = repository.build_search_payload(query_params={"q": query, "surface": "albums"})
@@ -75,14 +75,14 @@ def test_live_a_search_reads_only_the_aliases_it_shows(library, monkeypatch):
     monkeypatch.setattr(repository, "_load_relation_alias_maps",
                         lambda **_kwargs: pytest.fail("a search loaded the whole alias map"))
     loaded = []
-    original = repository._load_search_alias_maps
+    original = repository._load_keyed_alias_maps
 
     def recording(query, **kwargs):
         maps = original(query, **kwargs)
         loaded.append(maps)
         return maps
 
-    monkeypatch.setattr(repository, "_load_search_alias_maps", recording)
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", recording)
     reads = []
     original_read = search_alias_maps.KeyedAliasMaps._read
     monkeypatch.setattr(search_alias_maps.KeyedAliasMaps, "_read",

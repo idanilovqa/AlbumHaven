@@ -11895,7 +11895,7 @@ function handleStreamingControl(message) {
     return;
   }
   if (message.type === 'handover-done') {
-    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover();
+    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover(message.takenOver === true);
     return;
   }
   // Another client of this account took playback: what plays is read now, not at the next heartbeat.
@@ -17691,6 +17691,9 @@ function playbackSoundPermission() {
   const ownership = getPlaybackOwnershipState();
   const claim = ownership.activeClaim;
   if (playingEngine()?.holdsOwnClaim) return { untilMs: 0, forMs: 0 };
+  // A song claimed while Play here elsewhere asked this tab to stop sounds only once that press is over: the
+  // press may already have taken it over (hosted FTC-PLAYBACK-TAKEOVER-006). What sounded when asked fades out.
+  if (ownership.askedToStop && claim?.grantedWhileAsked) return { untilMs: 0, forMs: 0 };
   if (ownership.withoutServer) return ownership.withoutServer.permission;
   if (!holdsPlaybackClaim() || !claim.soundUntilWallMs) return { untilMs: 0, forMs: 0 };
   return { untilMs: claim.soundUntilWallMs, forMs: Math.max(0, claim.soundDeadline - performance.now()) };
@@ -17894,8 +17897,14 @@ function startPlaybackOwnershipHeartbeat() {
   if (ownership.heartbeatTimer || ownership.recoveryPromise) return;
   let checkedAt = Number.NEGATIVE_INFINITY;
   let silentTicks = 0;
+  let askedTicks = 0;
   ownership.heartbeatTimer = setInterval(() => {
     if (ownership.recoveryPromise) return;
+    askedTicks = ownership.askedToStop ? askedTicks + 1 : 0;
+    if (askedTicks >= PLAYBACK_OWNERSHIP_SILENT_TICKS) {
+      askedTicks = 0;
+      void settlePlaybackHandover().catch(() => {});
+    }
     if (ownership.activeClaim && isPlaybackClaimRenewable()) {
       silentTicks = 0;
       void refreshPlaybackOwnershipClaim();
@@ -18019,7 +18028,9 @@ function acceptPlaybackClaim(result, prepared) {
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
-    soundUntilWallMs: result.sentWallMs + PLAYBACK_SOUND_WITHOUT_SERVER_MS };
+    soundUntilWallMs: result.sentWallMs + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
+    // A plain claim granted while Play here elsewhere asked this tab is taken over with the press.
+    grantedWhileAsked: Boolean(ownership.askedToStop) && !result.confirmed };
   // A switch claims the pressed song while the one before still sounds: a handover names that one.
   if (ownership.activeClaim?.path && ownership.activeClaim.path !== claim.path) {
     ownership.previousClaim = ownership.activeClaim;
@@ -18418,6 +18429,7 @@ function playbackToHandOver(starting) {
  */
 function answerPlaybackHandover(requestId) {
   const ownership = getPlaybackOwnershipState();
+  ownership.askedToStop = true;
   const answering = fallSilentAndAnswer(requestId);
   ownership.answering = answering;
   return answering;
@@ -18484,10 +18496,14 @@ async function fallSilentAndAnswer(requestId) {
  * claim. The server says so only once that press is decided, and the press always wins: a song this tab
  * claimed while asked was taken over with it.
  */
-async function settlePlaybackHandover() {
+async function settlePlaybackHandover(takenOver = null) {
   const ownership = getPlaybackOwnershipState();
   if (ownership.answering) await Promise.resolve(ownership.answering).catch(() => {});
+  // The server's word: a song claimed here while asked went to the taker with the press.
+  if (typeof takenOver === 'boolean') endAskedToStop(takenOver);
   const snapshot = await handlePlaybackOwnershipEvent();
+  // Without that word (lost with the socket), only a read of who plays now ends the wait.
+  if (snapshot && ownership.askedToStop) endAskedToStop(!snapshot.is_playing_here);
   const handedOver = ownership.handedOver;
   // No answer says nothing: the heartbeat asks again.
   if (!handedOver || !snapshot) return;
@@ -18505,6 +18521,18 @@ async function settlePlaybackHandover() {
   } else if (typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }
+}
+
+function endAskedToStop(takenOver) {
+  const ownership = getPlaybackOwnershipState();
+  ownership.askedToStop = false;
+  if (takenOver && ownership.activeClaim?.grantedWhileAsked) {
+    losePlaybackOwnership('ownership-takeover', false);
+    ownership.blockedReason = 'playing_in_another_tab';
+    if (typeof updatePlayerUi === 'function') updatePlayerUi();
+    return;
+  }
+  updatePlaybackSoundPermission();
 }
 
 /**

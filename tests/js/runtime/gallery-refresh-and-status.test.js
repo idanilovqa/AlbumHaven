@@ -2406,6 +2406,39 @@ test('a selected startup page shows its gallery while the root sidebar rebuilds,
   assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
 });
 
+test('a Sources change on an artist page answered before its root tree is built requests the tree the server named and keeps the page', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.state.view.selected_artist = 'Broadcast';
+  const sidebarEndpoint = '/view-data?surface=albums&payload_tier=sidebar&category=new_arrivals';
+
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&category=new_arrivals&root_sidebar=1', false, {
+    preserveScroll: true,
+    preserveSidebarState: false,
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+    root_sidebar_followup_endpoint: sidebarEndpoint,
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[1].url, sidebarEndpoint);
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+    artist_count: 1,
+    payload_tier: 'sidebar',
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(context.state.view.selected_artist, 'Broadcast');
+  assert.deepEqual(context.state.view.artists_sidebar, [{ artist: 'Broadcast', count: 1 }]);
+  assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
+});
+
 test('a startup answer without a named sidebar request queues no followup', async () => {
   const { context, pendingRequests } = createContext();
   context.state.view.selected_artist = 'Broadcast';

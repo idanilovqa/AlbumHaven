@@ -2572,9 +2572,10 @@ class VirtualArtistGrid {
   }
 
   patchRenderedSections(records, options = {}) {
-    // A Sources or Artist Family selection with nothing to show keeps its message through every repaint.
-    if (!records.length && this.emptySelectionMessage && this.containerEl) {
-      this.containerEl.innerHTML = buildGalleryEmptySelectionHtml(this.emptySelectionMessage);
+    // A gallery with nothing to show (Sources or Artist Family selection, unreachable view, artist
+    // without albums in the selected sources) keeps its notice through every repaint.
+    if (!records.length && this.emptyStateHtml && this.containerEl) {
+      this.containerEl.innerHTML = this.emptyStateHtml;
       return;
     }
     // An uninitialized model must not clear the server-rendered startup preview.
@@ -3109,7 +3110,14 @@ function renderArtistGroups(options = {}) {
   }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
     ? 'Select at least one artist in Artist Family.'
     : '');
-  if (virtualGrid) virtualGrid.emptySelectionMessage = emptySelectionMessage;
+  let emptyStateHtml = '';
+  if (emptySelectionMessage) emptyStateHtml = buildGalleryEmptySelectionHtml(emptySelectionMessage);
+  else if (state.ui?.galleryUnreachable) emptyStateHtml = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
+  else if (
+    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
+    && activeGallerySourceCategories(mainState).length < 3
+  ) emptyStateHtml = buildGallerySourceFilterEmptyHtml();
+  if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
     showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
@@ -3120,18 +3128,9 @@ function renderArtistGroups(options = {}) {
     renderOptions,
     modeConfig.layoutConfig,
   );
-  if (emptySelectionMessage && virtualGrid.containerEl) {
+  if (emptyStateHtml && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml(emptySelectionMessage);
-  } else if (state.ui?.galleryUnreachable && virtualGrid.containerEl) {
-    rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
-  } else if (
-    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
-    && activeGallerySourceCategories(state.gallery.mainState).length < 3 && virtualGrid.containerEl
-  ) {
-    rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGallerySourceFilterEmptyHtml();
+    virtualGrid.containerEl.innerHTML = emptyStateHtml;
   }
   if (typeof updateGalleryMainChrome === 'function' && typeof document?.querySelector === 'function') updateGalleryMainChrome();
 }

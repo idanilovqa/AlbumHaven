@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 const path = require('node:path');
 const fs = require('node:fs');
 const { applyFixtureAppearance } = require('./appearanceFixture.js');
+const { expandTemplate } = require('./templateSource.js');
 const { measureAnchorJoin, expectContinuousJoin, measureAnchorCorners, expectSquareCorners } = require('./anchorJoinMeasure.js');
 
 // Every owner-reported dropdown, opened through its production owner with the
@@ -13,13 +14,7 @@ const staticRoot = path.join(repositoryRoot, 'music_app/static');
 
 // The stylesheets index.html loads, in its order, including its head partials.
 function appStylesheets() {
-  const expand = (file, seen = new Set()) => {
-    if (seen.has(file)) return '';
-    seen.add(file);
-    const source = fs.readFileSync(path.join(templates, file), 'utf8');
-    return source.replace(/{%\s*include\s+["']([^"']+)["']\s*%}/g, (_, include) => expand(include, seen));
-  };
-  const head = expand('index.html').split('<body')[0];
+  const head = expandTemplate('index.html').split('<body')[0];
   const sheets = [];
   for (const match of head.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)) {
     const href = match[1];

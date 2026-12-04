@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
+const { expandTemplate } = require('./templateSource.js');
 
 const repositoryRoot = path.join(__dirname, '..', '..');
 
@@ -169,14 +170,7 @@ test('exception dropdown toggles its production menu on consecutive pointer clic
 
 // The stylesheets index.html loads, in its order, including its head partials.
 function appStylesheets() {
-  const templates = path.join(repositoryRoot, 'music_app/templates');
-  const expand = (file, seen = new Set()) => {
-    if (seen.has(file)) return '';
-    seen.add(file);
-    return fs.readFileSync(path.join(templates, file), 'utf8')
-      .replace(/{%\s*include\s+["']([^"']+)["']\s*%}/g, (_, include) => expand(include, seen));
-  };
-  return [...expand('index.html').split('<body')[0].matchAll(/<link rel="stylesheet" href="([^"]+)"/g)]
+  return [...expandTemplate('index.html').split('<body')[0].matchAll(/<link rel="stylesheet" href="([^"]+)"/g)]
     .map(([, href]) => href.match(/filename='([^']+)'/)?.[1] || href.replace(/^\/static\//, '').replace(/[?{].*$/, ''))
     .filter((sheet, index, sheets) => sheets.indexOf(sheet) === index);
 }

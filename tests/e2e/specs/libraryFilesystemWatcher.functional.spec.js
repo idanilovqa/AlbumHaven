@@ -2169,7 +2169,16 @@ test("FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inact
   } catch (error) {
     originalFailure = error;
   } finally {
-    if (legacyKey) await removeLegacyIgnoredRepairRule(legacyKey).catch(() => {});
+    // A legacy rule left behind fails the test, beside any failure the scenario already had.
+    if (legacyKey) {
+      try {
+        await removeLegacyIgnoredRepairRule(legacyKey);
+      } catch (cleanupFailure) {
+        originalFailure = originalFailure
+          ? new AggregateError([originalFailure, cleanupFailure], 'Rules scenario and legacy rule cleanup failed.')
+          : cleanupFailure;
+      }
+    }
     if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
     else if (originalFailure) throw originalFailure;
   }

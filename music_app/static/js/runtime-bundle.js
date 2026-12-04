@@ -26040,6 +26040,24 @@ async function fetchAndRender(url, push = true, options = {}) {
     else syncAddressAfterKeptArtistRefresh(apiUrl);
     recordSuccessfulCanonicalFullViewApply(data, requestOptions);
     consumePendingScanCompletionViewRefresh(requestId, data, requestOptions);
+    // A selected page that asked for its root tree after startup (a Sources change on an artist page)
+    // was answered before that tree was built: the tree follows, and the page stays as it is.
+    const rootSidebarFollowupEndpoint = requestOptions.startupRefresh
+      ? '' : String(data?.root_sidebar_followup_endpoint || '').trim();
+    if (rootSidebarFollowupEndpoint && !state.ui.pendingViewRequest) {
+      state.ui.pendingViewRequest = {
+        url: rootSidebarFollowupEndpoint,
+        push: false,
+        options: {
+          preserveScroll: true,
+          preserveSidebarState: false,
+          revealSidebarSelection: true,
+          retainMountedSelectedViewState: { ...state.view },
+          skipPendingViewTransition: true,
+        },
+        originatingViewStateRevision: readViewStateRevision(),
+      };
+    }
     return true;
   } catch (error) {
     if (!requestOwnsCurrentViewState(requestId, requestViewStateRevision)) {
@@ -56474,9 +56492,10 @@ class VirtualArtistGrid {
   }
 
   patchRenderedSections(records, options = {}) {
-    // A Sources or Artist Family selection with nothing to show keeps its message through every repaint.
-    if (!records.length && this.emptySelectionMessage && this.containerEl) {
-      this.containerEl.innerHTML = buildGalleryEmptySelectionHtml(this.emptySelectionMessage);
+    // A gallery with nothing to show (Sources or Artist Family selection, unreachable view, artist
+    // without albums in the selected sources) keeps its notice through every repaint.
+    if (!records.length && this.emptyStateHtml && this.containerEl) {
+      this.containerEl.innerHTML = this.emptyStateHtml;
       return;
     }
     // An uninitialized model must not clear the server-rendered startup preview.
@@ -57011,7 +57030,14 @@ function renderArtistGroups(options = {}) {
   }) || (mainState.familySelectionExplicit === true && mainState.familyArtists.length === 0
     ? 'Select at least one artist in Artist Family.'
     : '');
-  if (virtualGrid) virtualGrid.emptySelectionMessage = emptySelectionMessage;
+  let emptyStateHtml = '';
+  if (emptySelectionMessage) emptyStateHtml = buildGalleryEmptySelectionHtml(emptySelectionMessage);
+  else if (state.ui?.galleryUnreachable) emptyStateHtml = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
+  else if (
+    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
+    && activeGallerySourceCategories(mainState).length < 3
+  ) emptyStateHtml = buildGallerySourceFilterEmptyHtml();
+  if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
     showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
@@ -57022,18 +57048,9 @@ function renderArtistGroups(options = {}) {
     renderOptions,
     modeConfig.layoutConfig,
   );
-  if (emptySelectionMessage && virtualGrid.containerEl) {
+  if (emptyStateHtml && virtualGrid.containerEl) {
     rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGalleryEmptySelectionHtml(emptySelectionMessage);
-  } else if (state.ui?.galleryUnreachable && virtualGrid.containerEl) {
-    rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGalleryUnreachableHtml(state.ui.galleryUnreachable);
-  } else if (
-    String(state.view.selected_artist || '').trim() && model.totals.albumCount === 0
-    && activeGallerySourceCategories(state.gallery.mainState).length < 3 && virtualGrid.containerEl
-  ) {
-    rebuildAlbumIndex([]);
-    virtualGrid.containerEl.innerHTML = buildGallerySourceFilterEmptyHtml();
+    virtualGrid.containerEl.innerHTML = emptyStateHtml;
   }
   if (typeof updateGalleryMainChrome === 'function' && typeof document?.querySelector === 'function') updateGalleryMainChrome();
 }

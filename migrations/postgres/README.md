@@ -1,5 +1,7 @@
 # Postgres Migrations
 
+A statement that adds a `jsonb` column or writes `library.libraries.metadata` carries a comment directly above it naming the one entity a value belongs to, such as `-- jsonb-bound: per album`; a missing comment, or a unit meaning the whole library (`library`, `whole library`, `library-wide`, `all albums`), fails `tests/py/test_postgres_migrations.py` for every migration numbered above 0293.
+
 ## User-action provenance
 
 Migrations and backfills must never invent a user action from existing data.

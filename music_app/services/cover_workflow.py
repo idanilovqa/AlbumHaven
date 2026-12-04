@@ -515,8 +515,14 @@ def _atomic_replace_file_bytes(
                 os.fsync(temp_file.fileno())
             if atime_ns is not None and mtime_ns is not None:
                 os.utime(temp_path, ns=(atime_ns, mtime_ns))
-            clear_read_only_flag(target)
-            os.replace(temp_path, target)
+            try:
+                os.replace(temp_path, target)
+            except PermissionError:
+                # Windows refuses to replace a read-only file: clear that one file's flag only when the write is
+                # refused, so ordinary saves pay no extra stat.
+                if not clear_read_only_flag(target):
+                    raise
+                os.replace(temp_path, target)
             temp_path = None
         finally:
             if temp_path is not None:

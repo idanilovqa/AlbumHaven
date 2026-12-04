@@ -101,8 +101,9 @@ class EventLoopWatchdog:
     which spends almost none of it and is not counted). Only the loop thread's
     CPU time counts: worker threads busy while the loop thread waits for the
     processor never make a scheduling delay look like a block. Garbage
-    collection on the loop thread is not request work either: its wall and CPU
-    time are taken out of the stall and of the loop thread's CPU before either
+    collection, on the loop thread or on any thread holding the GIL, is not
+    request work either: its wall time, and the loop thread's own CPU time in it,
+    are taken out of the stall and of the loop thread's CPU before either
     is compared with the limit, and a failure reports how much was taken out.
     A test that needs to wait must `await asyncio.sleep(...)`, never block the loop.
     """
@@ -194,17 +195,22 @@ _SAMPLER = _StackSampler()
 
 
 class _LoopThreadCollections:
-    """Wall and CPU time the garbage collector spends on each watched loop
-    thread. A collection pauses whichever thread allocates, for as long as the
-    whole test process's heap takes, not the request's code, so it is measured
-    and taken out of a stall instead of being charged to the request. The
-    callback runs inside the collector and takes no lock; each thread writes
-    only its own entries."""
+    """Time the garbage collector stops a watched loop thread: the wall time of
+    every collection while a loop is watched, and the CPU time of the loop
+    thread's own. A collection holds the GIL on whichever thread allocated, the
+    watchdog's sampler or a worker among them, so the loop thread waits for it
+    as long, for as long as the whole test process's heap takes, not the
+    request's code: it is measured and taken out of a stall instead of being
+    charged to the request (hosted Python Tests 1/3, run 46829023508: a
+    collection on another thread was charged as a 396 ms stall). The callback
+    runs inside the collector, holding the GIL, and takes no lock; each thread
+    writes only its own start."""
 
     def __init__(self) -> None:
         self._watchers: dict[int, int] = {}
         self._started: dict[int, tuple[float, float]] = {}
-        self._totals: dict[int, tuple[float, float]] = {}
+        self._wall = 0.0
+        self._cpu: dict[int, float] = {}
         gc.callbacks.append(self._on_collection)
 
     def watch(self, thread: int) -> None:
@@ -219,21 +225,19 @@ class _LoopThreadCollections:
             self._started.pop(thread, None)
 
     def totals(self, thread: int) -> tuple[float, float]:
-        """(wall, CPU) seconds of collection on `thread` so far."""
-        return self._totals.get(thread, (0.0, 0.0))
+        """(wall seconds of collection on any thread, CPU seconds of collection on `thread`) so far."""
+        return self._wall, self._cpu.get(thread, 0.0)
 
     def _on_collection(self, phase: str, _info: dict) -> None:
-        thread = threading.get_ident()
-        if thread not in self._watchers:
+        if not self._watchers:
             return
+        thread = threading.get_ident()
         if phase == "start":
             self._started[thread] = (time.monotonic(), time.thread_time())
         elif (started := self._started.pop(thread, None)) is not None:
-            wall, cpu = self.totals(thread)
-            self._totals[thread] = (
-                wall + time.monotonic() - started[0],
-                cpu + time.thread_time() - started[1],
-            )
+            self._wall += time.monotonic() - started[0]
+            if thread in self._watchers:
+                self._cpu[thread] = self._cpu.get(thread, 0.0) + time.thread_time() - started[1]
 
 
 _LOOP_COLLECTIONS = _LoopThreadCollections()

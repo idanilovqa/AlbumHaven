@@ -2423,15 +2423,21 @@ def test_run_cover_lookup_task_discards_unpublished_results_when_parallel_bandca
         cancel_event.set()
         return [{"id": "late-bandcamp-result", "source": "bandcamp"}]
 
+    def music_services_still_searching_when_bandcamp_cancels(_query, **_kwargs):
+        # Bandcamp searches on its own thread. The services answer only once it has canceled the
+        # task, whichever thread runs first, so the cancel always lands during the provider phase.
+        assert cancel_event.wait(5), "the Bandcamp search never ran"
+        return [{
+            "id": "accepted-service-result",
+            "source": "apple",
+            "url": "https://images.example/accepted.jpg",
+        }]
+
     monkeypatch.setattr(
         cover_lookup_runtime,
         "COVER_LOOKUP_PROVIDER_REGISTRY",
         _FakeCoverLookupProviderRegistry(
-            service_matches=[{
-                "id": "accepted-service-result",
-                "source": "apple",
-                "url": "https://images.example/accepted.jpg",
-            }],
+            service_matches=music_services_still_searching_when_bandcamp_cancels,
             bandcamp_matches=fake_search_bandcamp_cover_candidates,
             discogs_archive_matches=lambda _query: (_ for _ in ()).throw(AssertionError("Canceled task must not search Discogs or Cover Art Archive")),
             artist_website_matches=lambda _query: (_ for _ in ()).throw(AssertionError("Canceled task must not search artist website")),

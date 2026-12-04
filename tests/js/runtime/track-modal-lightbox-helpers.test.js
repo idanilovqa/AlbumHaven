@@ -3637,3 +3637,28 @@ test('IAR-W15: details answered from the device copy are shown, never kept as lo
   assert.equal(context.fetchCalls.length, afterCopy + 1, 'the open details are asked of the server again');
   assert.equal(context.getCachedHydratedTrackModalAlbum('gamma')?.fromDeviceCopy, undefined, 'only the server answer is kept');
 });
+
+test('opening Album Details marks each phase, and a new open replaces the previous open\'s marks', () => {
+  const { context } = loadHelper();
+  const calls = [];
+  context.performance = {
+    mark: (name) => calls.push(`mark ${name}`),
+    clearMarks: (name) => calls.push(`clear ${name}`),
+  };
+
+  context.markAlbumOpenPhase('shell');
+  context.markAlbumOpenPhase('details-requested');
+  context.markAlbumOpenPhase('details-loaded');
+  context.markAlbumOpenPhase('rendered');
+
+  assert.deepEqual(calls, [
+    'clear album-haven:album-open:shell',
+    'clear album-haven:album-open:details-requested',
+    'clear album-haven:album-open:details-loaded',
+    'clear album-haven:album-open:rendered',
+    'mark album-haven:album-open:shell',
+    'mark album-haven:album-open:details-requested',
+    'mark album-haven:album-open:details-loaded',
+    'mark album-haven:album-open:rendered',
+  ]);
+});

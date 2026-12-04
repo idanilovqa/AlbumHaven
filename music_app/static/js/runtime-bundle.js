@@ -17980,6 +17980,8 @@ function getLightboxGalleryItems() {
 }
 
 const DISPLAY_COVER_MAX_SIZE = 480;
+// Album Details on a dense screen (a phone draws it 1,000 to 1,400 device pixels wide) takes this tier.
+const DISPLAY_COVER_SHARP_SIZE = 1000;
 
 function getFailedLocalDisplayCoverRefState() {
   if (!state.coverFailures || typeof state.coverFailures !== 'object') {
@@ -18291,6 +18293,38 @@ function buildAlbumDisplayCoverUrl(album) {
     return buildAlbumRemoteCoverUrl(album, { preferThumbnail: true });
   }
   return '';
+}
+
+// The local cover's sharp tier where the display one would be enlarged at [drawnCssPx] times
+// [devicePixelRatio]; '' where 480 is enough or the cover is not local.
+function buildAlbumDetailsSharpCoverUrl(album, drawnCssPx, devicePixelRatio) {
+  const localCoverRef = String(album?.cover_ref || '').trim();
+  if (!localCoverRef || isKnownFailedLocalDisplayCoverRef(localCoverRef)) return '';
+  if (!(Number(drawnCssPx) * (Number(devicePixelRatio) || 1) > DISPLAY_COVER_MAX_SIZE)) return '';
+  return buildCoverUrl(localCoverRef, {
+    size: DISPLAY_COVER_SHARP_SIZE,
+    revision: String(album?.cover_revision || '').trim(),
+  });
+}
+
+// Album Details' cover, shown at the display tier, takes the sharp one once that has decoded off
+// the page, so it never blanks; never again for the same tier, nor on a cover [isShown] says moved on.
+async function sharpenAlbumDetailsCover(image, album, isShown, {
+  devicePixelRatio = globalThis.devicePixelRatio || 1,
+  createImage = () => new Image(),
+} = {}) {
+  const sharpSrc = buildAlbumDetailsSharpCoverUrl(album, image.getBoundingClientRect().width, devicePixelRatio);
+  if (!sharpSrc || image.getAttribute('data-sharp-cover-src') === sharpSrc) return;
+  const loader = createImage();
+  loader.src = sharpSrc;
+  try {
+    await loader.decode();
+  } catch (_error) {
+    return;
+  }
+  if (!isShown()) return;
+  image.setAttribute('data-sharp-cover-src', sharpSrc);
+  image.src = sharpSrc;
 }
 
 function buildAlbumLightboxCoverUrl(album) {
@@ -19476,6 +19510,18 @@ function preloadTrackModalArtwork(album) {
   image.src = source;
 }
 
+const ALBUM_OPEN_PHASES = ['shell', 'details-requested', 'details-loaded', 'rendered'];
+
+// Named marks for each phase of opening Album Details, so a slow open shows where its time went.
+// Each open replaces the previous one's marks.
+function markAlbumOpenPhase(phase) {
+  if (typeof performance === 'undefined' || typeof performance.mark !== 'function') return;
+  if (phase === ALBUM_OPEN_PHASES[0]) {
+    ALBUM_OPEN_PHASES.forEach((name) => performance.clearMarks?.(`album-haven:album-open:${name}`));
+  }
+  performance.mark(`album-haven:album-open:${phase}`);
+}
+
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -19492,16 +19538,19 @@ function openTrackModal(album, options = {}) {
     const albumKey = getAlbumRequestKey(albumWithPlaybackContext);
     const loadToken = invalidatePendingTrackModalLoad();
     state.ui.pendingTrackModalLoadAlbumKey = albumKey;
+    markAlbumOpenPhase('shell');
     openTrackModalShell(albumWithPlaybackContext, options.releaseSet);
     // Already offline: Offline at once instead of loading rows; an answer still replaces it.
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
     const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
+    markAlbumOpenPhase('details-requested');
     const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
       canonicalRefresh: albumWithPlaybackContext.refresh_identity === true,
     });
     detailsPromise.then((hydratedAlbum) => {
       if (loadToken !== state.ui.pendingTrackModalLoadToken) return;
+      markAlbumOpenPhase('details-loaded');
       const refreshedAlbum = getIndexedAlbum(albumKey);
       const resolvedAlbum = (!refreshedAlbum || albumRequiresHydration(refreshedAlbum))
         ? hydratedAlbum
@@ -19556,6 +19605,7 @@ function openTrackModal(album, options = {}) {
   state.modalReleaseIndex = releaseSet.selectedIndex;
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
+  markAlbumOpenPhase('rendered');
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
@@ -37867,7 +37917,38 @@ function syncCoverLookupDrawerWindowMembership(body, detached) {
   });
 }
 
+// A task card the keyboard is on keeps focus through a re-render: replacing the card's markup, or
+// detaching it while the list is rebuilt, would leave focus on the page itself.
+function captureCoverLookupDrawerFocus(body) {
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!active || active === body || !body?.contains?.(active)) return null;
+  const opener = active.closest?.('.cover-lookup-task-card')?.querySelector?.('[data-open-cover-lookup-task]');
+  const taskId = String(opener?.getAttribute?.('data-open-cover-lookup-task') || '');
+  if (!taskId) return null;
+  const control = active.getAttributeNames?.().find((name) => name.startsWith('data-')) || '';
+  return { element: active, taskId, control };
+}
+
+function restoreCoverLookupDrawerFocus(body, focus) {
+  const active = document.activeElement;
+  // Only focus the render took: anywhere the user moved it since is theirs.
+  if (!focus || active === focus.element || (active && active !== document.body)) return;
+  const card = Array.from(body.querySelectorAll?.('[data-open-cover-lookup-task]') || [])
+    .find((element) => element.getAttribute?.('data-open-cover-lookup-task') === focus.taskId)
+    ?.closest?.('.cover-lookup-task-card');
+  const target = body.contains?.(focus.element)
+    ? focus.element
+    : (focus.control ? card?.querySelector?.(`[${focus.control}]`) : null);
+  target?.focus?.({ preventScroll: true });
+}
+
 function replaceCoverLookupDrawerMarkup(body, markup, taskIds = []) {
+  const focus = captureCoverLookupDrawerFocus(body);
+  rebuildCoverLookupDrawerMarkup(body, markup, taskIds);
+  restoreCoverLookupDrawerFocus(body, focus);
+}
+
+function rebuildCoverLookupDrawerMarkup(body, markup, taskIds = []) {
   const targetedTaskIds = new Set((Array.isArray(taskIds) ? taskIds : [])
     .map((taskId) => String(taskId || '').trim())
     .filter(Boolean));
@@ -41954,6 +42035,14 @@ function handleTrackModalCoverImageLoad(imageElement) {
   if (visual instanceof HTMLElement) {
     visual.classList.remove('is-loading');
   }
+  // Shown at the display tier, the album's own local cover then sharpens on a dense screen.
+  const album = state.modalReleases?.[state.modalReleaseIndex] || null;
+  if (album && typeof sharpenAlbumDetailsCover === 'function'
+      && String(album.cover_ref || '').trim() === imageElement.getAttribute('data-cover-ref')) {
+    void sharpenAlbumDetailsCover(imageElement, album, () => imageElement.isConnected
+      && document.querySelector('#track-modal-cover .track-modal-cover-visual img') === imageElement
+      && state.modalReleases?.[state.modalReleaseIndex] === album);
+  }
 }
 
 const trackModalCoverRenderTokens = new WeakMap();
@@ -41973,9 +42062,10 @@ function isCoverDecodedOnPage(coverSrc) {
   ));
 }
 
-// A changed cover never blanks the one on screen. One already decoded on the page, such as the
-// cover just picked in Cover Look Up, takes its place at once; any other loads and decodes off
-// the page first. One that cannot decode goes through the ordinary visible load, which owns the
+// A changed cover never blanks the one on screen: it loads and decodes off the page first. One
+// already decoded on the page, such as the cover just picked in Cover Look Up, needs no second
+// load, but its new element still decodes before the swap, since its src completes only in a
+// later task. One that cannot decode goes through the ordinary visible load, which owns the
 // retry, remote fallback and placeholder.
 async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtml, ownsSwap, ownsModalCover) {
   const createVisual = () => {
@@ -41988,9 +42078,17 @@ async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtm
     const next = createVisual();
     next.image.setAttribute('data-production-cover-src', coverSrc);
     next.image.setAttribute('src', coverSrc);
-    shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
-    if (next.image.complete && next.image.naturalWidth > 0) handleTrackModalCoverImageLoad(next.image);
-    return;
+    try {
+      if (typeof next.image.decode === 'function') await next.image.decode();
+    } catch (_error) {
+      // Not decodable after all: the off-page load below decides.
+    }
+    if (!ownsSwap()) return;
+    if (next.image.complete && next.image.naturalWidth > 0) {
+      handleTrackModalCoverImageLoad(next.image);
+      shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
+      return;
+    }
   }
   const replacement = createVisual();
   let decoded = false;
@@ -46627,6 +46725,9 @@ class VirtualArtistGrid {
     this.diagnostics = {
       maxEvents: MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS,
       events: [],
+      // The latest event of each type: a burst can turn the bounded list over before a reader
+      // sees a rare event (one entry per event type, a fixed set).
+      lastByType: {},
       latestScroll: null,
       latestRender: null,
       latestMeasurement: null,
@@ -46679,6 +46780,7 @@ class VirtualArtistGrid {
       epoch,
     };
     this.diagnostics.events.push(event);
+    this.diagnostics.lastByType[event.type] = event;
     if (this.diagnostics.events.length > this.diagnostics.maxEvents) {
       this.diagnostics.events.splice(0, this.diagnostics.events.length - this.diagnostics.maxEvents);
     }
@@ -50982,6 +51084,24 @@ function syncDockedCompactGeometry() {
   player.style.setProperty('--compact-docked-left', `${geometry.left}px`);
 }
 
+let dockedCompactGeometryFrame = null;
+
+// Reading the rail's position forces a layout. Presentation also syncs from a class change on
+// <body>, such as Album Details opening, while the page is mid-update, when that layout is of the
+// whole gallery: so the read waits for the next frame, which lays the page out for painting anyway,
+// and is skipped unless the player is docked to the rail.
+function scheduleDockedCompactGeometry() {
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    syncDockedCompactGeometry();
+    return;
+  }
+  if (dockedCompactGeometryFrame !== null) return;
+  dockedCompactGeometryFrame = window.requestAnimationFrame(() => {
+    dockedCompactGeometryFrame = null;
+    syncDockedCompactGeometry();
+  });
+}
+
 function syncCompactPlayerOverlayDetachment(els = compactPlayerElements()) {
   els.player?.classList.toggle('is-overlay-detached', shouldDetachCompactPlayerForOverlay({
     presentation: compactPlayerPresentation,
@@ -51038,7 +51158,7 @@ function syncDockedCompactPresentation(els = compactPlayerElements()) {
   }
   document.documentElement.style.setProperty('--compact-player-width',
     floating ? '96px' : rail ? '64px' : '240px');
-  syncDockedCompactGeometry();
+  if (compact && !floating) scheduleDockedCompactGeometry();
   if (floating) {
     if (!compactPlayerPosition) resetCompactPlayerPosition();
     else positionFloatingCompactPlayer();

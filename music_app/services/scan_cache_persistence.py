@@ -22,6 +22,7 @@ from music_app.services.album_ratings_postgres import (
 )
 from music_app.services.artist_credits import track_artist_credit_members
 from music_app.services.artist_family_postgres import (
+    patch_artist_family_links_in_transaction,
     replace_artist_family_projection_in_transaction,
 )
 from music_app.services.cache import (
@@ -54,10 +55,15 @@ from music_app.services.relation_projection_postgres import (
     artist_search_projection_stale_reason,
     build_ready_relation_projection_metadata,
     build_relation_views_from_postgres_rows,
+    fold_structural_alias_relation_views,
+    folder_related_changed_artists,
     inventory_publication_advisory_lock_sql as _inventory_publication_advisory_lock_sql,
+    load_relation_artist_album_counts,
     load_relation_source_rows_sql,
     patch_artist_search_projection_in_transaction,
     patch_structural_relation_views,
+    relation_families_involve,
+    structural_alias_folds,
     relation_projection_advisory_lock_sql,
     relation_projection_structure_complete,
     relation_projection_stale_reason,
@@ -2833,6 +2839,25 @@ def _structural_entry_artist_names(
     }
 
 
+def _structural_artist_renames(
+    previous_entries: dict[str, dict[str, object]],
+    updated_entries: dict[str, dict[str, object]],
+) -> dict[str, str] | None:
+    """Each artist name the edit replaced, mapped to the one name that replaced it, field by field
+    and track by track; None when a name became two different names."""
+    renames: dict[str, set[str]] = {}
+    for path, previous in previous_entries.items():
+        updated = updated_entries.get(path) or {}
+        for field in ("album_artist", "artist"):
+            old = str(previous.get(field) or "").strip()
+            new = str(updated.get(field) or "").strip()
+            if old and new and old.casefold() != new.casefold():
+                renames.setdefault(old, set()).add(new)
+    if not renames or any(len(targets) != 1 for targets in renames.values()):
+        return None
+    return {old: next(iter(targets)) for old, targets in renames.items()}
+
+
 def _orphaned_structural_source_artists(
     connection: Any,
     artist_names: set[str],
@@ -2909,6 +2934,7 @@ def _patch_structural_relation_projection(
         or not isinstance(projection_metadata, dict)
         or not isinstance(relations_last_built, (int, float))
     ):
+        _LOGGER.info("Targeted relation patch refused (no ready relation projection to patch)")
         return {
             "projection_mode": "stale",
             "rebuild_reason": "structural_tag_edit_requires_full_projection",
@@ -2930,15 +2956,72 @@ def _patch_structural_relation_projection(
         }
         for entry in updated_entries.values()
     ]
-    try:
-        patched_views = patch_structural_relation_views(
-            deserialize_relation_views(relation_views_payload),
-            affected_rows=affected_rows,
+    current_views = deserialize_relation_views(relation_views_payload)
+    # A typo renamed to its own canonical artist, with no file moved, stays in its alias group:
+    # only that group's aliases and count change, recounted from the albums crediting it.
+    folds = (
+        structural_alias_folds(
+            current_views,
             source_artist_names=source_artist_names,
             destination_artist_names=destination_artist_names,
-            source_album_vacated=source_album_vacated,
         )
-    except TargetedRelationPatchUnsupported:
+        if set(previous_entries) == set(updated_entries)
+        else None
+    )
+    fold_orphans: list[str] = []
+    # A renamed artist no other credit uses, with no file moved, carries its families over to the
+    # name that replaced it: they held it only through the renamed albums, still in those folders.
+    family_rename = None
+    artist_album_counts = None
+    renames = (
+        _structural_artist_renames(previous_entries, updated_entries)
+        if not folds and source_album_vacated and set(previous_entries) == set(updated_entries)
+        else None
+    )
+    if renames and set(renames) >= {
+        name for name in source_artist_names if name.casefold() not in {d.casefold() for d in destination_artist_names}
+    } and relation_families_involve(current_views, source_artist_names | destination_artist_names):
+        fold_orphans = _orphaned_structural_source_artists(connection, set(renames))
+        if {name.casefold() for name in fold_orphans} == {name.casefold() for name in renames}:
+            family_rename = renames
+            artist_album_counts = load_relation_artist_album_counts(
+                connection, source_artist_names | destination_artist_names,
+            )
+    try:
+        if folds:
+            fold_orphans = _orphaned_structural_source_artists(connection, set(folds))
+            group_names = {
+                str(alias).strip()
+                for canonical in set(folds.values())
+                for alias in current_views["canonical_to_aliases"].get(canonical) or []
+            }
+            patched_views = fold_structural_alias_relation_views(
+                current_views,
+                folds=folds,
+                artist_album_counts=load_relation_artist_album_counts(connection, group_names),
+                orphaned_source_names=set(fold_orphans),
+            )
+        else:
+            patched_views = patch_structural_relation_views(
+                current_views,
+                affected_rows=affected_rows,
+                source_artist_names=source_artist_names,
+                destination_artist_names=destination_artist_names,
+                source_album_vacated=source_album_vacated,
+                family_rename=family_rename,
+                artist_album_counts=artist_album_counts,
+            )
+    except TargetedRelationPatchUnsupported as refusal:
+        # Why this save falls back to the whole-library rebuild (each remaining trigger is
+        # tracked for the incremental relation projection).
+        _LOGGER.info(
+            "Targeted relation patch refused (%s): %s -> %s, fold=%s, family_rename=%s",
+            refusal,
+            sorted(source_artist_names),
+            sorted(destination_artist_names),
+            bool(folds),
+            bool(family_rename),
+        )
         next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = {
             **projection_metadata,
             "status": "stale",
@@ -2982,7 +3065,15 @@ def _patch_structural_relation_projection(
         )
         for artist in patched_views.get("artists", [])
     }
-    orphaned_source_artists = sorted(
+    if family_rename:
+        patch_artist_family_links_in_transaction(
+            connection,
+            patched_views,
+            affected_artist_names=folder_related_changed_artists(current_views, patched_views),
+            relations_last_built=relations_last_built,
+        )
+    # A folded typo was never a sidebar artist: whether it is gone is the database's answer.
+    orphaned_source_artists = sorted(fold_orphans) if folds or family_rename else sorted(
         artist_name
         for artist_name in source_artist_names
         if local_inventory_identity_key(artist_name) not in remaining_artist_keys

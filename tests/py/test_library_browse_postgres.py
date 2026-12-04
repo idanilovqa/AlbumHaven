@@ -14056,28 +14056,49 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
         assert album["preview_only"] is True
 
 
-def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch):
+@pytest.mark.parametrize("card_count", [3, 300])
+@pytest.mark.parametrize("marks_waiting", [False, True])
+def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch, card_count, marks_waiting):
     """Search latency (owner, 12-01): the duplicate warnings of a search's cards are read by key on the
-    search's own connection, beside its card rows: no further lease, no evaluation of marks."""
+    search's own connection, beside its card rows. Counted contract: one statement for any number of cards,
+    no further lease or connection, and no mark evaluated or drained, even with marks waiting."""
     import music_app.services.library_browse_postgres as browse
+    from music_app.services import problematic_index
 
     repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "snapshot-duplicate-test"})
+    counts = {"statements": 0, "leases": 0, "connections": 0, "evaluations": 0, "queued": 0}
     reads = []
 
     class Snapshot:
         def execute(self, sql, params=None):
+            counts["statements"] += 1
             reads.append(params)
-            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": False}})()
+            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": marks_waiting}})()
 
-    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository: True)
-    monkeypatch.setattr(browse.problematic_index, "refresh", lambda *_a, **_k: pytest.fail("a card read evaluated marks"))
-    monkeypatch.setattr(repository, "_browse_connection_context", lambda: pytest.fail("a card read took another lease"))
-    album = {"key": "one", "tracks": []}
+    def count(key, result=None):
+        def counted(*_a, **_k):
+            counts[key] += 1
+            return result
+        return counted
 
-    repository._attach_duplicate_sources([album], indexed=True, connection=Snapshot())
+    # The real readiness check, for an index this process has already seen ready.
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
+    for evaluator in ("refresh", "_drain", "_drain_groups"):
+        monkeypatch.setattr(problematic_index, evaluator, count("evaluations", 0))
+    monkeypatch.setattr(problematic_index, "queue_maintenance", count("queued"))
+    monkeypatch.setattr(repository, "_browse_connection_context", count("leases"))
+    monkeypatch.setattr(repository, "_connect_to_database", count("connections"))
+    albums = [{"key": f"album-{index}", "tracks": []} for index in range(card_count)]
 
-    assert reads == [{"album_keys": ["one"]}]
-    assert album["has_duplicate_files"] is False
+    repository._attach_duplicate_sources(albums, indexed=True, connection=Snapshot())
+
+    assert counts == {
+        "statements": 1, "leases": 0, "connections": 0, "evaluations": 0, "queued": int(marks_waiting),
+    }
+    assert reads == [{"album_keys": sorted(album["key"] for album in albums)}]
+    assert all(album["has_duplicate_files"] is False for album in albums)
+    assert all(bool(album.get("duplicate_state_pending")) is marks_waiting for album in albums)
 
 
 @pytest.mark.parametrize("readable, index_in_use, marks_waiting, pending", [

@@ -1627,7 +1627,10 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
 
     def refresh_relations(**kwargs):
         final_publications.append((list(published), kwargs.get("expected_inventory_mutation_revision")))
+        # FTC-OPS-014: status carries each batch's revision while the scan still runs, so open pages refresh.
+        live_revisions.append((library_state["scan_in_progress"], library_state["inventory_mutation_revision"]))
 
+    live_revisions = []
     monkeypatch.setattr(
         "music_app.services.scan_state.ProgressiveScanPublisher",
         functools.partial(scan_state.ProgressiveScanPublisher, max_albums=1),
@@ -1648,6 +1651,7 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
         [("root-1", ["C:/m/A/01.flac"]), ("root-1", ["C:/m/B/01.flac"])],
         expected_final_revision,
     )]
+    assert live_revisions == [(True, 10 if interleaved else 9)]
     assert library_state["scan_progressive_publication"]["batches"] == 2
 
 

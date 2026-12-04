@@ -362,6 +362,7 @@ test.describe('isolated scan performance benchmarks', () => {
           },
         )
       ));
+    const liveCountGrewAtEpochMs = Date.now();
     const grownAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
     await scanColdLocalReport.recordTimingCheckpoint({
         key: 'all-artists-live-count-growth',
@@ -514,6 +515,11 @@ test.describe('isolated scan performance benchmarks', () => {
     expect(metricsPayload.sampleMetrics.folders300Ms).toBeGreaterThan(metricsPayload.sampleMetrics.folders100Ms);
     expect(metricsPayload.sampleMetrics.folders500Ms).toBeGreaterThan(metricsPayload.sampleMetrics.folders300Ms);
     expect(metricsPayload.grownAllArtistsCount).toBeGreaterThan(metricsPayload.initialAllArtistsCount);
+    // The scan's published albums reach the open page while it runs, not only once it completes.
+    const statusAfterLiveGrowth = metricsPayload.harnessMetrics.samples.find(
+      (sample) => Number(sample.recordedAtEpochMs || 0) >= liveCountGrewAtEpochMs,
+    );
+    expect(statusAfterLiveGrowth?.scanInProgress, 'All artists count grew while the scan was still running').toBe(true);
     expect(returnSnapshot.title.toLowerCase()).toContain('scanning');
     expectTerminalScanStatus(terminalStatus, SCAN_FIXTURE.albumCount);
     expect(terminalArtistCount).toBe(SCAN_FIXTURE.artistCount);

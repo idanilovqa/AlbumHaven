@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import uuid
 
-from config import PERSISTENCE_BACKEND_POSTGRES
+from config import PERSISTENCE_BACKEND_POSTGRES, DataDirectory, data_directory
 from music_app.services.ffmpeg_runtime import (
     hidden_subprocess_creation_flags,
     resolve_ffmpeg_executable as _resolve_ffmpeg_executable,
@@ -23,7 +23,7 @@ _NO_WINDOW_CREATION_FLAGS = hidden_subprocess_creation_flags()
 
 
 def loops_dir(config, *, account_id=None, library_id=None) -> Path:
-    path = Path(config["DATA_DIR"]) / "loops"
+    path = data_directory(DataDirectory.LOOPS, data_dir=config["DATA_DIR"])
     if account_id is not None or library_id is not None:
         if type(account_id) is not int or type(library_id) is not int or account_id <= 0 or library_id <= 0:
             raise LoopOrderError(403, 'Library scope is required')
@@ -33,7 +33,7 @@ def loops_dir(config, *, account_id=None, library_id=None) -> Path:
 
 
 def loop_previews_dir(config, *, account_id=None, library_id=None) -> Path:
-    path = Path(config["DATA_DIR"]) / "loop_previews"
+    path = data_directory(DataDirectory.LOOP_PREVIEWS, data_dir=config["DATA_DIR"])
     if account_id is not None or library_id is not None:
         if type(account_id) is not int or type(library_id) is not int or account_id <= 0 or library_id <= 0:
             raise LoopOrderError(403, 'Library scope is required')

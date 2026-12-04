@@ -19,6 +19,131 @@ function inject(overrides, file, anchor, replacement) {
   overrides[file] = source.replace(anchor, replacement);
 }
 
+// Copies of deleted structured file stores, as they were on main (BI-16).
+// `CoverSearchCache` before #141 (music_app/services/cover_provider_cache.py).
+const SEEDED_COVER_SEARCH_CACHE = `from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+import threading
+from pathlib import Path
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class CoverSearchCache:
+    def __init__(self, cache_path: Path):
+        self.cache_path = cache_path
+        self._payload = self._read()
+        self._dirty = False
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict[str, dict[str, object]]:
+        try:
+            if not self.cache_path.exists():
+                return {"queries": {}}
+            payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("queries"), dict):
+                return payload
+        except Exception:
+            pass
+        return {"queries": {}}
+
+    def set(self, key: str, value: dict[str, object]) -> None:
+        with self._lock:
+            queries = self._payload.setdefault("queries", {})
+            if isinstance(queries, dict):
+                queries[key] = dict(value)
+                self._dirty = True
+
+    def save(self) -> None:
+        with self._lock:
+            if not self._dirty:
+                return
+            temporary_path: Path | None = None
+            try:
+                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=self.cache_path.parent,
+                    prefix=f".{self.cache_path.name}.", suffix=".tmp", delete=False,
+                ) as temporary_file:
+                    temporary_path = Path(temporary_file.name)
+                    temporary_file.write(json.dumps(self._payload, indent=2))
+                    temporary_file.flush()
+                    os.fsync(temporary_file.fileno())
+                os.replace(temporary_path, self.cache_path)
+                temporary_path = None
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
+            self._dirty = False
+`;
+
+// `json_files.save_json_file`, deleted in #155.
+const SEEDED_JSON_FILES = `from __future__ import annotations
+
+import json
+from pathlib import Path
+import time
+from uuid import uuid4
+
+
+def save_json_file(path: Path | str, payload: object, *, sort_keys: bool = True) -> None:
+    resolved_path = Path(path).expanduser().resolve(strict=False)
+    resolved_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = resolved_path.with_name(f".{resolved_path.name}.{uuid4().hex}.tmp")
+    try:
+        temp_path.write_text(
+            json.dumps(payload, indent=2, sort_keys=sort_keys, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        for attempt in range(3):
+            try:
+                temp_path.replace(resolved_path)
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.01)
+    finally:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+`;
+
+// `revoked_serials` before #152 (music_app/services/android_artifact_access.py), called per attestation.
+const SEEDED_REVOKED_SERIALS = `from __future__ import annotations
+
+import json
+import os
+
+ATTESTATION_STATUS_ENV = "ALBUM_HAVEN_ANDROID_ATTESTATION_STATUS_FILE"
+
+
+class ArtifactAccessError(Exception):
+    def __init__(self, status: int, code: str):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def revoked_serials(environ=None) -> frozenset[str]:
+    path = str((os.environ if environ is None else environ).get(ATTESTATION_STATUS_ENV) or "").strip()
+    if not path:
+        return frozenset()
+    try:
+        with open(path, "rb") as handle:
+            entries = json.load(handle).get("entries", {})
+    except (OSError, ValueError, AttributeError):
+        entries = None
+    if not isinstance(entries, dict):
+        raise ArtifactAccessError(503, "attestation_unavailable")
+    return frozenset(str(serial).lower().lstrip("0") or "0" for serial in entries)
+`;
+
 const DEFECTS = [
   {
     // Owner, 11-18 (PR #107): navigation that reloads the view already on screen. A request whose own
@@ -875,13 +1000,152 @@ const DEFECTS = [
     replacement: '        invalidate_targeted_library_projections(\n            library_state,\n            config,\n',
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_refresh_scan_cover_page:refresh:name|_refresh_covers_for_track_paths:refresh:name)/,
   },
+  // Structured file stores. Copies of deleted code, added as modules of their own, so the cases
+  // survive the code's removal. The rule judges every runtime module, reachable or not.
+  {
+    // Before #141: the cover provider cache read its whole JSON file at construction...
+    id: 'BI-16 cover search cache reads its whole JSON file at construction',
+    language: 'py',
+    file: 'music_app/services/seeded_cover_search_cache.py',
+    source: SEEDED_COVER_SEARCH_CACHE,
+    expected: /^rejected BI-16 structured-file-store:json-with-file-io \(json\.loads with Path\.read_text@\d+\) at music_app\/services\/seeded_cover_search_cache\.py:\d+ from py:music_app\/services\/seeded_cover_search_cache\.py#CoverSearchCache\._read$/,
+  },
+  {
+    // ...and rewrote the whole file through a temporary file on each save.
+    id: 'BI-16 cover search cache rewrites its whole JSON file on save',
+    language: 'py',
+    file: 'music_app/services/seeded_cover_search_cache.py',
+    source: SEEDED_COVER_SEARCH_CACHE,
+    expected: /^rejected BI-16 structured-file-store:json-temp-file-replace \(json\.dumps with tempfile\.NamedTemporaryFile@\d+\) at music_app\/services\/seeded_cover_search_cache\.py:\d+ from py:music_app\/services\/seeded_cover_search_cache\.py#CoverSearchCache\.save$/,
+  },
+  {
+    // `json_files.save_json_file`, deleted in #155.
+    id: 'BI-16 a JSON file saved whole through a temporary file',
+    language: 'py',
+    file: 'music_app/services/seeded_json_files.py',
+    source: SEEDED_JSON_FILES,
+    expected: /^rejected BI-16 structured-file-store:json-temp-file-replace \(json\.dumps with Path\.write_text@\d+\) at music_app\/services\/seeded_json_files\.py:\d+ from py:music_app\/services\/seeded_json_files\.py#save_json_file$/,
+  },
+  {
+    // Before #152: Android artifact access parsed the attestation status list file on every request.
+    id: 'BI-16 attestation revocations parsed from a JSON file per request',
+    language: 'py',
+    file: 'music_app/services/seeded_revoked_serials.py',
+    source: SEEDED_REVOKED_SERIALS,
+    expected: /^rejected BI-16 structured-file-store:json-file-object \(json\.load\) at music_app\/services\/seeded_revoked_serials\.py:\d+ from py:music_app\/services\/seeded_revoked_serials\.py#revoked_serials$/,
+  },
+  {
+    // The build manifest may be parsed only by `read_build_manifest`: a second reader is a file store.
+    id: 'BI-16 the sandbox build index parsed outside its one reader',
+    language: 'py',
+    file: 'music_app/services/seeded_sandbox_index_reader.py',
+    source: [
+      'from __future__ import annotations',
+      'import json',
+      'import os',
+      'from pathlib import Path',
+      '',
+      'def sandbox_index() -> object:',
+      '    return json.loads(Path(os.environ["ALBUM_HAVEN_ANDROID_SANDBOX_INDEX"]).read_bytes())',
+      '',
+    ].join('\n'),
+    expected: /^rejected BI-16 structured-file-store:json-with-file-io \(json\.loads with Path\.read_bytes@\d+\) at music_app\/services\/seeded_sandbox_index_reader\.py:\d+ from py:music_app\/services\/seeded_sandbox_index_reader\.py#sandbox_index$/,
+  },
+  {
+    // The deployment synchronizer writes the manifest; the app never does, even as plain bytes.
+    id: 'BI-16 an app function that writes the sandbox build index',
+    language: 'py',
+    file: 'music_app/services/seeded_sandbox_index_writer.py',
+    source: [
+      'from __future__ import annotations',
+      'from music_app.services.android_sandbox_builds import index_path',
+      '',
+      'def publish_index(body: bytes) -> None:',
+      '    path = index_path()',
+      '    if path is not None:',
+      '        path.write_bytes(body)',
+      '',
+    ].join('\n'),
+    expected: /^rejected BI-16 structured-file-store:build-manifest-write \(Path\.write_bytes\) at music_app\/services\/seeded_sandbox_index_writer\.py:\d+ from py:music_app\/services\/seeded_sandbox_index_writer\.py#publish_index$/,
+  },
+  {
+    id: 'BI-16 the manifest module writing a file',
+    language: 'py',
+    file: 'music_app/services/android_sandbox_builds.py',
+    anchor: 'def index_entry(path: Path, sandbox: int) -> dict | None:\n',
+    replacement: 'def _seeded_refresh_index(path: Path, body: bytes) -> None:\n    path.write_bytes(body)\n\n\n'
+      + 'def index_entry(path: Path, sandbox: int) -> dict | None:\n',
+    expected: /^rejected BI-16 structured-file-store:build-manifest-write \(Path\.write_bytes\) at music_app\/services\/android_sandbox_builds\.py:\d+ from py:music_app\/services\/android_sandbox_builds\.py#_seeded_refresh_index$/,
+  },
 ];
+
+// Allowed by construction: each must validate without a structured-file-store report.
+const ALLOWED_STRUCTURED_IO = {
+  'music_app/services/seeded_http_json_body.py': [
+    'from __future__ import annotations',
+    'import json',
+    'import urllib.request',
+    '',
+    'def post_json(url: str, payload: dict) -> int:',
+    '    body = json.dumps(payload).encode("utf-8")',
+    '    request = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})',
+    '    with urllib.request.urlopen(request, timeout=5) as response:',
+    '        return response.status',
+    '',
+  ].join('\n'),
+  'music_app/services/seeded_http_json_response.py': [
+    'from __future__ import annotations',
+    'import json',
+    'from urllib.request import Request, urlopen',
+    '',
+    'def fetch_json(url: str) -> object:',
+    '    with urlopen(Request(url, headers={"Accept": "application/json"}), timeout=5) as response:',
+    '        return json.load(response)',
+    '',
+    'def fetch_json_inline(url: str) -> object:',
+    '    return json.load(urlopen(url, timeout=5))',
+    '',
+  ].join('\n'),
+  'music_app/services/seeded_package_asset.py': [
+    'from __future__ import annotations',
+    'import json',
+    'from pathlib import Path',
+    '',
+    '_ASSETS = Path(__file__).resolve().parent / "assets"',
+    '',
+    'def provider_names() -> dict:',
+    '    return json.loads((_ASSETS / "providers.json").read_text(encoding="utf-8"))',
+    '',
+    'def template_fields() -> dict:',
+    '    with open(Path(__file__).with_name("fields.json"), encoding="utf-8") as handle:',
+    '        return json.load(handle)',
+    '',
+  ].join('\n'),
+  'music_app/services/seeded_image_bytes.py': [
+    'from __future__ import annotations',
+    'from pathlib import Path',
+    '',
+    'def save_cover(path: Path, image: bytes) -> None:',
+    '    temporary = path.with_name(f".{path.name}.tmp")',
+    '    temporary.write_bytes(image)',
+    '    temporary.replace(path)',
+    '',
+    'def read_cover(path: Path) -> bytes:',
+    '    with open(path, "rb") as handle:',
+    '        return handle.read()',
+    '',
+  ].join('\n'),
+};
 
 function seededOverrides() {
   const js = {};
-  const py = {};
+  const py = { ...ALLOWED_STRUCTURED_IO };
   for (const defect of DEFECTS) {
     const overrides = defect.language === 'js' ? js : py;
+    if (defect.source) {
+      overrides[defect.file] = defect.source;
+      continue;
+    }
     inject(overrides, defect.file, defect.anchor, defect.replacement);
     for (const [anchor, replacement] of defect.also || []) inject(overrides, defect.file, anchor, replacement);
     if (defect.prelude) inject(overrides, defect.file, 'from __future__ import annotations\n', `from __future__ import annotations\n${defect.prelude}`);
@@ -1090,4 +1354,15 @@ test('the guard reports every seeded historical defect in real application sourc
   const introduced = injected.errors.filter(error => !baseline.has(error));
   const missed = DEFECTS.filter(defect => !introduced.some(error => defect.expected.test(error)));
   assert.deepEqual(missed.map(defect => defect.id), [], `guard missed seeded defects; new errors were:\n${introduced.join('\n')}`);
+});
+
+test('the structured-file-store rule allows HTTP JSON, package assets, image bytes and the build manifest reader', { timeout: 300_000 }, async () => {
+  const [, injected] = await validations();
+  const allowed = [
+    ...Object.keys(ALLOWED_STRUCTURED_IO),
+    'android_sandbox_builds.py#read_build_manifest',
+    'android_sandbox_builds.py#index_entry',
+  ];
+  const reported = injected.errors.filter(error => allowed.some(site => error.includes(site)));
+  assert.deepEqual(reported, []);
 });

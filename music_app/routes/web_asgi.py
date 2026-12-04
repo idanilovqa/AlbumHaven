@@ -624,6 +624,30 @@ def _build_startup_preview_view(
     return startup_preview_view
 
 
+def _startup_probe_profile(kind, builder, **kwargs):
+    # TEMPORARY PROBE (6.7, never merge): profile each startup payload build into the probe folder.
+    import cProfile
+    import io
+    import pstats
+
+    profiler = cProfile.Profile()
+    started = time.perf_counter()
+    profiler.enable()
+    try:
+        return builder(**kwargs)
+    finally:
+        profiler.disable()
+        elapsed = (time.perf_counter() - started) * 1000
+        out = Path(__file__).resolve().parents[2] / "test-results" / "playwright-performance-targets" / "startup-probe"
+        out.mkdir(parents=True, exist_ok=True)
+        text = io.StringIO()
+        stats = pstats.Stats(profiler, stream=text)
+        stats.sort_stats("cumulative").print_stats(45)
+        stats.sort_stats("tottime").print_stats(30)
+        name = f"server-{kind}-{int(time.time() * 1000)}.txt"
+        (out / name).write_text(f"{kind} elapsed_ms={elapsed:.1f}" + chr(10) + text.getvalue(), encoding="utf-8")
+
+
 def _build_postgres_root_startup_view(
     *,
     config: dict[str, object],
@@ -768,7 +792,8 @@ def _build_bootstrap_payload(
                 initial_view,
                 embedded_view_patch,
                 payload_elapsed_ms,
-            ) = _build_postgres_root_startup_view(
+            ) = _startup_probe_profile(
+                "root", _build_postgres_root_startup_view,
                 config=config,
                 query_args=query_args,
                 library_state=library_state,
@@ -780,7 +805,8 @@ def _build_bootstrap_payload(
                 preview_mode = "fresh_preview" if bool(initial_view.get("initial_view_partial")) else "full_view"
         else:
             if selected_artist:
-                initial_view, payload_elapsed_ms = _build_postgres_selected_artist_startup_view(
+                initial_view, payload_elapsed_ms = _startup_probe_profile(
+                    "artist", _build_postgres_selected_artist_startup_view,
                     config=config,
                     query_args=query_args,
                     library_state=library_state,

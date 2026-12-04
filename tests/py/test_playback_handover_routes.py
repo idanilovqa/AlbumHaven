@@ -116,6 +116,25 @@ def test_a_play_here_whose_browser_stopped_waiting_is_refused_and_the_holder_pla
     asyncio.run(scenario())
 
 
+# Review of #159: a press cancelled while it asked (its tab closed) never told the holder, whose song started
+# meanwhile stayed silent until its heartbeat gave up waiting.
+def test_a_play_here_cancelled_while_it_asks_tells_the_holder_it_plays_on(handover_app):
+    async def scenario():
+        async with websocket_session(handover_app, f"/playback/pcm?client_id={HOLDER}") as holder:
+            pressing = asyncio.create_task(press(handover_app))
+            asked = await holder.receive_json()
+            await holder.send_json({"type": "handover-wanted", "requestId": asked["requestId"]})
+            assert await holder.receive_json() == {"type": "handover-stop", "requestId": asked["requestId"]}
+            pressing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pressing
+            assert Claims.replaced == []
+            assert await asyncio.wait_for(holder.receive_json(), 2) == {
+                "type": "handover-done", "requestId": asked["requestId"], "takenOver": False}
+
+    asyncio.run(scenario())
+
+
 def test_play_here_with_no_socket_of_the_holder_takes_over_at_once_at_the_saved_place(handover_app, monkeypatch):
     # A dead or unreachable device blocks nobody: its song goes on here from where it last said.
     from music_app.routes import playback_control_asgi

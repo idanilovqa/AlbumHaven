@@ -307,16 +307,19 @@ async def _confirmed_takeover(request, payload):
         asked_at = time.perf_counter()
         answer = None
         taken = False
-        if observed["client_id"] != client_id and not observed.get("silent"):
-            answer = await hub.ask(*holder, accepts=lambda token: claims.holds(observed, token),
-                timeout=HANDOVER_ANSWER_SECONDS)
-        # A holder that is gone (no socket, no word at all) plays nowhere that can be reached: its song goes on
-        # here from its last known place, and it stops once it reaches the server again.
-        gone = answer == GONE and not (observed.get("fresh") and not hub.connected(observed["account_id"], observed["client_id"]))
-        if answer == GONE:
-            answer = None
-        timing["ask_ms"] = round((time.perf_counter() - asked_at) * 1000)
+        # A press cancelled while it asks (its tab closed) still tells the asked holder it plays on: else a
+        # song started there stays silent until its heartbeat gives up waiting.
         try:
+            if observed["client_id"] != client_id and not observed.get("silent"):
+                answer = await hub.ask(*holder, accepts=lambda token: claims.holds(observed, token),
+                    timeout=HANDOVER_ANSWER_SECONDS)
+            # A holder that is gone (no socket, no word at all) plays nowhere that can be reached: its song goes
+            # on here from its last known place, and it stops once it reaches the server again.
+            gone = answer == GONE and not (observed.get("fresh")
+                                           and not hub.connected(observed["account_id"], observed["client_id"]))
+            if answer == GONE:
+                answer = None
+            timing["ask_ms"] = round((time.perf_counter() - asked_at) * 1000)
             if paused and not (answer and answer["track"]):
                 return JSONResponse(await playback_call(claims.get, actor, client_id),
                     headers={"Cache-Control": "no-store"})

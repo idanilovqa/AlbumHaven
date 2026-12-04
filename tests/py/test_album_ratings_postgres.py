@@ -266,7 +266,7 @@ def test_explicit_import_reads_persisted_tag_ratings_and_reports_exact_counts(
     assert "explicit_import" in sql or "explicit_import" in _flatten_values(params)
 
 
-def test_file_tag_scan_uses_callers_transaction_ignores_absent_and_rejects_invalid_ratings(
+def test_file_tag_scan_uses_callers_transaction_ignores_absent_or_zero_and_rejects_invalid_ratings(
     ratings_module,
 ):
     connection = FakeConnection(
@@ -297,7 +297,8 @@ def test_file_tag_scan_uses_callers_transaction_ignores_absent_and_rejects_inval
         source="file_tag_scan",
     )
 
-    assert result == {"created": 1, "authority_skipped": 1, "failed": 5}
+    # 0 is how taggers store "not rated": skipped like a missing rating, never a failure.
+    assert result == {"created": 1, "authority_skipped": 1, "failed": 4}
     assert connection.transaction_entries == 0
     assert connection.transaction_exits == 0
     [(sql, params)] = _write_operations(connection)

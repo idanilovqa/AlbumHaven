@@ -188,7 +188,7 @@ def _seed_candidates(candidates: Iterable[object]) -> tuple[list[tuple[str, int]
             continue
         album_key = _album_key(candidate.get("album_key"))
         rating = candidate.get("tag_album_rating")
-        if rating is None:
+        if rating is None or rating == 0:  # 0 means "not rated"
             continue
         if not album_key or type(rating) is not int or not 1 <= rating <= 10:
             failed += 1
@@ -519,6 +519,9 @@ def _import_missing_tag_ratings_sql() -> str:
             case
               when source_rows.tag_album_rating is null
                 or jsonb_typeof(source_rows.tag_album_rating) = 'null'
+                -- 0 is how taggers store "not rated": no rating, not a failure.
+                or (jsonb_typeof(source_rows.tag_album_rating) = 'number'
+                  and (source_rows.tag_album_rating #>> '{}')::numeric = 0)
                 then 'absent'
               when jsonb_typeof(source_rows.tag_album_rating) = 'number' then
                 case

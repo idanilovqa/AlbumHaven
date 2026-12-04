@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.71 - 2026-12-04
+
+- A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Import ratings no longer reports those albums as failed (27 in production), and an album tagged 0 no longer shows a file-tag rating.
+
 ## 0.11.70 - 2026-12-04
 
 - A cover save no longer fails when Windows briefly refuses to replace the old cover.jpg because another program has it open for a moment. The save retries for about two seconds. If it is still refused, the log names the program holding the file. In production 19 of 32 cover saves to formerly read-only files failed this way.

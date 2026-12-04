@@ -6536,6 +6536,38 @@ def test_live_explicit_import_seeds_only_the_owners_differing_consistent_disc_ra
     assert detail["album_preference"]["disc_ratings"] == [{"disc_key": "2", "rating": 8}]
 
 
+def test_live_a_zero_tag_rating_is_not_rated_in_scans_and_the_explicit_import(watcher_repair_inventory):
+    # Production: 27 albums tagged 0 ("not rated" in foobar) showed as "Failed: 27" in Import ratings.
+    from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
+
+    fixture = watcher_repair_inventory
+    fixture.seed(
+        {**fixture.entry("Owner/Machine Head/01.flac", album="Machine Head"), "album_rating": 0},
+        {**fixture.entry("Owner/Burn/01.flac", album="Burn"), "album_rating": 7},
+    )
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        tags = dict(connection.execute(
+            "select title, metadata -> 'tag_album_rating' as tag from library.local_albums"
+        ).fetchall())
+        assert tags == {"Machine Head": None, "Burn": 7}
+        # Rows stored before this fix still hold the 0.
+        connection.execute(
+            "update library.local_albums set metadata = jsonb_set(metadata, '{tag_album_rating}', '0')"
+            " where title = 'Machine Head'"
+        )
+    assert [row["rating"] for row in _album_rating_rows(fixture.setup_url)] == [7]
+    _clear_app_ratings(fixture)
+
+    result = PostgresAlbumRatingsService(fixture.config).import_missing_tag_ratings()
+
+    assert {key: result[key] for key in ("created", "authority_skipped", "failed")} == {
+        "created": 1, "authority_skipped": 0, "failed": 0,
+    }
+    assert [(row["album_key"], row["rating"]) for row in _album_rating_rows(fixture.setup_url)] == [
+        ("owner::burn", 7),
+    ]
+
+
 def test_live_import_never_overwrites_an_existing_disc_rating_row(watcher_repair_inventory):
     from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 

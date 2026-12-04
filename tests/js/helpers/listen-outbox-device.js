@@ -26,29 +26,38 @@ function fakeIndexedDb() {
   };
   const objectStore = (name) => {
     const records = stores.get(name);
+    // A cursor over [ordered] that can delete or replace the record it is on.
+    const openCursor = (ordered) => {
+      const cursorRequest = {};
+      let position = 0;
+      const step = () => later(() => {
+        if (position >= ordered.length) {
+          cursorRequest.result = null;
+        } else {
+          state.counter?.count('itemsVisited');
+          const current = ordered[position++];
+          cursorRequest.result = {
+            value: clone(current),
+            continue: step,
+            delete: () => records.delete(current.key),
+            update: (value) => records.set(current.key, clone(value)),
+          };
+        }
+        cursorRequest.onsuccess?.();
+      });
+      step();
+      return cursorRequest;
+    };
     return {
       get: (key) => request(() => clone(records.get(key))),
       put: (value) => request(() => { records.set(value.key, clone(value)); return value.key; }),
       delete: (key) => request(() => { records.delete(key); }),
+      count: () => request(() => records.size),
+      openCursor: () => openCursor([...records.values()].sort((left, right) => (left.key < right.key ? -1 : 1))),
       createIndex() {},
       index: (field) => ({
-        openCursor() {
-          const cursorRequest = {};
-          const ordered = [...records.values()].sort((left, right) => left[field] - right[field]
-            || (left.key < right.key ? -1 : 1));
-          let position = 0;
-          const step = () => later(() => {
-            if (position >= ordered.length) {
-              cursorRequest.result = null;
-            } else {
-              state.counter?.count('itemsVisited');
-              cursorRequest.result = { value: clone(ordered[position++]), continue: step };
-            }
-            cursorRequest.onsuccess?.();
-          });
-          step();
-          return cursorRequest;
-        },
+        openCursor: () => openCursor([...records.values()].sort((left, right) => left[field] - right[field]
+          || (left.key < right.key ? -1 : 1))),
       }),
     };
   };
@@ -59,6 +68,8 @@ function fakeIndexedDb() {
   return {
     state,
     records: () => [...(stores.get('records') || new Map()).values()],
+    /** Puts [items] straight into the record store, as an earlier page left them. */
+    seed: (items) => items.forEach((item) => stores.get('records').set(item.key, clone(item))),
     open() {
       const opening = {};
       later(() => {

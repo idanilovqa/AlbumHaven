@@ -96,7 +96,8 @@ test('device-session-state is bounded, and what names an account goes at sign-ou
 
 /**
  * Asserts the three record properties through [store]: { put(id), accept(id), ids() } over the real
- * code (or a seeded store), with [limit] the bound the store declares.
+ * code (or a seeded store), with [limit] the bound the store declares. A store with `fill(count)`
+ * starts full, as an earlier page left it, instead of taking [limit] writes one by one.
  */
 async function assertRecordStore(store, limit, name) {
   await store.put('first');
@@ -104,7 +105,9 @@ async function assertRecordStore(store, limit, name) {
   assert.deepEqual((await store.ids()).sort(), ['first', 'second'], `${name}: each record is kept under its own id`);
   await store.accept('first');
   assert.deepEqual(await store.ids(), ['second'], `${name}: an accepted record is not cleared`);
-  for (let count = 0; count < limit + 5; count += 1) await store.put(`record-${count}`);
+  if (store.fill) await store.fill(limit);
+  else for (let count = 0; count < limit; count += 1) await store.put(`record-${count}`);
+  for (let count = 0; count < 5; count += 1) await store.put(`over-${count}`);
   const kept = (await store.ids()).length;
   assert.ok(kept <= limit, `${name}: keeps ${kept} records, more than its bound of ${limit}`);
 }
@@ -124,11 +127,23 @@ function listenOutboxStore({ indexedDb }) {
   vm.createContext(context);
   vm.runInContext(readScript('runtime/player-listen-outbox.js'), context);
   phone.localStorage.setItem('album-haven-listen-owner', 'owner-a');
-  const payload = id => ({ device_id: LISTEN_DEVICE, session_id: id, sequence: 1, started_at_unix: 1795000000 });
+  let started = 1795000000;
+  const payload = id => ({ device_id: LISTEN_DEVICE, session_id: id, sequence: 1, started_at_unix: started++ });
   const stored = () => (indexedDb ? phone.indexedDB.records()
     : Object.values(JSON.parse(phone.localStorage.getItem('album-haven-listen-outbox') || '{}')));
   return {
     put: id => context.storeListenCompletion(payload(id)),
+    fill(count) {
+      const records = Array.from({ length: count }, (_, index) => {
+        const filled = payload(`filled-${index}`);
+        return { key: `${LISTEN_DEVICE}:${filled.session_id}`, owner: 'owner-a', startedAtUnix: filled.started_at_unix,
+          sequence: 1, failed: false, payload: filled };
+      });
+      if (indexedDb) return phone.indexedDB.seed(records);
+      const kept = JSON.parse(phone.localStorage.getItem('album-haven-listen-outbox') || '{}');
+      records.forEach((record) => { kept[record.key] = record; });
+      return phone.localStorage.setItem('album-haven-listen-outbox', JSON.stringify(kept));
+    },
     // What the outbox does once the server stored the listen, live or replayed.
     accept: id => context.forgetListenCompletion(payload(id)),
     async ids() {

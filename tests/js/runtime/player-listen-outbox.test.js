@@ -431,3 +431,72 @@ test('bounded interaction: one replay tick sends one listen however many wait on
     },
   });
 });
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** [count] stored listens as an earlier page left them on [phone], oldest first. */
+function seedRecords(phone, count, changes = () => ({})) {
+  const records = Array.from({ length: count }, (_, index) => {
+    const payload = completion(`seeded-${index}`, { startedAtUnix: 1000 + index });
+    return { key: `${payload.device_id}:${payload.session_id}`, owner: OWNER, startedAtUnix: payload.started_at_unix,
+      sequence: 1, failed: false, payload, ...changes(index) };
+  });
+  if (phone.indexedDB) phone.indexedDB.seed(records);
+  else {
+    const kept = JSON.parse(phone.localStorage.getItem(FALLBACK_KEY) || '{}');
+    records.forEach((record) => { kept[record.key] = record; });
+    phone.localStorage.setItem(FALLBACK_KEY, JSON.stringify(kept));
+  }
+}
+
+for (const indexedDb of [true, false]) {
+  const where = indexedDb ? 'IndexedDB' : 'the local storage fallback';
+
+  test(`in ${where}, the device keeps at most 5000 listens: the oldest goes first and the client log says so`, async () => {
+    const phone = device({ indexedDb });
+    const logged = [];
+    const { context } = loadPage({ phone, persistBrowserLogHistoryEntries: async (entries) => { logged.push(...entries); } });
+    await context.storeListenCompletion(completion('first-of-page', { startedAtUnix: 5 }));
+    seedRecords(phone, 4999);
+    await context.storeListenCompletion(completion('newest', { startedAtUnix: 9_999_999 }));
+
+    const kept = storedRecords(phone).map((record) => record.payload.session_id);
+    assert.equal(kept.length, 5000);
+    assert.ok(!kept.includes('first-of-page'), 'the oldest listen went');
+    assert.ok(kept.includes('newest') && kept.includes('seeded-0'));
+    assert.equal(logged.length, 1);
+    assert.match(logged[0].message, /^1 oldest unsent listen\(s\) were dropped: this device keeps at most 5000\.$/);
+
+    // A newer checkpoint of a kept listen replaces it and drops nothing.
+    await context.storeListenCompletion(completion('newest', { startedAtUnix: 9_999_999, sequence: 2 }));
+    assert.equal(storedRecords(phone).length, 5000);
+    assert.equal(logged.length, 1);
+  });
+
+  test(`in ${where}, a refused listen goes 30 days after it was refused; an undated one is dated first`, async () => {
+    const phone = device({ indexedDb });
+    const logged = [];
+    const { context } = loadPage({ phone, persistBrowserLogHistoryEntries: async (entries) => { logged.push(...entries); } });
+    await context.storeListenCompletion(completion('pending'));
+    const now = Date.now();
+    seedRecords(phone, 3, (index) => ({ failed: true, ...[{ failedAtMs: now - 31 * DAY_MS }, { failedAtMs: now - 29 * DAY_MS }, {}][index] }));
+
+    await context.expireFailedListens();
+
+    const kept = new Map(storedRecords(phone).map((record) => [record.payload.session_id, record]));
+    assert.deepEqual([...kept.keys()].sort(), ['pending', 'seeded-1', 'seeded-2']);
+    assert.ok(kept.get('seeded-2').failedAtMs >= now, 'an undated refusal is dated now, and goes 30 days later');
+    assert.equal(logged.length, 1);
+    assert.match(logged[0].message, /^1 listen\(s\) the server refused 30 days ago or more were removed\.$/);
+  });
+}
+
+test('a permanent refusal is dated so it can expire', async () => {
+  const { context, phone } = loadPage({ respond: () => answer(400, { ok: false, error: 'refused' }) });
+  const before = Date.now();
+  await context.storeListenCompletion(completion('refused'));
+  await context.replayListenOutbox();
+  const [record] = storedRecords(phone);
+  assert.equal(record.failed, true);
+  assert.ok(record.failedAtMs >= before);
+});

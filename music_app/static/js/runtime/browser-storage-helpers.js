@@ -10,8 +10,9 @@
 // - audio-cache: songs kept for playback;
 // - log-buffer: this browser's diagnostic log history;
 // - device-session-state: what this device was doing (the player, this tab's playback claim, Back's
-//   places, recent searches) and the device's own id. Bounded (`bound`), never a copy of a library API
-//   response; `scope: 'account'` state goes at sign-out (login.js), `scope: 'device'` names no account;
+//   places, recent searches) and the device's playback id for each account. Bounded (`bound`), never a
+//   copy of a library API response; `scope: 'account'` state goes at sign-out (login.js), `scope: 'device'`
+//   stays and names an account only by the page's opaque account key;
 // - pending-upload-outbox: records kept until the server accepts them, keyed by record id (`records`);
 // - pending-edit-overlay: pending tag edits kept so optimistic edits survive a reload, keyed by edit id
 //   and cleared on commit. None is stored on the device yet.
@@ -61,16 +62,19 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   },
   {
     class: 'device-session-state', area: 'localStorage', name: 'album-haven-playback-device-id',
-    scope: 'device', bound: 'one-value',
+    scope: 'device', bound: { limit: 'PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT', file: 'runtime/player-listen-session-helpers.js' },
   },
   // Earlier versions kept paths here: they are only removed.
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v1', scope: 'account', retired: true },
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v1', scope: 'account', retired: true },
   {
     class: 'pending-upload-outbox', area: 'indexedDB', name: 'album-haven-listen-outbox', stores: ['records'],
-    records: 'listen record id',
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
   },
-  { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-outbox', records: 'listen record id' },
+  {
+    class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-outbox',
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
+  },
   { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-owner', bound: 'one-value' },
 ]);
 

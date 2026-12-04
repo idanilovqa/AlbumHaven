@@ -2805,8 +2805,9 @@ function dropViewFromHistoryState() {
 // - audio-cache: songs kept for playback;
 // - log-buffer: this browser's diagnostic log history;
 // - device-session-state: what this device was doing (the player, this tab's playback claim, Back's
-//   places, recent searches) and the device's own id. Bounded (`bound`), never a copy of a library API
-//   response; `scope: 'account'` state goes at sign-out (login.js), `scope: 'device'` names no account;
+//   places, recent searches) and the device's playback id for each account. Bounded (`bound`), never a
+//   copy of a library API response; `scope: 'account'` state goes at sign-out (login.js), `scope: 'device'`
+//   stays and names an account only by the page's opaque account key;
 // - pending-upload-outbox: records kept until the server accepts them, keyed by record id (`records`);
 // - pending-edit-overlay: pending tag edits kept so optimistic edits survive a reload, keyed by edit id
 //   and cleared on commit. None is stored on the device yet.
@@ -2856,16 +2857,19 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   },
   {
     class: 'device-session-state', area: 'localStorage', name: 'album-haven-playback-device-id',
-    scope: 'device', bound: 'one-value',
+    scope: 'device', bound: { limit: 'PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT', file: 'runtime/player-listen-session-helpers.js' },
   },
   // Earlier versions kept paths here: they are only removed.
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.playerState.v1', scope: 'account', retired: true },
   { class: 'device-session-state', area: 'localStorage', name: 'albumhaven.androidNativeQueue.v1', scope: 'account', retired: true },
   {
     class: 'pending-upload-outbox', area: 'indexedDB', name: 'album-haven-listen-outbox', stores: ['records'],
-    records: 'listen record id',
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
   },
-  { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-outbox', records: 'listen record id' },
+  {
+    class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-outbox',
+    records: 'listen record id', bound: { limit: 'LISTEN_OUTBOX_MAX_RECORDS', file: 'runtime/player-listen-outbox.js' },
+  },
   { class: 'pending-upload-outbox', area: 'localStorage', name: 'album-haven-listen-owner', bound: 'one-value' },
 ]);
 
@@ -43840,6 +43844,10 @@ const LISTEN_OWNER_KEY = 'album-haven-listen-owner';
 const LISTEN_OUTBOX_TICK_MS = 30000;
 const LISTEN_OUTBOX_REQUEST_TIMEOUT_MS = 10000;
 const LISTEN_OWNER_MISMATCH_ERROR = 'listen_owner_mismatch';
+// The device keeps at most this many records; past it the oldest listens go first, and the client log says so.
+const LISTEN_OUTBOX_MAX_RECORDS = 5000;
+// A listen the server refused for good stays on the device this long, then goes.
+const LISTEN_OUTBOX_FAILED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 // Claim credentials are only good for the live write; a replay sends none.
 const LISTEN_CLAIM_FIELDS = ['clientId', 'claimToken'];
 
@@ -43908,6 +43916,37 @@ function indexedDbListenOutbox(database) {
     get: (key) => idbRequest(records('readonly').get(key)),
     put: (record) => idbRequest(records('readwrite').put(record)),
     delete: (key) => idbRequest(records('readwrite').delete(key)),
+    count: () => idbRequest(records('readonly').count()),
+    /** Removes the [count] oldest records, walking the start-time index only as far as them. */
+    dropOldest: (count) => new Promise((resolve, reject) => {
+      const dropped = [];
+      const request = records('readwrite').index('startedAtUnix').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor || dropped.length >= count) return resolve(dropped);
+        dropped.push(cursor.value);
+        cursor.delete();
+        cursor.continue();
+      };
+    }),
+    /** Removes the refused records [expired] names, and stamps [stamp] on those not yet dated. */
+    sweepFailed: (expired, stamp) => new Promise((resolve, reject) => {
+      const removed = [];
+      const request = records('readwrite').openCursor();
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(removed);
+        const record = cursor.value;
+        if (record.failed && !record.failedAtMs) cursor.update({ ...record, failedAtMs: stamp });
+        else if (expired(record)) {
+          removed.push(record);
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+    }),
     /** The oldest record [eligible] accepts, walking the start-time index only as far as it. */
     next: (eligible) => new Promise((resolve, reject) => {
       const request = records('readonly').index('startedAtUnix').openCursor();
@@ -43928,6 +43967,27 @@ function mapListenOutbox(read, write) {
     put: async (record) => { const records = read(); records.set(record.key, record); write(records); },
     delete: async (key) => { const records = read(); records.delete(key); write(records); },
     next: async (eligible) => [...read().values()].filter(eligible).sort(compareListenOutboxRecords)[0] || null,
+    count: async () => read().size,
+    dropOldest: async (count) => {
+      const records = read();
+      const dropped = [...records.values()].sort(compareListenOutboxRecords).slice(0, count);
+      dropped.forEach((record) => records.delete(record.key));
+      write(records);
+      return dropped;
+    },
+    sweepFailed: async (expired, stamp) => {
+      const records = read();
+      const removed = [];
+      for (const [key, record] of records) {
+        if (record.failed && !record.failedAtMs) records.set(key, { ...record, failedAtMs: stamp });
+        else if (expired(record)) {
+          removed.push(record);
+          records.delete(key);
+        }
+      }
+      write(records);
+      return removed;
+    },
   };
 }
 
@@ -44016,8 +44076,39 @@ async function storeListenCompletion(payload) {
     const kept = existing?.owner ? { ...record, owner: existing.owner } : record;
     await store.put(kept);
     if (!kept.owner) listenOutbox.unowned.add(kept.key);
+    if (!existing) await capListenOutbox(store);
   } catch (error) {
     console.warn('[AlbumHaven][ListenOutbox] A listen could not be kept on this device.', error);
+  }
+}
+
+/** Over [LISTEN_OUTBOX_MAX_RECORDS], the oldest records go, and the client log names how many. */
+async function capListenOutbox(store) {
+  const excess = (await store.count()) - LISTEN_OUTBOX_MAX_RECORDS;
+  if (excess <= 0) return;
+  const dropped = await store.dropOldest(excess);
+  logListenOutboxDrop(`${dropped.length} oldest unsent listen(s) were dropped: this device keeps at most `
+    + `${LISTEN_OUTBOX_MAX_RECORDS}.`);
+}
+
+/** Refused listens older than [LISTEN_OUTBOX_FAILED_KEEP_MS] go; one refused before they were dated is dated now. */
+async function expireFailedListens() {
+  try {
+    const now = Date.now();
+    const removed = await (await listenOutboxStore()).sweepFailed(
+      record => record.failed && now - record.failedAtMs > LISTEN_OUTBOX_FAILED_KEEP_MS, now);
+    if (removed.length) logListenOutboxDrop(`${removed.length} listen(s) the server refused 30 days ago or more were removed.`);
+  } catch (error) {
+    console.warn('[AlbumHaven][ListenOutbox] Refused listens could not be cleared.', error);
+  }
+}
+
+function logListenOutboxDrop(message) {
+  console.warn(`[AlbumHaven][ListenOutbox] ${message}`);
+  if (typeof persistBrowserLogHistoryEntries === 'function') {
+    void Promise.resolve(persistBrowserLogHistoryEntries([{
+      level: 'warning', action: 'Listen outbox trimmed', source: 'Listening history', message,
+    }])).catch(() => {});
   }
 }
 
@@ -44108,7 +44199,7 @@ async function replayNextListen() {
     return false;
   }
   // A permanent refusal keeps the listen on the device, marked, and says so once.
-  await store.put({ ...record, failed: true });
+  await store.put({ ...record, failed: true, failedAtMs: Date.now() });
   console.warn('[AlbumHaven][ListenOutbox] The server refused a stored listen.', status, data?.error);
   if (typeof showRepairAlert === 'function') {
     showRepairAlert('A listen heard on this device could not be saved to your listening history.', 'error', null);
@@ -44167,6 +44258,7 @@ async function armListenOutboxTimer(delay) {
 function initListenOutbox() {
   if (listenOutbox.started) return;
   listenOutbox.started = true;
+  void expireFailedListens();
   window.addEventListener?.('online', () => {
     listenOutbox.retry.at = 0;
     void replayListenOutbox();
@@ -44204,13 +44296,32 @@ function newMeasuredPlaybackId() {
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
+// This device's id for each account that listened on it ({ [account key]: id }, least recently used
+// first), so two accounts on one device never share an id and each keeps its own across reloads and
+// sign-outs. The account key is the page's opaque account key, never the account's id.
+const PLAYBACK_DEVICE_ID_STORAGE_KEY = 'album-haven-playback-device-id';
+const PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT = 8;
+const MEASURED_PLAYBACK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function getMeasuredPlaybackDeviceId() {
   if (measuredPlaybackDeviceId) return measuredPlaybackDeviceId;
-  const key = 'album-haven-playback-device-id';
-  const stored = typeof getLocalStorageItem === 'function' ? getLocalStorageItem(key) : '';
-  measuredPlaybackDeviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stored || '')
-    ? stored : newMeasuredPlaybackId();
-  if (measuredPlaybackDeviceId && typeof setLocalStorageItem === 'function') setLocalStorageItem(key, measuredPlaybackDeviceId);
+  const account = typeof pageAccountKey === 'function' ? pageAccountKey() : '';
+  let ids = {};
+  try {
+    const stored = JSON.parse(typeof getLocalStorageItem === 'function' ? getLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY) || '{}' : '{}');
+    // One id shared by every account, as earlier versions kept it, is not reused.
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) ids = stored;
+  } catch (_error) {
+    ids = {};
+  }
+  const kept = typeof ids[account] === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(ids[account]) ? ids[account] : '';
+  measuredPlaybackDeviceId = kept || newMeasuredPlaybackId();
+  if (!measuredPlaybackDeviceId || typeof setLocalStorageItem !== 'function') return measuredPlaybackDeviceId;
+  const others = Object.entries(ids)
+    .filter(([key, id]) => key !== account && typeof id === 'string' && MEASURED_PLAYBACK_ID_PATTERN.test(id))
+    .slice(-(PLAYBACK_DEVICE_ID_ACCOUNT_LIMIT - 1));
+  setLocalStorageItem(PLAYBACK_DEVICE_ID_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries([...others, [account, measuredPlaybackDeviceId]])));
   return measuredPlaybackDeviceId;
 }
 

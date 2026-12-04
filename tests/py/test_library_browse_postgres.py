@@ -18408,84 +18408,61 @@ def test_live_compact_alias_source_matches_full_join_for_multiroot_inventory(wat
         assert actual[key] == expected[key]
 
 
-def test_live_watcher_reuses_scan_relations_after_cover_only_change(watcher_repair_inventory, monkeypatch):
-    from music_app.services import scan_cache_persistence as persistence
+def _reconcile_watched_track(fixture, observed, *, siblings=(), config=None):
+    """The live watcher's commit for one observed track (targeted reconciliation).
+    It also rereads the track's album folder, so the siblings' tags are its tags."""
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    by_path = {str(Path(entry['path']).resolve()): entry for entry in (*siblings, observed)}
+    result = TargetedLibraryReconciler(
+        config or fixture.config,
+        repository=fixture.adapter,
+        root_definitions=fixture.roots,
+        metadata_reader=lambda path: {**by_path[str(Path(path).resolve())], 'path': str(path)},
+        wait=lambda _seconds: None,
+    ).reconcile(SimpleNamespace(
+        root_id=fixture.roots[0]['id'], paths=(Path(observed['path']),),
+        deleted_paths=(), deleted_subtrees=(), moves=(),
+    ))
+    assert result.revision > 0
+
+
+def _run_queued_projection_refresh(fixture):
+    """The background refresh a watcher commit queues; it publishes relations."""
+    from music_app.services import gallery_projection_postgres as gallery
     from tests.e2e.support import isolatedPostgres
 
-    fixture = watcher_repair_inventory
-    entry = fixture.entry('Owner/Album/01.flac')
-    fixture.seed(entry)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        original = persistence._commit_structural_relation_projection(connection, fixture.config)
-    def unexpected(*args, **kwargs):
-        pytest.fail('cover-only metadata must not rebuild or republish family/search relations')
-    monkeypatch.setattr(persistence, 'build_relation_views_from_postgres_rows', unexpected)
-    monkeypatch.setattr(persistence, 'replace_artist_family_projection_in_transaction', unexpected)
-    monkeypatch.setattr(persistence, 'replace_artist_search_projection_in_transaction', unexpected)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("update library.local_albums set metadata = metadata || %s::jsonb",
-                           (json.dumps({'selected_cover_path': 'synthetic-cover.jpg'}),))
-        reused = persistence._commit_structural_relation_projection(connection, fixture.config,
-                                                                     reason='targeted_reconciliation')
-    assert reused == original
+    gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
 
 
-@pytest.mark.parametrize("search_state", ["missing", "stale"])
-def test_live_watcher_repairs_search_without_rebuilding_scan_relations(
-    watcher_repair_inventory, monkeypatch, search_state,
-):
-    from music_app.services import scan_cache_persistence as persistence
+def _published_relation_projection(fixture):
     from music_app.services import relation_projection_postgres as projections
     from tests.e2e.support import isolatedPostgres
 
-    fixture = watcher_repair_inventory
-    fixture.seed(fixture.entry('Owner/Album/01.flac'))
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        original = persistence._commit_structural_relation_projection(connection, fixture.config)
-        if search_state == 'missing':
-            connection.execute("delete from library.local_artist_search_projection")
-        else:
-            connection.execute(
-                "update library.local_artist_search_projection "
-                "set source_fingerprint = case when source_fingerprint = repeat('0', 64) "
-                "then repeat('1', 64) else repeat('0', 64) end"
-            )
-        connection.execute(
-            "update library.local_albums set metadata = metadata || %s::jsonb",
-            (json.dumps({'selected_cover_path': 'synthetic-cover.jpg'}),),
+        return projections._relation_projection_scan_cache_from_row(
+            connection.execute(projections._load_relation_projection_sql()).fetchone()
         )
-        before = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone())
-        assert projections.artist_search_projection_stale_reason(before)
 
-    def unexpected(*args, **kwargs):
-        pytest.fail('search repair must preserve stored family relations')
-    monkeypatch.setattr(persistence, 'build_relation_views_from_postgres_rows', unexpected)
-    monkeypatch.setattr(persistence, 'replace_artist_family_projection_in_transaction', unexpected)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        repaired = persistence._commit_structural_relation_projection(
-            connection, fixture.config, reason='targeted_reconciliation')
-        after = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone())
-        assert repaired == original
-        assert after['relation_views'] == before['relation_views']
-        assert after['relation_projection'] == before['relation_projection']
-        assert after['relations_last_built'] == before['relations_last_built']
-        assert projections.artist_search_projection_stale_reason(after) == ''
 
 @pytest.mark.parametrize('search_state', ['ready', 'missing', 'stale'])
-def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
-    watcher_repair_inventory, monkeypatch, search_state,
+@pytest.mark.parametrize('change', ['unchanged', 'cover_only'])
+def test_live_watcher_event_without_relation_changes_keeps_published_families(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection, change, search_state,
 ):
-    from music_app.services import scan_cache_persistence as persistence
+    """A watcher event that leaves relation inputs alone (a rescan of an unchanged
+    track, or a new folder cover) keeps the published families as they were; the
+    background refresh only repairs a missing or stale artist search."""
     from music_app.services import relation_projection_postgres as projections
+    from music_app.services import scan_cache_persistence as persistence
     from tests.e2e.support import isolatedPostgres
 
     fixture = watcher_repair_inventory
-    entry = fixture.entry('Owner/Album/01.flac')
-    fixture.seed(entry)
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    album, split, repository = _seed_typo_family(fixture)
+    before = _published_relation_projection(fixture)
+    sidebar_before = _sidebar_counts(repository.build_projected_root_sidebar_payload())
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        original = persistence._commit_structural_relation_projection(connection, fixture.config)
         if search_state == 'missing':
             connection.execute('delete from library.local_artist_search_projection')
         elif search_state == 'stale':
@@ -18494,11 +18471,15 @@ def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
                 "set source_fingerprint = case when source_fingerprint = repeat('0', 64) "
                 "then repeat('1', 64) else repeat('0', 64) end"
             )
-
-    revision_before = fixture.adapter.load_inventory_mutation_revision()
+    observed, siblings, config = split[1], split, fixture.config
+    if change == 'cover_only':
+        # Not the split folder: a cover shared by two albums is ambiguous and dropped.
+        observed, siblings = album('Rhapsody of Fire/Other/01.flac', 'Rhapsody of Fire', 'Other Album'), ()
+        Path(observed['path']).with_name('cover.jpg').write_bytes(b'cover fixture')
+        config = {**fixture.config, 'IMAGE_EXTENSIONS': {'.jpg'}}
 
     def unexpected(*args, **kwargs):
-        pytest.fail('unchanged watcher publication must reuse scan-built family relations')
+        pytest.fail('a watcher event with unchanged relation inputs must keep the published families')
 
     for module in (persistence, projections):
         monkeypatch.setattr(module, 'build_relation_views_from_postgres_rows', unexpected)
@@ -18506,72 +18487,64 @@ def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
         if search_state == 'ready':
             monkeypatch.setattr(module, 'replace_artist_search_projection_in_transaction', unexpected)
 
-    # Exercise the actual caller: it marks the projection stale while advancing
-    # the inventory revision, even when the observed track has not changed, and
-    # leaves relations to the queued background refresh.
-    result = fixture.adapter.persist_targeted_inventory_mutation(
-        root_id=fixture.roots[0]['id'], active_file_entries={entry['path']: entry},
-    )
-    assert result['inventory_mutation_revision'] > revision_before
-    assert fixture.adapter.load_inventory_mutation_revision() == result['inventory_mutation_revision']
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        marked = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    assert projections.relation_projection_stale_reason(marked) == 'projection_not_ready'
-    refreshed = projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
-    assert refreshed['rebuild_reason'] == 'source_unchanged'
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        after = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    assert not projections.relation_projection_stale_reason(after)
-    assert not projections.artist_search_projection_stale_reason(after)
-    assert after['relations_last_built'] == original['relations_last_built']
-    assert persistence.deserialize_relation_views(after['relation_views']) == original['relation_views']
+    _reconcile_watched_track(fixture, observed, siblings=siblings, config=config)
+    _run_queued_projection_refresh(fixture)
+
+    if change == 'cover_only':
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            cover = connection.execute(
+                "select cover_path from library.local_albums where title = 'Other Album'"
+            ).fetchone()['cover_path']
+        assert Path(cover).name == 'cover.jpg'
+    after = _published_relation_projection(fixture)
+    assert not projections.relation_projection_readiness_stale_reason(after)
+    assert after['relation_views'] == before['relation_views']
+    assert after['relations_last_built'] == before['relations_last_built']
+    assert (after['relation_projection']['built_from_fingerprint']
+            == before['relation_projection']['built_from_fingerprint'])
+    published = repository._load_relation_alias_maps()
+    assert not published['projection_stale_reason']
+    assert published['alias_to_canonical'].get('Rhapsody of Fyre') == 'Rhapsody of Fire'
+    assert _sidebar_counts(repository.build_projected_root_sidebar_payload()) == sidebar_before
 
 
-def test_live_targeted_watcher_rebuilds_families_when_artist_changes(
-    watcher_repair_inventory, monkeypatch,
+def test_live_watcher_artist_change_rebuilds_families_in_the_background_refresh(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection,
 ):
-    from music_app.services import scan_cache_persistence as persistence
     from music_app.services import relation_projection_postgres as projections
+    from music_app.services import scan_cache_persistence as persistence
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from tests.e2e.support import isolatedPostgres
 
     fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
     entry = fixture.entry('Owner/Album/01.flac')
     fixture.seed(entry)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        persistence._commit_structural_relation_projection(connection, fixture.config)
-        before = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    revision_before = fixture.adapter.load_inventory_mutation_revision()
-    calls = []
-    original_builder = persistence.build_relation_views_from_postgres_rows
+    projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+    before = _published_relation_projection(fixture)
+    builds = []
+    original_builder = projections.build_relation_views_from_postgres_rows
 
-    def build(config, rows):
-        calls.append(True)
-        return original_builder(config, rows)
+    def build(config, rows, **kwargs):
+        builds.append(True)
+        return original_builder(config, rows, **kwargs)
 
     monkeypatch.setattr(persistence, 'build_relation_views_from_postgres_rows', build)
     monkeypatch.setattr(projections, 'build_relation_views_from_postgres_rows', build)
-    changed = {**entry, 'artist': 'Guest'}
-    result = fixture.adapter.persist_targeted_inventory_mutation(
-        root_id=fixture.roots[0]['id'], active_file_entries={entry['path']: changed},
-    )
-    # The watcher publication never rebuilds relations inline.
-    assert calls == []
-    assert result['inventory_mutation_revision'] > revision_before
-    projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
-    assert calls == [True]
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        after = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    assert not projections.relation_projection_stale_reason(after)
-    assert not projections.artist_search_projection_stale_reason(after)
-    assert after['relation_projection']['built_from_fingerprint'] != before['relation_projection']['built_from_fingerprint']
+
+    _reconcile_watched_track(fixture, {**entry, 'artist': 'Guest', 'album_artist': 'Guest'})
+    assert builds == [], 'the watcher commit never rebuilds relations inline'
+    _run_queued_projection_refresh(fixture)
+    assert builds == [True]
+    after = _published_relation_projection(fixture)
+    assert not projections.relation_projection_readiness_stale_reason(after)
+    assert (after['relation_projection']['built_from_fingerprint']
+            != before['relation_projection']['built_from_fingerprint'])
+    sidebar = _sidebar_counts(PostgresLibraryBrowseRepository(
+        fixture.config, connect=isolatedPostgres._connect,
+    ).build_projected_root_sidebar_payload())
+    assert sidebar.get('Guest') == 1
+    assert 'Owner' not in sidebar
 
 
 def _read_real_relation_alias_maps(monkeypatch, real_loader):

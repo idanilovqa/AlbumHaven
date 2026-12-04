@@ -20,7 +20,7 @@ export function readCoverRefreshPlans(options = {}) {
   if (!logPath) throw new Error('ALBUM_HAVEN_SCAN_APP_LOG_PATH is required to read the scan app log.');
   const source = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
   return [...source.matchAll(
-    /Cover refresh background job selection queued=(\d+) user_owned=(\d+) scan_generation=(\d+) file_cache_entries=(\d+)/gu,
+    /Cover refresh background job selection queued=(\d+)(?: remembered_misses=\d+)?(?: not_albums=\d+)? user_owned=(\d+) scan_generation=(\d+) file_cache_entries=(\d+)/gu,
   )].map((match) => ({
     queued: Number(match[1]),
     userOwned: Number(match[2]),

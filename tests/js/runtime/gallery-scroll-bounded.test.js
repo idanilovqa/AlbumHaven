@@ -97,6 +97,8 @@ function loadGallery(artistCount) {
   }
   context.updateGalleryMainControls = () => {};
   context.initGalleryMain();
+  // The first frame after start-up refreshes the bar before any scroll can arrive.
+  while (frames.length) frames.shift()();
   assert.equal(scrollListeners.length, 1, 'initGalleryMain installs one gallery scroll listener');
   // A browser scroll event, then the animation frame it requested.
   const scrollTo = (scrollTop) => {

@@ -1694,7 +1694,10 @@ function initGalleryMain() {
   });
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
-  updateGalleryMainChrome();
+  // The first render drew the bar already. Refreshing it with the next frame, which lays the page
+  // out for painting anyway, keeps start-up from forcing another layout of the whole page here.
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => updateGalleryMainChrome());
+  else updateGalleryMainChrome();
 }
 
 function createGalleryFamilyPaintController(toggle) {

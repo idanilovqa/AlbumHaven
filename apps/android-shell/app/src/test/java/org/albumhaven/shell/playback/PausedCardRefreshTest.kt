@@ -44,7 +44,6 @@ class PausedCardRefreshTest {
         clock = { clock.now },
         refresh = { refreshes += 1 },
         intervalMs = 40_000L,
-        limitMs = 8 * 60 * 60 * 1000L,
     )
 
     private fun paused() = refresh.onPlayerState(Player.STATE_READY, playWhenReady = false)
@@ -76,16 +75,22 @@ class PausedCardRefreshTest {
     }
 
     @Test
+    fun theLimitIsSixHoursOfOnePause() {
+        // Owner, 2026-12-04: re-posted for 6 hours after the pause, then left to One UI.
+        assertEquals(6 * 60 * 60 * 1000L, PAUSED_CARD_REFRESH_LIMIT_MS)
+    }
+
+    @Test
     fun itStopsAfterTheLimitAndStartsAfreshOnlyAfterTheNextPause() {
         paused()
         while (timer.pending != null) timer.fire(clock)
-        assertEquals("8 h at 40 s", 8 * 60 * 60 / 40 - 1, refreshes)
+        assertEquals("6 h at 40 s", 6 * 60 * 60 / 40 - 1, refreshes)
         paused()
         assertEquals("still the same pause", null, timer.pending)
         playing()
         paused()
         timer.fire(clock)
-        assertEquals(8 * 60 * 60 / 40, refreshes)
+        assertEquals(6 * 60 * 60 / 40, refreshes)
     }
 
     @Test

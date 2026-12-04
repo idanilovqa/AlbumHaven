@@ -18,6 +18,7 @@ from threading import Event, Lock, Timer
 from time import perf_counter, thread_time
 from types import SimpleNamespace
 from typing import Any
+from starlette.datastructures import QueryParams
 
 from config import PERSISTENCE_BACKEND_POSTGRES
 from music_app.routes.api_rules_helpers import (
@@ -489,6 +490,13 @@ def _log_search_payload_timing(
             sort_keys=True,
         ),
     )
+
+
+# Home's root view parameters; anything else (News tabs, client surface) never shapes the root read.
+_HOME_ROOT_PARAMS = frozenset({
+    "gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent",
+    "category", "omit_sidebar", "include_non_album", "include_library_wide_non_album",
+})
 
 
 class GalleryProjectionPending(RuntimeError):
@@ -1265,6 +1273,55 @@ class PostgresLibraryBrowseRepository:
             finally:
                 connection_stack.close()
         return {"source_totals_by_scope": totals, "pending_source_scopes": pending}
+
+    def build_home_payload(
+        self,
+        *,
+        query_params: QueryParams,
+        library_state: Mapping[str, object] | None = None,
+        projected: bool = True,
+    ) -> dict[str, object]:
+        """Home's payload: the root view state, sidebar and counts from Postgres, never library groups.
+
+        `projected` reads the root through the gallery projection, which raises GalleryProjectionPending
+        until it is published; otherwise it uses the bounded unpaged root read, which never waits.
+        """
+        omit_sidebar = _request_flag(query_params.get("omit_sidebar"))
+        root_params = QueryParams([
+            ("surface", "albums"),
+            *([("gallery_page_size", "1")] if projected else []),
+            *((key, value) for key, value in query_params.multi_items() if key in _HOME_ROOT_PARAMS),
+        ])
+        payload = self.build_root_startup_preview_payload(query_params=root_params, library_state=library_state)
+        payload.pop("gallery_page", None)
+        payload.update({
+            "surface": _build_view_surface_payload("home"),
+            "shell_layout": _build_shell_layout_payload(
+                active_surface="home", selected_artist="", local_tree_submode="",
+            ),
+            "artist_groups": [],
+            "primary_artist_groups": [],
+            "family_artist_groups": [],
+            "selected_artist": "",
+            "all_artists_active": False,
+            "payload_tier": "full",
+            "initial_view_partial": False,
+        })
+        if omit_sidebar and _request_flag(query_params.get("include_non_album")):
+            # Loose Tracks reads only its tracks from this follow-up; counting every track froze it.
+            payload.pop("artists_sidebar", None)
+            return payload
+        sidebar_payload = (
+            self.build_root_counts_payload(query_params=query_params)
+            if omit_sidebar
+            else self.build_root_sidebar_payload(query_params=query_params)
+        )
+        for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link"):
+            if field in sidebar_payload:
+                payload[field] = sidebar_payload[field]
+        if omit_sidebar:
+            payload.pop("artists_sidebar", None)
+        return payload
 
     def build_root_sidebar_payload(
         self,

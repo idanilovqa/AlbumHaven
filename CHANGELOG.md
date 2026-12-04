@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.1 - 2026-12-04
+
+- News opens from the Postgres library like Home: it no longer builds every artist group of the library in memory on each open, and still opens before the gallery table is first published.
+- Start-up no longer builds the whole library's artist groups after loading the library; nothing read them.
+- Home no longer returns the unused recently played rows, which loaded the in-memory library.
+
 ## 0.12.0 - 2026-11-29
 
 Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.

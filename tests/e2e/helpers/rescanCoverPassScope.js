@@ -14,7 +14,7 @@ const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 // recently find nothing (owner, 2026-11-29 and 2026-12-04), at Apple's 1.5 s pace. The shared functional library
 // has about 60 such albums; a case that only proves its own albums' behavior records, through the app's own
 // cover cache, that the others were just searched without a match, as a library that already had its automatic
-// pass looks. The rescan pass then searches only the case's albums (owner, 2026-12-04: "just having 2 albums is
+// pass looks. The rescan's cover lookup then searches only the case's albums (owner, 2026-12-04: "just having 2 albums is
 // enough to test the logic").
 const REMEMBER = `
 import json, os, sys, time
@@ -73,7 +73,7 @@ function setupDatabaseUrl() {
   return databaseUrl;
 }
 
-/** Records a recent "nothing found" for every other album the rescan pass would search; returns its restore. */
+/** Records a recent "nothing found" for every other album a rescan's cover lookup would search; returns its restore. */
 export async function rememberRecentCoverMissesExcept({ trackPathPrefixes = [], albums = [] } = {}) {
   setupDatabaseUrl();
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), [

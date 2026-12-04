@@ -37,7 +37,7 @@ const {
   providerStoragePolicy: PROVIDER_STORAGE_POLICY_TARGET,
 } = COVER_LOOKUP_TEST_TARGETS;
 
-// Set by a case that limits its rescans' missing-or-poor-art pass to its own album; always undone.
+// Set by a case that limits its rescans' cover lookup to its own album; always undone.
 let restoreRecentCoverMisses = null;
 test.afterEach(async () => {
   const restore = restoreRecentCoverMisses;
@@ -3765,7 +3765,7 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let baselineCover = null;
   let upgradedAlbum = null;
   let upgradedCover = null;
-  // Each rescan's missing-or-poor-art pass searches only the user-owned album this case follows.
+  // Each rescan's cover lookup searches only the user-owned album this case follows.
   restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
 
   await stepLogger.step('Explicitly confirm the seeded artwork through the real Save flow', async () => {

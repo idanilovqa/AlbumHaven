@@ -22,12 +22,20 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1', bound: 'one-value' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1',
+    bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
+  },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
-  { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.coverLookup.interruptionNotices.v1',
+    bound: { limit: 'COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT', file: 'runtime/cover-lookup-modal-and-drawer.js' },
+  },
+  // One key per interrupted task, which earlier versions never removed: only cleared now.
+  { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-app-copy-' },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-gallery-previews-' },
   { class: 'audio-cache', area: 'caches', name: 'album-haven-tracks-v1' },
@@ -126,6 +134,23 @@ function removeLocalStorageItem(key) {
     return true;
   } catch (_error) {
     return false;
+  }
+}
+
+// Removes every localStorage key under [prefix] and returns them: for names a retired prefix left behind.
+function removeLocalStorageItemsWithPrefix(prefix) {
+  const storage = getBrowserLocalStorage();
+  if (!storage || !prefix) return [];
+  try {
+    const keys = [];
+    for (let index = storage.length - 1; index >= 0; index -= 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+    keys.forEach(key => storage.removeItem(key));
+    return keys;
+  } catch (_error) {
+    return [];
   }
 }
 

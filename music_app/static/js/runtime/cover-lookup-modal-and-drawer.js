@@ -31,7 +31,40 @@ const MAX_COVER_LOOKUP_STAGED_IMAGES = 8;
 const MAX_COVER_LOOKUP_IMAGE_BYTES = 32 * 1024 * 1024;
 const COVER_LOOKUP_ALBUM_IMAGE_PRELOAD_TIMEOUT_MS = 2000;
 const COVER_LOOKUP_SHEET_DISMISS_DISTANCE = 72;
+// The interrupted lookups whose notice this device already showed ({ [task id]: shown at, ms }): the
+// most recent COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT, each for COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS.
+const COVER_LOOKUP_INTERRUPTION_NOTICES_KEY = 'albumhaven.coverLookup.interruptionNotices.v1';
+const COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT = 20;
+const COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+// Earlier versions kept one key per task under this prefix and never removed it.
 const COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX = 'albumhaven.coverLookup.interruptionNotice.';
+let coverLookupLegacyNoticesCleared = false;
+
+/** Notes that [taskId]'s notice was shown; false when it already was. */
+function markCoverLookupInterruptionNoticeShown(taskId, now = Date.now()) {
+  let shown = {};
+  try {
+    const stored = JSON.parse(getLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY) || '{}');
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) shown = stored;
+  } catch (_error) {
+    shown = {};
+  }
+  // Once per page, the keys earlier versions left move into the one kept list.
+  if (!coverLookupLegacyNoticesCleared && typeof removeLocalStorageItemsWithPrefix === 'function') {
+    coverLookupLegacyNoticesCleared = true;
+    for (const key of removeLocalStorageItemsWithPrefix(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX)) {
+      shown[key.slice(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX.length)] ??= now;
+    }
+  }
+  const alreadyShown = Number.isFinite(shown[taskId]);
+  const kept = Object.entries(shown)
+    .filter(([id, at]) => id !== taskId && Number.isFinite(at) && now - at < COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS)
+    .sort((left, right) => left[1] - right[1])
+    .slice(-(COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT - 1));
+  setLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY,
+    JSON.stringify(Object.fromEntries([...kept, [taskId, alreadyShown ? shown[taskId] : now]])));
+  return !alreadyShown;
+}
 
 function applyCoverLookupTaskModalStatus(task) {
   const modal = state.coverLookup.modal;
@@ -51,10 +84,8 @@ function applyCoverLookupTaskModalStatus(task) {
   }
   modal.statusText = '';
   modal.statusTone = 'neutral';
-  const noticeKey = `${COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX}${taskId}`;
-  if (getLocalStorageItem(noticeKey)) return;
+  if (!markCoverLookupInterruptionNoticeShown(taskId)) return;
   modal.failureNotice = 'Previous cover lookup was interrupted.';
-  setLocalStorageItem(noticeKey, '1');
 }
 
 function buildCoverLookupModalStatusHtml(taskRunning) {

@@ -2817,12 +2817,20 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryDisplayPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.galleryPlaybackPreferences.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.shellLayoutPreferences.v1', bound: 'one-value' },
-  { class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.combineSimilarArtists.v1',
+    bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
+  },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
-  { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.' },
+  {
+    class: 'preference', area: 'localStorage', name: 'albumhaven.coverLookup.interruptionNotices.v1',
+    bound: { limit: 'COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT', file: 'runtime/cover-lookup-modal-and-drawer.js' },
+  },
+  // One key per interrupted task, which earlier versions never removed: only cleared now.
+  { class: 'preference', area: 'localStorage', prefix: 'albumhaven.coverLookup.interruptionNotice.', retired: true },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-app-copy-' },
   { class: 'offline-copy', area: 'caches', prefix: 'album-haven-gallery-previews-' },
   { class: 'audio-cache', area: 'caches', name: 'album-haven-tracks-v1' },
@@ -2921,6 +2929,23 @@ function removeLocalStorageItem(key) {
     return true;
   } catch (_error) {
     return false;
+  }
+}
+
+// Removes every localStorage key under [prefix] and returns them: for names a retired prefix left behind.
+function removeLocalStorageItemsWithPrefix(prefix) {
+  const storage = getBrowserLocalStorage();
+  if (!storage || !prefix) return [];
+  try {
+    const keys = [];
+    for (let index = storage.length - 1; index >= 0; index -= 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+    keys.forEach(key => storage.removeItem(key));
+    return keys;
+  } catch (_error) {
+    return [];
   }
 }
 
@@ -14207,10 +14232,19 @@ function loadAlbumOpenMode() {
   return normalizeAlbumOpenMode(getLocalStorageItem(ALBUM_OPEN_MODE_STORAGE_KEY));
 }
 
+// At most this many artists keep a combine choice; the oldest choice goes first. Only "on" is kept: an
+// artist with no choice does not combine. Choices are ordered as made (setCombineSimilarArtistsPreference
+// moves a changed one last), except that JavaScript orders integer-like artist keys first.
+const COMBINE_SIMILAR_ARTISTS_LIMIT = 200;
+
 function persistCombineSimilarArtistsPreferences() {
+  const choices = Object.entries(state.gallery.combineSimilarArtistsByArtist || {})
+    .filter(([, combined]) => combined === true)
+    .slice(-COMBINE_SIMILAR_ARTISTS_LIMIT);
+  state.gallery.combineSimilarArtistsByArtist = Object.fromEntries(choices);
   setLocalStorageItem(
     COMBINE_SIMILAR_ARTISTS_STORAGE_KEY,
-    JSON.stringify(state.gallery.combineSimilarArtistsByArtist || {}),
+    JSON.stringify(state.gallery.combineSimilarArtistsByArtist),
   );
 }
 
@@ -14435,10 +14469,9 @@ function getCombineSimilarArtistsPreference(artist) {
 function setCombineSimilarArtistsPreference(artist, enabled) {
   const key = normalizeArtistPreferenceKey(artist);
   if (!key) return;
-  state.gallery.combineSimilarArtistsByArtist = {
-    ...(state.gallery.combineSimilarArtistsByArtist || {}),
-    [key]: Boolean(enabled),
-  };
+  // The changed choice moves last, so the oldest choices are the first to go.
+  const { [key]: _previous, ...others } = state.gallery.combineSimilarArtistsByArtist || {};
+  state.gallery.combineSimilarArtistsByArtist = { ...others, [key]: Boolean(enabled) };
   persistCombineSimilarArtistsPreferences();
 }
 
@@ -36287,7 +36320,40 @@ const MAX_COVER_LOOKUP_STAGED_IMAGES = 8;
 const MAX_COVER_LOOKUP_IMAGE_BYTES = 32 * 1024 * 1024;
 const COVER_LOOKUP_ALBUM_IMAGE_PRELOAD_TIMEOUT_MS = 2000;
 const COVER_LOOKUP_SHEET_DISMISS_DISTANCE = 72;
+// The interrupted lookups whose notice this device already showed ({ [task id]: shown at, ms }): the
+// most recent COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT, each for COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS.
+const COVER_LOOKUP_INTERRUPTION_NOTICES_KEY = 'albumhaven.coverLookup.interruptionNotices.v1';
+const COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT = 20;
+const COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+// Earlier versions kept one key per task under this prefix and never removed it.
 const COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX = 'albumhaven.coverLookup.interruptionNotice.';
+let coverLookupLegacyNoticesCleared = false;
+
+/** Notes that [taskId]'s notice was shown; false when it already was. */
+function markCoverLookupInterruptionNoticeShown(taskId, now = Date.now()) {
+  let shown = {};
+  try {
+    const stored = JSON.parse(getLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY) || '{}');
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) shown = stored;
+  } catch (_error) {
+    shown = {};
+  }
+  // Once per page, the keys earlier versions left move into the one kept list.
+  if (!coverLookupLegacyNoticesCleared && typeof removeLocalStorageItemsWithPrefix === 'function') {
+    coverLookupLegacyNoticesCleared = true;
+    for (const key of removeLocalStorageItemsWithPrefix(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX)) {
+      shown[key.slice(COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX.length)] ??= now;
+    }
+  }
+  const alreadyShown = Number.isFinite(shown[taskId]);
+  const kept = Object.entries(shown)
+    .filter(([id, at]) => id !== taskId && Number.isFinite(at) && now - at < COVER_LOOKUP_INTERRUPTION_NOTICE_KEEP_MS)
+    .sort((left, right) => left[1] - right[1])
+    .slice(-(COVER_LOOKUP_INTERRUPTION_NOTICE_LIMIT - 1));
+  setLocalStorageItem(COVER_LOOKUP_INTERRUPTION_NOTICES_KEY,
+    JSON.stringify(Object.fromEntries([...kept, [taskId, alreadyShown ? shown[taskId] : now]])));
+  return !alreadyShown;
+}
 
 function applyCoverLookupTaskModalStatus(task) {
   const modal = state.coverLookup.modal;
@@ -36307,10 +36373,8 @@ function applyCoverLookupTaskModalStatus(task) {
   }
   modal.statusText = '';
   modal.statusTone = 'neutral';
-  const noticeKey = `${COVER_LOOKUP_INTERRUPTION_NOTICE_KEY_PREFIX}${taskId}`;
-  if (getLocalStorageItem(noticeKey)) return;
+  if (!markCoverLookupInterruptionNoticeShown(taskId)) return;
   modal.failureNotice = 'Previous cover lookup was interrupted.';
-  setLocalStorageItem(noticeKey, '1');
 }
 
 function buildCoverLookupModalStatusHtml(taskRunning) {

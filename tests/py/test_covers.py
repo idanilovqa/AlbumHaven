@@ -14,7 +14,7 @@ import pytest
 from music_app.services import covers as covers_module
 
 try:
-    from PIL import Image as PILImage
+    from PIL import Image as PILImage, JpegImagePlugin
 except ImportError:  # pragma: no cover - mirrors runtime optional dependency handling
     PILImage = None
 
@@ -357,6 +357,52 @@ def test_resolve_cover_display_variant_uses_jpeg_draft_before_load_and_bounds_ou
     with PILImage.open(resolved_variant) as rendered:
         assert rendered.width <= 320
         assert rendered.height <= 320
+
+
+def _jpeg_source(tmp_path, size):
+    source_path = tmp_path / "cover-source.jpg"
+    rng = random.Random(20261203)
+    PILImage.frombytes("RGB", (200, 200), rng.randbytes(200 * 200 * 3)).resize(
+        size, covers_module._resampling_lanczos()
+    ).save(source_path, format="JPEG", quality=95)
+    return source_path
+
+
+def test_the_sharp_album_details_tier_decodes_the_whole_jpeg_without_draft(tmp_path, monkeypatch):
+    # A phone draws Album Details' cover at about 1,000 to 1,400 device pixels: the 1000 tier is
+    # rendered from the full decode, never from JPEG draft's reduced one.
+    source_path = _jpeg_source(tmp_path, (2000, 2000))
+    with PILImage.open(source_path) as probe_image:
+        jpeg_image_type = type(probe_image)
+    drafts = []
+    original_draft = jpeg_image_type.draft
+    monkeypatch.setattr(
+        jpeg_image_type, "draft",
+        lambda image, mode, size: drafts.append(size) or original_draft(image, mode, size),
+    )
+
+    resolved_variant = covers_module.resolve_cover_display_variant(
+        source_path, cache_root=tmp_path / "cache", max_size=1000,
+    )
+
+    assert drafts == []
+    with PILImage.open(resolved_variant) as rendered:
+        assert rendered.size == (1000, 1000)
+
+
+# 4:2:0 chroma subsampling halves colour resolution and smears coloured lettering and edges: the
+# larger tier keeps full colour; gallery tiles keep their compact encoding.
+@pytest.mark.parametrize(("max_size", "sampling"), [(480, 2), (1000, 0)])
+def test_only_the_larger_tier_of_a_jpeg_keeps_full_colour_resolution(tmp_path, max_size, sampling):
+    source_path = _jpeg_source(tmp_path, (2000, 2000))
+
+    resolved_variant = covers_module.resolve_cover_display_variant(
+        source_path, cache_root=tmp_path / "cache", max_size=max_size,
+    )
+
+    with PILImage.open(resolved_variant) as rendered:
+        assert rendered.format == "JPEG"
+        assert JpegImagePlugin.get_sampling(rendered) == sampling
 
 
 def test_opaque_png_display_variant_uses_high_fidelity_compact_jpeg_and_reuses_cache(

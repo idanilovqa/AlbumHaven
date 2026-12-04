@@ -649,6 +649,29 @@ def test_relation_source_fingerprint_cooperates_during_large_source_hashing():
     assert len(cooperative_yields) >= 2
 
 
+def test_relation_source_fingerprint_keeps_the_digest_stored_projections_carry():
+    # Computed by the earlier single json.dumps of the whole sorted array: a changed digest would
+    # rebuild every stored projection at the next start.
+    assert projection.relation_source_fingerprint(_morse_rows()) == (
+        "674448567fee0b7f6e3bc6634f6c4d2bb1d42c0418b36e52a6f7201bd520041d"
+    )
+    assert projection.relation_source_fingerprint(_compilation_rows()) == (
+        "69f59a84a4e6935e129e75ddc20bf13070d87236ba245592123728ac26374892"
+    )
+
+
+def test_relation_source_fingerprint_yields_while_hashing_not_only_while_collecting():
+    source = _morse_rows()[0]
+    rows = [{**source, "album_id": index + 1} for index in range(2048)]
+    cooperative_yields = []
+
+    projection.relation_source_fingerprint(rows, cooperate=lambda: cooperative_yields.append(None))
+
+    # 8 yields collecting 2048 rows and 8 more hashing their 2048 facts: no long stretch holds the
+    # interpreter lock while requests wait.
+    assert len(cooperative_yields) == 16
+
+
 def test_relation_source_fingerprint_changes_with_root_category():
     rows = _compilation_rows()
     changed = deepcopy(rows)
@@ -2027,6 +2050,8 @@ def test_start_up_projection_read_steps_aside_for_a_request_and_reads_again_afte
     """11-30 (FIRST-SEARCH-AFTER-LOAD): the start-up read of the stored projection (the whole library's
     relation views) slowed a first search beside it. A request arriving mid-read cancels the read; it runs
     again only once the request has finished."""
+    import contextvars
+
     from music_app.services import foreground_requests
 
     stop = Event()
@@ -2047,12 +2072,14 @@ def test_start_up_projection_read_steps_aside_for_a_request_and_reads_again_afte
             executions.append({"request_finished": request_finished.is_set()})
             if len(executions) == 1:
                 request = foreground_requests.foreground_request()
-                request.__enter__()  # the first search arrives mid-read
+                # The request's own context (as its ASGI task has): it starts and ends there.
+                request_context = contextvars.copy_context()
+                request_context.run(request.__enter__)  # the first search arrives mid-read
 
                 def finish_request():
                     assert self.cancelled.wait(timeout=5), "the read is cancelled for the request"
                     request_finished.set()
-                    request.__exit__(None, None, None)
+                    request_context.run(request.__exit__, None, None, None)
 
                 Thread(target=finish_request, daemon=True).start()
                 assert self.cancelled.wait(timeout=5)

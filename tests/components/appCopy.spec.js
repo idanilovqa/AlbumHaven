@@ -12,6 +12,8 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
 const client = fs.readFileSync(path.join(root, 'music_app/static/js/app-copy.js'));
 const worker = fs.readFileSync(path.join(root, 'music_app/static/js/app-copy-worker.js'));
+// The Offline line's way back, which the app page carries inline (index.html).
+const offlineLine = fs.readFileSync(path.join(root, 'music_app/static/js/inline/app-copy-offline-line.js'), 'utf8');
 // A worker from an earlier build that answers every navigation itself.
 const STALE_WORKER = Buffer.from(`self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
@@ -23,11 +25,14 @@ self.addEventListener('fetch', (event) => {
 function startServer() {
   // [androidShell]: the page runs inside the Android app (capability-ui.js reports its bridge).
   // [holdLoad]: the page has an image that never arrives, so its `load` never fires (a busy device).
+  // [hang]: every request is taken and never answered, as a tunnel does for its stopped server.
+  // [clientKept]: app-copy.js is served immutable, so the copy keeps it.
   const server = {
     renders: 0, signedIn: true, account: 'acct-a', delayMs: 0, androidShell: true, workerBody: worker, workerServed: [],
-    holdLoad: false,
+    holdLoad: false, hang: false, clientKept: true,
   };
   server.http = http.createServer(async (request, response) => {
+    if (server.hang) return;
     const url = new URL(request.url, 'http://localhost');
     if (url.pathname === '/') {
       if (server.delayMs) await new Promise(resolve => setTimeout(resolve, server.delayMs));
@@ -49,12 +54,21 @@ function startServer() {
         ? '<script>window.AlbumHavenCapabilities = { isAndroidShell: () => true, setReadOnly() {} };</script>' : '';
       response.end(`<!doctype html><html><head>${marker}${shell}<script src="/static/js/app-copy.js?v=t1" defer></script></head>
         <body><h1 data-render>Render ${server.renders}</h1>${server.holdLoad ? '<img src="/held.png" alt="">' : ''}
-        <section id="app-copy-offline-notice" class="on-page-alert" role="status" hidden>Offline</section></body></html>`);
+        <section id="app-copy-offline-notice" class="on-page-alert" role="status" hidden>Offline</section>
+        <script>${offlineLine}</script></body></html>`);
       return;
     }
     if (url.pathname === '/static/js/app-copy.js') {
-      response.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=31536000, immutable' });
+      response.writeHead(200, {
+        'Content-Type': 'text/javascript',
+        'Cache-Control': server.clientKept ? 'public, max-age=31536000, immutable' : 'no-store',
+      });
       response.end(client);
+      return;
+    }
+    if (url.pathname === '/health') {
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      response.end('{"status":"ok"}');
       return;
     }
     if (url.pathname === '/app-copy-worker.js') {
@@ -253,6 +267,33 @@ test.describe('app copy service worker', () => {
     await expect(renderHeading(tab)).toHaveText('Render 2');
     await expect(tab.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'cache');
     await expect(tab.locator('#app-copy-offline-notice')).toBeVisible();
+  });
+
+  // The Offline line once waited for app-copy.js, whose download hung behind the same stopped
+  // server: the copy now arrives with the line shown, the missing script fails after the no-answer
+  // wait instead of holding the page, and the line goes within seconds of the server answering.
+  test('IAR-W14: without app-copy.js, a copy shown after no answer says Offline at once and drops it soon after the server answers', async ({ page, context }) => {
+    test.setTimeout(60_000);
+    server.androidShell = false;
+    server.clientKept = false;
+    await page.goto(`${server.origin}/`);
+    await expect.poll(() => copyCount(page)).toBe(1);
+
+    server.hang = true;
+    const tab = await context.newPage();
+    await tab.goto(`${server.origin}/`, { waitUntil: 'commit', timeout: 20_000 });
+    await expect(tab.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('data-unanswered', '1');
+    await expect(tab.locator('#app-copy-offline-notice')).toBeVisible({ timeout: 1000 });
+    expect(await tab.evaluate(() => typeof window.AlbumHavenAppCopy), 'app-copy.js has not run').toBe('undefined');
+
+    // The script the copy lacks fails once the wait ends, so the page finishes loading without it.
+    await expect.poll(() => tab.evaluate(() => document.readyState), { timeout: 15_000 }).toBe('complete');
+    expect(await tab.evaluate(() => typeof window.AlbumHavenAppCopy), 'app-copy.js never ran').toBe('undefined');
+    await expect(tab.locator('#app-copy-offline-notice')).toBeVisible();
+
+    // The server answers again: the line goes within a few seconds.
+    server.hang = false;
+    await expect(tab.locator('#app-copy-offline-notice')).toBeHidden({ timeout: 6000 });
   });
 
   test('IAR-W11: a slow server that still answers is waited for; the copy and its notice never stand in', async ({ page }) => {

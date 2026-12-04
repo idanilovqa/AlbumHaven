@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from starlette.concurrency import run_in_threadpool
-from tests.py.asgi_testing import create_test_asgi_app
+from tests.py.asgi_testing import InMemoryTrackReferences, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import configure_test_bootstrap_actor
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
@@ -140,6 +140,13 @@ def test_status_payload_keeps_post_scan_cover_handoff_busy():
     assert payload["covers_in_progress"] is True
     assert payload["covers_cancelable"] is False
     assert payload["covers_phase"] == "preparing"
+
+
+def test_status_payload_reports_whether_the_startup_warmup_has_finished():
+    from music_app.routes.api_read_asgi_routes import _build_status_payload_from_state
+
+    assert _build_status_payload_from_state({})["startup_warmup_complete"] is False
+    assert _build_status_payload_from_state({"startup_warmup_complete": True})["startup_warmup_complete"] is True
 
 
 def test_asgi_status_route_exposes_only_opaque_database_identity(app, monkeypatch):
@@ -836,7 +843,29 @@ def test_asgi_loose_tracks_page_sends_readable_paths_only_to_path_readers(app, a
     assert status == 200
     track = _decode_json(body)["non_album_tracks"][0]
     assert ("display_path" in track) is can_read_paths
-    assert track["path"] == "D:/Music/A/one.flac" and track["title"] == "One"
+    # Main's track references (owner, 2026-12-02): the path leaves as its reference for every actor.
+    assert track["path"] == InMemoryTrackReferences.reference("D:/Music/A/one.flac") and track["title"] == "One"
+    assert "D:/Music" not in json.dumps(track)
+
+
+@pytest.mark.parametrize("can_read_paths", [False, True])
+def test_gallery_album_folders_reach_only_path_readers(monkeypatch, can_read_paths):
+    """COL-07 (2026-11-29): a member's gallery payload names no album folder; the owner's keeps them."""
+    from types import SimpleNamespace
+
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    monkeypatch.setattr(asgi_read_routes, "allowed_actions_for_request",
+                        lambda *args: SimpleNamespace(as_payload=lambda: {"library.paths.read": can_read_paths}))
+    album = {"key": "a", "title": "A", "open_directory_paths": ["D:/Music/A"]}
+    payload = {"primary_artist_groups": [{"albums": [album], "sections": [{"albums": [dict(album)]}]}]}
+
+    asgi_read_routes._project_missing_album_actions_for_request(object(), payload)
+
+    group = payload["primary_artist_groups"][0]
+    for projected in (group["albums"][0], group["sections"][0]["albums"][0]):
+        assert ("open_directory_paths" in projected) is can_read_paths
+        assert projected["title"] == "A"
 
 
 def test_asgi_search_preview_uses_postgres_without_file_backed_hydration(
@@ -3792,7 +3821,7 @@ def test_asgi_album_details_finds_the_playing_album_by_its_track_file(
 
         def build_album_detail_payload_by_id(self, album_id, *, client_surface_class=None):
             built.append(album_id)
-            return {"key": "artist::album", "album_id": album_id, "tracks": []}
+            return {"key": "artist::album", "album_id": album_id, "tracks": [{"path": r"N:\Music\Artist\Album\01.flac"}]}
 
     monkeypatch.setattr(asgi_read_routes, "AlbumCoverCandidateSnapshotRepository", FakeSnapshotRepository)
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakeRepository)
@@ -3803,19 +3832,38 @@ def test_asgi_album_details_finds_the_playing_album_by_its_track_file(
         lambda seam_id, _config: type("Selection", (), {"seam_id": seam_id, "effective_backend": "postgres"})(),
     )
 
+    reference = name_track_file(asgi_app, r"N:\Music\Artist\Album\01.flac")
     found_status, _headers, found_body = _run_asgi_request(
         asgi_app, "GET", "/album-details", query={"track_path": r"N:\Music\Artist\Album\01.flac"},
     )
     missing_status, _headers, missing_body = _run_asgi_request(
         asgi_app, "GET", "/album-details", query={"track_path": r"N:\Music\Gone\01.flac"},
     )
+    # The player names its track by reference; another library's reference opens nothing.
+    foreign = name_track_file(asgi_app, r"N:\Music\Artist\Album\01.flac", library_id=2)
+    by_reference_status, _headers, by_reference_body = _run_asgi_request(
+        asgi_app, "GET", "/album-details", query={"track": reference},
+    )
+    foreign_status, _headers, _foreign_body = _run_asgi_request(
+        asgi_app, "GET", "/album-details", query={"track": foreign},
+    )
+    both_status, _headers, _both_body = _run_asgi_request(
+        asgi_app, "GET", "/album-details",
+        query={"track": reference, "track_path": r"N:\Music\Artist\Album\01.flac"},
+    )
 
     assert found_status == 200
     assert _decode_json(found_body)["album"]["album_id"] == 41
-    assert built == [41]
+    # The response leaves through the reference boundary: each track also carries its reference.
+    assert _decode_json(found_body)["album"]["tracks"][0]["track_id"] == reference
+    assert built == [41, 41]
     assert missing_status == 404
     assert _decode_json(missing_body) == {"ok": False, "error": "The playing track's album isn't in the library."}
     assert resolved[0] == {r"N:\Music\Artist\Album\01.flac"}
+    assert by_reference_status == 200
+    assert _decode_json(by_reference_body)["album"]["album_id"] == 41
+    assert foreign_status == 404
+    assert both_status == 400
 
 
 def test_asgi_album_details_unknown_query_parameter_never_falls_back_to_full_hydration(
@@ -5614,7 +5662,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
 
     # Album Details opens a track's album without the full list.
     assert track_detail_status == 200
-    assert _decode_json(track_detail_body)["focused_path"] == "D:/Music/Art Zoyd/01.flac"
+    assert _decode_json(track_detail_body)["focused_path"] == InMemoryTrackReferences.reference("D:/Music/Art Zoyd/01.flac")
     assert missing_track_status == 404
     assert list_status == 200
     list_payload = _decode_json(list_body)

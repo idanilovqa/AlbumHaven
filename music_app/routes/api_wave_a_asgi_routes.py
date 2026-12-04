@@ -61,6 +61,7 @@ from music_app.services.missing_album_removal_postgres import (
     PostgresMissingAlbumRemovalService,
 )
 from music_app.services.missing_album_rescan import MissingAlbumRescan
+from music_app.services.cover_references import cover_library_id
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
 from music_app.services.library_roots import (
     configured_library_root_paths_snapshot,
@@ -679,6 +680,7 @@ async def library_settings_write(request: Request) -> JSONResponse:
                 queue_root_change_scan=lambda identity: queue_root_change_scan_for_state(
                     _library_state(request), _app_config(request), _asgi_logger(request), identity,
                 ),
+                reconcile_root_changes=getattr(request.app.state, "reconcile_library_root_changes", None),
                 build_status_payload=lambda: _build_status_payload_from_state(_library_state(request)),
                 replace_watch_roots=(
                     replace_live_watch_roots
@@ -1916,6 +1918,13 @@ async def tag_editor_folder_files(request: Request) -> JSONResponse:
             indexed_paths=authoritative_track_paths,
             paths_only=bool(payload.get("paths_only")),
         )
+        store = getattr(request.app.state, "track_reference_store", None)
+        library_id = cover_library_id(getattr(request.state, "current_actor", None))
+        if store is not None and library_id is not None:
+            # Files beside the source may not be scanned yet; the response names them all, as
+            # tracks or (`paths_only`, the "Load all tracks" check) as paths.
+            found = [str(track.get("path") or "") for track in result["tracks"]] if "tracks" in result else result["paths"]
+            await run_in_threadpool(store.name_found_files, library_id, found)
     except (FileNotFoundError, OSError, ValueError):
         return JSONResponse({"ok": False, "error": "Unable to load source folder"}, status_code=400)
     return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})

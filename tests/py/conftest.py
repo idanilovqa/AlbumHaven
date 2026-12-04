@@ -542,6 +542,16 @@ def _assert_safe_runtime_config(config_carrier: object) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _restore_dropped_isolated_database_after_each_test():
+    """A test that dropped the isolated database's schemas (a migration test) leaves its prepared baseline
+    behind, so no later test depends on the order tests run in. Defined first, it ends last."""
+    yield
+    isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
+    if isolated_postgres is not None:
+        isolated_postgres.restore_dropped_baselines()
+
+
+@pytest.fixture(autouse=True)
 def _close_asgi_request_loop_after_each_test():
     """A test's ASGI requests share one server-like loop; it ends with the test."""
     yield
@@ -570,6 +580,15 @@ def _a_refused_start_fails_its_test(monkeypatch: pytest.MonkeyPatch):
         raise AssertionError(f"The app refused to start in process: {refusal}")
 
     monkeypatch.setattr(music_app, "_exit_refusing", refused)
+
+
+@pytest.fixture(autouse=True)
+def _unpaced_cover_provider_requests(monkeypatch: pytest.MonkeyPatch):
+    """Fixture providers answer instantly; the pacing test switches pacing back on."""
+    from music_app.services import cover_provider_http
+
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_REQUEST_INTERVAL_SECONDS", {})
+    monkeypatch.setattr(cover_provider_http, "_SERVICE_NEXT_ALLOWED_AT", {})
 
 
 @pytest.fixture(autouse=True)

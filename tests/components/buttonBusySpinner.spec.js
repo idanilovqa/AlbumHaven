@@ -1,18 +1,14 @@
-const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
+const { expandTemplate } = require('./templateSource.js');
 
 // A busy Button spins on every page that loads the component, not only inside the library document.
 const root = path.join(__dirname, '..', '..');
-const templates = path.join(root, 'music_app', 'templates');
 
 // The stylesheets a template links, in its order, following its includes.
 function stylesheets(template) {
-  const source = fs.readFileSync(path.join(templates, template), 'utf8');
   const found = [];
-  const pattern = /\{%\s*include\s+["']([^"']+)["']\s*%\}|<link[^>]+rel="stylesheet"[^>]*>/g;
-  for (const [tag, include] of source.matchAll(pattern)) {
-    if (include) { found.push(...stylesheets(include)); continue; }
+  for (const [tag] of expandTemplate(template).matchAll(/<link[^>]+rel="stylesheet"[^>]*>/g)) {
     const href = tag.match(/filename='(css\/[^']+)'/)?.[1] || tag.match(/href="\/static\/(css\/[^"?{]+)/)?.[1];
     if (href) found.push(href);
   }

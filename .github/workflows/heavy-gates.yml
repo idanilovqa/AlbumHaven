@@ -101,6 +101,7 @@ jobs:
           sparse-checkout: |
             scripts/ci/fetch-test-fixtures.ps1
             scripts/run-regression-gate.ps1
+            scripts/ci/warm-system-fonts.cjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -160,11 +161,37 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      # As in PR Gates: the preloaded-derived gallery-artwork-diversity target builds its fixture
+      # with the pinned artwork generator.
+      - name: Check out pinned artwork-diversity generator
+        if: ${{ matrix.gate == 'focused' && contains(format(',{0},', inputs.targets), ',gallery-artwork-diversity,') }}
+        uses: actions/checkout@v5
+        with:
+          repository: idanilovqa/album-haven-test-data
+          ref: 38aa02ef034c6235362950946fdf15a4a9a65dc4
+          path: .artwork-generator
+          token: ${{ secrets.ALBUM_HAVEN_FIXTURES_TOKEN }}
+          persist-credentials: false
+
+      - name: Install artwork-diversity generator dependencies
+        if: ${{ matrix.gate == 'focused' && contains(format(',{0},', inputs.targets), ',gallery-artwork-diversity,') }}
+        run: |
+          python -m pip install -r .artwork-generator\requirements.txt
+          "ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=$((Resolve-Path .artwork-generator).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Set up pinned Chrome for Testing
         id: setup_chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
+
+      # A fresh runner's first CJK text or first gallery layout makes Chrome load system fonts from cold caches;
+      # that one-time load is paid here, not inside a timed case (scripts/ci/warm-system-fonts.cjs).
+      # The trusted copy, so a tested ref from before the script still runs its gates.
+      - name: Warm the system fonts before the timed cases
+        env:
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
+        run: node .trusted-ci/scripts/ci/warm-system-fonts.cjs
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535

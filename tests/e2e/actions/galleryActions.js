@@ -359,7 +359,7 @@ export class GalleryActions {
         // parity-check: allow-read-only-measurement-evaluate -- read the rendered divider between the count and genre
         ? (await galleryContextSummaryDivider.evaluate((element) => (
           getComputedStyle(element, '::before').content
-        ))).replace(/^['"]|['"]$/gu, '')
+        ))).replace(/^none$/u, '').replace(/^['"]|['"]$/gu, '')
         : '',
       albumCount: String(await galleryContextSummaryCount.textContent() || '').trim(),
       titleLineAligned: titleBoxes.every(overlapsNameLine),
@@ -1175,6 +1175,58 @@ export class GalleryActions {
         return record.shownAt - record.clickedAt;
       },
     };
+  }
+
+  // Records the page's view loads (/view-data, /home-data) that start once `isTrigger` matches a response, so
+  // a step can wait for the loads a server answer starts.
+  trackViewLoadsAfterResponse(isTrigger) {
+    const page = this.galleryPage.page;
+    const tracker = { triggered: false, urls: [], inFlight: new Set() };
+    const isViewLoad = (request) => ['/view-data', '/home-data'].includes(new URL(request.url()).pathname);
+    const onResponse = (response) => { if (isTrigger(response)) tracker.triggered = true; };
+    const onRequest = (request) => {
+      if (!tracker.triggered || !isViewLoad(request)) return;
+      tracker.urls.push(new URL(request.url()).search);
+      tracker.inFlight.add(request);
+    };
+    const onDone = (request) => { tracker.inFlight.delete(request); };
+    page.on('response', onResponse);
+    page.on('request', onRequest);
+    page.on('requestfinished', onDone);
+    page.on('requestfailed', onDone);
+    tracker.stop = () => {
+      page.off('response', onResponse);
+      page.off('request', onRequest);
+      page.off('requestfinished', onDone);
+      page.off('requestfailed', onDone);
+    };
+    return tracker;
+  }
+
+  // Every view load the tracker saw has answered and the page has applied it (no busy runtime, no pending view
+  // transition). An answer that starts no load needs none.
+  async waitForTrackedViewLoadsApplied(tracker, options = {}) {
+    const timeout = Number(options.timeout || 30000);
+    const deadline = Date.now() + timeout;
+    let last = null;
+    while (Date.now() <= deadline) {
+      const observation = this.galleryPage.productionViewObserver.read();
+      const projection = await this.galleryPage.readAppliedGalleryProjection();
+      last = {
+        triggered: tracker.triggered,
+        loads: tracker.urls,
+        inFlight: tracker.inFlight.size,
+        pendingPayloadReads: observation.pendingPayloadReadCount,
+        galleryBusy: observation.galleryBusy,
+        busy: projection.busy,
+        pendingViewTransition: projection.pendingViewTransition,
+      };
+      if (tracker.triggered && tracker.inFlight.size === 0 && !last.galleryBusy
+        && !last.busy && !last.pendingViewTransition) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out after ${timeout} ms waiting for the view loads after the answer to be applied. `
+      + `Last state: ${JSON.stringify(last)}`);
   }
 
   async waitForAlbumVisibleUnderHeading(artistName, albumName, options = {}) {

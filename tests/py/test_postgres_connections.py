@@ -56,32 +56,32 @@ class _FakePool:
         pass
 
 
-def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_workload(monkeypatch):
+def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(monkeypatch):
     _FakePool.created = []
     monkeypatch.setattr(postgres_connections, "ConnectionPool", _FakePool)
     monkeypatch.setattr(postgres_connections, "_pools", {})
+    url = "postgresql://isolated/test"
 
-    postgres_connections.prewarm_connection_pool("postgresql://isolated/test")
+    postgres_connections.prewarm_connection_pool(url)
 
+    # A save leases below its intent lock's session lease, so its pools one level deeper are warm too.
     assert list(postgres_connections._pools) == [
-        ("postgresql://isolated/test", "browse"),
-        ("postgresql://isolated/test", "default"),
-        ("postgresql://isolated/test", "cover-references"),
-        ("postgresql://isolated/test", "cover_inventory"),
+        (url, "browse"), (url, "default"), (url, "cover-references"), (url, "cover_inventory"),
+        (url, "track-references"), (url, "session"), (url, "save"), (url, "save", 1), (url, "browse", 1),
     ]
-    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 8, 4, 4]
-    # Pools start cold; the request-path pools keep two connections once one succeeded.
-    assert [pool.options["min_size"] for pool in _FakePool.created] == [0, 0, 0, 0]
-    assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2]
+    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 8, 4, 4, 4, 8, 2, 4, 4]
+    # Pools start cold; once one succeeded the request pools keep two connections and a save's pools one.
+    assert [pool.options["min_size"] for pool in _FakePool.created] == [0] * 9
+    assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 1, 1, 1, 1]
+    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == [600] * 5 + [0] + [600] * 3
     for pool in _FakePool.created:
         assert pool.options["max_waiting"] == 32
         assert pool.options["timeout"] == 30
         assert pool.options["max_idle"] == 120
-        assert pool.options["max_lifetime"] == 600
         assert pool.options["kwargs"]["connect_timeout"] == 15
-        assert pool.connection_calls == 1
-        assert pool.acquired == 1
-        assert pool.released == 1
+        assert pool.acquired == pool.released == pool.connection_calls
+    # One lease each, and one more of the pool a deeper one is opened beneath.
+    assert [pool.acquired for pool in _FakePool.created] == [2, 1, 1, 1, 1, 1, 2, 1, 1]
 
 
 def test_a_lease_nested_inside_another_comes_from_a_deeper_pool_and_the_depth_unwinds(monkeypatch):

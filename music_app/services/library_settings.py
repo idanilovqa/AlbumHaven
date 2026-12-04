@@ -20,6 +20,8 @@ RootSettingsLoader = Callable[[dict[str, object]], JsonDict]
 RootIdentityLoader = Callable[[dict[str, object]], str]
 RootChangeQueuer = Callable[[str], bool]
 WatchRootsReplacer = Callable[[list[dict[str, object]]], object]
+# Added roots (as watched, with their category) to reconcile, and removed ones; True when it was queued.
+RootChangeReconciler = Callable[[list[dict[str, object]], list[dict[str, object]]], bool]
 
 _WATCHED_ROOT_SETTING_KEYS = (
     "main_library_roots",
@@ -41,8 +43,13 @@ def save_library_settings_and_start_refresh(
     replace_watch_roots: WatchRootsReplacer | None = None,
     load_root_identity: RootIdentityLoader = library_root_cache_identity,
     queue_root_change_scan: RootChangeQueuer | None = None,
+    reconcile_root_changes: RootChangeReconciler | None = None,
 ) -> JsonDict:
-    """A save always saves. A scan starts, or is queued behind the running one, only when the roots changed.
+    """A save always saves. When the roots changed, only the changed roots are indexed (owner, 2026-12-01:
+    "Yes, only changed folders"): ``reconcile_root_changes`` reconciles each added root through the watcher's
+    per-item path, its albums publishing as they are read, and drains the albums a removed root journaled
+    (0316 hides them at once). Without that reconciler the old full scan starts, or is queued behind the
+    running one. Unchanged roots stay covered by the watcher and the user's Full Rescan.
 
     A payload without the corrections mode keeps the stored one."""
     scan_was_running = bool(library_state.get("scan_in_progress"))
@@ -52,12 +59,7 @@ def save_library_settings_and_start_refresh(
         raw_payload = {**raw_payload, METADATA_CORRECTIONS_KEY: previous[METADATA_CORRECTIONS_KEY]}
     normalized = save_root_settings(config, raw_payload, **scope)
     roots_changed = library_root_settings_identity(normalized) != library_root_settings_identity(previous)
-    watched_roots = [
-        {**root, "category": category}
-        for category in _WATCHED_ROOT_SETTING_KEYS
-        for root in list(normalized.get(category) or [])
-        if isinstance(root, dict)
-    ]
+    watched_roots = _roots_by_category(normalized)
     watcher_warning = None
     if replace_watch_roots is not None:
         try:
@@ -67,6 +69,18 @@ def save_library_settings_and_start_refresh(
             # runtime replacement boundary records health for affected roots.
             logging.getLogger(__name__).warning("Unable to attach updated library watchers (%s).", type(exc).__name__)
             watcher_warning = "Automatic library updates are unavailable. Run Full Rescan after library changes."
+    if roots_changed and reconcile_root_changes is not None:
+        previous_roots = _roots_by_category(previous)
+        added = [root for root in watched_roots if _root_key(root) not in {_root_key(r) for r in previous_roots}]
+        removed = [root for root in previous_roots if _root_key(root) not in {_root_key(r) for r in watched_roots}]
+        return {
+            "settings": normalized,
+            "status": build_status_payload(),
+            "refresh_started": False,
+            "refresh_queued": False,
+            "roots_reconciling": bool(reconcile_root_changes(added, removed)),
+            **({"watcher_warning": watcher_warning} if watcher_warning else {}),
+        }
     queued = False
     start = roots_changed and not scan_was_running
     if roots_changed and scan_was_running:
@@ -86,3 +100,17 @@ def save_library_settings_and_start_refresh(
         "refresh_queued": queued,
         **({"watcher_warning": watcher_warning} if watcher_warning else {}),
     }
+
+
+def _roots_by_category(settings: dict[str, object]) -> list[dict[str, object]]:
+    return [
+        {**root, "category": category}
+        for category in _WATCHED_ROOT_SETTING_KEYS
+        for root in list(settings.get(category) or [])
+        if isinstance(root, dict)
+    ]
+
+
+def _root_key(root: dict[str, object]) -> tuple[str, str, str]:
+    """A root is the same root while its id, path and category are; any change indexes it as added."""
+    return (str(root.get("id") or ""), str(root.get("path") or "").strip(), str(root.get("category") or ""))

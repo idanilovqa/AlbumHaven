@@ -1175,8 +1175,9 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     # The one-time cover cache backfill runs after relation readiness, never before it.
     assert ("prewarm", database_url) in calls
     assert [call for call in calls if call != ("prewarm", database_url)] == ["relations", "cover-cache-import"]
-    # Every request-path pool runs its first-request reads on each warm connection.
-    assert sorted(warmed_workloads) == ["browse", "cover-references", "cover_inventory", "default"]
+    # Every request-path pool, and a user's save (FTC-TAGS-032P), runs its first reads on each warm connection.
+    assert sorted(warmed_workloads) == [
+        "browse", "cover-references", "cover_inventory", "default", "save", "track-references"]
     assert "Postgres connection pool prewarm failed." in caplog.text
 
 
@@ -1803,10 +1804,12 @@ def test_postgres_warmup_runs_recovery_before_metadata_without_full_hydration(mo
         lambda _url: calls.append("prewarm"),
         hydrate_metadata=lambda _runtime: calls.append("metadata"),
         recover_persistence=lambda _runtime: calls.append("recovery"),
+        freeze_startup_objects=lambda: calls.append("freeze"),
     )
     asyncio.run(handle.stop(timeout_seconds=2))
     assert "prewarm" in calls
-    assert [call for call in calls if call != "prewarm"] == ["recovery", "metadata", "relations"]
+    # Start-up objects are frozen once warm-up is done, so later full collections skip them.
+    assert [call for call in calls if call != "prewarm"] == ["recovery", "metadata", "relations", "freeze"]
 
 
 @pytest.mark.parametrize("outdated", [True, False])
@@ -1959,3 +1962,36 @@ def test_the_browse_warm_up_never_builds_the_root_gallery_page_or_the_full_sideb
     ]
     selected = zero_row[1][2]["query_params"]
     assert "root_sidebar" not in selected, "the selected-artist read never builds the whole sidebar"
+
+
+def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch):
+    import music_app
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0.0)
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-complete"),
+        library_state={},
+    )
+    seen_during = []
+
+    def ensure_relations(_runtime, cancel_requested=None, yield_to_requests=False):
+        seen_during.append(("relations", runtime.library_state.get("startup_warmup_complete")))
+
+    def import_cover_cache(_config, stop_requested=None):
+        seen_during.append(("cover-cache", runtime.library_state.get("startup_warmup_complete")))
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: (_ for _ in ()).throw(AssertionError("hydrate must not run")),
+        ensure_relations,
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scan must not start")),
+        lambda _database_url: None,
+        import_cover_cache=import_cover_cache,
+    )
+    handle._worker.join(timeout=5)
+
+    assert not handle._worker.is_alive()
+    assert seen_during == [("relations", None), ("cover-cache", None)]
+    assert runtime.library_state["startup_warmup_complete"] is True

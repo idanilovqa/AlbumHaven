@@ -2,6 +2,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { AnchoredDropdowns } from '../poms/anchoredDropdowns.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { SettingsIntegrations } from '../poms/settingsIntegrations.js';
+import { StartupProgress } from '../poms/startupProgress.js';
 import { AnchoredDropdownActions } from '../actions/anchoredDropdownActions.js';
 import { expectJoinedOutline } from '../helpers/anchorJoinGeometry.js';
 
@@ -19,10 +20,22 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
     test(`FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR ${deviceScaleFactor}`, {
       tag: '@area:settings',
     }, async ({
-      page, galleryActions, settingsModalAppBarActions, stepLogger, utilityTabBarActions,
-      utilityProblematicFilesActions, utilityLogHistoryActions, utilityIntegrationsActions,
+      page: emulatedPage, galleryActions: emulatedGalleryActions, settingsModalAppBarActions: emulatedAppBarActions,
+      utilityTabBarActions: emulatedTabBarActions, utilityProblematicFilesActions: emulatedProblematicFilesActions,
+      utilityLogHistoryActions: emulatedLogHistoryActions, utilityIntegrationsActions: emulatedIntegrationsActions,
+      nativeDeviceScaleSession, stepLogger,
     }) => {
       test.setTimeout(240000);
+      // A fractional ratio runs in a browser at that real device scale: an emulated one lays the page out on whole
+      // CSS pixels and scales it, which no product line placement can keep on whole device pixels.
+      const {
+        page, galleryActions, settingsModalAppBarActions, utilityTabBarActions,
+        utilityProblematicFilesActions, utilityLogHistoryActions, utilityIntegrationsActions,
+      } = Number.isInteger(deviceScaleFactor) ? {
+        page: emulatedPage, galleryActions: emulatedGalleryActions, settingsModalAppBarActions: emulatedAppBarActions,
+        utilityTabBarActions: emulatedTabBarActions, utilityProblematicFilesActions: emulatedProblematicFilesActions,
+        utilityLogHistoryActions: emulatedLogHistoryActions, utilityIntegrationsActions: emulatedIntegrationsActions,
+      } : await nativeDeviceScaleSession.create(deviceScaleFactor);
       const dropdowns = new AnchoredDropdowns(page);
       const actions = new AnchoredDropdownActions(dropdowns);
       const label = `@1440 DPR ${deviceScaleFactor}`;
@@ -113,6 +126,8 @@ test.describe('phone dropdowns', () => {
 
     await stepLogger.step('Settings section picker on Appearance is the shared dropdown and joins its menu', async () => {
       await galleryActions.goto('/?mobile_page=utilities&utility_tab=appearance');
+      // The page is in front once the startup progress has released it.
+      await expect(new StartupProgress(page).overlay).toBeHidden();
       await expect(mobile.pageTitle).toHaveText('Appearance');
       // Owner (APPEARANCE-SECTION-DROPDOWN): the picker is the Edit Tags dropdown component.
       const picker = await dropdowns.readDropdownFieldStyle(dropdowns.sectionPickerInput);
@@ -142,7 +157,9 @@ test.describe('phone dropdowns', () => {
 
     await stepLogger.step('Log History Period after a PF filter, and both of its calendars', async () => {
       await mobile.selectUtility('log-history');
-      await utilityLogHistoryActions.waitForReady();
+      // A phone shows the Log History list first; its console opens with an entry, so the list is the ready page.
+      await expect(utilityLogHistoryActions.utilityLogHistoryTab.listItems.first()).toBeVisible();
+      await expect(dropdowns.problemFilterTrigger).toBeEnabled();
       await actions.openPeriod();
       await expectJoinedOutline(page,
         { name: 'Log History filter after a PF filter', trigger: dropdowns.problemFilterTrigger, surface: dropdowns.periodDialog }, label);

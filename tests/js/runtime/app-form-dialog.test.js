@@ -141,6 +141,30 @@ for (const searchLeft of [390, 1480]) {
 }
 
 
+test('a phone search-attached form reaches its trigger right edge past the Settings inset', async () => {
+  const h = setup();
+  const panel = { style: {}, setAttribute() {}, removeAttribute() {} };
+  const modal = h.nodes.get('app-form-modal');
+  modal.querySelector = () => panel;
+  modal.classList = { add() {}, remove() {} };
+  Object.assign(h.context.window, { innerWidth: 390, innerHeight: 844 });
+  h.context.syncTriggerAnchor = () => {};
+  h.context.clearTriggerAnchor = () => {};
+  // The phone Log History search field and its filter button, inside a Settings page 12px from each side.
+  const boundary = { getBoundingClientRect: () => ({ left: 12, right: 378, bottom: 760 }) };
+  const search = { getBoundingClientRect: () => ({ left: 12, right: 378, bottom: 146 }) };
+  const anchor = {
+    getBoundingClientRect: () => ({ left: 345, right: 375, bottom: 143 }),
+    closest: selector => selector === '.utility-modal-dialog' ? boundary
+      : selector === '.search-field-control' ? search : null,
+  };
+  const pending = h.context.showAppFormDialog({ anchor });
+  assert.equal(parseFloat(panel.style.left) + parseFloat(panel.style.width), 375, 'the form ends on the trigger right edge');
+  assert.equal(parseFloat(panel.style.left), 20);
+  h.fire('app-form-cancel', 'click');
+  await pending;
+});
+
 test('anchored form owns cleanup before positioning and same-trigger dismissal settles its promise', async () => {
   const h = setup(), events = new Map(); let close;
   Object.assign(h.context.document, { addEventListener: (name, handler) => events.set(name, handler), removeEventListener: name => events.delete(name) });

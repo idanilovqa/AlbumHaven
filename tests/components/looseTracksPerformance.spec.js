@@ -31,6 +31,9 @@ test(`large loose-track sections stay responsive and stable at ${width}px`, asyn
     syncAlbumTrackTableSections(document.getElementById('host'));
     window.originalFirstRow = document.querySelector('[data-track-row-path]');
   });
+  // Time the toggles, not the table's first render (170-440 ms locally for 6000 rows), which a
+  // click landing before the first painted frame would otherwise add to the first toggle.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const heading = page.locator('summary').first();
   await expect(heading).toBeVisible();
   const top = (await heading.boundingBox()).y;

@@ -543,7 +543,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       inventory = await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 });
       expect(inventory).toHaveLength(LIBRARY_ROWS);
       words = chooseProblematicSearchWords(inventory, { pageSize: PAGE_SIZE });
-      expect(words.offPage, 'a word only rows beyond the first page show').not.toBe('');
+      expect(words.offPage, 'a search only rows beyond the first page show').not.toBe('');
       expect(words.manyPages, 'a word more than one page of rows show').not.toBe('');
       expect(rowsShowingWord(inventory, NOTHING_WORD)).toEqual([]);
       await settingsModalAppBarActions.closeSettings();
@@ -556,11 +556,19 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await settingsModalAppBarActions.openSettings();
         await utilityProblematicFilesActions.waitForReady({ timeout: 120000, requirePopulated: true });
-        // Artist rows page on their own (artists=true); the album list asks for its first page only.
+        // Artist rows page on their own (artists=true). The album list asks for its first page once; the pages it
+        // reads ahead of the user follow that page's cursor, only as far as the list's own read-ahead extent
+        // (the first page that passes it is the last), and never the complete list.
         const albumPages = requests.stop().summary.filter((url) => !url.searchParams.has('artists'));
-        expect(albumPages.map((url) => url.searchParams.get('limit')), 'one first page, never the complete list')
-          .toEqual([String(PAGE_SIZE)]);
-        expect(albumPages[0].searchParams.has('cursor')).toBe(false);
+        const readAheadExtent = await tab.readListReadAheadExtent();
+        expect(albumPages.map((url) => url.searchParams.get('limit')), 'pages only, never the complete list')
+          .toEqual(albumPages.map(() => String(PAGE_SIZE)));
+        expect(albumPages.map((url) => url.searchParams.has('cursor')), 'one first page, then cursor pages')
+          .toEqual(albumPages.map((_url, index) => index > 0));
+        expect(albumPages.length - 1, 'read-ahead pages stop at the read-ahead extent')
+          .toBeLessThanOrEqual(Math.floor(readAheadExtent / PAGE_SIZE));
+        expect(albumPages.length * PAGE_SIZE, 'the rows asked for on open stay below the whole list')
+          .toBeLessThan(LIBRARY_ROWS);
       });
 
       let offPageResults = [];
@@ -616,9 +624,12 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await stepLogger.step('Clearing returns to the paged list and scrolling loads page after page ahead of the user', async () => {
         const requests = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await utilityProblematicFilesActions.clearSearch();
+        // The list has already read ahead of its first page (as far as its read-ahead extent): the scroll crosses
+        // three more page boundaries at normal speed, then three more fast.
+        const loaded = await utilityProblematicFilesActions.readVisibleResultCount();
         const frames = await startProblematicFrameRecorder(tab);
-        await utilityProblematicFilesActions.wheelListUntilRowCount(PAGE_SIZE * 4, { speed: 'normal' });
-        await utilityProblematicFilesActions.wheelListUntilRowCount(PAGE_SIZE * 7, { speed: 'fast' });
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 3), { speed: 'normal' });
+        await utilityProblematicFilesActions.wheelListUntilRowCount(Math.min(LIBRARY_ROWS, loaded + PAGE_SIZE * 6), { speed: 'fast' });
         const recorded = await frames.finish();
         const { summary, summaryResponses } = requests.stop();
         expect(summary.filter((url) => !url.searchParams.has('limit')).map(String), 'never the complete list').toEqual([]);
@@ -633,7 +644,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
           return params.has('cursor') && !params.has('q') && !params.has('artists');
         });
         expect(pages.length).toBeGreaterThanOrEqual(3);
-        timings.push(['page 4 fetch', evaluateTimingBudget(await readCompletedResponseDurationMs(pages[2]), READY_BUDGET)]);
+        timings.push(['third page fetched while scrolling', evaluateTimingBudget(await readCompletedResponseDurationMs(pages[2]), READY_BUDGET)]);
       });
 
       await stepLogger.step('Rules to Problematic Files never shows a Rules frame and reloads nothing', async () => {

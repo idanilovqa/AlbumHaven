@@ -57,6 +57,8 @@
   const COVER_SIZE = /^\d{1,5}$/;
   const NETWORK_MARKER = '<meta name="album-haven-app-copy" content="network"';
   const COPY_MARKER = '<meta name="album-haven-app-copy" content="cache"';
+  // The page's Offline line as its template writes it, hidden.
+  const HIDDEN_OFFLINE_LINE = /(<[^>]*\bid="app-copy-offline-notice"[^>]*?)\s+hidden(?=[\s>])/;
   const SIGN_IN_PAGES = /^\/(?:login|accept-invitation|password-reset|password-recovery)(?:\/|$)/;
   const SIGN_IN_POSTS = new Set(['/login', '/logout']);
   // Library data the page reads: kept as answered, so views already seen open again offline.
@@ -112,7 +114,10 @@
 
   const noStore = response => /(?:^|,)\s*no-store\b/i.test(response.headers.get('Cache-Control') || '');
   const immutable = response => /\bimmutable\b/i.test(response.headers.get('Cache-Control') || '');
-  const isAppPage = url => url.pathname === '/';
+  // Home and the library (/albums). The library's old address, /?surface=albums, is not a page: the
+  // server redirects it to /albums, which a copy request reads as signed out.
+  const isAppPage = url => url.pathname === '/albums'
+    || (url.pathname === '/' && url.searchParams.get('surface')?.trim().toLowerCase() !== 'albums');
   const pageKey = url => `${url.pathname}${url.search}`;
   const quietly = promise => promise.catch(() => {});
   const STYLE_URL = /url\(\s*(['"]?)(\/static\/[^'")\s]+)\1\s*\)/g;
@@ -401,9 +406,13 @@
       return null;
     }
 
-    // [copy] with [attribute]="1" on its copy marker, for the page to read (app-copy.js).
+    // [copy] with [attribute]="1" on its copy marker, for the page to read (app-copy.js). A copy
+    // shown because the server gave no answer also arrives with its Offline line shown: app-copy.js
+    // may itself be held behind that server, and the line never waits for a script (the page's
+    // inline app-copy-offline-line.js takes it away again at the server's first answer).
     async function marked(copy, attribute) {
-      const html = (await copy.text()).replace(COPY_MARKER, `${COPY_MARKER} ${attribute}="1"`);
+      let html = (await copy.text()).replace(COPY_MARKER, `${COPY_MARKER} ${attribute}="1"`);
+      if (attribute === 'data-unanswered') html = html.replace(HIDDEN_OFFLINE_LINE, '$1');
       return new Response(html, { headers: copy.headers });
     }
 
@@ -473,19 +482,29 @@
       later(event, () => storeAsset(cache, request, response, fetchedIn));
     }
 
-    // A version names exactly one build of an asset: kept once the server marks it immutable.
+    // A version names exactly one build of an asset: kept once the server marks it immutable. One
+    // the copy lacks, with no answer within noAnswerMs, fails rather than holding every script
+    // after it on the page for as long as the server stays away.
     async function versionedAsset(request, event) {
       const target = await accountCache();
       const kept = target ? await target.cache.match(request) : null;
       if (kept) return kept;
       let response;
+      let timer;
       try {
-        response = await fetch(request);
+        response = await Promise.race([
+          fetch(request),
+          new Promise((_resolve, reject) => {
+            timer = setTimeout(() => reject(new TypeError('No answer for a versioned asset')), noAnswerMs);
+          }),
+        ]);
       } catch (error) {
         await keptSoFar(request.url);
         const keptSince = target ? await target.cache.match(request) : null;
         if (keptSince) return keptSince;
         throw error;
+      } finally {
+        clearTimeout(timer);
       }
       if (target && response.status === 200 && immutable(response)) {
         keepAsset(event, target.cache, request, response.clone());

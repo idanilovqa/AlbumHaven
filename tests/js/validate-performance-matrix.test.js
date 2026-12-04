@@ -23,7 +23,7 @@ const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CF
 const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 const EXPECTED_SHARDS = [
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,utility-rules,album-title-search,track-title-search,root-album-browse,app-open-all-artists,rules-focused,paired-search-calibration,gallery-source-switch' },
-  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start' },
+  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-family,search-all-artists,selected-artist,edit-tags-post-edit,cover-lookup,search-browse,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
@@ -120,9 +120,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 33 independently schedulable targets and 67 cases', () => {
-  assert.equal(contract.targets.length, 33);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 67);
+test('approved registry keeps 35 independently schedulable targets and 69 cases', () => {
+  assert.equal(contract.targets.length, 35);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 69);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -158,13 +158,13 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has six selectable fixture-profile runners owning all 33 targets once', () => {
+test('workflow has six selectable fixture-profile runners owning all 35 targets once', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
   const owned = rows.flatMap((row) => row.targets.split(','));
-  assert.equal(owned.length, 33);
-  assert.equal(new Set(owned).size, 33);
+  assert.equal(owned.length, 35);
+  assert.equal(new Set(owned).size, 35);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
   assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/);
   assert.match(job, /resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/);
@@ -176,7 +176,7 @@ test('workflow has six selectable fixture-profile runners owning all 33 targets 
     rows.map((row) => row.fixtureProfile),
     ['synthetic-large-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media', 'scan-library', 'synthetic-large-library'],
   );
-    assert.equal(rows[1].targets.split(',').length, 11, 'the production-size shard owns every production-calibration target');
+    assert.equal(rows[1].targets.split(',').length, 13, 'the production-size shard owns every production-calibration target');
   assert.doesNotMatch(job, /timeout-minutes:/, 'a multi-target shard must not squeeze later targets into a shared wall-clock budget');
 });
 
@@ -197,7 +197,7 @@ test('validator accepts selectable shards and rejects routing and case drift', (
 
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /67 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /69 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;
@@ -340,6 +340,26 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(runner, /run-performance-shard\.ps1\s+@runnerArguments/);
   assert.match(job, /path:\s*album-haven-app\/test-results\/playwright-performance-targets/);
   assert.match(job, /album-haven-app\/test-results\/playwright-artifacts/);
+});
+
+test('a focused heavy-gates run derives the artwork-diversity fixture with the same pinned generator', () => {
+  const heavyGates = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  const gateRunner = fs.readFileSync(path.join(repoRoot, 'scripts', 'run-regression-gate.ps1'), 'utf8');
+  assert.match(heavyGates, /repository:\s*idanilovqa\/album-haven-test-data/);
+  assert.match(heavyGates, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
+  assert.match(heavyGates, /ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT=/);
+  assert.match(gateRunner, new RegExp(`\\$generatorCommit\\s*=\\s*'${ARTWORK_GENERATOR_COMMIT}'`));
+  for (const [parameter, value] of [
+    ['GeneratorCheckout', '\\$generatorCheckout'],
+    ['ExpectedFixtureRelease', `'${FIXTURE_RELEASE.replaceAll('.', '\\.')}'`],
+    ['BaseManifestSha256', `'${FIXTURE_MANIFEST_SHA256}'`],
+    ['GeneratorCommit', '\\$generatorCommit'],
+    ['VariantCount', '512'],
+    ['SourceMaxEdge', '960'],
+  ]) {
+    assert.match(gateRunner, new RegExp(`${parameter}\\s*=\\s*${value}`));
+  }
+  assert.match(gateRunner, /-PerformanceContract local `\s*\r?\n\s*@derivedFixture/);
 });
 
 test('each target retains individual result, diagnostics, and foundation artifacts', () => {

@@ -365,3 +365,44 @@ def test_a_failed_backfill_parks_for_its_builder_version_until_an_explicit_retry
 def test_the_library_status_shows_a_parked_problematic_files_backfill():
     source = (Path(__file__).resolve().parents[2] / "music_app/routes/api_read_asgi_routes.py").read_text(encoding="utf-8")
     assert 'payload["problematic_index_parked"] = problematic_index.parked_backfill(repository)' in source
+
+
+def test_loose_tracks_problem_icon_names_the_track_reasons_its_group_still_lists(monkeypatch):
+    """Owner (2026-12-01, "Own + shared folder"): a Loose Tracks "!" names that track's own problems plus the
+    folder's shared ones (Missing year, Missing cover art), never another track's own. An album item, or a group
+    indexed before its tracks' reasons were, names the entry's reasons. Pages never send the per-track map."""
+    import json
+    from contextlib import contextmanager
+
+    loose = {"key": "loose::untagged", "track_paths": ["U/01.mp3", "U/02.mp3", "U/03.mp3"],
+             "problem_reasons": ["Missing year", "Missing artist and album", "Missing title", "Missing cover art"],
+             "track_problem_reasons": {"U/01.mp3": ["Missing artist and album", "Ignored meanwhile"],
+                                       "U/02.mp3": ["Missing title"]}}
+    legacy = {"key": "loose::legacy", "track_paths": ["L/01.mp3"], "problem_reasons": ["Missing album"]}
+    album = {"key": "a::b", "track_paths": ["A/01.mp3"], "problem_reasons": ["Missing cover art"]}
+
+    class Browse:
+        def execute(self, sql, params=None):
+            return SimpleNamespace(fetchall=lambda: [{"item": json.dumps(item)} for item in (loose, legacy, album)])
+
+    @contextmanager
+    def browse_lease():
+        yield Browse()
+
+    repository = SimpleNamespace(_browse_connection_context=browse_lease)
+    monkeypatch.setattr(problematic_index, "refresh", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_with_pending_ignores", lambda _r, _c, items: items)
+
+    assert problematic_index.listed_track_problems(
+        repository, ["U/01.mp3", "U/02.mp3", "U/03.mp3", "L/01.mp3", "A/01.mp3"],
+    ) == {
+        "U/01.mp3": {"key": "loose::untagged",
+                     "problem_reasons": ["Missing year", "Missing artist and album", "Missing cover art"]},
+        "U/02.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing year", "Missing title", "Missing cover art"]},
+        "U/03.mp3": {"key": "loose::untagged", "problem_reasons": ["Missing year", "Missing cover art"]},
+        "L/01.mp3": {"key": "loose::legacy", "problem_reasons": ["Missing album"]},
+        "A/01.mp3": {"key": "a::b", "problem_reasons": ["Missing cover art"]},
+    }
+    page, _reasons = problematic_index._read(repository, limit=None, after=None, needle="", reasons=(),
+                                             with_reason_types=False)
+    assert all("track_problem_reasons" not in item for item in page)

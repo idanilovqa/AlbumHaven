@@ -13,14 +13,15 @@ const EXPECTED_CONFIGS = Object.freeze([
   'playwright.non-album-rescan.config.js',
 ]);
 const EXPECTED_SHARDS = Object.freeze([
-  ['gallery-search-visual-1', 44],
-  ['gallery-search-visual-2', 87],
+  ['gallery-search-visual-1', 53],
+  ['gallery-search-visual-2', 71],
+  ['gallery-search-visual-3', 18],
   ['cover-providers-1', 30],
-  ['cover-providers-2', 24],
-  ['metadata-mutations', 46],
-  ['playback-utilities-1', 35],
+  ['cover-providers-2', 26],
+  ['metadata-mutations', 47],
+  ['playback-utilities-1', 38],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 30],
+  ['playback-utilities-3', 40],
 ]);
 const OWNER_RUNTIME_ENV_KEYS = Object.freeze([
   'MUSIC_DIR',
@@ -137,7 +138,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   const shards = Array.isArray(contract?.shards) ? contract.shards : [];
   const expectedNames = EXPECTED_SHARDS.map(([name]) => name);
   if (JSON.stringify(shards.map((shard) => shard.name)) !== JSON.stringify(expectedNames)) {
-    errors.push('functional shards must use the exact approved eight-shard order');
+    errors.push('functional shards must use the exact approved nine-shard order');
   }
   for (const [name, expectedCount] of EXPECTED_SHARDS) {
     const shard = shards.find((candidate) => candidate.name === name);
@@ -210,7 +211,7 @@ function validateFunctionalShardContract(contract, discoveredCases) {
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 329) errors.push(`functional contract owns ${owned.length} cases; expected 329`);
+  if (owned.length !== 356) errors.push(`functional contract owns ${owned.length} cases; expected 356`);
   return errors;
 }
 

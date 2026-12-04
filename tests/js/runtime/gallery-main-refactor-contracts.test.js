@@ -86,7 +86,7 @@ test('connected triggers paint a continuous outline without changing their box g
   );
   assert.match(
     triggerAnchorCssSource,
-    /\.trigger-anchor-open\[data-trigger-anchor-edge="bottom"\]::before\s*\{[^}]*top:\s*calc\(-1 \* var\(--trigger-anchor-gap, 0px\) - 4px\); bottom:\s*calc\(var\(--trigger-anchor-inset-bottom, 0px\) \+ 2px\);/s,
+    /\.trigger-anchor-open\[data-trigger-anchor-edge="bottom"\]::before\s*\{[^}]*top:\s*calc\(-1 \* var\(--trigger-anchor-gap, 0px\) - 2 \* var\(--trigger-anchor-line, 2px\)\); bottom:\s*calc\(var\(--trigger-anchor-inset-bottom, 0px\) \+ var\(--trigger-anchor-line, 2px\)\);/s,
   );
 });
 
@@ -879,7 +879,12 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">Heavy Metal<\/span>/,
     'desktop keeps count and ranked genres on its second line');
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-bar__artist-country::before\s*\{[^}]*content:/s);
-  assert.match(galleryMainCssSource, /\.gallery-bar__artist-genre::before\s*\{[^}]*content:\s*"\\2022"/s);
+  // Owner (2026-12-01): one fat dot, owned by the genres group and shown only before a visible genre; no dot
+  // between genres, which are spaced by the group's gap.
+  assert.match(galleryMainCssSource, /\.gallery-bar__artist-genres:has\(> \.gallery-bar__artist-genre:not\(\[hidden\]\)\)::before\s*\{[^}]*content:\s*"\\2022"/s);
+  assert.match(galleryMainCssSource, /\.gallery-bar__artist-genres\s*\{[^}]*gap:\s*6px/s);
+  assert.doesNotMatch(galleryMainCssSource + mobileLayoutCssSource, /\.gallery-bar__artist-genre::(?:before|after)/,
+    'no separator on each genre');
   assert.match(galleryMainCssSource, /\.gallery-bar__summary\s*\{[^}]*display:\s*flex;[^}]*white-space:\s*nowrap/s);
   assert.doesNotMatch(galleryMainCssSource + mobileLayoutCssSource, /\.gallery-bar__artist-metadata\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.equal((markup.match(/data-gallery-context-mobile-summary/g) || []).length, 1, 'mobile metadata has one owner');
@@ -1219,6 +1224,48 @@ test('a newly selected artist disables stale Loose Tracks on first paint until i
   context.state.ui.pendingSidebarSelectedArtist = '';
   context.updateGalleryMainControls();
   assert.equal(button.disabled, true, 'the authoritative empty result stays disabled');
+});
+
+test('an enabled Loose Tracks click whose count is for an older inventory revision reads it again and opens', async () => {
+  // FTC-NON-ALBUM-013 (step 2): a save moved the inventory revision after the count was answered, so the count's
+  // scope no longer matched and the click was ignored while the item looked enabled.
+  const opened = [];
+  let reads = 0;
+  const button = { dataset: {}, disabled: false, getAttribute(name) { return this[name]; } };
+  const context = loadRuntime({
+    state: { view: { selected_artist: 'E2E Rarity Artist', query: '', non_album_track_count: 1,
+      non_album_track_count_scope: '/library/loose-tracks?artist=E2E+Rarity+Artist&inventory_revision=1' } },
+    window: {},
+    document: { querySelectorAll: () => [], querySelector: () => null, getElementById: () => null },
+    // The page now knows revision 2: the answer it holds is for revision 1.
+    hasHydratedArtistNonAlbumAvailability: () => false,
+    hydrateArtistNonAlbumAvailability: async () => {
+      reads += 1;
+      context.state.view.non_album_track_count = 1;
+      return 1;
+    },
+    openNonAlbumModal: (options) => opened.push(options),
+  });
+  context.handleGalleryMainClick({
+    target: { closest: selector => selector === '[data-open-non-album-tracks]' ? button : null },
+    preventDefault() {},
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1, 'the count is read again for the current revision');
+  assert.equal(opened.length, 1, 'the click opens Loose Tracks');
+  assert.equal(opened[0].libraryWide, false);
+
+  // The re-read finds no loose track (another save moved it): nothing opens and the item is repainted.
+  let repainted = 0;
+  context.hydrateArtistNonAlbumAvailability = async () => 0;
+  context.updateGalleryMainControls = () => { repainted += 1; };
+  context.handleGalleryMainClick({
+    target: { closest: selector => selector === '[data-open-non-album-tracks]' ? button : null },
+    preventDefault() {},
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(opened.length, 1);
+  assert.equal(repainted, 1, 'an empty answer disables the item instead of leaving it enabled');
 });
 
 test('artist non-album tracks stay disabled until the family count is known', () => {

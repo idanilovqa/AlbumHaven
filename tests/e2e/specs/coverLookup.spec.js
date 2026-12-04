@@ -12,6 +12,7 @@ import {
   COVER_LOOKUP_TEST_TARGETS,
   findFixtureCoverBySubtitle,
 } from '../helpers/coverLookupFixtureData.js';
+import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 import { setCoverLookupGalleryHeld, setPastedCoverSaveHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
@@ -35,6 +36,14 @@ const {
   userOwnedImprovement: USER_OWNED_IMPROVEMENT_TARGET,
   providerStoragePolicy: PROVIDER_STORAGE_POLICY_TARGET,
 } = COVER_LOOKUP_TEST_TARGETS;
+
+// Set by a case that limits its rescans' cover lookup to its own album; always undone.
+let restoreRecentCoverMisses = null;
+test.afterEach(async () => {
+  const restore = restoreRecentCoverMisses;
+  restoreRecentCoverMisses = null;
+  if (restore) await restore();
+});
 
 const COVER_LOOKUP_FILTERED_URL = `/albums?q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&artist=${encodeURIComponent(COVER_LOOKUP_TARGET.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
 const SPLIT_FIXTURE = Object.freeze({
@@ -955,36 +964,6 @@ test('FTC-COVERS-022 cover gallery loading starts before the task list responds'
   let appleCandidate = null;
   let knownCandidateIds = [];
 
-  await stepLogger.step('Open and reopen the indexed local gallery without false empty states or lost cards', async () => {
-    await galleryActions.goto();
-    await galleryActions.waitForGalleryReady();
-    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET))
-      .toEqual(COVER_LOOKUP_TARGET);
-    await trackModalActions.waitForLoadedSummary();
-    const lookup = coverLookupActions.coverLookup;
-    // The pinned test library also keeps its placeholder cover.png in this folder; it is a real local image.
-    const expectedNames = ['cover.jpg', 'cover.png', 'Art/Back.jpg', 'Art/CD.JPG', 'Art/Front.jpg', 'Art/Front-Larger.jpg'];
-    for (let opening = 0; opening < 2; opening += 1) {
-      const observation = await lookup.startLocalInventoryObservation(expectedNames.length);
-      let evidence;
-      try {
-        await trackModalActions.openCoverLookup();
-        await expect(lookup.manualUrlInput).toBeVisible();
-        await expect(lookup.localCoverCards).toHaveCount(expectedNames.length);
-        const names = await coverLookupActions.readLocalCoverNames();
-        expect(names.map(name => name.replaceAll('\\', '/')).sort()).toEqual([...expectedNames].sort());
-        await coverLookupActions.waitForModalResultsReady();
-      } finally {
-        evidence = await lookup.finishLocalInventoryObservation(observation);
-      }
-      expect(evidence.sawKnownCards).toBe(true);
-      const badSamples = evidence.samples.filter(sample => sample.empty || sample.wrongPlaceholderCount || sample.lostKnownCards);
-      expect(badSamples, `opening ${opening + 1}: ${JSON.stringify(badSamples.slice(0, 5))}`).toEqual([]);
-      await coverLookupActions.closeModal();
-    }
-    await trackModalActions.close();
-  });
-
   await stepLogger.step('Hold real candidate image bytes at the isolated provider', async () => {
     await coverLookupActions.holdCandidateImageFixture();
   });
@@ -1037,6 +1016,38 @@ test('FTC-COVERS-022 cover gallery loading starts before the task list responds'
     await expect(loadedPreview).toHaveAttribute('aria-busy', 'false');
     await expect(loadedPreview).not.toHaveClass(/is-loading/);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
+  });
+
+  // Runs after the held-provider steps: COVER_LOOKUP_TARGET's seeded candidates share the provider-storage
+  // images, so opening it first stores their card previews and no request would reach the held provider.
+  await stepLogger.step('Open and reopen the indexed local gallery without false empty states or lost cards', async () => {
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET))
+      .toEqual(COVER_LOOKUP_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    const lookup = coverLookupActions.coverLookup;
+    // The pinned test library also keeps its placeholder cover.png in this folder; it is a real local image.
+    const expectedNames = ['cover.jpg', 'cover.png', 'Art/Back.jpg', 'Art/CD.JPG', 'Art/Front.jpg', 'Art/Front-Larger.jpg'];
+    for (let opening = 0; opening < 2; opening += 1) {
+      const observation = await lookup.startLocalInventoryObservation(expectedNames.length);
+      let evidence;
+      try {
+        await trackModalActions.openCoverLookup();
+        await expect(lookup.manualUrlInput).toBeVisible();
+        await expect(lookup.localCoverCards).toHaveCount(expectedNames.length);
+        const names = await coverLookupActions.readLocalCoverNames();
+        expect(names.map(name => name.replaceAll('\\', '/')).sort()).toEqual([...expectedNames].sort());
+        await coverLookupActions.waitForModalResultsReady();
+      } finally {
+        evidence = await lookup.finishLocalInventoryObservation(observation);
+      }
+      expect(evidence.sawKnownCards).toBe(true);
+      const badSamples = evidence.samples.filter(sample => sample.empty || sample.wrongPlaceholderCount || sample.lostKnownCards);
+      expect(badSamples, `opening ${opening + 1}: ${JSON.stringify(badSamples.slice(0, 5))}`).toEqual([]);
+      await coverLookupActions.closeModal();
+    }
+    await trackModalActions.close();
   });
 });
 
@@ -1855,9 +1866,14 @@ test('FTC-COVERS-013 partial cover results survive drawer reopen, save cancellat
     expect(modal.activeLocalCover.coverPath).toBe(selectedCoverPath);
     expect(persistedSelectedRemoteCover.sha256).toBe(selectedRemoteCover.sha256);
     expect(persistedCandidateSummary?.selected).toBe(false);
-    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection.
-    expect((await coverLookupActions.readLocalCoverNames())
-      .filter((name) => /^cover-existing-/i.test(name))).toHaveLength(1);
+    // The replaced cover.jpg had no other copy, so exactly one backup keeps it for reselection. A folder
+    // still being re-listed after the save answers with its previous listing first (owner, 2026-11-18),
+    // and the page shows the new listing once it is complete.
+    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
+      .filter((name) => /^cover-existing-/i.test(name)), {
+      message: 'the replaced cover.jpg is listed once as its backup after the save',
+      timeout: 15000,
+    }).toHaveLength(1);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
 });
@@ -2895,19 +2911,22 @@ test('FTC-COVERS-011 selected local art remains authoritative after rescan and a
     expect(selectedLocalCover.sourcePath).not.toBe(originalActiveCover.sourcePath);
   });
 
-  await stepLogger.step('Keep nested local-cover previews in app data', async () => {
+  // Owner-approved 2026-11-30: previews follow the storage setting, Art subfolders included. Under the
+  // default album_folders policy the nested Art/Front.jpg preview is written beside its source, never to app data.
+  await stepLogger.step('Keep nested local-cover previews next to their source per the storage setting', async () => {
     const tempRoot = path.resolve(String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || ''));
     expect(String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '')).not.toBe('');
     expect(selectedLocalCover.sourcePath).toMatch(/[\\/]Art[\\/]Front\.jpg$/i);
-    expect(fs.existsSync(path.join(tempRoot, 'app-data', 'display-cover-cache'))).toBe(true);
-    // Earlier cases in this shard may save art here, so only this case's previews count.
+    const previewsUnder = (folder, sinceMs = 0) => (fs.existsSync(folder)
+      ? fs.readdirSync(folder, { recursive: true })
+        .map((name) => path.join(folder, String(name)))
+        .filter((file) => fs.statSync(file).isFile() && fs.statSync(file).mtimeMs >= sinceMs)
+      : []);
+    // An earlier case in this shard may already have written the same preview, so any preview here counts.
     const nestedPreviewRoot = path.join(path.dirname(selectedLocalCover.sourcePath), '.album-haven');
-    const previewsWrittenHere = fs.existsSync(nestedPreviewRoot)
-      ? fs.readdirSync(nestedPreviewRoot, { recursive: true })
-        .map((name) => path.join(nestedPreviewRoot, String(name)))
-        .filter((file) => fs.statSync(file).isFile() && fs.statSync(file).mtimeMs >= testStartedAtMs)
-      : [];
-    expect(previewsWrittenHere).toEqual([]);
+    expect(previewsUnder(nestedPreviewRoot).length).toBeGreaterThan(0);
+    // Only previews this case wrote count against app data; earlier cases in the shard are not its evidence.
+    expect(previewsUnder(path.join(tempRoot, 'app-data', 'display-cover-cache'), testStartedAtMs)).toEqual([]);
   });
 
   await stepLogger.step('Save nested Front.jpg over canonical cover.jpg and verify every immediate surface', async () => {
@@ -3746,6 +3765,8 @@ test('FTC-COVERS-019 automatic improvement preserves a user-owned cover and clea
   let baselineCover = null;
   let upgradedAlbum = null;
   let upgradedCover = null;
+  // Each rescan's cover lookup searches only the user-owned album this case follows.
+  restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ albums: [USER_OWNED_IMPROVEMENT_TARGET] });
 
   await stepLogger.step('Explicitly confirm the seeded artwork through the real Save flow', async () => {
     await galleryActions.goto();

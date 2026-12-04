@@ -41,7 +41,7 @@ test('sensitive browse, sidebar, modal, status, and mobile changes select their 
     ['music_app/services/http_compression.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
     // Every HTML document render reads the account's layout preferences.
     ['music_app/services/client_layout_preferences.py', ['app-open-all-artists', 'artist-tree-scroll-navigation', 'gallery-source-switch']],
-    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup']],
+    ['music_app/services/library_browse_postgres.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup', 'loose-tracks-open', 'search-during-scan']],
     ['music_app/static/js/runtime/cover-lookup-modal-and-drawer.js', ['cover-lookup']],
     ['music_app/services/cover_lookup_runtime.py', ['cover-lookup']],
     ['music_app/services/album_release_candidates.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'gallery-artwork-diversity', 'utility-problematic-files', 'problematic-files-focused']],
@@ -51,8 +51,9 @@ test('sensitive browse, sidebar, modal, status, and mobile changes select their 
     ['music_app/static/js/runtime/status-ui-helpers.js', ['idle-memory', 'selected-artist', 'artist-tree-scroll-navigation']],
     ['music_app/static/css/mobile-layout.css', ['selected-artist', 'all-artists', 'artist-tree-scroll-navigation']],
     ['music_app/static/js/runtime/discovery-center-navigation.js', ['search-browse', 'all-artists', 'app-open-all-artists', 'artist-tree-scroll-navigation']],
-    // Shared Postgres pool policy and the first-request warm-up reach every browse, search and Cover Look Up read.
-    ['music_app/services/postgres_connections.py', ['all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup']],
+    // Shared Postgres pool policy and the first-request warm-up reach every save and every browse, search and
+    // Cover Look Up read.
+    ['music_app/services/postgres_connections.py', ['edit-tags-split-merge', 'edit-tags-api-consecutive', 'all-artists', 'selected-artist', 'root-album-browse', 'app-open-all-artists', 'artist-tree-scroll-navigation', 'artist-family', 'search-all-artists', 'search-browse', 'utility-problematic-files', 'problematic-files-focused', 'cover-lookup']],
   ];
   for (const [changedPath, expectedTargets] of cases) {
     assert.deepEqual(resolveRequiredPerformanceTargets(contract, [changedPath]), expectedTargets, changedPath);
@@ -222,11 +223,13 @@ test('shared browse changes retain every search gate in focused CI', () => {
   }
 });
 
-test('cover reference owners require the search, Problematic Files and HTML reload gates', () => {
+test('cover and track reference owners require the search, Problematic Files and HTML reload gates', () => {
   for (const changedPath of [
     'music_app/services/cover_reference_boundary.py',
     'music_app/services/cover_references.py',
     'migrations/postgres/0201_backfill_cover_references.sql',
+    'music_app/services/track_references.py',
+    'migrations/postgres/0204_backfill_track_references.sql',
   ]) {
     assert.ok(contract.requiredPaths.includes(changedPath), `${changedPath} must remain an explicit performance owner`);
     const targets = resolveRequiredPerformanceTargets(contract, [changedPath]);

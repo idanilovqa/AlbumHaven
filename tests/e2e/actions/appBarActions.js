@@ -141,6 +141,11 @@ export class AppBarActions {
     }, { timeout: 10000 }, this.appBar.scanIndicatorSelector);
   }
 
+  // What the user sees: the scan indicator spins while a scan runs.
+  async isScanIndicatorBusy() {
+    return /(?:^|\s)is-busy(?:\s|$)/u.test(String(await this.appBar.scanIndicator.getAttribute('class') || ''));
+  }
+
   async waitForIncrementalScanComplete(options = {}) {
     const timeout = options.timeout || 120000;
     let lastStatus = null;
@@ -157,8 +162,9 @@ export class AppBarActions {
         throw new Error(`Status request failed with HTTP ${response.status()}.`);
       }
       lastStatus = await response.json();
+      // A root change's Save and index reconciles only the changed roots, without a scan (owner, 2026-12-01).
       const scanBusy = Boolean(
-        lastStatus.scan_in_progress || lastStatus.relations_in_progress
+        lastStatus.scan_in_progress || lastStatus.relations_in_progress || lastStatus.roots_reconciling
       );
       if (!scanBusy) {
         const scanOutcome = String(lastStatus.scan_outcome || '').trim().toLowerCase();
@@ -243,6 +249,8 @@ export class AppBarActions {
         lastStatus.scan_in_progress
         || lastStatus.covers_in_progress
         || lastStatus.pending_cover_refresh_after_scan
+        // A full scan's missing files are marked after it reports done: the library is still changing.
+        || lastStatus.missing_marks_in_progress
       ) return true;
       if (!options.includeStartupAndLookups) return false;
       if (

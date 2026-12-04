@@ -111,12 +111,20 @@ class _InventoryTables:
             row = self.listings[params["root"]]
             self._write(row, indexed=row["revision"], claimed=False)
             return [{"root_path": params["root"]}]
+        if "update library.local_albums as albums set metadata" in sql:
+            # A published folder's albums already record its images' hashes: no album row changes.
+            return []
         if "update library.local_cover_inventory_contexts set root_path = %(root)s" in sql:
             self._write(self.contexts[params["key"]], root=params["root"], claimed=False)
             return []
         if "retry_after = now() + %(delay)s" in sql:
             self.written += 1  # a deferral: the row stays claimed, so this run does not retry it
             return []
+        if "image_folder_prefixes" in sql:
+            # The disc folders listed below a folder whose image changed: one keyed range read (UI-2).
+            return [{"root_path": key} for key in self.listings
+                    if any(start <= key < end for start, end in zip(
+                        params["image_folder_prefixes"], params["image_folder_prefix_ends"]))]
         if "update library.local_cover_inventories set revision = revision + 1" in sql:
             return self._invalidate_listings(params)
         if "set root_path = null" in sql:
@@ -254,18 +262,23 @@ def _scan(monkeypatch, library, checked_at: dict[str, float], *, full_rescan=Fal
             publication_state=publication_state, **options,
         )
 
+    logged: list[str] = []
     scan_state.refresh_library_state(
         state,
         config={**library.config, "_LOCAL_COVER_INVENTORY": library.worker},
-        logger=SimpleNamespace(exception=lambda *_args: None, warning=lambda *_args: None),
+        logger=SimpleNamespace(
+            exception=lambda *_args: None, warning=lambda *_args: None,
+            info=lambda message, *_args: logged.append(message),
+        ),
         force=True,
         cache_lock=threading.Lock(),
         scan_music_incremental=scan,
         refresh_relation_views=lambda **_options: None,
         start_manual_cover_refresh=lambda **_options: {},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
     assert state["scan_outcome"] == "completed"
+    assert logged.count("Library scan cache loaded file_count=%d elapsed_ms=%.1f") == 1
 
 
 def _change_roots(monkeypatch, library, roots: list[dict[str, object]]) -> None:
@@ -425,6 +438,7 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
         for root_id, name in zip(root_ids, ("main", "extra"))
     ]
     rescanned = []
+    logged: list[str] = []
 
     class Adapter:
         def load_snapshot(self, _identity):
@@ -460,19 +474,23 @@ def test_a_full_rescan_hands_the_inventory_exactly_the_roots_it_read(tmp_path, m
                 rescan=lambda readable, *, configured: rescanned.append((readable, configured)),
             ),
         },
-        logger=SimpleNamespace(exception=lambda *_args: None, warning=lambda *_args: None),
+        logger=SimpleNamespace(
+            exception=lambda *_args: None, warning=lambda *_args: None,
+            info=lambda message, *_args: logged.append(message),
+        ),
         force=True,
         cache_lock=threading.Lock(),
         scan_music_incremental=scan,
         refresh_relation_views=lambda **_options: None,
         start_manual_cover_refresh=lambda **_options: {},
-        start_background_cover_refresh=lambda: None,
+        start_background_cover_refresh=lambda **_: None,
     )
 
     assert state["scan_outcome"] == "completed"
     assert rescanned == [([roots[0]["path"]], [root["path"] for root in roots])], (
         "exactly the readable root's folders are rebuilt, beside the scan's own pinned roots"
     )
+    assert logged.count("Library scan cache loaded file_count=%d elapsed_ms=%.1f") == 1
 
 
 @pytest.mark.parametrize("unreadable", ["away", "incomplete"])

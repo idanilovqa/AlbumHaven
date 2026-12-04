@@ -87,6 +87,8 @@ function restorePersistedPlaybackQueue(parsedState, currentTrackPath) {
         return {
           src: String(track.src || ''),
           path: String(track.path || ''),
+          ...(track.trackId ? { trackId: String(track.trackId) } : {}),
+          ...(track.fileFormat ? { fileFormat: String(track.fileFormat) } : {}),
           title: String(track.title || ''),
           artist: String(track.artist || ''),
           ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),

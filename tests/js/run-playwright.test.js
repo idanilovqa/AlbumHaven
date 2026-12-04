@@ -4009,9 +4009,22 @@ test('managed watcher cleanup derives its only path from runner media ownership'
       _private.cleanupManagedWatcherFixture(environment, { ownedDirectoryName: 'not-runner-owned' }),
       /owned directory/i,
     );
-    await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
-      return { status: 1, stderr: 'private database/path detail must not enter the error' };
-    } }), (error) => error.message === 'Runner-owned watcher inventory cleanup failed; evidence retained.');
+    const logged = [];
+    const consoleError = console.error;
+    console.error = (line) => logged.push(String(line));
+    try {
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: 'private database/path detail must not enter the error' };
+      } }), (error) => error.message === 'Runner-owned watcher inventory cleanup failed; evidence retained.');
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: 'Traceback C:\\private\\path\n{"error": "ForeignKeyViolation", "sqlstate": "23503"}\n' };
+      } }), /evidence retained/u);
+    } finally { console.error = consoleError; }
+    // Only the failure's kind is logged, never the module's messages.
+    assert.deepEqual(logged, [
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":null,"sqlstate":null}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"ForeignKeyViolation","sqlstate":"23503"}',
+    ]);
   } finally { fs.rmSync(ownedRoot, { recursive: true, force: true }); }
 });
 

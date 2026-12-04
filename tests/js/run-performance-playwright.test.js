@@ -534,9 +534,11 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'edit-tags-api-consecutive',
       'cold-start',
       'gallery-source-switch',
+      'loose-tracks-open',
+      'search-during-scan',
     ]
   );
-  assert.equal(targets.length, 33);
+  assert.equal(targets.length, 35);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -709,7 +711,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 22);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 24);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -2326,7 +2328,7 @@ test('scan-add-album explicitly selects the offline production cover-provider gr
   assert.deepEqual(
     performanceRunner.PERFORMANCE_TARGETS['scan-page'].env,
     {
-      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
+      ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'scan-page',
       ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
     },
   );
@@ -2382,7 +2384,7 @@ test('buildRunnerArgs maps scan-page to both isolated Scan Page contracts', () =
 
   assert.deepEqual(target.aliasNames, ['scan-page', 'scan-page-context']);
   assert.deepEqual(target.env, {
-    ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'add-album',
+    ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO: 'scan-page',
     ALBUM_HAVEN_COVER_PROVIDER_GROUPS: 'offline',
   });
   assert.equal(target.measurementExpected, false);
@@ -2979,7 +2981,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 33);
+  assert.equal(calls.length, 35);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -2991,7 +2993,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   );
   assert.deepEqual(
     calls.map((call) => call.args[1]),
-    new Array(33).fill('test'),
+    new Array(35).fill('test'),
   );
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
   assert.equal(calls[4].args.includes('--real-app-port=5011'), true);
@@ -3025,7 +3027,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
   assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
   assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
-  assert.equal(calls[24].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
+  assert.equal(calls[24].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
   const scanSamplePaths = calls.slice(20, 27).map(
     (call) => call.options.env.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH,
   );
@@ -3250,7 +3252,7 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 33);
+  assert.equal(calls.length, 35);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }

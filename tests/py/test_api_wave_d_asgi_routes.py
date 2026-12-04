@@ -185,10 +185,16 @@ def no_automatic_write_is_recorded(monkeypatch):
     """A save reads which automatic writes exist before it waits; these tests have no database, so none does."""
     from contextlib import nullcontext
 
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
     from music_app.services import user_cover_choice
 
     read = user_cover_choice.read_chosen_image
-    monkeypatch.setattr(user_cover_choice, "_automatic_writes", lambda _connection, _path: [])
+    monkeypatch.setattr(user_cover_choice, "_automatic_writes", lambda _connection, _path, accept=False: [
+        {"accepted_order": 1, "album_id": None, "write_id": None, "revision": None, "is_current": None},
+    ] if accept else [])
+    # Nor a file claim or a route-level accepted order (0322): test_shared_folder_cover_choice_postgres proves them.
+    monkeypatch.setattr(asgi_routes, "_accept_cover_save", lambda _config: 1)
+    monkeypatch.setattr(user_cover_choice, "_claim_file", lambda _connection, _chosen: False)
     monkeypatch.setattr(
         user_cover_choice, "read_chosen_image",
         lambda _connect, path: read(nullcontext, path),
@@ -205,7 +211,7 @@ class _FilesystemCoverInventory:
     @staticmethod
     def root_for_tracks(paths):
         # The inventory stores the physical album folder: a disc folder's parent.
-        from music_app.services.album_local_membership import _DISC_FOLDER
+        from music_app.services.album_local_membership import DISC_FOLDER as _DISC_FOLDER
 
         roots = set()
         for path in paths or ():

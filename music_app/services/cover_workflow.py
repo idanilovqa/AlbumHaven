@@ -13,6 +13,7 @@ from typing import Callable
 
 from music_app.services.cover_remote_image_downloads import fetch_remote_image
 from music_app.services.covers import Image, reserve_existing_cover_variant
+from music_app.services.file_write_access import clear_read_only_flag, replace_file
 from music_app.services.generated_preview_storage import (
     is_generated_cover_artifact,
     is_managed_preview_path,
@@ -289,22 +290,24 @@ def _minimum_album_folder_depth(root: dict[str, object]) -> int:
     return 2
 
 
+def shared_disc_parent_folder(disc_root: Path, configured_roots: list[dict[str, object]]) -> Path | None:
+    """UI-2 (owner): the album folder beside whose disc folders (Album/cover.jpg next to CD1..CD4) art belongs to
+    every disc, for an album that holds only some of those discs; None when `disc_root` is no disc folder or
+    its parent is not at album depth for its library layout (an artist folder's art never qualifies)."""
+    shared = disc_root.parent
+    if is_disc_like_folder(disc_root) and _is_valid_album_root(shared, configured_roots, enforce_layout_depth=True):
+        return shared
+    return None
+
+
 def _is_shared_disc_parent_image(
     image: Path,
     disc_root: Path,
     configured_roots: list[dict[str, object]],
 ) -> bool:
-    """UI-2 (owner): art beside the disc folders (Album/cover.jpg next to CD1..CD4) belongs to every disc.
-
-    Cover Look Up lists it for an album that holds only some of those discs, so Save accepts it too. Only
-    images directly in that shared album folder qualify (at album depth for its library layout), never a
-    sibling disc's art or an artist folder's."""
-    shared = disc_root.parent
-    return (
-        is_disc_like_folder(disc_root)
-        and image.parent == shared
-        and _is_valid_album_root(shared, configured_roots, enforce_layout_depth=True)
-    )
+    """Cover Look Up lists art directly in the shared album folder, so Save accepts it too; never a sibling
+    disc's art."""
+    return image.parent == shared_disc_parent_folder(disc_root, configured_roots)
 
 
 def _is_in_album_track_folder(config: dict[str, object], image: Path, track_paths: set[str]) -> bool:
@@ -512,7 +515,13 @@ def _atomic_replace_file_bytes(
                 os.fsync(temp_file.fileno())
             if atime_ns is not None and mtime_ns is not None:
                 os.utime(temp_path, ns=(atime_ns, mtime_ns))
-            os.replace(temp_path, target)
+            try:
+                os.replace(temp_path, target)
+            except PermissionError:
+                # Only a refused replace pays for the read-only check, so ordinary saves make no extra stat. Then
+                # replace_file retries while Windows still refuses for a moment and names the holder if it never lets go.
+                clear_read_only_flag(target)
+                replace_file(temp_path, target)
             temp_path = None
         finally:
             if temp_path is not None:

@@ -393,6 +393,9 @@ def test_pool_prewarm_opens_and_returns_one_connection_per_request_pool(monkeypa
     assert callable(prewarm), "shared Postgres connection pools need an explicit prewarm boundary"
     prewarm("postgresql://prewarm")
 
-    assert len(pools) == 4
-    assert events == ["acquired", "returned"] * 4
+    # The four request pools plus a save's pools (session, save, track references), and the save and browse
+    # pools one level deeper, which a save reaches while it holds its intent-lock lease (claude/fix-i-tags032).
+    # A nested pool is opened while its parent level's lease is still held.
+    assert len(pools) == 9
+    assert events == ["acquired", "returned"] * 7 + ["acquired", "acquired", "returned", "returned"] * 2
     postgres_connections.close_pools()

@@ -161,8 +161,8 @@ function validateFunctionalShards(contract, expectedCases) {
   if (contract?.schemaVersion !== 1) errors.push('functional shard contract must use schemaVersion 1');
   if (contract?.browser !== 'chrome') errors.push('functional shards must use Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard invocations must use one worker');
-  if (!Array.isArray(contract?.shards) || contract.shards.length !== 8) {
-    errors.push('functional contract must declare exactly eight shards');
+  if (!Array.isArray(contract?.shards) || contract.shards.length !== 9) {
+    errors.push('functional contract must declare exactly nine shards');
     return errors;
   }
 
@@ -293,7 +293,7 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
 
   const defaults = contract.targets.filter((target) => target.defaultMember === true);
   const omissions = contract.targets.filter((target) => target.defaultMember === false);
-  if (defaults.length !== 33) errors.push('default performance group must expose all 33 targets');
+  if (defaults.length !== 35) errors.push('default performance group must expose all 35 targets');
   if (omissions.length !== 0) errors.push('default performance group must not omit a reviewed target');
   return errors;
 }
@@ -536,7 +536,7 @@ test('functional shard contract owns every browser-functional case exactly once'
   const errors = validateFunctionalShards(contract, expectedCases);
 
   assert.deepEqual(errors, []);
-  assert.equal(contract.shards.length, 8);
+  assert.equal(contract.shards.length, 9);
   assert.equal(contract.shards.every((shard) => shard.invocations.length > 0), true);
   assert.equal(contract.workersPerInvocation, 1);
 });
@@ -586,6 +586,8 @@ test('performance target contract owns every performance case across the approve
     'edit-tags-split-merge',
     'edit-tags-api-consecutive',
     'cold-start',
+    'loose-tracks-open',
+    'search-during-scan',
   ]);
   const contract = readJson(performanceTargetsPath);
   const errors = validatePerformanceTargets(contract, expectedCases, expectedNames);
@@ -633,7 +635,7 @@ test('functional shard validation rejects duplicate, missing, and empty ownershi
         suitePrerequisites: ['fixture seed'],
         invocations: [{ config: first.config, project: first.project, workers: 1, cases: [first] }],
       },
-      ...['fifth', 'sixth', 'seventh', 'eighth'].map((name) => ({
+      ...['fifth', 'sixth', 'seventh', 'eighth', 'ninth'].map((name) => ({
         name: `${name}-shard`,
         fixtureProfile: 'functional-core',
         suitePrerequisites: ['fixture seed'],

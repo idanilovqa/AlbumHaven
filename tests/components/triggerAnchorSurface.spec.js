@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('node:fs');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
 const { applyFixtureAppearance } = require('./appearanceFixture.js');
-const { assertMobileRowMenuContinuity } = require('./triggerAnchorSeamFixture.js');
+const { MOBILE_ROW_MENU_SCALES, assertMobileRowMenuContinuity } = require('./triggerAnchorSeamFixture.js');
 
 const repositoryRoot = path.resolve(__dirname, '../..');
 const componentUrl = 'http://trigger-anchor-surface.test/';
@@ -80,8 +80,10 @@ async function mountGalleryAnchor(page, name) {
     ${albumTypesSurface}
     <div data-surface-host></div>
   </body></html>`);
+  // The app's own stylesheets for this surface, in index.html's order (appearance-bootstrap.html comes
+  // after the page sheets), so the gallery bar's buttons are styled by their components, not Chrome defaults.
   for (const stylesheet of ['runtime/base-layout.css', 'app-chrome.css', 'gallery-main.css',
-    'runtime/trigger-anchor.css', 'appearance-backgrounds.css']) {
+    'runtime/trigger-anchor.css', 'appearance-backgrounds.css', 'button-component.css', 'unfolding-action-button.css']) {
     await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', stylesheet) });
   }
   await applyFixtureAppearance(page, { palette_id: 'paper', panel_index: 0 });
@@ -197,12 +199,14 @@ async function readConnectedOutline(page, anchor, surface) {
     // The panel's top line is laid out in its ::after box, which may overhang the panel.
     const lineLeft = panel.left + Number.parseFloat(surfaceStyle.borderLeftWidth) + Number.parseFloat(lineStyle.left);
     const lineRight = panel.right - Number.parseFloat(surfaceStyle.borderRightWidth) - Number.parseFloat(lineStyle.right);
+    const deviceEdge = value => Math.round(value * devicePixelRatio) / devicePixelRatio;
     return {
       connectorGaps,
       connectorAccentGaps,
       topGaps,
       topLineSideWidths: { left: topLineSizes[1], right: topLineSizes[2] },
-      triggerOffsets: { left: trigger.left - lineLeft, right: lineRight - trigger.right },
+      // Owner (2026-12-01): the trigger's ring sits on its border box rounded to whole device pixels.
+      triggerOffsets: { left: deviceEdge(trigger.left) - lineLeft, right: lineRight - deviceEdge(trigger.right) },
     };
   }, {
     base64: screenshot.toString('base64'),
@@ -426,7 +430,7 @@ test('Artist Family opening keeps its top shadow clip stationary', async ({ page
   await expect(page.locator('aside')).toHaveCSS('clip-path', 'inset(-1px -80px -80px)');
 });
 
- test('a dropdown extending both sides has mirrored left and right joins', async ({ page, browser }) => {
+ test('a dropdown extending both sides has mirrored left and right joins', async ({ page }) => {
   await page.setContent(`<style>
     :root { --panel: white; --border: black; --appearance-selected-accent: black; }
     #anchor { position:absolute;left:153px;top:40px;width:34px;height:34px; }
@@ -456,8 +460,13 @@ test('Artist Family opening keeps its top shadow clip stationary', async ({ page
     return { left, right };
   }, screenshot.toString('base64'));
   expect(corners.right).toEqual(corners.left);
-  await assertMobileRowMenuContinuity(browser);
 });
+
+for (const deviceScaleFactor of MOBILE_ROW_MENU_SCALES) {
+  test(`a mobile row menu joins its trigger without a seam at native scale ${deviceScaleFactor}`, async ({ browser }) => {
+    await assertMobileRowMenuContinuity(browser, deviceScaleFactor);
+  });
+}
 
 const cases = [
   ['Artist Info', 'gallery-info-button', 'artist-info-overlay', 'content'],

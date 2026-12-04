@@ -149,6 +149,36 @@ test('stable requires and records its complete pipeline; sandbox records none', 
   assert.throws(() => promotion.ciGateFor('beta', pipeline), /stable or sandbox/);
 });
 
+function forcedInput(overrides = {}) {
+  return {
+    reason: '  #180 admin-merged after flaky E2E  ', mainStatus: 'ahead', owner: 'owner', actor: 'owner',
+    triggeringActor: 'owner', runId: 11, ...overrides,
+  };
+}
+
+test('a forced stable gate needs the owner, a printable reason and a commit on main', () => {
+  assert.deepEqual(promotion.forcedGateFor('stable', forcedInput()),
+    { ciGate: 'forced-main-release', forceReason: '#180 admin-merged after flaky E2E', smokeRunId: 11 });
+  assert.equal(promotion.forcedGateFor('stable', forcedInput({ mainStatus: 'identical' })).ciGate, 'forced-main-release', 'the tip of main');
+  assert.equal(promotion.forcedGateFor('stable', forcedInput({ reason: 'x'.repeat(200) })).forceReason.length, 200);
+  for (const [patch, message] of [
+    [{ mainStatus: 'behind' }, /not on main/],
+    [{ mainStatus: 'diverged' }, /not on main/],
+    [{ mainStatus: undefined }, /not on main/],
+    [{ actor: 'collaborator' }, /repository owner/],
+    [{ triggeringActor: 'collaborator' }, /repository owner/],
+    [{ triggeringActor: undefined }, /repository owner/],
+    [{ reason: '' }, /reason/],
+    [{ reason: '   ' }, /reason/],
+    [{ reason: undefined }, /reason/],
+    [{ reason: 'x'.repeat(201) }, /reason/],
+    [{ reason: 'two\nlines' }, /reason/],
+    [{ reason: 'zero​width' }, /reason/],
+    [{ runId: 0 }, /run/],
+  ]) assert.throws(() => promotion.forcedGateFor('stable', forcedInput(patch)), message, JSON.stringify(patch));
+  assert.throws(() => promotion.forcedGateFor('sandbox', forcedInput()), /only for stable/);
+});
+
 function release(overrides = {}) {
   return {
     tag_name: 'v0.10.0', draft: false, prerelease: false, author: { login: 'owner' }, body: '- Notes',
@@ -259,6 +289,23 @@ function stable() {
   };
 }
 
+function forced(overrides = {}) {
+  const { pipelineRunId, ...base } = stable().plan;
+  assert.equal(pipelineRunId, 10);
+  return {
+    ...stable(),
+    plan: plan({ ...base, ciGate: 'forced-main-release', forceReason: '#180 admin-merged after flaky E2E', smokeRunId: 11, ...overrides }),
+  };
+}
+
+test('a forced stable promotion records its reason and smoke-check run instead of a pipeline', () => {
+  const { result, outDir } = finalize(forced());
+  assert.deepEqual([result.ciGate, result.forceReason, result.smokeRunId, result.runId],
+    ['forced-main-release', '#180 admin-merged after flaky E2E', 11, 11]);
+  assert.equal(Object.hasOwn(result, 'pipelineRunId'), false, 'a forced promotion claims no pipeline');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(outDir, 'promotion.json'), 'utf8')), result);
+});
+
 test('a stable promotion records its complete pipeline', () => {
   const { result } = finalize(stable());
   assert.deepEqual([result.ciGate, result.pipelineRunId, result.versionTag], ['complete-pipeline', 10, 'android/stable/7']);
@@ -301,6 +348,18 @@ test('finalize refuses an APK that does not match the plan, channel or certifica
     [{ plan: plan({ ciGate: undefined }) }, /CI gate/],
     [{ plan: plan({ pipelineRunId: 10 }) }, /CI gate/],
     [{ plan: plan({ pipelineRunId: null }) }, /CI gate/],
+    [{ plan: plan({ ciGate: 'forced-main-release', forceReason: 'x', smokeRunId: 11 }) }, /CI gate/],
+    [forced({ pipelineRunId: 10 }), /CI gate/],
+    [forced({ forceReason: undefined }), /CI gate/],
+    [forced({ forceReason: '' }), /CI gate/],
+    [forced({ forceReason: ' padded ' }), /CI gate/],
+    [forced({ forceReason: 'x'.repeat(201) }), /CI gate/],
+    [forced({ forceReason: 'two\nlines' }), /CI gate/],
+    [forced({ smokeRunId: undefined }), /CI gate/],
+    [forced({ smokeRunId: 12 }), /CI gate/],
+    [forced({ smokeRunId: '11' }), /CI gate/],
+    [{ ...stable(), plan: plan({ ...stable().plan, forceReason: 'x' }) }, /CI gate/],
+    [{ ...stable(), plan: plan({ ...stable().plan, smokeRunId: 11 }) }, /CI gate/],
     [{ plan: plan({ target: undefined }) }, /sandbox it is for/],
     [{ plan: plan({ target: { sandbox: 2 } }) }, /branch/],
     [{ ...stable(), plan: plan({ ...stable().plan, target: { sandbox: 2, branch: 'main' } }) }, /stable promotion has no sandbox target/],
@@ -340,13 +399,23 @@ test('android-promote is a dispatch-only, per-channel locked workflow with isola
   for (const input of ['sandbox', 'branch', 'label']) {
     assert.match(workflow, new RegExp(`\\n {6}${input}:\\n {8}description: '[^\\n]+'\\n {8}required: false\\n {8}type: string\\n`), input);
   }
-  assert.ok(workflow.includes("run-name: Android ${{ inputs.channel }} promotion of ${{ inputs.commit }}${{ inputs.sandbox && format(' for sandbox{0}', inputs.sandbox) || '' }}\n"));
+  assert.ok(workflow.includes("run-name: Android ${{ inputs.channel }} promotion of ${{ inputs.commit }}${{ inputs.sandbox && format(' for sandbox{0}', inputs.sandbox) || '' }}${{ inputs.force_reason && ' (forced)' || '' }}\n"));
+  // The forced stable path is an explicit, reasoned input, never a default.
+  assert.match(workflow, /\n {6}force_reason:\n {8}description: '[^\n]+'\n {8}required: false\n {8}type: string\n/);
 
   const verify = jobBlock(workflow, 'verify');
   assert.match(verify, /test "\$GITHUB_REF" = refs\/heads\/main/);
   assert.match(verify, /findCompletePipelineRun/);
-  assert.match(verify, /const pipeline = promotion\.CHANNELS\[channel\]\.ciGate === 'not-required' \? null : await promotion\.findCompletePipelineRun\(\{/);
-  assert.match(verify, /const gate = promotion\.ciGateFor\(channel, pipeline\);/);
+  assert.match(verify, /const pipeline = forceReason \|\| promotion\.CHANNELS\[channel\]\.ciGate === 'not-required' \? null : await promotion\.findCompletePipelineRun\(\{/);
+  // Forced: no pipeline, but the owner dispatched it, main contains the commit and the run's own
+  // smoke checks stand in for the pipeline; the release check below still applies.
+  assert.ok(verify.includes('FORCE_REASON: ${{ inputs.force_reason }}'));
+  assert.ok(verify.includes('TRIGGERING_ACTOR: ${{ github.triggering_actor }}'));
+  assert.match(verify, /const gate = forceReason\n {14}\? promotion\.forcedGateFor\(channel, \{/);
+  assert.ok(verify.includes('basehead: `${commit}...main`'));
+  assert.ok(verify.includes('actor: context.actor, triggeringActor: process.env.TRIGGERING_ACTOR, runId: Number(process.env.GITHUB_RUN_ID)'));
+  assert.match(verify, /: promotion\.ciGateFor\(channel, pipeline\);/);
+  assert.ok(verify.indexOf('forcedGateFor') < verify.indexOf('checkStableRelease'), 'a forced promotion still needs its release');
   assert.match(verify, /\.\.\.gate,\n/);
   // A sandbox commit needs no pipeline but must be on a branch here: a fork's pull request head is
   // fetchable from this repository too, so the check reads only branch history and never fetches
@@ -376,15 +445,25 @@ test('android-promote is a dispatch-only, per-channel locked workflow with isola
   assert.ok(build.indexOf('git -C source rev-parse') < build.indexOf('docker run'));
   // The untrusted source runs only in a pinned, unprivileged container that sees just its checkout,
   // and the job neither restores nor saves any Actions cache.
-  const docker = build.match(/^ {10}docker run [\s\S]*?(?=\n\n)/m)[0];
-  assert.match(docker, /^ {10}docker run --rm --user "\$\(id -u\):\$\(id -g\)" --cap-drop=ALL --security-opt=no-new-privileges\n/);
-  assert.match(docker, /\n {10}--env HOME=\/tmp --env GRADLE_USER_HOME=\/tmp\/gradle\n/);
-  assert.match(docker, /\n {10}--volume "\$GITHUB_WORKSPACE\/source:\/source" --workdir \/source\/apps\/android-shell\n/);
-  assert.match(docker, /\n {10}ghcr\.io\/cirruslabs\/android-sdk@sha256:[0-9a-f]{64}\n {10}\.\/gradlew /);
-  assert.equal((docker.match(/--volume|--mount|-v /g) || []).length, 1, 'only the checkout is mounted');
-  assert.equal((docker.match(/--env /g) || []).length, 2, 'no runner environment enters the container');
-  assert.doesNotMatch(docker, /--privileged|--env-file|docker\.sock|--network=host|--cap-add|ACTIONS_|GITHUB_TOKEN/);
-  assert.equal((build.match(/gradlew/g) || []).length, 1, 'Gradle runs only in the container');
+  const dockers = build.match(/^ {10}docker run [\s\S]*?(?=\n\n)/gm);
+  assert.equal(dockers.length, 2, 'the forced smoke checks and the release build');
+  for (const docker of dockers) {
+    assert.match(docker, /^ {10}docker run --rm --user "\$\(id -u\):\$\(id -g\)" --cap-drop=ALL --security-opt=no-new-privileges\n/);
+    assert.match(docker, /\n {10}--env HOME=\/tmp --env GRADLE_USER_HOME=\/tmp\/gradle\n/);
+    assert.match(docker, /\n {10}--volume "\$GITHUB_WORKSPACE\/source:\/source" --workdir \/source\/apps\/android-shell\n/);
+    assert.match(docker, /\n {10}ghcr\.io\/cirruslabs\/android-sdk@sha256:[0-9a-f]{64}\n {10}\.\/gradlew /);
+    assert.equal((docker.match(/--volume|--mount|-v /g) || []).length, 1, 'only the checkout is mounted');
+    assert.equal((docker.match(/--env /g) || []).length, 2, 'no runner environment enters the container');
+    assert.doesNotMatch(docker, /--privileged|--env-file|docker\.sock|--network=host|--cap-add|ACTIONS_|GITHUB_TOKEN/);
+  }
+  assert.equal(new Set(dockers.map((docker) => docker.match(/android-sdk@sha256:[0-9a-f]{64}/)[0])).size, 1, 'one pinned image');
+  assert.equal((build.match(/gradlew/g) || []).length, 2, 'Gradle runs only in the container');
+  // A forced promotion runs the Android unit tests before the release build, so neither a failing
+  // test nor a failing build reaches signing; the synchronizer checks this step's conclusion.
+  const smoke = build.slice(build.indexOf('- name: Run the Android unit tests in an isolated container'));
+  assert.match(smoke, /^- name: Run the Android unit tests in an isolated container\n {8}if: \$\{\{ inputs\.force_reason != '' \}\}\n/);
+  assert.match(dockers[0], /\.\/gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest$/);
+  assert.ok(build.indexOf('Run the Android unit tests') < build.indexOf('Assemble the release APK'));
   assert.doesNotMatch(build, /setup-java|setup-android|setup-gradle|sdkmanager|actions\/cache|cache:/);
   assert.match(build, /test "\$\(realpath -e "\$apk"\)" = "\$apk" && test -f "\$apk"/);
   assert.doesNotMatch(build, /secrets\.|environment:|contents: write/);

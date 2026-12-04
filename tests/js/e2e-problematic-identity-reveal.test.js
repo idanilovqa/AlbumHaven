@@ -332,8 +332,10 @@ test('detected track rows are read atomically across a concurrent detail refresh
   const { UtilityProblematicFilesTab } = await import(pathToFileURL(
     path.resolve(__dirname, '../e2e/poms/utilityProblematicFilesTab.js'),
   ).href);
+  // Rows name their files by reference; file names come from the isolated E2E database, which
+  // this unit test has none of, so each is unknown here.
   const expected = Array.from({ length: 3 }, (_, index) => ({
-    filename: `${index + 1}.mp3`, path: `C:/fixture/${index + 1}.mp3`,
+    filename: '', path: `TrackReference0000000${index + 1}`,
     reasons: ['Missing track number'],
   }));
   let refreshed = false;

@@ -108,6 +108,7 @@ def _start_library_warmup(
     acquire_metadata_repair_lease=None,
     import_attestation_revocations=None,
     import_cover_cache=None,
+    freeze_startup_objects=None,
 ):
     stop_requested = threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
@@ -133,6 +134,14 @@ def _start_library_warmup(
     if postgres_authoritative:
         pool_prewarm = threading.Thread(target=prewarm_pools, name="albumhaven-postgres-prewarm", daemon=True)
         pool_prewarm.start()
+    # Last step of a finished warm-up (gc_policy.py): later full collections skip what start-up built.
+    def freeze_after_warmup() -> None:
+        if freeze_startup_objects is None or stop_requested.is_set():
+            return
+        try:
+            runtime.logger.info("Start-up objects frozen for garbage collection: %s", freeze_startup_objects())
+        except Exception:
+            runtime.logger.exception("Freezing start-up objects failed.")
 
     def warm_library_state() -> None:
         try:
@@ -176,6 +185,10 @@ def _start_library_warmup(
                         import_cover_cache(runtime.config, stop_requested=stop_requested)
                     except Exception:
                         runtime.logger.exception("Cover provider cache import failed.")
+                freeze_after_warmup()
+                # /status reports it, so a measurement can start once startup work no longer competes.
+                if not stop_requested.is_set():
+                    runtime.library_state["startup_warmup_complete"] = True
                 if stop_requested.is_set() or metadata_repair_required is None:
                     return
                 try:
@@ -251,6 +264,7 @@ def _start_library_warmup(
                     library_state["cold_scan_pending"] = True
                     library_state["cold_scan_handoff_status"] = "pending"
                     library_state["cold_scan_handoff_error"] = ""
+            freeze_after_warmup()
         except InterruptedError:
             return
         except Exception:
@@ -360,6 +374,7 @@ def _create_asgi_runtime_state():
 
 def _configure_asgi_app(app, runtime) -> None:
     from fastapi.templating import Jinja2Templates
+    from jinja2 import ChoiceLoader, FileSystemLoader, PrefixLoader
 
     from music_app.routes.api_read_asgi_routes import router as api_read_asgi_router
     from music_app.routes.auth_asgi import router as auth_asgi_router
@@ -391,10 +406,13 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.waveform_peaks import WaveformDecoderPool, WaveformPeaksRegistry
     from music_app.services.cover_reference_boundary import CoverReferenceBoundary
     from music_app.services.cover_references import CoverReferenceStore
+    from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
         CompressedStaticFiles,
+        StaticAssetFastPath,
+        runtime_asset_cache_control,
         static_gzip_cache,
     )
     from music_app.services.library_watch_health import (
@@ -441,32 +459,21 @@ def _configure_asgi_app(app, runtime) -> None:
         else None
     )
     app.state.templates = Jinja2Templates(directory=str(template_dir))
+    # Scripts a page carries inline, so they run without a download (`inline-js/<name>.js`).
+    app.state.templates.env.loader = ChoiceLoader([
+        app.state.templates.env.loader,
+        PrefixLoader({"inline-js": FileSystemLoader(str(static_dir / "js" / "inline"))}),
+    ])
     app.state.runtime_asset_version = _runtime_asset_version()
     app.state.auth_service_lock = threading.Lock()
     app.state.database_identity_status = None
     app.state.database_identity_status_lock = threading.Lock()
-    app.state.cover_reference_store = (
-        CoverReferenceStore(runtime.config)
-        if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
-        else None
-    )
+    has_database = bool(str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip())
+    app.state.cover_reference_store = CoverReferenceStore(runtime.config) if has_database else None
+    app.state.track_reference_store = TrackReferenceStore(runtime.config) if has_database else None
     # Added before the private boundary so it runs inside it, where the actor is resolved.
     app.add_middleware(CoverReferenceBoundary)
     install_private_route_boundary(app)
-    immutable_nested_javascript_paths = {
-        "/static/js/audio-worklets/gapless-playback-processor.js",
-        "/static/js/runtime/alert-components.js",
-    }
-
-    def is_versioned_live_asset(path: str) -> bool:
-        if path == "/static/app.js" or path.startswith("/static/css/"):
-            return True
-        if path in immutable_nested_javascript_paths:
-            return True
-        if not path.startswith("/static/js/"):
-            return False
-        return "/" not in path.removeprefix("/static/js/")
-
     @app.middleware("http")
     async def require_runtime_javascript_revalidation(request, call_next):
         if (
@@ -486,22 +493,15 @@ def _configure_asgi_app(app, runtime) -> None:
             }:
                 local_cover_inventory.note_foreground_activity()
         response = await call_next(request)
-        path = request.url.path
-        if (
-            path == "/static/app.js"
-            or path.startswith("/static/js/")
-            or path.startswith("/static/css/")
-        ):
-            runtime_asset_version = app.state.runtime_asset_version
-            if (
-                response.status_code == 200
-                and is_versioned_live_asset(path)
-                and runtime_asset_version != "missing"
-                and request.query_params.multi_items() == [("v", runtime_asset_version)]
-            ):
-                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-            else:
-                response.headers["Cache-Control"] = "no-store, max-age=0"
+        # Reads of /static/ are answered by StaticAssetFastPath before this middleware.
+        cache_control = runtime_asset_cache_control(
+            request.url.path,
+            response.status_code,
+            request.scope.get("query_string", b""),
+            app.state.runtime_asset_version,
+        )
+        if cache_control:
+            response.headers["Cache-Control"] = cache_control
         # Outside the private boundary, so the actor it resolved is known here.
         mark_app_copy_data(request, response)
         if (
@@ -515,9 +515,16 @@ def _configure_asgi_app(app, runtime) -> None:
 
     # Outside every middleware that changes a body, so it compresses the final JSON body.
     app.add_middleware(JsonGzipMiddleware)
+    static_files = CompressedStaticFiles(directory=str(static_dir))
+    # Public asset reads skip the per-request middleware above; the mount still names the route.
+    app.add_middleware(
+        StaticAssetFastPath,
+        static_app=static_files,
+        runtime_asset_version=lambda: app.state.runtime_asset_version,
+    )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
-    app.mount("/static", CompressedStaticFiles(directory=str(static_dir)), name="static")
+    app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
     app.include_router(auth_asgi_router)
     app.include_router(account_asgi_router)
@@ -587,6 +594,7 @@ def create_asgi_app():
         configure_shared_cover_search_cache,
         import_cover_search_cache_file,
     )
+    from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.mp3_stream_map import configure_stream_map_store
     from music_app.services.state import (
         ensure_runtime_relation_projection_ready,
@@ -763,6 +771,7 @@ def create_asgi_app():
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
             import_attestation_revocations=import_status_list_on_startup,
             import_cover_cache=import_cover_search_cache_file,
+            freeze_startup_objects=freeze_startup_objects,
         )
         lastfm_started = False
         welcome_worker = None
@@ -1067,6 +1076,81 @@ def create_asgi_app():
             executor=targeted_executor,
             logger=runtime.logger,
         )
+
+        root_change_executor = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-root-changes")
+
+        def run_root_changes(added_roots, removed_roots, saved_at) -> None:
+            from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+            from music_app.services.library_reachability import folder_is_readable as readable
+            from music_app.services.relation_projection_postgres import RelationReconciliationRequired
+            from music_app.services.root_change_reconciliation import reconcile_root_changes
+            from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
+
+            started = time.monotonic()
+            runtime.logger.info("Library root change indexing started queued_ms=%.0f added=%s removed=%s",
+                                (started - saved_at) * 1000, len(added_roots), len(removed_roots))
+            # The save journaled its roots (0316: a root with no files journals album zero). Replayed by key
+            # first, so the folders below publish their albums directly instead of deferring to the drain.
+            step = time.monotonic()
+            try:
+                ensure_pending_relation_projection_ready(runtime.config, keyed_only=True)
+            except RelationReconciliationRequired as refusal:
+                runtime.logger.warning("Root change journal left for its owner: %s", refusal)
+            runtime.logger.info("Library root change journal replay elapsed_ms=%.0f", (time.monotonic() - step) * 1000)
+
+            def reconcile_target(root_id, target, *, whole_root=False) -> None:
+                wait_for_scan()
+                step = time.monotonic()
+                # A folder pass publishes what it reads; only the whole-root pass looks for files gone from
+                # disk (its subtree lookups read the root's stored files, which a folder pass need not).
+                result = targeted_reconciler.reconcile(
+                    TargetedReconciliationRequest(root_id=root_id, paths=frozenset({target}),
+                                                  deleted_subtrees=frozenset({target}) if whole_root else frozenset()),
+                    root_healthy=True, publication_guard=None, reuse_unchanged_entries=True,
+                    interrupted=scan_in_progress, require_stable_writes=False,
+                )
+                runtime.logger.info(
+                    "Library root change target published root=%s folder=%s health=%s elapsed_ms=%.0f since_save_ms=%.0f steps=%s",
+                    root_id, Path(target).name, getattr(result, "health", ""), (time.monotonic() - step) * 1000,
+                    (time.monotonic() - saved_at) * 1000, dict(getattr(result, "timings", ()) or ()))
+
+            def reconcile_unreachable_root(root_id) -> None:
+                # An unreadable added root: its files are marked unreachable, as the watcher's catch-up does.
+                try:
+                    catch_up_library_roots(frozenset({root_id}))
+                except LibraryRootUnavailableError:
+                    runtime.logger.warning("Added library root %s cannot be read; it is indexed once it can.", root_id)
+
+            try:
+                reconcile_root_changes(
+                    added_roots, removed_roots,
+                    reconcile_target=reconcile_target,
+                    reconcile_unreachable_root=reconcile_unreachable_root,
+                    folder_is_readable=readable,
+                    stop_requested=lambda: targeted_reconciler.wait_for_stop(0),
+                    drain_journal=lambda: queue_journaled_relation_drain(runtime.config),
+                )
+            except Exception:
+                runtime.logger.exception("Library root change could not be indexed; Full Rescan indexes it.")
+            finally:
+                runtime.library_state["roots_reconciling"] = False
+                runtime.logger.info("Library root change indexing finished elapsed_ms=%.0f",
+                                    (time.monotonic() - started) * 1000)
+
+        def reconcile_library_root_changes(added_roots, removed_roots) -> bool:
+            if not added_roots and not removed_roots:
+                return False
+            runtime.library_state["roots_reconciling"] = True
+            try:
+                root_change_executor.submit(run_root_changes, [dict(root) for root in added_roots],
+                                            [dict(root) for root in removed_roots], time.monotonic())
+            except Exception:
+                runtime.library_state["roots_reconciling"] = False
+                runtime.logger.exception("Library root change could not be queued; Full Rescan indexes it.")
+                return False
+            return True
+
+        _app.state.reconcile_library_root_changes = reconcile_library_root_changes
 
         try:
             runtime.library_event_coordinator = LibraryEventCoordinator(

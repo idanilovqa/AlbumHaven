@@ -1,4 +1,6 @@
+import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
+import { trackFileNames } from '../helpers/trackReferences.js';
 import { UtilityMainBody } from './utilityMainBody.js';
 import { UtilitySearchSection } from './utilitySearchSection.js';
 import { UtilitySidebarSection } from './utilitySidebarSection.js';
@@ -212,6 +214,14 @@ export class UtilityProblematicFilesTab extends BasePage {
   // The first album-level problem label, the height the tag display toggle matches.
   get firstAlbumProblemPill() { return this.page.locator(this.albumProblemPillSelector).first(); }
 
+  // The rows the list wants loaded at its current place: the product's own read-ahead extent for this list.
+  async readListReadAheadExtent() {
+    // parity-check: allow-read-only-measurement-evaluate -- the product's read-ahead rule for the list's own viewport
+    return this.page.locator(this.sidebarListSelector).evaluate((list) => (
+      window.ProblematicFilesVirtualList.readAheadExtent({ offset: list.scrollTop, viewport: list.clientHeight })
+    ));
+  }
+
   async readDetectedTrackTable() {
     // parity-check: allow-read-only-measurement-evaluate -- one atomic snapshot of the rendered problem table
     return this.page.locator('#utility-problematic-detail').evaluate((detail, selectors) => {
@@ -375,13 +385,22 @@ export class UtilityProblematicFilesTab extends BasePage {
     const rendered = await this.detailFolderRows.evaluateAll(rows => Object.fromEntries(rows.map(row => {
       const label = row.firstElementChild;
       const values = Array.from(row.querySelectorAll('[data-problematic-detail-folder]'));
-      const labelLeft = label?.getBoundingClientRect().left ?? 0;
+      // Where the drawn text starts: an indent may be the value's padding, which leaves its box where the label's is.
+      const textLeft = (node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().left;
+      };
+      const labelLeft = label ? textLeft(label) : 0;
       return [row.getAttribute('data-problematic-detail-folders'), {
         label: String(label?.textContent || '').trim(),
         folders: values.map(folder => String(folder.textContent || '')),
         valuesIndented: values.length > 0 && values.every(folder => (
-          folder.getBoundingClientRect().left > labelLeft
+          textLeft(folder) > labelLeft
           && folder.getBoundingClientRect().top >= (label?.getBoundingClientRect().bottom ?? 0) - 1)),
+        // Each folder starts below the one before it.
+        onOwnLines: values.every((folder, index) => index === 0
+          || folder.getBoundingClientRect().top >= values[index - 1].getBoundingClientRect().bottom - 1),
       }];
     })));
     // parity-check: allow-read-only-measurement-evaluate -- the selected entry's payload as the server sent it
@@ -395,16 +414,15 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   async readDetectedTrackRows() {
     // parity-check: allow-read-only-measurement-evaluate -- read one atomic snapshot of rendered track identities and reasons
-    return this.detailTrackRows.evaluateAll(rows => rows.map(row => {
-      const path = String(row.getAttribute('data-problematic-track-path') || '');
-      return {
-        filename: path.split(/[\\/]/).pop(),
-        path,
-        reasons: Array.from(row.querySelectorAll(
-          '[role="cell"][data-cdt-column="reason"] [data-problem-exclusion-scope="file"]',
-        )).map(reason => String(reason.textContent || '').trim()).filter(Boolean),
-      };
-    }));
+    const rows = await this.detailTrackRows.evaluateAll(rendered => rendered.map(row => ({
+      path: String(row.getAttribute('data-problematic-track-path') || ''),
+      reasons: Array.from(row.querySelectorAll(
+        '[role="cell"][data-cdt-column="reason"] [data-problem-exclusion-scope="file"]',
+      )).map(reason => String(reason.textContent || '').trim()).filter(Boolean),
+    })));
+    // A row names its file by reference; its file name is that of the fixture file it names.
+    const names = await trackFileNames(rows.map(row => row.path));
+    return rows.map(row => ({ filename: names.get(row.path) || '', ...row }));
   }
 
   reasonsForTrackRow(row) {
@@ -479,8 +497,14 @@ export class UtilityProblematicFilesTab extends BasePage {
     return canonicalReason.or(visibleReason).first();
   }
 
-  fileProblemPill(filename, reason) {
-    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path$="${cssAttributeValue(filename)}"]`)
+  // A row names its file by reference: find the rendered row whose reference names [filename].
+  async fileProblemPill(filename, reason, { timeout = 60000 } = {}) {
+    let reference = '';
+    await expect.poll(async () => {
+      reference = (await this.readDetectedTrackRows()).find(row => row.filename === filename)?.path || '';
+      return reference;
+    }, { timeout, intervals: [100, 250, 500] }).not.toBe('');
+    return this.page.locator(`${this.problematicTrackRowSelector}[data-problematic-track-path="${cssAttributeValue(reference)}"]`)
       .locator('[data-problem-exclusion-scope="file"]')
       .filter({ hasText: exactNormalizedText(reason) })
       .first();

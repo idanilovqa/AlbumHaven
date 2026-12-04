@@ -15,6 +15,17 @@ from music_app.services.utils import artist_collation_key
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
+@pytest.fixture(autouse=True)
+def _search_answers_without_the_loose_tracks_store(monkeypatch):
+    """This module's fake connections do not model the Loose Tracks store, so a search answer here carries no
+    loose-match flag; test_loose_track_search_match_postgres.py proves that flag on a real store."""
+    from music_app.services import library_browse_postgres as browse
+
+    monkeypatch.setattr(
+        browse.PostgresLibraryBrowseRepository, "_library_loose_tracks_search_match", lambda *_args: None,
+    )
+
+
 def test_duplicate_reconstruction_reuses_cover_paths_without_changing_payloads(monkeypatch, tmp_path):
     from copy import deepcopy
     from music_app.services import library_browse_postgres as browse
@@ -703,6 +714,14 @@ def test_postgres_selected_full_and_preview_payloads_use_owned_precedence():
     )[0]["artist_relationship"] == "owned"
 
 
+def test_selected_artist_full_album_payload_names_its_release_by_album_id():
+    """INT-036: a full gallery album asks Album Details for its own track rows by its release id."""
+    from music_app.services import library_browse_postgres as browse
+
+    row = _browse_album_row(artist="Solo One", album_id=82, album_key="shared-release", title="Shared Release")
+    assert browse._selected_artist_album_payloads([row], "Solo One")[0]["album_id"] == 82
+
+
 @pytest.mark.parametrize("preview", [False, True])
 @pytest.mark.parametrize("guest_owner", ["Various Artists", "Other Composer / Guest Composer"])
 def test_spirit_explicit_joint_owner_is_not_featured_and_distinct_score_remains(preview, guest_owner):
@@ -1123,8 +1142,9 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
     metadata_sql = """
         select
           coalesce((metadata ->> 'inventory_mutation_revision')::bigint, 0) as revision,
+          metadata #> '{scan_cache,relation_views}' is null as relation_views_copy_absent,
           encode(convert_to(coalesce(
-            (metadata #> '{scan_cache,relation_views}')::text, 'null'
+            library.local_relation_views(id, true)::text, 'null'
           ), 'UTF8'), 'hex') as relation_views_bytes,
           encode(convert_to(coalesce(
             (metadata #> '{scan_cache,relation_projection}')::text, 'null'
@@ -1171,6 +1191,8 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
         before = connection.execute(metadata_sql).fetchone()
 
     assert before["readiness_status"] == "ready"
+    # 0312: the relation views live in their indexed rows; the library row keeps no copy of them.
+    assert before["relation_views_copy_absent"] is True
     assert before["relation_views_bytes"] != "6e756c6c"
     assert before["relation_projection_bytes"] != "6e756c6c"
 
@@ -1238,6 +1260,7 @@ def test_live_0082_missing_album_removal_preserves_ready_relation_metadata(
     assert removed["removed_album_count"] == 1
     assert remaining == {"albums": 0, "tracks": 0, "files": 0}
     assert after["revision"] == before["revision"] + 1
+    assert after["relation_views_copy_absent"] is True
     assert after["relation_views_bytes"] == before["relation_views_bytes"]
     assert after["relation_projection_bytes"] == before["relation_projection_bytes"]
     assert after["relations_last_built_bytes"] == before["relations_last_built_bytes"]
@@ -3475,7 +3498,7 @@ def test_postgres_library_browse_builds_root_album_browse_payload_from_rows(all_
     }
     assert "total_duration_seconds" not in broadcast_album
     assert "tracks" not in broadcast_album
-    assert "open_directory_paths" not in broadcast_album
+    assert "open_directory_ref" not in broadcast_album
     assert payload["artist_groups"][0]["sections"] == []
 
     assert executed[1] == {
@@ -3907,7 +3930,8 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
                 "is_problematic": False,
             }
         ]
-    assert first_album["open_directory_paths"] == [r"D:\Music\Broadcast\Noise"]
+    # The folder is named by a track in it and how far up it is; the boundary sends a reference.
+    assert first_album["open_directory_ref"] == [r"D:\Music\Broadcast\Noise\01.flac::0"]
 
     selected_query_index = next(
         index
@@ -11707,9 +11731,13 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
     assert "matched_track_album_ids as materialized (" in sql
     assert "search_candidate_album_ids as materialized (" in sql
     assert "eligible_matched_track_album_ids as materialized (" in sql
+    # Each candidate album's tracks, then their files, by index (2026-12-01: never albums x files).
     assert (
-        "join search_candidate_album_ids "
-        "on search_candidate_album_ids.library_id = library.local_tracks.library_id"
+        "from search_candidate_album_ids join bootstrap_context "
+        "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
+        "select keyed.* from library.local_tracks keyed "
+        "where keyed.library_id = search_candidate_album_ids.library_id "
+        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert "join album_rows" not in sql
     assert sql.count("from matched_album_ids") == 1
@@ -11802,10 +11830,13 @@ def test_related_artist_preview_scopes_album_eligibility_to_the_requested_family
     eligible_tracks_position = sql.index("eligible_album_tracks as materialized (")
 
     assert target_artists_position < candidate_albums_position < eligible_tracks_position
+    # Each candidate album's tracks, then their files, by index (2026-12-01: never albums x files).
     assert (
-        "join search_candidate_album_ids "
-        "on search_candidate_album_ids.library_id = library.local_tracks.library_id "
-        "and search_candidate_album_ids.album_id = library.local_tracks.album_id"
+        "from search_candidate_album_ids join bootstrap_context "
+        "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
+        "select keyed.* from library.local_tracks keyed "
+        "where keyed.library_id = search_candidate_album_ids.library_id "
+        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -11823,10 +11854,13 @@ def test_selected_artist_preview_scopes_album_eligibility_to_the_requested_artis
     eligible_tracks_position = sql.index("eligible_album_tracks as materialized (")
 
     assert target_artists_position < candidate_albums_position < eligible_tracks_position
+    # Each candidate album's tracks, then their files, by index (2026-12-01: never albums x files).
     assert (
-        "join search_candidate_album_ids "
-        "on search_candidate_album_ids.library_id = library.local_tracks.library_id "
-        "and search_candidate_album_ids.album_id = library.local_tracks.album_id"
+        "from search_candidate_album_ids join bootstrap_context "
+        "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
+        "select keyed.* from library.local_tracks keyed "
+        "where keyed.library_id = search_candidate_album_ids.library_id "
+        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -11981,6 +12015,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
             "key": "split artist::split album::year::1999",
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
+            "album_id": 501,
             "name": "Split Album",
             "album_artist": "Split Artist",
             "artists": ["Split Artist"],
@@ -12034,7 +12069,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                         "track_preference_overlay": {"rating": None, "love_tier": None},
                     }
                 ],
-                "open_directory_paths": [r"D:\Music\Split Artist\Split Album\1999"],
+                "open_directory_ref": [f"{requested_path}::0"],
                 "artist_relationship": "owned",
                 "is_split_album": False,
             "preview_only": False,
@@ -12152,6 +12187,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
             "key": "exception-artist-exception-album",
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
+            "album_id": 601,
             "name": "Exception Album",
             "is_split_album": False,
             "album_artist": "Exception Artist",
@@ -12205,7 +12241,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                     "track_preference_overlay": {"rating": None, "love_tier": None},
                 }
             ],
-                "open_directory_paths": [r"D:\Synthetic Music\Exception Artist\Exception Album"],
+                "open_directory_ref": [f"{sibling_path}::0"],
                 "artist_relationship": "owned",
                 "is_split_album": False,
             "preview_only": False,
@@ -12684,6 +12720,46 @@ def test_problematic_loose_page_selects_groups_in_final_problematic_order(monkey
     )
 
     assert {row["loose_track_artist"] for row in rows} == {"Alpha Artist"}
+
+
+def test_problematic_loose_card_names_no_placeholder_artist_or_album(monkeypatch):
+    """FTC-UTIL-PROBLEMS-020: an untagged loose file's card names its folder only, never "Unknown Artist"."""
+    from music_app.services import library_browse_postgres as browse
+
+    repository = browse.PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture",
+    })
+    candidates = [
+        {
+            "album_id": None,
+            "root_id": "main",
+            "membership_group_id": f"mainLoose/{folder}",
+            "membership_group_folder": f"Loose/{folder}",
+            "private_path": f"Loose/{folder}/01.flac",
+            "file_entry": {**entry, "local_album_membership_problem": "Missing album"},
+        }
+        for folder, entry in (
+            ("Untagged", {"artist": "Unknown Artist", "album_artist": "", "album": "Unknown Album"}),
+            ("Artist Only", {"artist": "Loose Artist", "album": ""}),
+        )
+    ]
+    monkeypatch.setattr(
+        repository._inventory_repository,
+        "load_membership_problem_group_headers",
+        lambda **_options: [
+            {"group_id": f"mainLoose/{folder}", "root_id": "main", "folder_path": f"Loose/{folder}",
+             "album_artist": None, "year": None}
+            for folder in ("Artist Only", "Untagged")
+        ],
+    )
+    monkeypatch.setattr(repository._inventory_repository, "load_non_album_candidates", lambda **_options: candidates)
+
+    rows = repository._load_problematic_loose_file_rows(connection=_NoLooseRulesConnection(), limit=None)
+
+    assert {row["loose_track_folder_path"]: (row["loose_track_artist"], row["loose_track_album"]) for row in rows} == {
+        "Loose/Untagged": (None, None),
+        "Loose/Artist Only": ("Loose Artist", None),
+    }
 
 
 def test_problematic_loose_page_hydrates_every_row_in_selected_group(monkeypatch):
@@ -15376,8 +15452,12 @@ def _normal_problematic_product_row(*, album_key="product-album", album_title="P
     }
 
 
-@pytest.mark.parametrize("track_key, is_duplicate", [("product-track", True), ("", False)])
-def test_problematic_same_track_files_keep_duplicate_reason_scoped_to_album(track_key, is_duplicate):
+# Owner, 2026-12-01: several files of one track in one folder (same disc, number and title, durations within
+# the copy tolerance) are duplicate copies even without a shared track key; beyond the tolerance they are not.
+@pytest.mark.parametrize("track_key, copy_duration_shift, is_duplicate", [
+    ("product-track", 0, True), ("", 0, True), ("", 3, False),
+])
+def test_problematic_same_track_files_keep_duplicate_reason_scoped_to_album(track_key, copy_duration_shift, is_duplicate):
     from music_app.services.library_browse_postgres import (
         _problematic_album_projection_payloads,
         _problematic_album_summary_payload,
@@ -15387,7 +15467,8 @@ def test_problematic_same_track_files_keep_duplicate_reason_scoped_to_album(trac
     duplicate = _normal_problematic_product_row()
     duplicate["track_key"] = track_key
     duplicate["duplicate_file_count"] = 2
-    second = {**duplicate, "file_private_path": duplicate["file_private_path"].replace("01.flac", "copy.flac")}
+    second = {**duplicate, "file_private_path": duplicate["file_private_path"].replace("01.flac", "copy.flac"),
+              "duration_seconds": duplicate["duration_seconds"] + copy_duration_shift}
     second["file_entry"] = {**duplicate["file_entry"], "path": second["file_private_path"]}
     sibling = _normal_problematic_product_row(album_key="other", album_title="Other")
     sibling.update(album_id=102, track_id=502, track_key="other-track")
@@ -18127,7 +18208,7 @@ def test_root_album_browse_nonduplicate_retains_source_provenance(categories):
         "_root_provenance_by_year": {1999: {"categories": ["main_library"]}},
     }) == provenance
     assert "tracks" not in album
-    assert "open_directory_paths" not in album
+    assert "open_directory_ref" not in album
 
 
 def test_root_album_browse_payload_deduplicates_repeated_composite_album_artist_credit():
@@ -18527,6 +18608,10 @@ def test_postgres_album_detail_batch_loads_private_rating_and_keeps_tag_rating(m
     assert _RecordingAlbumRatingsService.instances[0].disc_load_calls == [["numeric-album"]]
 
 
+KEYED_ELIGIBILITY_SURFACES = frozenset(
+    {"selected artist preview", "related artist preview", "exact artist match", "search"})
+
+
 def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_exceptions_before_rollups():
     from music_app.services.library_browse_postgres import (
         _root_album_browse_sql,
@@ -18552,7 +18637,9 @@ def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_excepti
         compact_sql = " ".join(sql.lower().split())
         assert "library.exception_overrides" in compact_sql, surface
         assert "not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')" in compact_sql, surface
-        assert "library.local_track_files.private_path" in compact_sql, surface
+        # Surfaces reading named albums find their files by key (candidate_file); the others join them.
+        files = "candidate_file" if surface in KEYED_ELIGIBILITY_SURFACES else "library.local_track_files"
+        assert f"{files}.private_path" in compact_sql, surface
 
 
 @pytest.fixture
@@ -19315,7 +19402,7 @@ def test_search_preview_sql_shares_candidates_for_active_and_missing_partitions(
     assert "missing_album_ids as materialized" in sql
     assert "from search_candidate_album_ids" in sql
     assert "library.local_track_files.scan_cache_stale is true" in sql
-    assert "library.local_track_files.scan_cache_stale is false" in sql
+    assert "keyed.track_id = candidate_track.id and keyed.scan_cache_stale is false offset 0" in sql
     assert "library.library_roots.root_kind" in sql
     assert "missing_album_featured_artists" in sql
     assert "file_private_path" in sql
@@ -20760,7 +20847,7 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
     assert digest(browse._root_gallery_membership_sql())[:12] == "003107c63d85"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "7eff8f7d213f"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "d170be9c8a84"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():
@@ -20824,3 +20911,20 @@ def test_problematic_files_never_lists_an_album_for_its_exception_tracks_alone()
     listed = browse._problematic_album_summary_payload(album(cover_path=None))
     assert listed["problem_reasons"] == ["Missing cover art"]
     assert listed["track_paths"] == ["/m/01.mp3"]
+
+
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ({"split_release": True, "is_split_album": True}, True),
+    ({"split_release": False, "is_split_album": True}, False),
+    # A scan before the consecutive-halves rule recorded per-track ownership only: no split release.
+    ({"is_split_album": True, "album_artist": "Odric Vale / Senna Hollis",
+      "artists": ["Odric Vale", "Senna Hollis"], "is_compilation": True}, False),
+    ({"is_split_album": False, "release_type": "split"}, True),
+    # A row from before split detection (the IR8 / Sexoturica fixture): a compilation credited "A / B" to
+    # exactly its two artists.
+    ({"album_artist": "IR8 / Sexoturica", "artists": ["IR8", "Sexoturica"], "is_compilation": True}, True),
+])
+def test_split_release_flag_for_the_family_heading(metadata, expected):
+    from music_app.services.library_browse_postgres import _album_is_split_release
+
+    assert _album_is_split_release(metadata) is expected

@@ -395,7 +395,7 @@ test('search uses one request and applies its complete payload', async () => {
   assert.equal(context.state.view.payload_tier, 'full');
 });
 
-test('source refresh falls back to All Artists when the selected artist leaves the authoritative tree', async () => {
+test('a source refresh keeps the selected artist when the scoped tree no longer lists it', async () => {
   const { context, calls, pendingRequests } = createContext();
   context.state.view = {
     ...context.state.view,
@@ -404,35 +404,22 @@ test('source refresh falls back to All Artists when the selected artist leaves t
   };
 
   const refresh = context.fetchAndRender(
-    '/view-data?artist=Hoard%20only%20artist&category=new_arrivals',
+    '/view-data?artist=Hoard%20only%20artist&category=new_arrivals&root_sidebar=1',
     false,
-    { fallbackToAllArtistsWhenSelectionMissing: true },
+    { revealSidebarSelection: true },
   );
   pendingRequests[0].resolveWith({
     selected_artist: 'Hoard only artist',
-    album_count: 1,
-    artist_groups: [{ artist: 'Related artist', albums: [{ key: 'related::album' }] }],
-    artists_sidebar: [{ artist: 'New arrivals artist', count: 1 }],
-  });
-  await new Promise(resolve => setImmediate(resolve));
-
-  assert.equal(pendingRequests.length, 2);
-  const fallbackUrl = new URL(pendingRequests[1].url, 'http://localhost');
-  assert.equal(fallbackUrl.searchParams.get('artist'), null);
-  assert.equal(fallbackUrl.searchParams.get('category'), 'new_arrivals');
-  assert.equal(fallbackUrl.searchParams.get('all_artists'), '1');
-  pendingRequests[1].resolveWith({
-    selected_artist: '',
-    all_artists_active: true,
-    album_count: 1,
-    artist_groups: [{ artist: 'New arrivals artist', albums: [{ key: 'new::album' }] }],
+    album_count: 0,
+    artist_groups: [],
     artists_sidebar: [{ artist: 'New arrivals artist', count: 1 }],
   });
 
   assert.equal(await refresh, true);
+  assert.equal(pendingRequests.length, 1);
   assert.equal(calls.applyViewPayload.length, 1);
-  assert.equal(context.state.view.selected_artist, '');
-  assert.equal(context.state.view.all_artists_active, true);
+  assert.equal(context.state.view.selected_artist, 'Hoard only artist');
+  assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['New arrivals artist']);
 });
 
 test('superseding a search aborts its request', async () => {
@@ -2419,6 +2406,39 @@ test('a selected startup page shows its gallery while the root sidebar rebuilds,
   assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
 });
 
+test('a Sources change on an artist page answered before its root tree is built requests the tree the server named and keeps the page', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.state.view.selected_artist = 'Broadcast';
+  const sidebarEndpoint = '/view-data?surface=albums&payload_tier=sidebar&category=new_arrivals';
+
+  const selectedPromise = context.fetchAndRender('/view-data?surface=albums&artist=Broadcast&category=new_arrivals&root_sidebar=1', false, {
+    preserveScroll: true,
+    preserveSidebarState: false,
+  });
+  pendingRequests[0].resolveWith({
+    selected_artist: 'Broadcast',
+    artist_groups: [{ artist: 'Broadcast', albums: [{ key: 'tender-buttons' }] }],
+    album_count: 1,
+    root_sidebar_followup_endpoint: sidebarEndpoint,
+  });
+  await selectedPromise;
+  await flushMicrotasks();
+
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(pendingRequests[1].url, sidebarEndpoint);
+  pendingRequests[1].resolveWith({
+    artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
+    artist_count: 1,
+    payload_tier: 'sidebar',
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(context.state.view.selected_artist, 'Broadcast');
+  assert.deepEqual(context.state.view.artists_sidebar, [{ artist: 'Broadcast', count: 1 }]);
+  assert.strictEqual(calls.applyViewPayload[1].artist_groups, calls.applyViewPayload[0].artist_groups);
+});
+
 test('a startup answer without a named sidebar request queues no followup', async () => {
   const { context, pendingRequests } = createContext();
   context.state.view.selected_artist = 'Broadcast';
@@ -3670,6 +3690,53 @@ test('pollStatus does not refresh the populated root browse when cover work fini
   assert.deepEqual(calls.fetchRequests.map((request) => request.url), ['/status']);
   assert.deepEqual(calls.showToast, []);
 });
+
+for (const coversChanged of [false, true]) {
+  test(`pollStatus ${coversChanged ? 'refreshes' : 'leaves'} the open artist view when a cover run that ${coversChanged ? 'changed' : 'changed no'} cover finishes`, async () => {
+    const { context, calls, pendingRequests } = createContext();
+    context.scheduleBrowserTimeout = () => {};
+    context.state.view = {
+      ...context.state.view,
+      query: 'flower kings',
+      selected_artist: 'The Flower Kings',
+      artist_groups: [{ artist: 'The Flower Kings', albums: [{ key: 'islands' }] }],
+    };
+    context.buildApiUrl = () => '/view-data?surface=albums&q=flower+kings&artist=The+Flower+Kings';
+    context.state.wasCoverPollingBusy = true;
+    context.state.wasPollingBusy = false;
+    context.state.coverChangeRevisionAtIdle = 4;
+
+    const statusPromise = context.pollStatus();
+    pendingRequests[0].resolveWith({
+      covers_in_progress: false,
+      covers_outcome: 'completed',
+      covers_change_revision: coversChanged ? 5 : 4,
+      scan_in_progress: false,
+      relations_in_progress: false,
+    });
+    for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+      await flushMicrotasks();
+    }
+    if (coversChanged) {
+      pendingRequests[1].resolveWith({
+        selected_artist: 'The Flower Kings',
+        artist_groups: [{ artist: 'The Flower Kings', albums: [{ key: 'islands' }] }],
+        album_count: 1,
+      });
+    }
+    await statusPromise;
+    await flushMicrotasks();
+
+    assert.deepEqual(
+      calls.fetchRequests.map((request) => request.url),
+      coversChanged
+        ? ['/status', '/view-data?surface=albums&q=flower+kings&artist=The+Flower+Kings']
+        : ['/status'],
+    );
+    assert.equal(context.state.coverChangeRevisionAtIdle, coversChanged ? 5 : 4);
+    assert.deepEqual(calls.showToast, []);
+  });
+}
 
 test('pollStatus reports an interrupted cover run without claiming covers were updated', async () => {
   const { context, calls, pendingRequests } = createContext();

@@ -19,6 +19,7 @@ export class ArtistPageSettings extends BasePage {
       '[data-open-non-album-tracks="1"][data-library-wide="1"]:visible',
     );
     this.nonAlbumTracksModal = page.locator(this.nonAlbumTracksModalSelector);
+    this.nonAlbumTracksSubtitle = page.locator('#non-album-modal-subtitle');
     this.nonAlbumTrackRows = page.locator(this.nonAlbumTrackRowSelector);
     this.nonAlbumTrackTitles = page.locator(this.nonAlbumTrackTitleSelector);
     this.nonAlbumTrackSections = this.nonAlbumTracksModal.locator('.album-track-table__disc');
@@ -35,6 +36,7 @@ export class ArtistPageSettings extends BasePage {
     this.nonAlbumNumberCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="number"]');
     this.nonAlbumTrackCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="title"]');
     this.nonAlbumPathCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="path"]');
+    this.nonAlbumPathColumnHeaders = this.nonAlbumTracksModal.getByRole('columnheader', { name: 'File path', exact: true });
     this.nonAlbumProblemCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="problem"]');
     this.nonAlbumDurationCells = this.nonAlbumTracksModal.locator('.compact-data-table-row [data-cdt-column="duration"]');
     // Owner-approved (2026-11-29): the Loose Tracks page header is its page gallery bar.
@@ -165,6 +167,14 @@ export class ArtistPageSettings extends BasePage {
 
   nonAlbumTrackPathByTitle(trackTitle) {
     return this.nonAlbumTrackRowByTitle(trackTitle).locator('[data-cdt-column="path"]');
+  }
+
+  nonAlbumTrackPathTextByTitle(trackTitle) {
+    return this.nonAlbumTrackPathByTitle(trackTitle).locator('.album-track-table__path');
+  }
+
+  nonAlbumTrackPlayButtonByTitle(trackTitle) {
+    return this.nonAlbumTrackRowByTitle(trackTitle).locator('.album-track-table__play');
   }
 
   nonAlbumTrackNumberByTitle(trackTitle) {

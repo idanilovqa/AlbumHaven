@@ -10,6 +10,12 @@ function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList = null;
 }
 
+// Mounts the list's rows for its current scroll position in this task, so no painted frame shows the
+// window of an earlier position.
+function syncProblematicFilesVirtualWindow() {
+  problematicFilesVirtualList?.sync?.();
+}
+
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.list || !els.detail || !els.count) return;
@@ -467,7 +473,9 @@ function renderUtilityRules() {
   }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
 
-  if (state.utility.rulesLoading) {
+  // Until the rules are read (or their read failed), the tab says it is loading: the tab paints before its
+  // read starts, and "No rules found." in that moment was a false answer (FTC-UTIL-RULES-002 took it as ready).
+  if (state.utility.rulesLoading || (!rules.length && !state.utility.rulesLoaded && !state.utility.rulesLoadFailed)) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading rules...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading rules...</div>';
     return;

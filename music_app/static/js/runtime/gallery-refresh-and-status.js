@@ -167,7 +167,24 @@ function retainRootGalleryAnchorMetadata(currentPage = {}, nextPage = {}) {
   };
 }
 
+// The startup page holds its first continuation until the browser is idle after the first render,
+// so fetching and appending the next page never competes with the first visible artwork.
+let rootGalleryContinuationHeldForStartup = false;
+function holdRootGalleryContinuationUntilIdle() {
+  rootGalleryContinuationHeldForStartup = true;
+  const release = () => {
+    rootGalleryContinuationHeldForStartup = false;
+    void loadNextRootGalleryPage();
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(release, { timeout: 500 });
+  } else {
+    scheduleBrowserTimeout(release, 0);
+  }
+}
+
 async function loadNextRootGalleryPage() {
+  if (rootGalleryContinuationHeldForStartup) return false;
   const view = state.view;
   const page = view?.gallery_page;
   const scroll = document.getElementById('albums-scroll');
@@ -1505,29 +1522,6 @@ async function fetchAndRender(url, push = true, options = {}) {
       apiUrl = recovered.url;
     }
     let data = await readGalleryResponse(response, ownsInitialResponse);
-    const selectedArtist = String(data?.selected_artist || '').trim();
-    const selectedArtistStillVisible = Array.isArray(data?.artists_sidebar)
-      && data.artists_sidebar.some((item) => (
-        String(item?.artist_display || item?.artist || '').trim() === selectedArtist
-      ));
-    if (
-      requestOptions.fallbackToAllArtistsWhenSelectionMissing === true
-      && selectedArtist
-      && !String(data?.query || '').trim()
-      && Array.isArray(data?.artists_sidebar)
-      && !selectedArtistStillVisible
-    ) {
-      const fallbackUrl = new URL(apiUrl, 'http://localhost');
-      for (const name of [
-        'artist', 'related_artist', 'primary_filter', 'family_display',
-        'selected_artist_family_display_mode', 'gallery_anchor_artist',
-        'gallery_cursor', 'gallery_page_direction',
-      ]) fallbackUrl.searchParams.delete(name);
-      fallbackUrl.searchParams.set('all_artists', '1');
-      apiUrl = `${fallbackUrl.pathname}${fallbackUrl.search}`;
-      response = await fetchGalleryViewResponse(apiUrl, controller?.signal);
-      data = await readGalleryResponse(response, ownsInitialResponse);
-    }
     if (rootWindow) {
       data = {
         ...data,
@@ -1838,6 +1832,24 @@ async function fetchAndRender(url, push = true, options = {}) {
     else syncAddressAfterKeptArtistRefresh(apiUrl);
     recordSuccessfulCanonicalFullViewApply(data, requestOptions);
     consumePendingScanCompletionViewRefresh(requestId, data, requestOptions);
+    // A selected page that asked for its root tree after startup (a Sources change on an artist page)
+    // was answered before that tree was built: the tree follows, and the page stays as it is.
+    const rootSidebarFollowupEndpoint = requestOptions.startupRefresh
+      ? '' : String(data?.root_sidebar_followup_endpoint || '').trim();
+    if (rootSidebarFollowupEndpoint && !state.ui.pendingViewRequest) {
+      state.ui.pendingViewRequest = {
+        url: rootSidebarFollowupEndpoint,
+        push: false,
+        options: {
+          preserveScroll: true,
+          preserveSidebarState: false,
+          revealSidebarSelection: true,
+          retainMountedSelectedViewState: { ...state.view },
+          skipPendingViewTransition: true,
+        },
+        originatingViewStateRevision: readViewStateRevision(),
+      };
+    }
     return true;
   } catch (error) {
     if (!requestOwnsCurrentViewState(requestId, requestViewStateRevision)) {
@@ -2619,8 +2631,14 @@ async function pollStatus() {
     }
     state.wasPollingBusy = busyNow;
     state.ui.pendingScanCompletionViewRefreshPromise = null;
+    // Cover runs that changed nothing (a watcher pass over a folder still downloading)
+    // leave the open gallery and album details as they are. A server without the
+    // revision counts every run as a change.
+    const coverChangeRevision = normalizedStatus.covers_change_revision;
+    const coversChangedSinceIdle = !Number.isSafeInteger(coverChangeRevision)
+      || coverChangeRevision !== state.coverChangeRevisionAtIdle;
     if (wasCoverPollingBusy && !coverBusyNow) {
-      if (shouldAutoRefreshViewAfterCoverCompletion()) {
+      if (coversChangedSinceIdle && shouldAutoRefreshViewAfterCoverCompletion()) {
         if (!state.ui.pendingCoverCompletionViewRefreshPromise) {
           clearPendingCoverCompletionViewRefresh();
           state.ui.pendingCoverCompletionViewRefresh = true;
@@ -2638,6 +2656,7 @@ async function pollStatus() {
       }
     }
     state.wasCoverPollingBusy = coverBusyNow;
+    if (!coverBusyNow) state.coverChangeRevisionAtIdle = coverChangeRevision;
     state.ui.pendingCoverCompletionViewRefreshPromise = null;
     if (busyNow && liveScanRefreshDue
       && (state.ui.pendingInventoryMutationViewRefresh || state.ui.pendingArtistTreeRefresh)) {

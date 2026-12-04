@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { trackReferenceForPath } from '../helpers/trackReferences.js';
 
 import {
   finishLooseTracksFrameRecording,
@@ -9,7 +10,10 @@ import {
 export class ArtistPageSettingsActions {
   async expectNonAlbumTrackPaths(paths) {
     for (const trackPath of paths) {
-      await expect(this.artistPageSettings.nonAlbumTrackRowByPath(trackPath)).toHaveCount(1);
+      // Rows name their file by the reference the server gave it.
+      const reference = await trackReferenceForPath(trackPath);
+      expect(reference, `no track file ${trackPath}`).toBeTruthy();
+      await expect(this.artistPageSettings.nonAlbumTrackRowByPath(reference)).toHaveCount(1);
     }
   }
   constructor(artistPageSettings) {
@@ -80,6 +84,36 @@ export class ArtistPageSettingsActions {
     await expect(this.artistPageSettings.libraryWideNonAlbumTracksButton).toBeEnabled({ timeout });
     await this.artistPageSettings.libraryWideNonAlbumTracksButton.click({ noWaitAfter: true });
     await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
+  }
+
+  // Timed opens split the click from its preparation and its ready wait, so only the click starts the clock. A
+  // trial click waits out the button's own entrance (the folded panel or the menu still moving) before timing.
+  async prepareLibraryWideNonAlbumTracks(options = {}) {
+    await this.revealLibraryWideNonAlbumTracksButton();
+    await expect(this.artistPageSettings.libraryWideNonAlbumTracksButton).toBeEnabled({ timeout: options.timeout || 10000 });
+    await this.artistPageSettings.libraryWideNonAlbumTracksButton.click({ trial: true });
+  }
+
+  async clickLibraryWideNonAlbumTracks() {
+    await this.artistPageSettings.libraryWideNonAlbumTracksButton.click({ noWaitAfter: true });
+  }
+
+  async prepareArtistNonAlbumTracks(options = {}) {
+    await this.open(options);
+    await expect(this.artistPageSettings.nonAlbumTracksButton).toBeEnabled({ timeout: options.timeout || 10000 });
+    await this.artistPageSettings.nonAlbumTracksButton.click({ trial: true });
+  }
+
+  async clickArtistNonAlbumTracks() {
+    await this.artistPageSettings.nonAlbumTracksButton.click({ noWaitAfter: true });
+  }
+
+  // Ready: the page shows its exact summary and its first row in view; with rowCount, every row too.
+  async waitForNonAlbumTracksShown({ summary, rowCount = null, timeout = 120000 } = {}) {
+    await expect(this.artistPageSettings.nonAlbumTracksModal).toBeVisible({ timeout });
+    await expect(this.artistPageSettings.nonAlbumTracksSubtitle).toHaveText(summary, { timeout });
+    await expect(this.artistPageSettings.nonAlbumTrackRows.first()).toBeInViewport({ timeout });
+    if (rowCount !== null) await expect(this.artistPageSettings.nonAlbumTrackRows).toHaveCount(rowCount, { timeout });
   }
 
   async expectCollapsibleNonAlbumSection(title, trackTitles, options = {}) {

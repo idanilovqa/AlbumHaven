@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.1 - 2026-12-04
+
+- News opens from the Postgres library like Home: it no longer builds every artist group of the library in memory on each open, and still opens before the gallery table is first published.
+- Start-up no longer builds the whole library's artist groups after loading the library; nothing read them.
+- Home no longer returns the unused recently played rows, which loaded the in-memory library.
+
 ## 0.12.0 - 2026-11-29
 
 Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.
@@ -12,9 +18,102 @@ Multi Root: a library can span several root folders (Main Library, Hoard, New Ar
 - Cover Look Up: opens at once from a notification card (a split album goes straight to its release chooser); pasted images are kept per user for 7 days (10 per album, 32 MB each) and leave PASTED IMAGES once saved as the cover; a pasted copy of a picture already shown scrolls to it instead of adding a card; old lookups no longer stay "running"; rescans ask providers again for missing or poor art.
 - Settings › Integrations: ALL-CAPS section headings with a divider, golden Library subsections with their action on the same line, a darker gold in light themes, and Last.FM status under SCROBBLING.
 - UI: one shared spinner; dropdowns join their buttons with clean square corners; artist header labels stop before the buttons; Edit Tags always shows on desktop; Home closes Problematic Files and Album Details on the phone; the Admin menu opens on the first tap.
+- Privacy: a member who may not read library paths receives none. Each track arrives as its opaque track reference (the same ones 0203 stores), which plays, opens its album and records listens; folders and other paths are left out.
 - Startup: the database connection pool is warmed on its own thread so the first actions after a restart are fast.
-- Migrations: 0300 (Loose Tracks rows by artist), 0301 (remote cover previews), 0309 (pasted images), 0310 (Problematic Files items by track path, Loose Tracks build progress), 0311 (album cover size index), 0312 (retire the library-wide relation views copy), 0313 (remote cover previews by age), 0314 (New Arrivals auto-removal lookups), 0315 (revoke the unused copy-retirement function), 0316 (library root activity journaled by album). Apply them as the migrator, then run `scripts/prepare_duplicate_results.py` before starting the app.
+- Migrations: 0300 (Loose Tracks rows by artist), 0301 (remote cover previews), 0309 (pasted images), 0310 (Problematic Files items by track path, Loose Tracks build progress), 0311 (album cover size index), 0312 (retire the library-wide relation views copy), 0313 (remote cover previews by age), 0314 (New Arrivals auto-removal lookups), 0315 (revoke the unused copy-retirement function), 0316 (library root activity journaled by album), 0317 (Problematic Files track-path index without a pending list, so Loose Tracks' "!" lookups stay fast after a rebuild), 0318 (indexed loose-track search text, so a search knows whether a loose track matches without reading the whole Loose Tracks store), 0319 (album cover path index, so an older album's gallery cover is versioned by its file hash like Cover Look Up), 0320 (exception-override intents, so an override saved while a scan publishes is kept and applied after it instead of deadlocking on the publication lock), 0321 (track-file triggers once per statement, so a rescan that marks a removed root's files missing journals each album once), 0322 (accepted order of cover saves, so the newest accepted pick of an album or a shared cover file wins and a cover chosen during a scan survives it). Apply them as the migrator, then run `scripts/prepare_duplicate_results.py` before starting the app.
 - Test and CI only: tighter timing limits for 18 measured interactions, the FTC-TAGS-015 gallery timing measured inside the page, and stale unit stubs brought up to date.
+
+## 0.11.70 - 2026-12-04
+
+- A cover save no longer fails when Windows briefly refuses to replace the old cover.jpg because another program has it open for a moment. The save retries for about two seconds. If it is still refused, the log names the program holding the file. In production 19 of 32 cover saves to formerly read-only files failed this way.
+
+## 0.11.69 - 2026-12-03
+
+- On Android, after an app update the app reopens the page you had open, Album Details included, even when Samsung One UI relaunches the app a moment later from its home-screen icon: for two minutes after the updated app first shows your page, a new launch returns to that page instead of Home.
+- On a phone or a desktop with high display scaling, the cover in Album Details is now sharp: once it shows, a 1000-pixel version replaces the 480-pixel one wherever the screen would enlarge it. The 1000-pixel version is made the first time it is needed and kept. Gallery tiles keep their 480-pixel previews.
+- In Cover Look Up, keyboard focus stays on the task card you were on when the drawer redraws.
+- After you pick a cover in Cover Look Up, the open Album Details cover waits until the new picture has loaded before swapping it in, instead of briefly showing a blank image.
+- Opening Album Details is faster on large libraries: the compact player no longer forces the browser to lay out the whole gallery on every open (it measured the navigation rail even when it was not docked).
+- Correcting a misspelled artist in Edit Tags to the artist it is grouped with no longer rebuilds the whole library's artist relations (about 25 seconds of work that slowed everything else); only that artist group is recounted.
+- The first sign-in page after the server starts no longer pauses every other request: the server now prepares its sign-in checks, including a deliberately slow password hash, in the background instead of on the thread that answers requests.
+
+## 0.11.68 - 2026-12-03
+
+- The automatic cover lookup asks Bandcamp only through addresses MusicBrainz links to the artist or label, and finds the album through the links on that Bandcamp page. It no longer guesses Bandcamp addresses from names: about 4% of guessed album pages existed, no guessed result had ever been saved, and the misses made Bandcamp answer "too many requests". Bandcamp requests are also spaced one second apart. A cover lookup you start yourself still searches Bandcamp more widely.
+- Saving a cover or editing tags now works on files marked read-only in Windows (common for files copied from CDs or archives). The app clears the read-only mark on exactly the file it is writing, at the moment it writes; no other file changes.
+
+## 0.11.67 - 2026-12-02
+
+- On Android, the player bar and the track list follow the song the phone plays again after Samsung relaunches the app (for example right after an update). Before, the page stopped hearing the phone: the bar kept showing an earlier song with Pause, the track list sat at 0:00, and neither moved to the next song until you pressed Pause.
+- On Android, a paused media card stays in the notifications and on the lock screen with a working Play button even after the app is swiped away from Recents.
+- An Android CI test that swipes the app away from Recents is now reliable (it closes the card with its Close action instead of a fling that the launcher sometimes ignored).
+- Searching or looking up covers while Edit Tags saves no longer stalls for up to a second: the server keeps its long-lived library data out of Python's full garbage-collection passes once it has warmed up.
+
+## 0.11.66 - 2026-12-02
+
+- The cover lookup no longer stops partway with "Targeted cover persistence did not update the complete selected album inventory." A folder of loose tracks that belong to no album (a personal mix folder, for example) cannot hold an album cover; that folder now fails on its own and the lookup goes on with the rest of the queue.
+- The automatic cover lookup no longer searches folders that are not one album: loose tracks, custom collections and other non-album tracks, and folders whose songs carry three or more different album names (disc names like "CD 1" or "Disc 2" count as the same album). A cover lookup you start yourself still works on any folder.
+- The cover lookup keeps using the local MusicBrainz copy when one of its answers is slow. Before, a single request that ran out of time made the app treat the local copy as down for five minutes and send every Bandcamp search to the public MusicBrainz service, where nearly all of them failed.
+
+## 0.11.65 - 2026-12-02
+
+- The first song you play after opening the page starts sooner: for an MP3, the server now reads its sample rate from the frame map it already keeps instead of starting FFmpeg to report it.
+- A song's waveform now starts building once the server has answered the song's request to play, instead of at the moment you press Play. Built from the press, it competed with the song's own start for the server's CPU; it still appears with playback.
+- On Android, after an app update the app reopens on the page you had open, instead of sometimes landing on Home, and when it may not open on top it shows the "Album Haven updated" notification. This now also works when Android briefly relaunches the old version during the install.
+- "Play here" takes over reliably: a press waits up to 30 seconds for a busy server instead of giving up after 10 (when it used to give up, playback stopped everywhere), continues the song actually being heard even during the other device's song switch, and an explicit press always wins over the other device claiming a song at the same moment.
+- A page shown from the device copy while the server gives no answer arrives with its "Offline" line already shown, so it no longer depends on a script loading; the line goes away within a few seconds of the server answering again. A script missing from the copy now gives up after 10 seconds instead of waiting forever.
+- On Android, the media notification card keeps showing the song's cover: a cover that failed to load once no longer leaves the card black for the rest of the song. The app keeps the playing song's cover itself, retries a failed load, and no longer lets a system browse request push the playing cover out.
+- The gallery's Sources filter shows a blue dot on its button while any source is off (only once its menu is closed). Artists with no albums in the selected sources disappear from the artist list at once; the page you are on stays on its artist with "No albums in the selected sources" and a Show all sources button, and turning the source back on brings the artist back, selected.
+- Cancelling a scan right after it starts now leaves the library idle with Full Rescan offered. Before, a cover lookup the scan had just queued still ran after the cancel, so the status menu offered Go to Library Status Page instead.
+
+## 0.11.64 - 2026-12-02
+
+- The automatic cover lookup now runs during a library scan instead of waiting until the scan finishes, so covers start improving right away. A cover saved while the scan runs is kept: the scan takes in the newer cover when it saves, instead of throwing away everything it read. After the scan saves, the lookup runs once more for the albums the scan just found.
+- Cancelling a scan also stops the cover lookup that started with it, so the library is idle right away and Full Rescan is offered again. A cover lookup you started yourself keeps going, and a cancelled lookup no longer starts again by itself.
+- The automatic cover lookup after a scan works through albums much faster and starts with the worst covers: albums with no cover, then tiny covers, then covers under the goal size. It no longer opens every cover image to plan the queue (the sizes are already stored), skips albums whose recent search found nothing, asks Apple, Deezer, YouTube Music and Spotify at the same time, and searches three albums at once, with each provider's searches paced so none of them is overloaded.
+- An album waiting for its turn with Apple no longer runs out of lookup time while it waits, so a busy queue no longer makes every album time out without being searched. A lookup you start yourself never waits in that line.
+- When the local MusicBrainz copy is down, cover searches use the public MusicBrainz service instead of waiting for the local copy on every request. Before, the Bandcamp search timed out for every album, so a "not found" result was never remembered and every scan searched the same albums again.
+- Folders of loose tracks whose songs belong to several albums are no longer queued for a cover search and reported as failed. Each of those albums is still searched through its own album folder.
+
+## 0.11.63 - 2026-12-01
+
+- On Android, the track list and the mini player now follow the song the phone plays. When the next song started, the page could stay on the first song at 0:00 while the phone played on; now every playback update from the phone moves the page to that song, unless a song you just pressed is still starting.
+- On Android, each time playback stalls the app logs one line with how long it stalled and how much audio arrived meanwhile, so a link that delivered nothing can be told apart from a phone that did not play what it had.
+
+## 0.11.62 - 2026-12-01
+
+- The app no longer sends song file paths to anyone who may not read them. Every answer names a song by its opaque ID, together with its file name, format and an opaque folder ID, and the web player, the waveform, album details, Edit Tags, Problematic Files, moving albums and "Open folder" all ask for songs by that ID; the server turns it back into the file. A path the app cannot name is left out rather than sent, and an answer it cannot name at all is refused instead of sent with paths.
+- Owners who may read library paths still see them where they need them: the full path in Problematic Files, Move Album, ignored problems, the Edit Tags folder files and the Edit Tags folder label and row tooltips, and the current scan file and cover folder in the status tooltip. Everyone else sees only the current file or folder name there.
+- Listeners see the file name in the Loose Tracks "File path" column instead of its folder path.
+- The device copy (Android app and browsers) never keeps those owner-only paths; it stores a placeholder in their place.
+- A queue saved by an earlier version keeps playing: the server still accepts the paths it holds, and the next album load names its songs by ID.
+- CI now also runs the Android device tests when a change touches the server code they test against, not only the Android app.
+- New Android device tests check media keys, a Bluetooth device's Next and Previous, headphones coming out, swiping the app away while a song plays, and a media key with the app closed.
+- On the phone, pinch with two fingers to zoom the full-size cover in and out, before or after a double tap, and drag it while zoomed. On every screen, zooming out brings a far-panned picture back to the centre step by step instead of leaving an empty overlay.
+- Listening history keeps every part of a song that played, on the web and in the Android app: switching songs mid-play no longer drops the part that was playing, and a play cut off by closing the app keeps the part played so far. This is what a future "most-listened parts of a song" view will be built from.
+- A listen heard while offline is kept on the device (web and Android) and sent once when the network returns, with its original time, instead of being lost; signing in as another account never sends it.
+- Settings > Integrations > Playback statistics shows Full plays (plays that reached half the song or 4 minutes, the Last.fm rule) and Partial plays, and they refresh together with the Scrobbled count.
+
+## 0.11.61 - 2026-12-01
+
+- A library scan running while the watcher is on now finishes and saves. On Windows with file access times turned on, the scan reading each file made the watcher think the file had changed; the flood of changes started a catch-up of whole library folders, and the scan then threw away everything it had read and reported "cancelled". The watcher now ignores a file being read and still reacts to files being written, added, renamed or deleted.
+- A cancelled scan now says why in the log.
+
+## 0.11.60 - 2026-12-01
+
+- On Android, losing the network no longer stops playback with "Playback could not connect.": the player waits, shown as buffering with "Waiting for connection" on the media card, and plays on once the network returns. Reconnects retry at once, then after 0.5, 1, 2, 4, 8 and 15 seconds, then every 30 seconds; a returning network, a Play or a seek retries at once. Audio that runs out while offline waits silently where it stopped instead of moving the bar over silence. Only refusals (sign-in, forbidden, missing media) still stop with an error.
+
+## 0.11.59 - 2026-12-01
+
+- On Android, returning to the app no longer reloads a page that is still waiting on a slow server ("Loading selection"): a page that draws counts as alive, so the app keeps it instead of showing a black screen and then Connecting. A request to a server that stops answering already gives itself up after a few seconds.
+- Songs now carry an opaque ID next to their file path in the app's answers, and the player, the waveform and album details can name a song by that ID instead of its path. Each library's songs get IDs once; new songs get one when the app first shows them.
+
+## 0.11.58 - 2026-12-01
+
+- A cover you chose for an album whose file path was lost comes back when the album is saved again (by a library scan or a watcher update), as long as the album's recorded cover matches that file. Nothing else is guessed: an album whose recorded cover does not match keeps no cover.
+- Opening album details no longer makes the view reload again and again. The library watcher checks covers about once a minute, and each check used to refresh the open view even when it changed nothing; now the view refreshes only when a cover check changed or failed something.
+- The watcher's cover check waits for a running scan to finish instead of skipping newly added folders.
+- The watcher saves folders whose tags contain NUL characters, or whose album is held by another identity, instead of failing on them.
 
 ## 0.11.57 - 2026-11-30
 

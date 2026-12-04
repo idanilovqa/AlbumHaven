@@ -909,6 +909,157 @@ test('lightbox touch double tap repeatedly toggles point zoom without native dou
   assert.equal(image.style.transformOrigin, '50% 50%');
 });
 
+/** An open lightbox whose fitted picture spans 100..300 x 50..150 on screen, for touch gestures. */
+function createPinchLightbox() {
+  const { context } = createContext();
+  const image = {
+    style: {},
+    dataset: {},
+    classList: { toggle() {} },
+    getBoundingClientRect() {
+      return { left: 100, top: 50, width: 200, height: 100 };
+    },
+  };
+  context.state.lightbox = {
+    zoom: 1, panX: 0, panY: 0, dragging: false, zoomBasisRect: null, zoomOriginX: 50, zoomOriginY: 50,
+  };
+  context.document.getElementById = (id) => (
+    id === 'image-lightbox' ? { hidden: false } : id === 'image-lightbox-image' ? image : null);
+  vm.runInContext(modalHelperSource, context, { filename: modalHelperPath });
+  context.getLightboxElements = () => ({ image });
+  let timeStamp = 1000;
+  // Fingers outside the picture (x < 100 or x > 300) land on the dark view around it.
+  const finger = (pointerId, clientX, clientY) => ({
+    target: { closest: (selector) => (selector === '#image-lightbox' || (selector === '#image-lightbox-image'
+      && clientX >= 100 && clientX <= 300) ? image : null) },
+    pointerId, pointerType: 'touch', isPrimary: pointerId === 1, clientX, clientY,
+    timeStamp: (timeStamp += 16), preventDefault() {},
+  });
+  /** Where the picture's untransformed point (x, y) is on screen now. */
+  const onScreen = (x, y) => {
+    const { zoom, panX, panY, zoomOriginX, zoomOriginY } = context.state.lightbox;
+    const ox = 100 + (200 * zoomOriginX) / 100;
+    const oy = 50 + (100 * zoomOriginY) / 100;
+    return { x: ox + panX + zoom * (x - ox), y: oy + panY + zoom * (y - oy) };
+  };
+  return { context, image, finger, onScreen };
+}
+
+test('spreading two fingers zooms the picture in around the point between them, never the page', () => {
+  const { context, finger, onScreen } = createPinchLightbox();
+  const down = [finger(1, 140, 75), finger(2, 160, 75)];
+  down.forEach((event) => context.handleGalleryBootstrapPointerDown(event));
+  context.handleGalleryBootstrapPointerMove(finger(1, 120, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 180, 75));
+
+  assert.equal(context.state.lightbox.zoom, 3);
+  const anchored = onScreen(150, 75);
+  assert.ok(Math.abs(anchored.x - 150) < 0.001 && Math.abs(anchored.y - 75) < 0.001,
+    `the point between the fingers stays under them: ${JSON.stringify(anchored)}`);
+
+  // A third finger moves nothing.
+  const pan = [context.state.lightbox.panX, context.state.lightbox.panY];
+  context.handleGalleryBootstrapPointerDown(finger(3, 200, 120));
+  context.handleGalleryBootstrapPointerMove(finger(3, 260, 140));
+  assert.deepEqual([context.state.lightbox.zoom, context.state.lightbox.panX, context.state.lightbox.panY], [3, ...pan]);
+  context.handleGalleryBootstrapPointerUp(finger(3, 260, 140));
+  // The two fingers still down go on pinching.
+  context.handleGalleryBootstrapPointerMove(finger(2, 210, 75));
+  assert.equal(context.state.lightbox.zoom, 4.5);
+  context.handleGalleryBootstrapPointerMove(finger(2, 180, 75));
+  assert.equal(context.state.lightbox.zoom, 3);
+
+  context.handleGalleryBootstrapPointerUp(finger(2, 180, 75));
+  context.handleGalleryBootstrapPointerUp(finger(1, 120, 75));
+  assert.equal(context.state.lightbox.zoom, 3, 'the zoom stays once the fingers lift');
+  assert.equal(context.state.lightbox.dragging, false);
+});
+
+test('pinching in zooms out, and letting go below fit snaps back to fit; spreading stops at 5x', () => {
+  const { context, finger } = createPinchLightbox();
+  context.handleGalleryBootstrapPointerDown(finger(1, 90, 75));
+  context.handleGalleryBootstrapPointerDown(finger(2, 310, 75));
+  context.handleGalleryBootstrapPointerMove(finger(1, -500, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 810, 75));
+  assert.equal(context.state.lightbox.zoom, 5, 'never past 5x, with the fingers beyond the fitted picture');
+
+  context.handleGalleryBootstrapPointerMove(finger(1, 149, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 151, 75));
+  context.handleGalleryBootstrapPointerUp(finger(1, 149, 75));
+  context.handleGalleryBootstrapPointerUp(finger(2, 151, 75));
+  assert.equal(context.state.lightbox.zoom, 1);
+  assert.equal(context.state.lightbox.panX, 0);
+  assert.equal(context.state.lightbox.panY, 0);
+});
+
+test('two fingers moved together pan the zoomed picture, and a pinch is never taken for a tap', () => {
+  const { context, finger, onScreen } = createPinchLightbox();
+  context.handleGalleryBootstrapPointerDown(finger(1, 140, 75));
+  context.handleGalleryBootstrapPointerDown(finger(2, 160, 75));
+  context.handleGalleryBootstrapPointerMove(finger(1, 130, 75));
+  context.handleGalleryBootstrapPointerMove(finger(2, 170, 75));
+  assert.equal(context.state.lightbox.zoom, 2);
+  const before = onScreen(150, 75);
+
+  context.handleGalleryBootstrapPointerMove(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerMove(finger(2, 170, 95));
+  assert.equal(context.state.lightbox.zoom, 2);
+  const after = onScreen(150, 75);
+  assert.ok(Math.abs(after.y - before.y - 20) < 0.001 && Math.abs(after.x - before.x) < 0.001,
+    `the picture follows the fingers: ${JSON.stringify({ before, after })}`);
+
+  // Lifting both fingers quickly, twice, is not a double tap.
+  context.handleGalleryBootstrapPointerUp(finger(2, 170, 95));
+  context.handleGalleryBootstrapPointerUp(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerDown(finger(1, 130, 95));
+  context.handleGalleryBootstrapPointerUp(finger(1, 130, 95));
+  assert.equal(context.state.lightbox.zoom, 2);
+});
+
+test('a picture dragged far while zoomed drifts back as the wheel zooms out and is centred at fit, never off screen', () => {
+  const { context, image, onScreen } = createPinchLightbox();
+  const mouse = (clientX, clientY, deltaY = 0) => ({
+    target: { closest: (selector) => (selector === '#image-lightbox-image' || selector === '#image-lightbox' ? image : null) },
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX, clientY, deltaY, preventDefault() {},
+  });
+  for (let step = 0; step < 10; step += 1) context.handleGalleryBootstrapWheel(mouse(280, 140, -120));
+  const zoomedIn = context.state.lightbox.zoom;
+  assert.ok(zoomedIn >= 3, `zoomed in to ${zoomedIn}`);
+
+  // Dragged almost off the screen to the left and up.
+  context.handleGalleryBootstrapPointerDown(mouse(280, 140));
+  context.handleGalleryBootstrapPointerMove(mouse(-3000, -2000));
+  context.handleGalleryBootstrapPointerUp(mouse(-3000, -2000));
+
+  /** The picture still covers the frame it fills at fit (100..300 x 50..150), so it is on screen. */
+  const assertCoversFrame = (when) => {
+    const topLeft = onScreen(100, 50);
+    const bottomRight = onScreen(300, 150);
+    assert.ok(topLeft.x <= 100.001 && topLeft.y <= 50.001 && bottomRight.x >= 299.999 && bottomRight.y >= 149.999,
+      `${when}: the picture spans ${JSON.stringify({ topLeft, bottomRight })}`);
+  };
+  assertCoversFrame('after the drag');
+  let previousOffset = Math.hypot(context.state.lightbox.panX, context.state.lightbox.panY);
+  while (context.state.lightbox.zoom > 1) {
+    context.handleGalleryBootstrapWheel(mouse(150, 100, 120));
+    assertCoversFrame(`zoomed out to ${context.state.lightbox.zoom}`);
+    const offset = Math.hypot(context.state.lightbox.panX, context.state.lightbox.panY);
+    assert.ok(offset <= previousOffset + 0.001, `the picture drifts back as it zooms out: ${previousOffset} -> ${offset}`);
+    previousOffset = offset;
+  }
+  const centre = onScreen(200, 100);
+  assert.deepEqual([context.state.lightbox.panX, context.state.lightbox.panY, centre.x, centre.y], [0, 0, 200, 100],
+    'at fit the picture is centred where it opened');
+});
+
+test('the open picture view keeps every touch from the browser, in the stylesheet the app page loads', () => {
+  const app = path.join(__dirname, '..', '..', '..', 'music_app');
+  const stylesheet = 'css/runtime/track-modal-and-lightbox.css';
+  assert.ok(fs.readFileSync(path.join(app, 'templates', 'index.html'), 'utf8').includes(`filename='${stylesheet}'`));
+  const css = fs.readFileSync(path.join(app, 'static', stylesheet), 'utf8');
+  assert.match(css, /\.image-lightbox\s*\{[^}]*touch-action:\s*none/);
+});
+
 function createSidebarArtistEvent(artist = 'Broadcast') {
   const button = {
     getAttribute(name) {
@@ -1696,6 +1847,30 @@ test('mobile Home removes the Artists search-results dot left by an earlier sear
   assert.equal(button.attributes['data-search-results'], undefined);
   assert.equal(button.attributes['aria-description'], undefined);
   assert.equal(context.document.getElementById('search-input').value, '');
+});
+
+test('mobile Home removes the Loose Tracks search-match dot and its search answers in the same click', () => {
+  const { context } = createContext({ useProductionBuildApiUrl: true });
+  const looseTracks = {
+    dataset: { searchMatch: 'true' },
+    attributes: { 'aria-description': 'Contains tracks matching your search' },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
+  const querySelector = context.document.querySelector?.bind(context.document);
+  context.document.querySelector = selector => (
+    selector === '.mobile-artists-mode-button[data-navigation-mode="collections"]' ? looseTracks : querySelector?.(selector)
+  );
+  context.usesMobilePageLayout = () => true;
+  context.state.view.query = 'Rarity';
+  context.state.view.library_non_album_search_match = true;
+  context.state.view.library_non_album_tracks_search_matched = true;
+
+  context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
+
+  assert.equal(looseTracks.dataset.searchMatch, 'false');
+  assert.equal(looseTracks.attributes['aria-description'], '');
+  assert.equal(context.state.view.library_non_album_search_match, false);
+  assert.equal(context.state.view.library_non_album_tracks_search_matched, false);
 });
 
 test('mobile Home invalidates an earlier search response and its remembered query', () => {
@@ -2577,6 +2752,8 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
     ],
   };
   const { event } = createSidebarArtistEvent('Transatlantic');
+  let galleryControlRefreshes = 0;
+  context.updateGalleryMainControls = () => { galleryControlRefreshes += 1; };
 
   context.handleSidebarArtistSelectionClick(event);
 
@@ -2584,6 +2761,11 @@ test('exact artist-name search leaves its complete selected gallery mounted', ()
   assert.deepEqual(calls.applyViewPayload, []);
   assert.deepEqual(calls.renderView, []);
   assert.deepEqual(calls.fetchAndRender, []);
+  // Choosing the artist in the tree makes the search's top match the user's own selection, which offers the
+  // artist's Non-album tracks (FTC-LOOSE-PERF-001P).
+  assert.equal(context.state.view.search_context.selected_artist_source, 'requested_artist');
+  assert.deepEqual(context.state.view.search_context.artist_name_match_artists, ['Transatlantic']);
+  assert.equal(galleryControlRefreshes, 1);
 });
 
 test('handleSidebarArtistSelectionClick ignores a complete cached family view for a content-only search match', () => {
@@ -6253,6 +6435,7 @@ test('source changes request an authoritative Artist Tree instead of preserving 
   context.state.view = {
     ...context.state.view,
     surface: { active: 'albums' },
+    selected_artist: '',
     visible_library_categories: ['main_library'],
     loaded_library_categories: ['main_library'],
   };
@@ -6267,8 +6450,51 @@ test('source changes request an authoritative Artist Tree instead of preserving 
   context.transitionGalleryMain({ type: 'toggle-source', source: 'new_arrivals' });
 
   assert.equal(calls.buildApiUrlOptions.at(-1).omitSidebar, false);
+  assert.equal(calls.buildApiUrlOptions.at(-1).rootSidebar, false, 'the root gallery response carries its own tree');
   assert.equal(calls.fetchAndRender.at(-1).runtimeOptions.preserveSidebarState, false);
-  assert.equal(calls.fetchAndRender.at(-1).runtimeOptions.fallbackToAllArtistsWhenSelectionMissing, true);
+});
+
+test('a source change on an artist page asks for the scoped tree and keeps the gallery on that artist', async () => {
+  const { context, calls } = createContext({
+    useProductionBuildApiUrl: true,
+    currentUrl: 'http://localhost/?surface=albums&artist=Echo%20Harbor',
+  });
+  const runtimeRoot = path.dirname(helperPath);
+  vm.runInContext(fs.readFileSync(path.join(runtimeRoot, 'gallery-main-interactions.js'), 'utf8'), context);
+  context.state.view = {
+    ...context.state.view,
+    surface: { active: 'albums' },
+    selected_artist: 'Echo Harbor',
+    visible_library_categories: ['main_library', 'new_arrivals', 'hoard'],
+  };
+  context.state.gallery.mainState = context.createGalleryMainState({
+    sources: { main_library: true, new_arrivals: true, hoard: true },
+  });
+  // The Sources switch reads the current source totals first, then refreshes the artist page.
+  const totalsRequests = [];
+  const scopes = ['', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+    'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals'];
+  context.fetch = async (url) => {
+    totalsRequests.push({ url, hydrationRequestsBefore: calls.buildApiUrlOptions.length });
+    return { ok: true, json: async () => ({
+      inventory_mutation_revision: 0,
+      source_totals_by_scope: Object.fromEntries(scopes.map(scope => [scope, { artist_count: 1, album_count: 1 }])),
+    }) };
+  };
+
+  await context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
+
+  assert.deepEqual(totalsRequests, [{ url: '/home-data?source_totals=1', hydrationRequestsBefore: 0 }]);
+  assert.equal(calls.buildApiUrlOptions.length, 1);
+  assert.equal(calls.buildApiUrlOptions.at(-1).rootSidebar, true);
+  const url = new URL(calls.fetchAndRender.at(-1).url, 'http://localhost');
+  assert.equal(url.searchParams.get('artist'), 'Echo Harbor');
+  assert.equal(url.searchParams.get('root_sidebar'), '1');
+  assert.deepEqual(url.searchParams.getAll('category'), ['new_arrivals', 'hoard']);
+  const options = calls.fetchAndRender.at(-1).runtimeOptions;
+  assert.equal(options.preserveSidebarState, false);
+  assert.equal(options.revealSidebarSelection, true);
+  assert.equal(options.fallbackToAllArtistsWhenSelectionMissing, undefined, 'the gallery stays on the artist');
 });
 
 
@@ -6617,6 +6843,77 @@ test('request capture: history steps request the restored view once, Home throug
   });
 });
 
+// The gallery with every source loaded: its own source totals answer /home-data?source_totals=1.
+const SOURCE_TOTAL_SCOPES = [
+  '', 'hoard', 'hoard|main_library', 'hoard|main_library|new_arrivals',
+  'hoard|new_arrivals', 'main_library', 'main_library|new_arrivals', 'new_arrivals',
+];
+function sourcesGallery(albums) {
+  const categories = ['main_library', 'new_arrivals', 'hoard'];
+  const groups = [{
+    artist: 'Broadcast',
+    albums: Array.from({ length: albums }, (_, index) => ({ key: `broadcast-${index}`, library_root_category: categories[index % 3] })),
+  }];
+  const respond = url => (new URL(url, 'http://localhost').searchParams.get('source_totals') === '1'
+    ? { inventory_mutation_revision: 0,
+      source_totals_by_scope: Object.fromEntries(SOURCE_TOTAL_SCOPES.map(key => [key, { artist_count: 1, album_count: albums }])) }
+    : { ...JSON.parse(JSON.stringify(ROOT_GALLERY)), artist_groups: groups });
+  const handlers = freshlyLoadedGallery('http://localhost/', {
+    ...ROOT_GALLERY, artist_groups: groups, visible_library_categories: categories, loaded_library_categories: categories,
+    inventory_mutation_revision: 0,
+  }, respond);
+  const { context } = handlers;
+  vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
+  context.state.gallery.mainState = context.createGalleryMainState({});
+  Object.assign(context, { persistCurrentGalleryDisplayPreferences() {}, renderArtistGroups() {} });
+  const pushed = [];
+  context.window.history = {
+    state: null,
+    pushState(_state, _title, href) { pushed.push(href); context.window.location.href = href; },
+  };
+  return { ...handlers, pushed };
+}
+
+test('request capture: a Sources toggle writes the address and reloads its sources once; controls set to the shown view send nothing', async () => {
+  const id = 'js:runtime/gallery-main-interactions.js#transitionGalleryMain';
+  await measureInteractionContract(id, {
+    // A Sources toggle always changes the selection, so the gallery controls that can name the view
+    // already shown are the view picker and Split albums: picked again from a fresh page they load nothing.
+    async alreadyShown(albums) {
+      const { context, capture, pushed } = sourcesGallery(albums);
+      const { view, splitAlbums } = context.state.gallery.mainState;
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        context.transitionGalleryMain({ type: 'set-view', view });
+        context.transitionGalleryMain({ type: 'set-split-albums', mode: splitAlbums });
+      }
+      await settleGallery();
+      assert.deepEqual(pushed, [], 'the shown view keeps its address');
+      return { requests: capture.urls() };
+    },
+    setup: albums => sourcesGallery(albums),
+    async act({ context, capture, pushed }) {
+      const before = capture.requests.length;
+      const pushedBefore = pushed.length;
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      await context.transitionGalleryMain({ type: 'toggle-source', source: 'hoard' });
+      await settleGallery();
+      assert.deepEqual(pushed.slice(pushedBefore).map(href => new URL(href).searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
+      const urls = capture.urls().slice(before);
+      const sourceLoads = urls.map(url => new URL(url, 'http://localhost')).filter(url => url.pathname === '/view-data');
+      assert.deepEqual(sourceLoads.map(url => url.searchParams.getAll('category')), [
+        ['main_library', 'new_arrivals'],
+        ['main_library', 'new_arrivals', 'hoard'],
+      ]);
+      return { requests: urls };
+    },
+  });
+});
+
 test('Back from a search shows the address it reaches without the search at once, before its view loads', async () => {
   const { context } = freshlyLoadedGallery('http://localhost/?q=neal+morse', { ...ROOT_GALLERY, query: 'neal morse' });
   const input = context.document.getElementById('search-input');
@@ -6729,4 +7026,37 @@ test('BI all-artists cover resume waits for the pending view request with consta
     assert.deepEqual(calls.resumeSelectedArtistCoverLoadsAfterUserAction, [9]);
     return counts;
   });
+});
+
+test('reselecting the artist shown keeps its gallery only when that gallery is what is mounted (FTC-ALBUM-DETAILS-023)', () => {
+  // After Album Details closed, the view state named the artist while an all-artists copy stayed on screen with
+  // its transition pending; reselecting the artist reused the mounted (wrong) gallery and read nothing.
+  const { context, calls } = createContext();
+  const albums = ['Real Album', 'Real Album Deluxe', 'Mixed', 'Orphan', 'Unrelated Album']
+    .map((name, index) => ({ key: `owner::${index}`, name, album_artist: 'Owner' }));
+  context.state.view = {
+    ...context.state.view, selected_artist: 'Owner', related_filter_artists: [], primary_filter_active: false,
+    primary_artist_groups: [{ artist: 'Owner', albums }], family_artist_groups: [], related_artists: [],
+    artist_groups: [{ artist: 'Owner', albums }], artists_sidebar: [{ artist: 'Owner', count: 5 }], payload_tier: 'full',
+  };
+  context.state.gallery.sidebarArtistsOverride = [{ artist: 'Owner', count: 5 }];
+  let mounted = ['!!!', 'Agents Of Mercy'];
+  const gallery = { querySelectorAll: (selector) => (selector === '.artist-section .artist-name'
+    ? mounted.map((textContent) => ({ textContent })) : []) };
+  const getElementById = context.document.getElementById;
+  context.document.getElementById = (id) => (id === 'artist-groups' ? gallery : getElementById(id));
+
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, false,
+    'another artist is mounted: the gallery is read again');
+  context.handleSidebarArtistSelectionClick(createSidebarArtistEvent('Owner').event);
+  assert.equal(calls.fetchAndRender.length, 1, 'reselecting reloads the artist gallery');
+  assert.equal(calls.fetchAndRender[0].runtimeOptions.pushViewNow.selected_artist, 'Owner');
+
+  mounted = ['Owner'];
+  context.state.ui.pendingViewTransition = true;
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, false,
+    'a pending transition means the mounted gallery is not the view yet');
+  context.state.ui.pendingViewTransition = false;
+  assert.equal(context.buildOptimisticSidebarArtistSelectionGroups('Owner').skipFetch, true,
+    "the artist's own gallery on screen is kept (owner, 11-18: no reload of the view on screen)");
 });

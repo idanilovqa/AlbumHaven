@@ -574,7 +574,7 @@ test('FTC-TAGS-023 keeps SQL in a helper and browser behavior in actions', () =>
   assert.match(
     spec,
     // Owner-approved (2026-11-29): the case fails at its file write, as FTC-TAGS-008.
-    /FTC-TAGS-023[\s\S]*temporarilyMakeGeneratedMp3ReadOnly[\s\S]*applyAndWaitForFailure[\s\S]*unwritableTrack\.restore\(\)[\s\S]*failure_stage\)\.toBe\('media_write'\)[\s\S]*applyAndWaitForSavedFiles/,
+    /FTC-TAGS-023[\s\S]*temporarilyMakeGeneratedMp3Unwritable[\s\S]*applyAndWaitForFailure[\s\S]*unwritableTrack\.restore\(\)[\s\S]*failure_stage\)\.toBe\('media_write'\)[\s\S]*applyAndWaitForSavedFiles/,
   );
 });
 
@@ -831,32 +831,16 @@ test('Scan Page phase observation reads current titles without nested subprogres
   for (const label of stageTitles) assert.ok(result.titles.includes(label), `Missing active phase: ${label}`);
   assert.ok(result.titles.every((label) => !label.includes('180 of 1001 albums')));
   assert.ok(!result.titles.includes('Hidden future phase'));
-  assert.ok(result.relationActionSamples.length > 0);
+  assert.deepEqual(Object.keys(result).sort(), ['titles']);
   const actions = new ScanPageActions(scanPage);
   actions.expectPhaseObservation(result);
-  assert.throws(() => actions.expectPhaseObservation({ ...result, relationActionSamples: [{ cancelVisible: false, browseVisible: true }] }));
-  let screenshots = 0;
-  scanPage.page.screenshot = async () => { screenshots += 1; };
-  scanPage.waitForPageCondition = async (predicate, options, selectors) => {
-    assert.equal(options.timeout, 120000);
-    assert.equal(vm.runInNewContext(`(${predicate.toString()})(selectors)`, {
-      selectors, HTMLElement: Element,
-      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
-      document: {
-        querySelector: (selector) => ({
-          [scanPage.titleSelector]: new Element('Scanning the library'),
-          [scanPage.cancelButtonSelector]: cancel, [scanPage.browseButtonSelector]: browse,
-        }[selector] || null),
-        querySelectorAll: (selector) => selector === '#library-loader-phase-guide [data-scan-stage].is-current'
-          ? [stages[3]] : [],
-      },
-    }), true);
-  };
-  await actions.captureRelationshipRefreshActions('unused-unit-test-path');
-  assert.equal(screenshots, 1);
-  stages[3].hidden = true;
-  await assert.rejects(() => actions.captureRelationshipRefreshActions('unused-unit-test-path'));
-  assert.equal(screenshots, 1, 'hidden relation labels cannot satisfy a screenshot prerequisite');
+  // Owner (2026-12-04): artist relations move to the MusicBrainz work, so a scan without a relations
+  // phase is complete; every other phase stays required.
+  actions.expectPhaseObservation({ titles: result.titles.filter((label) => label !== 'Refresh artist relations') });
+  for (const required of ['Discover files', 'Read tags & metadata', 'Update cover art', 'Your local library is ready.']) {
+    assert.throws(() => actions.expectPhaseObservation({ titles: result.titles.filter((label) => label !== required) }),
+      undefined, `Missing ${required} must fail`);
+  }
 });
 
 test('dedicated scan action acceptance follows the current secondary Browse and quiet Cancel GalleryBar', async () => {
@@ -1447,7 +1431,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
     resolution: '.cover-lookup-art-resolution',
     source: '.cover-lookup-art-source',
   };
-  const card = ({ id, imageSrc, name, resolution, selected, source }) => {
+  const card = ({ id, imageSrc, name, resolution, selected, source, suggested }) => {
     const descendants = new Map([
       [selectors.image, { getAttribute: (attribute) => (attribute === 'src' ? imageSrc : null) }],
       [selectors.name, { textContent: name }],
@@ -1455,7 +1439,9 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       [selectors.source, { textContent: source }],
     ]);
     return {
-      classList: { contains: (className) => className === 'is-active' && selected },
+      classList: {
+        contains: (className) => (className === 'is-active' && selected) || (className === 'is-suggested' && suggested),
+      },
       getAttribute: (attribute) => (attribute === 'data-select-remote-cover' ? id : null),
       querySelector: (selector) => descendants.get(selector) || null,
     };
@@ -1468,6 +1454,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '2937x6819',
       selected: true,
       source: 'Manual URL',
+      suggested: false,
     }),
     card({
       id: 'coverartarchive:release-017:booklet',
@@ -1476,6 +1463,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '1200x1200',
       selected: false,
       source: 'Cover Art Archive',
+      suggested: true,
     }),
   ];
   let evaluateAllCalls = 0;
@@ -1509,6 +1497,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '2937x6819',
       selected: true,
       source: 'Manual URL',
+      suggested: false,
     },
     {
       id: 'coverartarchive:release-017:booklet',
@@ -1517,6 +1506,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '1200x1200',
       selected: false,
       source: 'Cover Art Archive',
+      suggested: true,
     },
   ]);
   assert.equal(evaluateAllCalls, 1, 'The action must capture one browser-side candidate snapshot.');
@@ -3342,7 +3332,7 @@ test('FTC-OPS-003C proves the enabled cover cancel action is rendered only while
   const scenario = spec.slice(scenarioStart, nextScenario);
   assert.match(
     scenario,
-    /async \(\{[\s\S]*?\n\s*stepLogger,\n\s*\}, testInfo\) => \{/,
+    /async \(\{[\s\S]*?\n\s*stepLogger,\n\s*\}\) => \{/,
   );
   assert.doesNotMatch(
     scenario,

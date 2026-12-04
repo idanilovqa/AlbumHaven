@@ -93,7 +93,11 @@ def test_a_rescan_reads_every_album_with_missing_or_poor_art_and_none_with_good_
 def test_the_poor_art_read_uses_the_min_edge_index(poor_art_library):
     _token, _config, runtime_url = poor_art_library
     with isolatedPostgres._connect(runtime_url) as connection:
-        connection.execute("set local enable_seqscan = off")
+        # A handful of fixture rows lets the planner prefer any index plus a Sort (or a bitmap scan, which
+        # also needs one), whatever the statistics say. With those priced out, only an index that already
+        # walks (library, shorter edge, id) in order can serve the keyset page: the 0311 index.
+        for setting in ("enable_seqscan", "enable_sort", "enable_bitmapscan"):
+            connection.execute(f"set local {setting} = off")
         plan = "\n".join(
             str(next(iter(row.values())))
             for row in connection.execute("explain " + _albums_with_poor_art_page_sql(), {

@@ -7,7 +7,7 @@ from music_app.services import relation_projection_postgres as relations
 from music_app.services import scoped_relation_projection as scoped
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_isolated_postgres_live import watcher_repair_inventory
+from tests.py.test_isolated_postgres_live import freeze_legacy_copy, watcher_repair_inventory
 
 
 @pytest.fixture
@@ -31,12 +31,6 @@ def contracts(connection):
           library.metadata #> '{scan_cache,relation_views}' as shared
           from library.libraries library where library.library_kind='local'"""
     ).fetchone()
-
-
-def freeze_legacy_copy(connection):
-    """A database prepared before 0312 kept a copy of the legacy contract in the library row."""
-    connection.execute("""update library.libraries set metadata=jsonb_set(metadata,'{scan_cache,relation_views}',
-        library.local_relation_compatibility_views(id)) where library_kind='local'""")
 
 
 def forbid_global_sources(monkeypatch):
@@ -468,5 +462,7 @@ def test_a_root_first_native_scan_keeps_the_library_relation_publication(watcher
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         actual = contracts(connection)
         assert 'First Artist' in actual['current']['artists']
-        assert actual['shared'] == actual['legacy']
+        # 0312: the legacy contract is served from its indexed entries; the library row keeps no copy.
+        assert 'First Artist' in actual['legacy']['artists']
+        assert actual['shared'] is None
         assert connection.execute('select pending_scan_receipt from library.local_relation_compatibility_state').fetchone()['pending_scan_receipt'] is None

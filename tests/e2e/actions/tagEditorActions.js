@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { acknowledgeSavedNotification, deliverSavedNotificationThroughStatus } from '../helpers/savedNotificationDelivery.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 const TAG_EDIT_RUNNING_MESSAGE = /^Updating \d+ tracks? in “.+”\.$/u;
 const TAG_EDIT_SAVED_MESSAGE = /^Saved changes to \d+ tracks? in “.+”\.$/u;
@@ -1357,7 +1358,8 @@ export class TagEditorActions {
       expect(requestBody.confirmed).toBe(true);
       // Owner (2026-11-17): every save carries its own id so a save without an answer can be sent again safely.
       expect(requestBody.client_request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-      const updateEntries = Object.entries(requestBody.updates || {});
+      // The client names each file by reference; each is compared as the fixture file it names.
+      const updateEntries = Object.entries(await withTrackPaths(requestBody.updates || {}));
       expect(updateEntries).toHaveLength(expectedFilenames.length);
       const expectedFilenameSet = new Set(expectedFilenames);
       for (const [editedPath, sparseUpdates] of updateEntries) {

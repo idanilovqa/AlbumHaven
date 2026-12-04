@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import logging
 import time
@@ -25,6 +26,7 @@ from music_app.services.cover_provider_deadline import (
     automatic_cover_budget_active,
     remaining_automatic_cover_seconds,
 )
+from music_app.services.runtime_shutdown import create_daemon_executor
 # Provider calls log per query, candidate and probe: application log only,
 # never a log-history write (one database connection each).
 from music_app.services.app_logging import log_app_message_event as log_provider_event
@@ -69,6 +71,8 @@ _LOGGER = logging.getLogger(__name__)
 _MIN_AUTHORITATIVE_COVER_EDGE = cover_provider_matching.MIN_AUTHORITATIVE_COVER_EDGE
 _AUTOMATIC_PROVIDER_BUDGET_SECONDS = 7.0
 _AUTOMATIC_ALBUM_BUDGET_SECONDS = 30.0
+# Four primary providers for each album searched at once (BULK_COVER_JOB_WORKERS).
+_PRIMARY_PROVIDER_EXECUTOR = create_daemon_executor(max_workers=16, thread_name_prefix="albumhaven-cover-primary")
 _APPLE_SUFFICIENT_COVER_EDGE = cover_provider_apple._APPLE_SUFFICIENT_COVER_EDGE
 _APPLE_MAX_PROBE_CONTENDERS = cover_provider_apple._APPLE_MAX_PROBE_CONTENDERS
 _NEGATIVE_CACHE_TTL_SECONDS = cover_provider_cache._NEGATIVE_CACHE_TTL_SECONDS
@@ -715,63 +719,51 @@ def search_primary_remote_cover(
     primary_candidates: list[CoverCandidate] = []
     effective_logger = logger or _LOGGER
     album_deadline = time.perf_counter() + _AUTOMATIC_ALBUM_BUDGET_SECONDS
-    for _provider_name, resolver_name, resolver in primary_resolvers:
-        if _provider_name == "spotify" and search_run.spotify_disabled:
-            continue
+    def run_resolver(resolver_name: str, resolver) -> tuple[CoverCandidate | None, dict[str, object]]:
+        """One provider's search and its trace entry, on its own thread."""
         started_at = time.perf_counter()
         budget_seconds = min(_AUTOMATIC_PROVIDER_BUDGET_SECONDS, album_deadline - started_at)
         if budget_seconds <= 0:
-            resolver_trace.append({"resolver": resolver_name, "elapsed_ms": 0.0, "status": "timeout"})
-            break
+            return None, {"resolver": resolver_name, "elapsed_ms": 0.0, "status": "timeout"}
         apple_trace_enabled = resolver_name == "_search_apple"
         if apple_trace_enabled:
             cover_provider_apple.begin_apple_request_trace()
+
+        def elapsed() -> float:
+            return round((time.perf_counter() - started_at) * 1000, 2)
+
+        def with_apple_trace(trace_item: dict[str, object], *, include) -> dict[str, object]:
+            if apple_trace_enabled:
+                apple_trace = cover_provider_apple.finish_apple_request_trace()
+                if apple_trace and include:
+                    trace_item["apple_http_trace"] = apple_trace
+            return trace_item
+
         try:
             candidate = _run_automatic_provider(
                 resolver, (artist, album, edition, year, user_agent), budget_seconds,
             )
         except AutomaticCoverDeadlineExceeded:
-            elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
-            resolver_trace.append({
-                "resolver": resolver_name,
-                "elapsed_ms": elapsed_ms,
-                "status": "timeout",
-            })
-            if apple_trace_enabled:
-                apple_trace = cover_provider_apple.finish_apple_request_trace()
-                if apple_trace:
-                    resolver_trace[-1]["apple_http_trace"] = apple_trace
-            candidate = None
+            return None, with_apple_trace(
+                {"resolver": resolver_name, "elapsed_ms": elapsed(), "status": "timeout"}, include=True,
+            )
         except cover_provider_spotify.SpotifyCooldown as exc:
             if search_run.disable_spotify(quota_response=exc.quota_response):
-                resolver_trace.append({
-                    "resolver": resolver_name,
-                    "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
+                return None, {
+                    "resolver": resolver_name, "elapsed_ms": elapsed(),
                     "status": "failed", "reason": "spotify_quota_exceeded",
                     "http_status": 429, "retry_at": exc.retry_at,
-                })
-            candidate = None
+                }
+            return None, {}
         except AutomaticCoverSearchFailed:
-            resolver_trace.append({
-                "resolver": resolver_name,
-                "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
-                "status": "failed",
-            })
-            if apple_trace_enabled:
-                cover_provider_apple.finish_apple_request_trace()
-            candidate = None
+            return None, with_apple_trace(
+                {"resolver": resolver_name, "elapsed_ms": elapsed(), "status": "failed"}, include=False,
+            )
         except Exception as exc:
-            elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
-            resolver_trace.append({
-                "resolver": resolver_name,
-                "elapsed_ms": elapsed_ms,
-                "status": "exception",
-                "error": str(exc),
-            })
-            if apple_trace_enabled:
-                apple_trace = cover_provider_apple.finish_apple_request_trace()
-                if apple_trace:
-                    resolver_trace[-1]["apple_http_trace"] = apple_trace
+            trace_item = with_apple_trace(
+                {"resolver": resolver_name, "elapsed_ms": elapsed(), "status": "exception", "error": str(exc)},
+                include=True,
+            )
             effective_logger.warning(
                 "Cover resolver crashed resolver=%s artist=%r album=%r edition=%r year=%r error=%r",
                 resolver_name,
@@ -781,32 +773,40 @@ def search_primary_remote_cover(
                 year,
                 exc,
             )
-            candidate = None
-        else:
-            elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
-            trace_item: dict[str, object] = {
-                "resolver": resolver_name,
-                "elapsed_ms": elapsed_ms,
-                "status": "matched" if candidate else "no_candidate",
-            }
-            if apple_trace_enabled:
-                apple_trace = cover_provider_apple.finish_apple_request_trace()
-                if apple_trace and (elapsed_ms >= 3000 or not candidate):
-                    trace_item["apple_http_trace"] = apple_trace
-            if candidate:
-                trace_item["candidate_source"] = candidate.source
-                trace_item["candidate_score"] = round(candidate.score, 4)
-                trace_item["matched_artist"] = candidate.matched_artist
-                trace_item["matched_album"] = candidate.matched_album
-                trace_item["candidate_width"] = int(candidate.width or 0)
-                trace_item["candidate_height"] = int(candidate.height or 0)
-                trace_item["acceptable"] = cover_provider_matching.cover_candidate_is_acceptable(
-                    candidate,
-                    apple_sufficient_cover_edge=max(_APPLE_SUFFICIENT_COVER_EDGE, minimum_cover_edge),
-                    min_authoritative_cover_edge=minimum_cover_edge,
-                )
-                if candidate.matched_year is not None:
-                    trace_item["matched_year"] = candidate.matched_year
+            return None, trace_item
+        elapsed_ms = elapsed()
+        trace_item = with_apple_trace(
+            {"resolver": resolver_name, "elapsed_ms": elapsed_ms, "status": "matched" if candidate else "no_candidate"},
+            include=elapsed_ms >= 3000 or not candidate,
+        )
+        if candidate:
+            trace_item["candidate_source"] = candidate.source
+            trace_item["candidate_score"] = round(candidate.score, 4)
+            trace_item["matched_artist"] = candidate.matched_artist
+            trace_item["matched_album"] = candidate.matched_album
+            trace_item["candidate_width"] = int(candidate.width or 0)
+            trace_item["candidate_height"] = int(candidate.height or 0)
+            trace_item["acceptable"] = cover_provider_matching.cover_candidate_is_acceptable(
+                candidate,
+                apple_sufficient_cover_edge=max(_APPLE_SUFFICIENT_COVER_EDGE, minimum_cover_edge),
+                min_authoritative_cover_edge=minimum_cover_edge,
+            )
+            if candidate.matched_year is not None:
+                trace_item["matched_year"] = candidate.matched_year
+        return candidate, trace_item
+
+    # The providers are asked at the same time; their answers are then judged in
+    # the usual provider order, so the preferred acceptable answer still wins.
+    searches = [
+        (resolver_name, _PRIMARY_PROVIDER_EXECUTOR.submit(
+            contextvars.copy_context().run, run_resolver, resolver_name, resolver,
+        ))
+        for provider_name, resolver_name, resolver in primary_resolvers
+        if not (provider_name == "spotify" and search_run.spotify_disabled)
+    ]
+    for resolver_name, future in searches:
+        candidate, trace_item = future.result()
+        if trace_item:
             resolver_trace.append(trace_item)
         if candidate:
             if candidate_callback is not None:

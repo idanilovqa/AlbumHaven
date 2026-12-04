@@ -45,7 +45,9 @@ test('mobile Home and empty Search restore the unfiltered artist tree', async ({
   await expect(app.home).toBeVisible();
   await app.libraryButton.click();
   await expect.poll(() => app.artistTreeEntries.allTextContents()).toEqual(rootArtists);
-  await app.libraryButton.click();
+  // Owner-approved 2026-11-29: the open drawer covers the hamburger; its own Back closes it.
+  await app.closeArtistRail.click();
+  await expect(app.artistRail).not.toHaveClass(/is-mobile-drawer-open/);
   await app.searchButton.click();
   await expect(app.searchInput).toHaveValue('');
   await app.searchInput.press('Enter');
@@ -169,7 +171,8 @@ test('Appearance and Integrations use pages and restricted utilities are absent'
   await app.selectSubsection('lastfm');
   await expect(app.pageTitle).toHaveText('Integrations');
   const integrations = new UtilityIntegrationsTab(page);
-  await expect(app.subsectionButton).toHaveText('Scrobbling');
+  // Owner-approved 2026-11-29: the section picker is the shared dropdown input, so its label is its value.
+  await expect(app.subsectionButton).toHaveValue('Scrobbling');
   await expect(integrations.lastfmUsername).toBeVisible();
   await capture(page, '11-integrations');
   await app.backButton.click();
@@ -261,4 +264,77 @@ test('real local playback continues across pages and player artwork opens its al
   await app.backButton.click();
   await expect(app.trackTable).toBeVisible();
   await mountedPlayer.dispose();
+});
+
+test('artists without albums in the selected sources are not in the artist tree', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
+  await login(app);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
+  await app.closeArtistRail.click();
+  await app.expectSourcesDot(false);
+  await app.setSource('Main Library', false);
+  await app.expectSourcesDot(true);
+  await app.setSource('Hoard', false);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
+  await app.artist('Echo Harbor').click();
+  await app.expectGalleryAlbumInventory(['Another Shore'], 'Another Shore');
+  await expect(app.galleryContextName).toHaveText('Echo Harbor');
+  // The saved filter also governs the place Back returns to.
+  await page.goBack();
+  await app.revealHeaderActions();
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
+  await app.closeArtistRail.click();
+  await app.setSource('Main Library', true);
+  await app.expectSourcesDot(true);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
+  await app.closeArtistRail.click();
+  await app.setSource('Hoard', true);
+  await app.expectSourcesDot(false);
+});
+
+test('a source switched off on an artist page leaves its artist out of the tree until it is switched back on', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
+  await login(app);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
+  await app.artist('Mira Vale').click();
+  await expect(app.galleryContextName).toHaveText('Mira Vale');
+  await app.setSource('Main Library', false);
+  // The gallery stays on the artist and says why it is empty.
+  await expect(app.galleryContextName).toHaveText('Mira Vale');
+  await expect(app.sourceFilterEmpty.getByRole('status')).toHaveText('No albums in the selected sources');
+  await expect(app.galleryCards).toHaveCount(0);
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
+  await expect(app.selectedTreeArtist).toHaveCount(0);
+  await app.closeArtistRail.click();
+  await app.setSource('Main Library', true);
+  await expect(app.galleryCards.getByRole('button', { name: 'First Light', exact: true })).toBeVisible();
+  await app.libraryButton.click();
+  await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
+  await expect(app.selectedTreeArtist).toHaveAttribute('data-sidebar-artist', 'Mira Vale');
+  await expect(app.selectedTreeArtist).toBeInViewport();
+  await expect(app.galleryContextName).toHaveText('Mira Vale');
+});
+
+test('an artist with no albums in the selected sources says so and can show every source again', async ({ page }) => {
+  const app = new MobileLayoutPage(page);
+  await login(app);
+  await page.goto('/?surface=albums&artist=Northlight&gallery_scope=all&category=new_arrivals');
+  await expect(app.galleryContextName).toHaveText('Northlight');
+  const notice = app.sourceFilterEmpty;
+  await expect(notice.getByRole('status')).toHaveText('No albums in the selected sources');
+  await expect(app.galleryCards).toHaveCount(0);
+  await app.expectSourcesDot(true);
+  await notice.getByRole('button', { name: 'Show all sources', exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(app.galleryCards.getByRole('button', { name: 'After the Rain', exact: true })).toBeVisible();
+  await expect(app.galleryContextName).toHaveText('Northlight');
+  await app.expectSourcesDot(false);
 });

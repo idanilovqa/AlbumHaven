@@ -3,6 +3,23 @@ from types import SimpleNamespace
 
 from music_app.routes import api_wave_a_asgi_routes as routes
 from music_app.services.private_route_boundary import csrf_mode_for_route, private_action_for_route
+from music_app.services.current_actor import ActorState, CurrentActor, LibraryRelationship
+
+
+class NamingStore:
+    """Records the files a response must be able to name."""
+
+    def __init__(self):
+        self.named = []
+
+    def name_found_files(self, library_id, paths):
+        self.named.append((library_id, list(paths)))
+
+
+ACTOR = CurrentActor(
+    state=ActorState.ACTIVE, account_id=1, session_id=1, username_display="owner", is_bootstrap_owner=True,
+    current_library_id=1, library_relationships=(LibraryRelationship(1, "owner", True),),
+)
 
 
 class RequestStub:
@@ -12,8 +29,10 @@ class RequestStub:
             state=SimpleNamespace(
                 config=config or {},
                 library_state=library_state or {"albums": []},
+                track_reference_store=NamingStore(),
             )
         )
+        self.state = SimpleNamespace(current_actor=ACTOR)
 
     async def json(self):
         return self._payload
@@ -55,15 +74,40 @@ def test_folder_files_route_validates_source_and_returns_service_payload(monkeyp
         },
     )
 
-    response = asyncio.run(routes.tag_editor_folder_files(
-            RequestStub(
-                {"source_path": source, "album": album},
-                library_state={"albums": [album]},
-            )
-    ))
+    request = RequestStub({"source_path": source, "album": album}, library_state={"albums": [album]})
+    response = asyncio.run(routes.tag_editor_folder_files(request))
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     assert b'"folder_path":"C:/Music/Album"' in response.body
+    # Files beside the source may not be scanned yet: each is named so the response can carry it.
+    assert request.app.state.track_reference_store.named == [(1, [source])]
+
+
+def test_folder_files_route_names_the_listed_paths_of_the_load_all_check(monkeypatch):
+    """The editor's "Load all tracks from the folder" check (`paths_only`) lists paths, not tracks: each is
+    named, so the response carries the folder's files (unscanned ones included) as references."""
+    source = "C:/Music/Album/one.mp3"
+    sibling = "C:/Music/Album/two.mp3"
+    album = {"key": "artist::album", "tracks": [{"path": source}]}
+    monkeypatch.setattr(
+        routes,
+        "allowed_actions_for_request",
+        lambda *_args: _actions(**{"library.files.edit_tags": True, "library.paths.read": True}),
+    )
+    monkeypatch.setattr(routes, "_is_selected_postgres_library_browse_request", lambda _request: False)
+    monkeypatch.setattr(
+        routes,
+        "load_tag_editor_folder_files",
+        lambda _config, path, *, indexed_paths, paths_only=False: (
+            {"folder_path": "C:/Music/Album", "paths": [path, sibling]} if paths_only else {}
+        ),
+    )
+
+    request = RequestStub({"source_path": source, "album": album, "paths_only": True}, library_state={"albums": [album]})
+    response = asyncio.run(routes.tag_editor_folder_files(request))
+    assert response.status_code == 200, response.body
+    assert b'"paths":["C:/Music/Album/one.mp3","C:/Music/Album/two.mp3"]' in response.body
+    assert request.app.state.track_reference_store.named == [(1, [source, sibling])]
 
 
 def _assert_folder_files_rejects_non_authoritative_source(

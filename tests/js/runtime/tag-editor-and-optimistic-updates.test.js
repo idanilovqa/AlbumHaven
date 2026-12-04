@@ -330,6 +330,14 @@ test('re-rendering an unchanged album keeps its header (and Close) in place', ()
   assert.match(html, /Stable Album/);
 });
 
+test("buildPlayerTrackPayload carries the server's track reference into trackId, and none when it gave none", () => {
+  const context = loadHelper([]);
+
+  assert.equal(context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac', track_id: 'TrackReference00000001' }).trackId,
+    'TrackReference00000001');
+  assert.equal('trackId' in context.buildPlayerTrackPayload({ path: 'C:/Music/One.flac' }), false);
+});
+
 test('buildPlayerTrackPayload carries numeric duration_seconds into durationSeconds', () => {
   const context = loadHelper([]);
 
@@ -666,17 +674,17 @@ test('version tabs print edition names in release title case without changing th
 
 test('openTagEditor orders a copied track list by disc, track number, and natural filename', () => {
   const originalTracks = [
-    { key: 'disc-two', path: 'C:\\Music\\Artist\\Album\\01 - Disc Two.mp3', disc_number: 2, track_number: 1 },
-    { key: 'filename-ten', path: 'C:\\Music\\Artist\\Album\\10 - Missing Number.mp3', disc_number: 1, track_number: null },
-    { key: 'track-one-zulu', path: 'C:\\Music\\Artist\\Album\\01 - Zulu.mp3', disc_number: 1, track_number: 1 },
-    { key: 'filename-two', path: 'C:\\Music\\Artist\\Album\\2 - Missing Number.mp3', disc_number: 1, track_number: null },
-    { key: 'missing-disc', path: 'C:\\Music\\Artist\\Album\\01 - Missing Disc.mp3', disc_number: null, track_number: 1 },
-    { key: 'track-one-alpha', path: 'C:\\Music\\Artist\\Album\\01 - Alpha.mp3', disc_number: 1, track_number: 1 },
-    { key: 'track-two', path: 'C:\\Music\\Artist\\Album\\02 - Track Two.mp3', disc_number: 1, track_number: 2 },
-    { key: 'path-lower', path: 'C:\\Music\\Artist\\Album\\03 - caf\u00e9.mp3', disc_number: 1, track_number: 3 },
-    { key: 'path-upper', path: 'C:\\Music\\Artist\\Album\\03 - CAFE.mp3', disc_number: 1, track_number: 3 },
-    { key: 'key-lower', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', disc_number: 1, track_number: 4 },
-    { key: 'KEY-LOWER', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', disc_number: 1, track_number: 4 },
+    { key: 'disc-two', path: 'C:\\Music\\Artist\\Album\\01 - Disc Two.mp3', file_name: '01 - Disc Two.mp3', disc_number: 2, track_number: 1 },
+    { key: 'filename-ten', path: 'C:\\Music\\Artist\\Album\\10 - Missing Number.mp3', file_name: '10 - Missing Number.mp3', disc_number: 1, track_number: null },
+    { key: 'track-one-zulu', path: 'C:\\Music\\Artist\\Album\\01 - Zulu.mp3', file_name: '01 - Zulu.mp3', disc_number: 1, track_number: 1 },
+    { key: 'filename-two', path: 'C:\\Music\\Artist\\Album\\2 - Missing Number.mp3', file_name: '2 - Missing Number.mp3', disc_number: 1, track_number: null },
+    { key: 'missing-disc', path: 'C:\\Music\\Artist\\Album\\01 - Missing Disc.mp3', file_name: '01 - Missing Disc.mp3', disc_number: null, track_number: 1 },
+    { key: 'track-one-alpha', path: 'C:\\Music\\Artist\\Album\\01 - Alpha.mp3', file_name: '01 - Alpha.mp3', disc_number: 1, track_number: 1 },
+    { key: 'track-two', path: 'C:\\Music\\Artist\\Album\\02 - Track Two.mp3', file_name: '02 - Track Two.mp3', disc_number: 1, track_number: 2 },
+    { key: 'path-lower', path: 'C:\\Music\\Artist\\Album\\03 - caf\u00e9.mp3', file_name: '03 - caf\u00e9.mp3', disc_number: 1, track_number: 3 },
+    { key: 'path-upper', path: 'C:\\Music\\Artist\\Album\\03 - CAFE.mp3', file_name: '03 - CAFE.mp3', disc_number: 1, track_number: 3 },
+    { key: 'key-lower', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', file_name: '04 - Same.mp3', disc_number: 1, track_number: 4 },
+    { key: 'KEY-LOWER', path: 'C:\\Music\\Artist\\Album\\04 - Same.mp3', file_name: '04 - Same.mp3', disc_number: 1, track_number: 4 },
   ];
   const originalSnapshot = structuredClone(originalTracks);
   const album = {
@@ -1176,13 +1184,13 @@ test('Album Details falls back to natural filename order when track numbers are 
   const tracks = [
     {
       key: 'filename-ten',
-      path: 'C:\\Music\\Artist\\Album\\10 - Tenth Signal.mp3',
+      path: 'C:\\Music\\Artist\\Album\\10 - Tenth Signal.mp3', file_name: '10 - Tenth Signal.mp3',
       disc_number: 1,
       track_number: null,
     },
     {
       key: 'filename-two',
-      path: 'C:\\Music\\Artist\\Album\\2 - Second Signal.mp3',
+      path: 'C:\\Music\\Artist\\Album\\2 - Second Signal.mp3', file_name: '2 - Second Signal.mp3',
       disc_number: 1,
       track_number: null,
     },
@@ -1226,12 +1234,13 @@ test('one CD with some tracks missing the disc tag shows as one track list in tr
 
 test('copies of an album in two folders are never pooled into one CD', () => {
   const context = loadHelper([]);
+  // Tracks are named by opaque references; the server names each one's album folder (`folder_id`).
   const copy = (folder, disc) => [1, 2].map((number) => ({
-    path: `${folder}\\${number}.flac`, disc_number: disc, disc_number_raw: disc ? String(disc) : '', track_number: number,
+    path: `${folder}TrackReference${number}`, folder_id: folder, disc_number: disc, disc_number_raw: disc ? String(disc) : '', track_number: number,
   }));
   const tracks = [
-    ...copy('N:\\Music\\Dragonland\\2002 - Holy War', 1),
-    ...copy('C:\\Downloads\\Dragonland - Holy War (Deluxe Edition) (2014)', null),
+    ...copy('HolyWarOriginalFolder', 1),
+    ...copy('HolyWarDeluxeDownload', null),
   ];
 
   const grouped = context.groupAlbumTracks(tracks);
@@ -1524,15 +1533,15 @@ test('Album Details displays the tagged track number, then filename number, else
   assert.deepEqual(
     [
       getDisplayNumber?.({
-        path: 'C:\\Music\\Artist\\Album\\03 - Tagged As Seven.mp3',
+        path: 'C:\\Music\\Artist\\Album\\03 - Tagged As Seven.mp3', file_name: '03 - Tagged As Seven.mp3',
         track_number: 7,
       }, 0),
       getDisplayNumber?.({
-        path: 'C:\\Music\\Artist\\Album\\03. Missing Track Tag.mp3',
+        path: 'C:\\Music\\Artist\\Album\\03. Missing Track Tag.mp3', file_name: '03. Missing Track Tag.mp3',
         track_number: null,
       }, 1),
       getDisplayNumber?.({
-        path: 'C:\\Music\\Artist\\Album\\Untitled.mp3',
+        path: 'C:\\Music\\Artist\\Album\\Untitled.mp3', file_name: 'Untitled.mp3',
         track_number: null,
       }, 8),
     ],
@@ -1603,8 +1612,8 @@ test('auto-number rejects zero, one, gapped, and invalid-start selections', () =
 test('auto-number uses deterministic file order instead of selected-path order', () => {
   const context = loadHelper([]);
   const tracks = [
-    { path: 'D:\\Album\\10 Later.flac', disc_number: 1, track_number: null },
-    { path: 'D:\\Album\\2 Earlier.flac', disc_number: 1, track_number: null },
+    { path: 'D:\\Album\\10 Later.flac', file_name: '10 Later.flac', disc_number: 1, track_number: null },
+    { path: 'D:\\Album\\2 Earlier.flac', file_name: '2 Earlier.flac', disc_number: 1, track_number: null },
   ];
 
   assert.deepEqual(
@@ -1621,9 +1630,9 @@ test('auto-number uses deterministic file order instead of selected-path order',
   assert.equal(
     context.deriveTagEditorAutoNumberStart(
       [
-        { path: 'D:\\Album\\02 Filename Evidence.flac', disc_number: 1, track_number: null },
-        { path: 'D:\\Album\\03 Next.flac', disc_number: 1, track_number: null },
-        { path: 'D:\\Album\\10 Later.flac', disc_number: 1, track_number: null },
+        { path: 'D:\\Album\\02 Filename Evidence.flac', file_name: '02 Filename Evidence.flac', disc_number: 1, track_number: null },
+        { path: 'D:\\Album\\03 Next.flac', file_name: '03 Next.flac', disc_number: 1, track_number: null },
+        { path: 'D:\\Album\\10 Later.flac', file_name: '10 Later.flac', disc_number: 1, track_number: null },
       ],
       ['D:\\Album\\02 Filename Evidence.flac', 'D:\\Album\\03 Next.flac'],
     ),
@@ -4751,21 +4760,38 @@ test('a changed cover keeps the decoded one shown until its replacement has deco
   assert.equal(replacement.closest('.track-modal-cover-visual').classList.contains('is-loading'), false);
 });
 
-test('a changed cover already decoded on the page replaces the shown one at once', async () => {
+test('a changed cover already decoded on the page replaces the shown one once its element decodes, with no second load', async () => {
   const { context, cover, image, loaderCalls, showCover } = await openDecodedTrackModalCover();
   const picked = new URL('/cover/picked-cover?size=480&v=fixture', 'http://127.0.0.1:4173/').href;
   context.document.images.push(Object.assign(context.document.createElement('img'), {
     currentSrc: picked, complete: true, naturalWidth: 480,
   }));
+  const decoded = createDeferred();
+  const decoding = [];
+  TrackModalTestImage.prototype.decode = function decode() {
+    decoding.push(this);
+    return decoded.promise;
+  };
+  try {
+    showCover('picked-cover');
+    await flushTrackModalCoverWork();
+    // The new element's src completes only in a later task: until it decodes, the shown cover stays.
+    assertDecodedCoverStillShown(cover, image);
+    assert.equal(decoding.length, 1);
 
-  showCover('picked-cover');
-
-  const shown = cover.querySelector('img');
-  assert.notEqual(shown, image, 'the picked cover must not wait behind an off-page load');
-  assert.equal(shown.isConnected, true);
-  assert.equal(shown.getAttribute('data-production-cover-src'), '/cover/picked-cover?size=480&v=fixture');
-  assert.equal(shown.getAttribute('src'), '/cover/picked-cover?size=480&v=fixture');
-  assert.equal(loaderCalls.length, 1, 'an already decoded cover needs no second load');
+    Object.assign(decoding[0], { complete: true, naturalWidth: 480 });
+    decoded.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    const shown = cover.querySelector('img');
+    assert.equal(shown, decoding[0]);
+    assert.equal(shown.isConnected, true);
+    assert.equal(shown.getAttribute('data-production-cover-src'), '/cover/picked-cover?size=480&v=fixture');
+    assert.equal(shown.getAttribute('src'), '/cover/picked-cover?size=480&v=fixture');
+    assert.equal(shown.closest('.track-modal-cover-visual').classList.contains('is-loading'), false);
+    assert.equal(loaderCalls.length, 1, 'an already decoded cover needs no second load');
+  } finally {
+    delete TrackModalTestImage.prototype.decode;
+  }
 });
 
 test('only the last of several cover changes replaces the decoded cover', async () => {

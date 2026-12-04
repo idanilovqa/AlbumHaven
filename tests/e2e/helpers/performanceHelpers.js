@@ -13,21 +13,107 @@ const POSTGRES_LIBRARY_BROWSE_FALLBACK_MARKER_FIELDS = [
   'cache_source',
 ];
 
-export async function collectJsonResponsesDuringAction(page, matchesResponse, action) {
-  const responseJsonPromises = [];
-  const collectResponse = (response) => {
-    if (matchesResponse(response)) {
-      responseJsonPromises.push(response.json());
-    }
+// The JSON of every matching request the page sends during the action. Keyed by request: the page can render
+// a response before Playwright delivers its 'response' event, so a response listener removed when the action
+// ends missed a read the UI had already shown (FTC-UTIL-RULES-002P, PR Gates 47230804033).
+export async function collectJsonResponsesDuringAction(page, matchesRequest, action) {
+  const requests = [];
+  const collectRequest = (request) => {
+    if (matchesRequest(request)) requests.push(request);
   };
 
-  page.on('response', collectResponse);
+  page.on('request', collectRequest);
   try {
     await action();
   } finally {
-    page.off('response', collectResponse);
+    page.off('request', collectRequest);
   }
-  return Promise.all(responseJsonPromises);
+  return Promise.all(requests.map(async (request) => (await request.response())?.json()));
+}
+
+/**
+ * Where an interaction's time went, read only when it was over budget: each request it sent (server
+ * wait = response start minus request start), the browser's long tasks and long animation frames
+ * (script, style and layout, render), and the page's own `album-haven:` phase marks, all in
+ * milliseconds from the start. Observes only; nothing is intercepted.
+ */
+export async function observeInteractionBreakdown(page) {
+  const startedAt = Date.now();
+  const requests = [];
+  const record = (request, failure = '') => {
+    const timing = request.timing();
+    const url = new URL(request.url());
+    requests.push({
+      method: request.method(),
+      path: `${url.pathname}${url.search}`.slice(0, 160),
+      type: request.resourceType(),
+      startMs: Math.round(timing.startTime - startedAt),
+      serverWaitMs: timing.responseStart >= 0 && timing.requestStart >= 0
+        ? Math.round(timing.responseStart - timing.requestStart) : null,
+      endMs: timing.responseEnd >= 0 ? Math.round(timing.startTime - startedAt + timing.responseEnd) : null,
+      ...(failure ? { failure } : {}),
+    });
+  };
+  const onFinished = (request) => record(request);
+  const onFailed = (request) => record(request, request.failure()?.errorText || 'failed');
+  page.on('requestfinished', onFinished);
+  page.on('requestfailed', onFailed);
+  // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
+  const browser = await page.evaluateHandle(() => {
+    const observe = (type, sink) => {
+      if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes(type)) return null;
+      const observer = new PerformanceObserver((list) => sink.push(...list.getEntries()));
+      observer.observe({ type, buffered: false });
+      return observer;
+    };
+    const tasks = [];
+    const frames = [];
+    return {
+      tasks,
+      frames,
+      taskObserver: observe('longtask', tasks),
+      frameObserver: observe('long-animation-frame', frames),
+      startedAt: performance.now(),
+    };
+  });
+  return {
+    async stop() {
+      page.off('requestfinished', onFinished);
+      page.off('requestfailed', onFailed);
+      try {
+        // parity-check: allow-read-only-measurement-evaluate -- read and release only this breakdown's observers
+        const timeline = await browser.evaluate((sample) => {
+          const since = (time) => Math.round(time - sample.startedAt);
+          const tasks = [...sample.tasks, ...(sample.taskObserver?.takeRecords() || [])];
+          const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
+          sample.taskObserver?.disconnect();
+          sample.frameObserver?.disconnect();
+          return {
+            durationMs: since(performance.now()),
+            longTasks: tasks.map((task) => ({ startMs: since(task.startTime), durationMs: Math.round(task.duration) })),
+            longFrames: frames.sort((a, b) => b.duration - a.duration).slice(0, 5).map((frame) => ({
+              startMs: since(frame.startTime),
+              durationMs: Math.round(frame.duration),
+              blockingMs: Math.round(frame.blockingDuration || 0),
+              styleAndLayoutMs: frame.styleAndLayoutStart
+                ? Math.round(frame.startTime + frame.duration - frame.styleAndLayoutStart) : 0,
+              renderMs: frame.renderStart ? Math.round(frame.startTime + frame.duration - frame.renderStart) : 0,
+              scripts: [...(frame.scripts || [])].sort((a, b) => b.duration - a.duration).slice(0, 3).map((script) => (
+                `${Math.round(script.duration)} ms ${script.invokerType} ${script.invoker} `
+                + `${script.sourceFunctionName || '(anonymous)'} ${String(script.sourceURL || '').split('/').pop()}`
+              )),
+            })),
+            marks: performance.getEntriesByType('mark')
+              .filter((mark) => mark.name.startsWith('album-haven:') && mark.startTime >= sample.startedAt)
+              .map((mark) => ({ name: mark.name, atMs: since(mark.startTime) })),
+          };
+        });
+        return { ...timeline, requests: requests.sort((a, b) => a.startMs - b.startMs) };
+      } finally {
+        await browser.dispose();
+      }
+    },
+  };
 }
 
 export async function collectResponseTrafficDuringAction(page, matchesResource, action) {
@@ -115,7 +201,7 @@ export function expectAtLeastOnePostgresLibraryBrowseTelemetryPayload(payloads, 
   return authoritativePayload;
 }
 
-async function collectGarbage(cdpSession) {
+export async function collectGarbage(cdpSession) {
   if (!cdpSession) return;
   await cdpSession.send('HeapProfiler.enable');
   await cdpSession.send('HeapProfiler.collectGarbage');
@@ -225,7 +311,12 @@ export async function measureActionTime(action, readyCheck = null) {
   return Date.now() - startedAt;
 }
 
-export async function measureInteractionToPaint(page, action, readyCheck = null) {
+/**
+ * Times `action` to `readyCheck` plus two paints. `settle`, when given, is awaited after that time is taken and
+ * the main-thread observation runs on until it holds, so work the page finishes after it is ready (rows a long
+ * list adds over later frames) still counts against the freeze guard without counting toward the time.
+ */
+export async function measureInteractionToPaint(page, action, readyCheck = null, { settle = null } = {}) {
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
   const measurement = await page.evaluateHandle(() => {
     const samples = [];
@@ -252,8 +343,16 @@ export async function measureInteractionToPaint(page, action, readyCheck = null)
   try {
     await action();
     if (readyCheck) await readyCheck();
+    let durationMs = null;
+    if (settle) {
+      // parity-check: allow-read-only-measurement-evaluate -- take the ready time after two paint opportunities
+      durationMs = await measurement.evaluate(sample => new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - sample.startedAt)));
+      }));
+      await settle();
+    }
     // parity-check: allow-read-only-measurement-evaluate -- finish timing after two paint opportunities
-    return await measurement.evaluate(sample => new Promise((resolve) => {
+    return await measurement.evaluate((sample, readyMs) => new Promise((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const longTasks = [
           ...sample.samples,
@@ -261,7 +360,7 @@ export async function measureInteractionToPaint(page, action, readyCheck = null)
         ];
         const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
         resolve({
-          durationMs: performance.now() - sample.startedAt,
+          durationMs: readyMs ?? performance.now() - sample.startedAt,
           longTaskCount: longTasks.length,
           maxLongTaskMs: Math.max(0, ...longTasks),
           longFrames: frames
@@ -279,7 +378,7 @@ export async function measureInteractionToPaint(page, action, readyCheck = null)
             })),
         });
       }));
-    }));
+    }), durationMs);
   } finally {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- release only this measurement's observer

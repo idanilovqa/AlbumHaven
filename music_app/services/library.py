@@ -1,15 +1,20 @@
 from __future__ import annotations
 from collections import Counter
+from collections.abc import Iterable
 from copy import deepcopy
 from difflib import SequenceMatcher
 from pathlib import Path
 import re
 import os
-import time
 import unicodedata
 from music_app.models.library import Album, Track
+from music_app.services import foreground_requests
 from music_app.services.move_planner import build_move_availability_payload
-from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
+from music_app.services.library_roots import (
+    build_root_provenance_payload,
+    open_directory_ref,
+    summarize_root_provenance_payloads,
+)
 from music_app.services.client_surfaces import resolve_client_surface_class
 from music_app.services.album_note_read_seams import (
     build_album_note_payload,
@@ -118,6 +123,39 @@ def _is_collaboration_variant(value: object, base: object) -> bool:
 
 def _normalize_display_artist_name(value: object) -> str:
     return repair_display_text(str(value or "")) or str(value or "")
+
+
+# Owner, 2026-12-01: an album is a split when its tracks, in disc and track order, form two consecutive
+# blocks of one artist each, and each block holds at least this share of the album's tracks ("half or so")
+# and at least two tracks (a two-track single by two artists is no split release).
+SPLIT_RELEASE_MIN_BLOCK_SHARE = 0.4
+SPLIT_RELEASE_MIN_BLOCK_TRACKS = 2
+
+
+def split_release_artists(ordered_track_artists: Iterable[object]) -> tuple[str, str] | None:
+    """The two artists of a split release, in track order, or None.
+
+    ``ordered_track_artists`` is the album's track artists in disc and track order (one artist per track;
+    a track with no single artist, a third artist, interleaved blocks or a block under
+    ``SPLIT_RELEASE_MIN_BLOCK_SHARE`` of the tracks makes the album no split)."""
+    keys: list[str] = []
+    names: dict[str, str] = {}
+    for value in ordered_track_artists:
+        name = _normalize_display_artist_name(value).strip()
+        key = _normalize_artist_key(name)
+        if not key or _is_various_artist(name):
+            return None
+        names.setdefault(key, name)
+        keys.append(key)
+    if len(names) != 2:
+        return None
+    boundary = next(index for index, key in enumerate(keys) if key != keys[0])
+    if any(key == keys[0] for key in keys[boundary:]):
+        return None  # the artists interleave
+    smaller_block = min(boundary, len(keys) - boundary)
+    if smaller_block < max(SPLIT_RELEASE_MIN_BLOCK_TRACKS, SPLIT_RELEASE_MIN_BLOCK_SHARE * len(keys)):
+        return None
+    return names[keys[0]], names[keys[boundary]]
 
 
 def split_album_artist_members(value: object) -> list[str]:
@@ -536,10 +574,13 @@ def _album_bucket_metadata(album_name: object, edition: object) -> tuple[str, st
 
 def _contextual_album_containers(
     rows: list[tuple[object, object, object, object]],
+    *,
+    cooperative: bool = False,
 ) -> list[str]:
     containers: list[str] = []
     containers_by_literal_parent: dict[tuple[bool, str], str] = {}
-    for path, _disc, _album, _edition in rows:
+    for count, (path, _disc, _album, _edition) in enumerate(rows, start=1):
+        _cooperative_album_build_yield(count, enabled=cooperative)
         raw_path = str(path)
         separator_index = max(raw_path.rfind("/"), raw_path.rfind("\\"))
         literal_parent = (
@@ -556,6 +597,7 @@ def _contextual_album_containers(
     parent_paths: dict[tuple[str, str, str], str] = {}
 
     for index, (path_value, disc_number, album_name, edition) in enumerate(rows):
+        _cooperative_album_build_yield(index + 1, enabled=cooperative)
         raw_path = str(path_value or "").strip()
         if not raw_path:
             continue
@@ -650,17 +692,13 @@ def _build_album_detail_track_payloads(
     tracks = album.tracks
     sources = get_album_duplicate_sources(album)
     if sources:
-        track_containers = _contextual_album_containers([
-            (track.path, track.disc_number, track.album, track.edition)
-            for track in tracks
-        ])
-        own_folders = {os.path.normcase(container) for container in track_containers}
-        folder = next(os.path.normcase(source["folder_path"]) for source in sources if os.path.normcase(source["folder_path"]) in own_folders)
-        tracks = [
-            track
-            for track, container in zip(tracks, track_containers)
-            if os.path.normcase(container) == folder
-        ]
+        # The first copy holding this album's tracks; copies of one folder differ by file, not folder.
+        own_paths = {os.path.normcase(str(track.path)) for track in tracks}
+        source_paths = next(
+            paths for source in sources
+            if (paths := {os.path.normcase(str(track["path"])) for track in source["tracks"]}) & own_paths
+        )
+        tracks = [track for track in tracks if os.path.normcase(str(track.path)) in source_paths]
     track_payloads = [_track_to_dict(track) for track in tracks]
     track_rows = build_track_rows(
         tracks,
@@ -796,12 +834,13 @@ def _album_tag_rating_source(tag_album_rating: object) -> str | None:
     return "file_tag" if _album_tag_rating(tag_album_rating) is not None else None
 
 
-def _preview_open_directory_paths(album: Album) -> list[str]:
-    cached_paths = getattr(album, "_cached_preview_open_directory_paths", None)
-    if isinstance(cached_paths, list):
-        return list(cached_paths)
+def _preview_open_directory_refs(album: Album) -> list[str]:
+    """The album's folders as `open_directory_ref` values (a track in each, and how far up)."""
+    cached_refs = getattr(album, "_cached_preview_open_directory_refs", None)
+    if isinstance(cached_refs, list):
+        return list(cached_refs)
 
-    paths: list[str] = []
+    refs: list[str] = []
     seen: set[str] = set()
     tracks = list(getattr(album, "tracks", []) or [])
     directories = _contextual_album_containers([
@@ -813,15 +852,17 @@ def _preview_open_directory_paths(album: Album) -> list[str]:
         )
         for track in tracks
     ])
-    for directory in directories:
+    for track, directory in zip(tracks, directories):
         directory_key = directory.casefold()
         if not directory or directory_key in seen:
             continue
-        seen.add(directory_key)
-        paths.append(directory)
+        reference = open_directory_ref(getattr(track, "path", None), directory)
+        if reference:
+            seen.add(directory_key)
+            refs.append(reference)
 
-    setattr(album, "_cached_preview_open_directory_paths", list(paths))
-    return paths
+    setattr(album, "_cached_preview_open_directory_refs", list(refs))
+    return refs
 
 
 def _album_payload_signature_core(
@@ -879,7 +920,7 @@ def _album_preview_payload_signature(
             viewer_opinion_preferences=viewer_opinion_preferences,
         ),
         len(getattr(album, "tracks", []) or []),
-        tuple(_preview_open_directory_paths(album)),
+        tuple(_preview_open_directory_refs(album)),
         include_album_note_seams,
         _freeze_payload_signature(album_note_payload),
         _freeze_payload_signature(visible_album_notes_payload),
@@ -1127,7 +1168,7 @@ def _normalize_album_preview_payload(
     payload: dict[str, object],
     *,
     track_count: int,
-    open_directory_paths: list[str],
+    open_directory_ref: list[str],
 ) -> dict[str, object]:
     album_key = str(payload.get("key") or "").strip()
     payload["album_artist"] = _album_artist_display_value(payload.get("album_artist"))
@@ -1141,7 +1182,7 @@ def _normalize_album_preview_payload(
     payload.setdefault("has_duplicate_files", False)
     payload.setdefault("duplicate_sources", [])
     payload.setdefault("tracks", [])
-    payload.setdefault("open_directory_paths", list(open_directory_paths))
+    payload.setdefault("open_directory_ref", list(open_directory_ref))
     payload["album_preference"] = normalize_album_preference_overlay(payload.get("album_preference"))
     payload["top_viewer_overlay"] = normalize_top_viewer_overlay(payload.get("top_viewer_overlay"))
     payload.setdefault("tag_album_rating", _album_tag_rating(payload.get("album_rating")))
@@ -1199,7 +1240,7 @@ def album_preview_to_dict(
         payload = _normalize_album_preview_payload(
             payload,
             track_count=len(payload.get("tracks") or []),
-            open_directory_paths=list(payload.get("open_directory_paths") or []),
+            open_directory_ref=list(payload.get("open_directory_ref") or []),
         )
         payload = _apply_album_display_metadata_if_present(payload, payload)
         if public_safe:
@@ -1244,7 +1285,7 @@ def album_preview_to_dict(
     payload = _normalize_album_preview_payload(
         payload,
         track_count=len(getattr(album, "tracks", []) or []),
-        open_directory_paths=_preview_open_directory_paths(album),
+        open_directory_ref=_preview_open_directory_refs(album),
     )
     payload = _apply_album_display_metadata_if_present(payload, album)
     payload = _apply_album_note_seams(
@@ -1273,31 +1314,99 @@ def get_album_duplicate_sources(album: Album) -> list[dict[str, object]]:
     if isinstance(cached_sources, list):
         return cached_sources
 
-    ordered_groups = _ordered_album_duplicate_track_groups(getattr(album, "tracks", []) or [])
-    if not ordered_groups:
-        setattr(album, "_cached_duplicate_sources", [])
-        return []
-
-    duplicate_sources: list[dict[str, object]] = []
-    for index, (folder_path, tracks) in enumerate(ordered_groups, start=1):
-        duplicate_sources.append(
-            _build_album_duplicate_source_payload(
-                index=index - 1,
-                folder_path=folder_path,
-                tracks=tracks,
-            )
-        )
-
+    duplicate_sources = _build_duplicate_source_payloads(
+        _ordered_album_duplicate_track_groups(getattr(album, "tracks", []) or [])
+    )
     setattr(album, "_cached_duplicate_sources", duplicate_sources)
     return duplicate_sources
 
 
+# Owner, 2026-12-01 (FEAT-DUP-004 option A, widened the same day): in one album folder, two or more files
+# at the same disc, track number and title whose durations agree within this tolerance are copies of one
+# track, in any format and in any number. Each format is one copy (one Album Details "Files N · FORMAT" tab);
+# several files of one format at one position belong to that format's copies in file-name order.
+COPY_DURATION_TOLERANCE_SECONDS = 2
+# An unnumbered file (or one titled as its album) whose duration equals a copy's total, within one tolerance
+# per track, is that copy's whole-disc image (CUE virtual tracks are a follow-on feature: it stays one row).
+CUE_IMAGE_COPY_LABEL = "CUE image"
+
+
+def _copy_seconds(track: Track) -> int:
+    return safe_int(getattr(track, "duration_seconds", None)) or 0
+
+
+def _copy_position(track: Track) -> tuple[int, int, str] | None:
+    track_number = safe_int(getattr(track, "track_number", None))
+    title = _normalized_duplicate_card_text(getattr(track, "title", None))
+    if track_number is None or not title:
+        return None
+    return (safe_int(getattr(track, "disc_number", None)) or 1, track_number, title)
+
+
+def _copy_format(track: Track) -> str:
+    return os.path.splitext(str(track.path))[1].lstrip(".").upper()
+
+
+def _copy_file_name_order(track: Track) -> tuple[str, str]:
+    name = os.path.basename(str(track.path))
+    return (name.casefold(), name)
+
+
+def _same_folder_copy_groups(folder: str, tracks: list[Track]) -> list[tuple[str, list[Track], str]]:
+    """The copies one album folder holds (folder, tracks, copy label), or [] when it holds none.
+
+    Copies are ordered by format name, then by copy order within a format; whole-disc images come last.
+    Reads only the album's own tracks."""
+    album_title = _normalized_duplicate_card_text(getattr(tracks[0], "album", None))
+    by_position: dict[tuple[int, int, str], list[Track]] = {}
+    unplaced: list[Track] = []
+    image_candidates: list[Track] = []
+    for track in tracks:
+        position = _copy_position(track)
+        (by_position.setdefault(position, []) if position else unplaced).append(track)
+        if _copy_seconds(track) and (position is None or position[2] == album_title):
+            image_candidates.append(track)
+    has_copies = any(
+        abs(_copy_seconds(left) - _copy_seconds(right)) <= COPY_DURATION_TOLERANCE_SECONDS
+        for copies in by_position.values()
+        for index, left in enumerate(copies)
+        for right in copies[index + 1:]
+    )
+    if not has_copies and not image_candidates:
+        return []
+    # Copy (format, n): the n-th file of that format at each position, in file-name order.
+    slots: dict[tuple[str, int], list[Track]] = {}
+    for position_tracks in [*by_position.values(), *([track] for track in unplaced)]:
+        ranks: Counter[str] = Counter()
+        for track in sorted(position_tracks, key=_copy_file_name_order):
+            copy_format = _copy_format(track)
+            slots.setdefault((copy_format, ranks[copy_format]), []).append(track)
+            ranks[copy_format] += 1
+    images = sorted((
+        track for track in image_candidates
+        if any(
+            len(rest := [other for other in copy if other is not track]) >= 2
+            and abs(_copy_seconds(track) - sum(map(_copy_seconds, rest))) <= COPY_DURATION_TOLERANCE_SECONDS * len(rest)
+            for copy in slots.values()
+        )
+    ), key=_copy_file_name_order)
+    if not has_copies and not images:
+        return []
+    groups = [
+        (folder, copy_tracks, copy_format)
+        for (copy_format, _rank), slot_tracks in sorted(slots.items())
+        if (copy_tracks := [track for track in slot_tracks if not any(track is image for image in images)])
+    ]
+    groups.extend((folder, [image], CUE_IMAGE_COPY_LABEL) for image in images)
+    return groups if len(groups) > 1 else []
+
+
 def _ordered_album_duplicate_track_groups(
     tracks: list[Track],
-) -> list[tuple[str, list[Track]]]:
+) -> list[tuple[str, list[Track], str | None]]:
     ordered_groups = _ordered_album_track_groups(tracks)
     if len(ordered_groups) <= 1:
-        return []
+        return _same_folder_copy_groups(*ordered_groups[0]) if ordered_groups else []
     identities = [_duplicate_album_identity(group) for _, group in ordered_groups]
     qualifying_indexes = {
         index
@@ -1317,7 +1426,7 @@ def _ordered_album_duplicate_track_groups(
             if other_index != index
         ):
             qualifying_indexes.add(index)
-    return [group for index, group in enumerate(ordered_groups) if index in qualifying_indexes]
+    return [(*group, None) for index, group in enumerate(ordered_groups) if index in qualifying_indexes]
 
 
 def _ordered_album_track_groups(tracks: list[Track]) -> list[tuple[str, list[Track]]]:
@@ -1496,7 +1605,7 @@ def _equivalent_duplicate_track_groups(left: list[Track], right: list[Track]) ->
     return _duplicate_card_track_signature(left) == _duplicate_card_track_signature(right) is not None
 
 
-def _collapse_equivalent_duplicate_album_cards(albums: list[Album]) -> list[Album]:
+def _collapse_equivalent_duplicate_album_cards(albums: list[Album], *, cooperative: bool = False) -> list[Album]:
     collapsed: list[Album] = []
     candidates: dict[
         tuple[object, ...],
@@ -1511,7 +1620,8 @@ def _collapse_equivalent_duplicate_album_cards(albums: list[Album]) -> list[Albu
             ]
         ],
     ] = {}
-    for album in albums:
+    for count, album in enumerate(albums, start=1):
+        _cooperative_album_build_yield(count, enabled=cooperative)
         identity = _duplicate_card_album_identity(album)
         signature = _duplicate_card_track_signature(album.tracks)
         if identity is None or signature is None:
@@ -1596,7 +1706,7 @@ def _collapse_equivalent_duplicate_album_cards(albums: list[Album]) -> list[Albu
         ))
         source_groups = _ordered_album_track_groups(source_tracks)
         canonical._cached_duplicate_sources = (
-            _build_duplicate_source_payloads(source_groups)
+            _build_duplicate_source_payloads([(*group, None) for group in source_groups])
             if len(source_groups) > 1
             else []
         )
@@ -1652,12 +1762,14 @@ def _link_duplicate_album_sources(
     albums: list[Album],
     *,
     defer_source_payloads: bool = False,
+    cooperative: bool = False,
 ) -> list[dict[str, object]]:
     """Link physical copies across edition records without changing their queues."""
     containers: dict[str, dict[str, Track]] = {}
     folder_paths: dict[str, str] = {}
     album_folder_keys: list[list[str]] = []
-    for album in albums:
+    for count, album in enumerate(albums, start=1):
+        _cooperative_album_build_yield(count, enabled=cooperative)
         folder_keys: list[str] = []
         album_containers = _contextual_album_containers([
             (track.path, track.disc_number, track.album, track.edition)
@@ -1671,7 +1783,8 @@ def _link_duplicate_album_sources(
         album_folder_keys.append(folder_keys)
     identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
     folder_identities = {}
-    for folder, tracks_by_path in containers.items():
+    for count, (folder, tracks_by_path) in enumerate(containers.items(), start=1):
+        _cooperative_album_build_yield(count, enabled=cooperative)
         tracks = list(tracks_by_path.values())
         identity = _duplicate_album_identity(tracks)
         folder_identities[folder] = identity
@@ -1720,7 +1833,8 @@ def _link_duplicate_album_sources(
         ]
 
     contexts: list[dict[str, object]] = []
-    for album, folder_keys in zip(albums, album_folder_keys):
+    for count, (album, folder_keys) in enumerate(zip(albums, album_folder_keys), start=1):
+        _cooperative_album_build_yield(count, enabled=cooperative)
         own_identities = {folder_identities[key] for key in folder_keys if key in duplicate_folders}
         duplicate_identities = tuple(sorted(own_identities.intersection(duplicate_groups_by_identity)))
         source_track_groups = [
@@ -1747,9 +1861,9 @@ def _link_duplicate_album_sources(
 
             contexts.append({
                 "has_duplicate_files": bool(duplicate_identities or fallback_groups),
-                "linked_tracks": linked_tracks or [track for _, tracks in fallback_groups for track in tracks],
+                "linked_tracks": linked_tracks or [track for _, tracks, _ in fallback_groups for track in tracks],
                 "materialize_sources": deferred_materializer,
-                "source_track_groups": source_track_groups or [tracks for _, tracks in fallback_groups],
+                "source_track_groups": source_track_groups or [tracks for _, tracks, _ in fallback_groups],
             })
         else:
             album._cached_duplicate_sources = (
@@ -1761,15 +1875,16 @@ def _link_duplicate_album_sources(
 
 
 def _build_duplicate_source_payloads(
-    groups: list[tuple[str, list[Track]]],
+    groups: list[tuple[str, list[Track], str | None]],
 ) -> list[dict[str, object]]:
     return [
         _build_album_duplicate_source_payload(
             index=index,
             folder_path=folder,
             tracks=tracks,
+            copy_format=copy_format,
         )
-        for index, (folder, tracks) in enumerate(groups)
+        for index, (folder, tracks, copy_format) in enumerate(groups)
     ]
 
 
@@ -1778,6 +1893,7 @@ def _build_album_duplicate_source_payload(
     index: int,
     folder_path: str,
     tracks: list[Track],
+    copy_format: str | None = None,
 ) -> dict[str, object]:
     sorted_tracks = sorted(tracks, key=lambda track: (
         safe_int(getattr(track, "disc_number", None)) or 999,
@@ -1795,6 +1911,8 @@ def _build_album_duplicate_source_payload(
         "total_duration_seconds": total_duration_seconds,
         "total_duration_display": format_duration(total_duration_seconds),
         "tracks": [_track_to_dict(track) for track in sorted_tracks],
+        # One of the copies a single folder holds (FLAC, MP3, CUE image): its Album Details tab names it.
+        **({"copy_format": copy_format} if copy_format else {}),
     }
 
 
@@ -1836,21 +1954,21 @@ _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL = 250
 
 
 def _cooperative_album_build_yield(processed: int, *, enabled: bool) -> None:
-    if enabled and processed > 0 and processed % _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL == 0:
-        time.sleep(0)
+    if enabled:
+        foreground_requests.pause_every(processed, _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL)
 
 
 def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separate_release_keys: set[str] | None = None) -> list[Album]:
     from music_app.services.album_local_membership import rejected_local_album_paths
 
-    rejected_paths = rejected_local_album_paths(file_cache.values())
+    cooperative_yields_enabled = len(file_cache) >= _COOPERATIVE_ALBUM_BUILD_MIN_ENTRIES
+    rejected_paths = rejected_local_album_paths(file_cache.values(), cooperative=cooperative_yields_enabled)
     separate_release_keys = separate_release_keys or set()
     albums: dict[str, Album] = {}
     grouped_entries: dict[tuple[str, str, str], list[dict[str, object]]] = {}
     display_text_cache: dict[str, str] = {}
     path_cache: dict[str, Path] = {}
     root_provenance_cache: dict[tuple[str | None, str | None], dict[str, object]] = {}
-    cooperative_yields_enabled = len(file_cache) >= _COOPERATIVE_ALBUM_BUILD_MIN_ENTRIES
 
     def cached_display_text(value: object) -> str:
         raw_value = str(value or "")
@@ -1894,8 +2012,9 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
     album_containers = _contextual_album_containers([
         (entry.get("path"), entry.get("disc_number"), entry.get("album"), entry.get("edition"))
         for entry in groupable_entries
-    ])
-    for entry, album_container in zip(groupable_entries, album_containers):
+    ], cooperative=cooperative_yields_enabled)
+    for count, (entry, album_container) in enumerate(zip(groupable_entries, album_containers), start=1):
+        _cooperative_album_build_yield(count, enabled=cooperative_yields_enabled)
         grouped_entries.setdefault(
             _shared_album_bucket_key(entry, album_container),
             [],
@@ -1917,7 +2036,8 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
     ] = []
     release_years_by_base_key: dict[str, set[int]] = {}
     conflicting_year_release_keys: set[str] = set()
-    for bucket_entries in grouped_entries.values():
+    for count, bucket_entries in enumerate(grouped_entries.values(), start=1):
+        _cooperative_album_build_yield(count, enabled=cooperative_yields_enabled)
         is_compilation, display_album_artist, member_artists = _classify_album_artists(bucket_entries)
         identity_album_artist = display_album_artist
         raw_album_artist_values = [
@@ -2155,8 +2275,8 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
             t.title.lower(),
         ))
         _cooperative_album_build_yield(finalization_count, enabled=cooperative_yields_enabled)
-    _link_duplicate_album_sources(album_list)
-    album_list = _collapse_equivalent_duplicate_album_cards(album_list)
+    _link_duplicate_album_sources(album_list, cooperative=cooperative_yields_enabled)
+    album_list = _collapse_equivalent_duplicate_album_cards(album_list, cooperative=cooperative_yields_enabled)
     album_list.sort(key=album_sort_key)
     return album_list
 

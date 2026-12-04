@@ -1,7 +1,9 @@
 """An automatic job never writes a file that is another album's user choice (main cover or local second artbox),
 whether the art differs or is the same and whoever owns the job's album. It suggests instead.
 A file only the job's own album selected keeps the same-art, legacy and backup rules, in a folder of that album alone.
-A folder of two albums refuses every automatic write first (mixed_album_folder), so each refusal names its rule.
+A folder of two identified albums is left out of the automatic cover lookup (owner, 2026-12-02): no job, no search,
+no suggestion and no write. A job that still spans such a folder (entries without album ids) is refused at its write
+(mixed_album_folder), so each refusal names its rule.
 
 An automatic cover job of album B shares a file with album A, whose user selects it before the job, during the job
 before its publication lock, or between that lock and its commit (option C: the user's bytes win).
@@ -28,6 +30,8 @@ REFUSED_BY = {
     "cd_subfolder": "mixed_album_folder",
     "one_album_folder": "automatic_write_blocked_by_user_selection",
 }
+# B's folder also holds identified tracks of A, so the planner leaves it out of the automatic lookup.
+SKIPPED_BY_THE_PLANNER = {"same_folder", "cd_subfolder"}
 
 
 class _Logger:
@@ -104,7 +108,8 @@ def shared(watcher_repair_inventory, request):
     from music_app.services.library import build_albums_from_file_cache
 
     return _Shared(
-        refused_by=REFUSED_BY[layout], setup_url=fixture.setup_url, config=config, target=target, chosen_bytes=chosen_bytes,
+        refused_by=REFUSED_BY[layout], skipped=layout in SKIPPED_BY_THE_PLANNER,
+        setup_url=fixture.setup_url, config=config, target=target, chosen_bytes=chosen_bytes,
         a=albums["Chosen Album"], b=albums["Other Album"], paths_a=paths_a, paths_b=paths_b,
         state={"file_cache": entries, "albums": build_albums_from_file_cache(entries, set()),
                "cover_generation": 0, "scan_generation": 0},
@@ -234,8 +239,21 @@ def _run_job(shared, monkeypatch, *, art="different", at_guard=None, under_lock=
     shared.state["file_cache"].update(cover_pass_file_cache_snapshot(entries, shared.config))
     # The run saves its cache after every job and before it publishes to the runtime.
     cache = SimpleNamespace(get=lambda _key: None, set=lambda *_args: None, save=before_publish)
-    planned = build_cover_refresh_jobs(shared.state["file_cache"], cover_cache=cache)
+    planner_log = []
+    planned = build_cover_refresh_jobs(
+        shared.state["file_cache"], logger=SimpleNamespace(verbose=lambda *args: planner_log.append(args)),
+    )
     jobs = [job for job in planned if set(job["track_paths"]) & shared.paths_b]
+    if shared.skipped and not merged:
+        assert not [job for job in planned if Path(job["folder"]) == shared.target.parent], (
+            "a folder of two albums was queued for the automatic cover lookup")
+        reasons = {(sample["folder"], sample["reason"])
+                   for *_counts, samples in planner_log for sample in samples if sample["album"] == "Other Album"}
+        assert reasons == {(str(shared.target.parent), "mixed_album_folder")}, "B was left out for another reason"
+        if at_guard:
+            at_guard()  # the user saves while the pass runs; nothing of this pass touches the folder
+        assert not searched and not guarded, "a skipped folder was searched"
+        return None
     assert len(jobs) == 1, "album B's job was not planned, so this proves nothing"
     if merged:
         assert set(jobs[0]["track_paths"]) >= shared.paths_b | {min(shared.paths_a)}, "the entries did not merge"
@@ -270,6 +288,10 @@ def _improvements(shared):
 
 
 def _assert_refused_and_suggested(shared, result):
+    if shared.skipped:  # left out of the lookup: nothing searched, so nothing to suggest
+        assert result is None
+        assert _improvements(shared) is None, "a folder left out of the lookup got a suggestion"
+        return
     detail = result["job_results"][0]
     assert result["downloaded"] == 0
     assert result["failed"] == 0, "a refusal is not a failed job"
@@ -859,16 +881,9 @@ def test_live_the_automatic_write_stamp_reaches_no_client_payload(shared, monkey
     assert leaks == [], "the stamp reached a client"
 
 
-class _LaterPickReplaced(Exception):
-    pass
-
-
-@pytest.mark.xfail(
-    strict=True, raises=_LaterPickReplaced,
-    reason="Known limit of C: slice 3 of the cover-save build makes the later accepted pick win",
-)
 @pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)
 def test_live_a_third_albums_later_pick_of_the_automatic_write_is_never_replaced(shared, monkeypatch):
+    """Newest accepted save wins (0322): A's waiting save was accepted before the third album's pick of the file."""
     from music_app.services import user_cover_choice
 
     with isolatedPostgres._connect(shared.setup_url) as connection:
@@ -880,6 +895,8 @@ def test_live_a_third_albums_later_pick_of_the_automatic_write_is_never_replaced
         ).fetchone())
         connection.commit()
     picker = _Shared(**{**vars(shared), "a": third, "paths_a": shared.paths_b})
+    album, artbox = _album_row(shared, shared.a), _artbox_row(shared)
+    root_cover = shared.target.parent.parent / "cover.jpg"
     read, newer, picks = user_cover_choice.read_chosen_image, _jpeg("newer", 600), []
 
     def read_then_a_later_pick(connect, path):
@@ -891,9 +908,151 @@ def test_live_a_third_albums_later_pick_of_the_automatic_write_is_never_replaced
         return chosen
 
     monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_a_later_pick)
-    _select_main(shared, monkeypatch)
+    saved = [_select_main(shared, monkeypatch)]
 
-    if picks != [200]:
-        pytest.fail("the later pick was not saved, so this proves nothing")  # not the expected failure
-    if shared.target.read_bytes() != newer:
-        raise _LaterPickReplaced("the waiting save replaced a later accepted pick")
+    assert picks == [200], "the later pick was not saved, so this proves nothing"
+    kept = shared.target.read_bytes() == newer
+    assert kept, "the waiting save replaced a later accepted pick"
+    _assert_failed_readably_and_wrote_nothing(shared, saved, album, artbox, newer, root_cover)
+    assert dict(_artbox_row(picker, who="a")) == {"source_kind": "local", "cover_path": str(shared.target.resolve())}
+
+
+def _image(shared, name, art, edge):
+    """An image in A's first disc folder, inside A's album root."""
+    path = Path(min(shared.paths_a)).parent / name
+    data = _jpeg(art, edge)
+    path.write_bytes(data)
+    return path, data
+
+
+@pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)
+def test_live_a_delayed_older_save_never_replaces_the_albums_newer_save(shared, monkeypatch):
+    """The user picks X, then Y; X's save waited and finishes last. The album keeps Y, and X fails readably."""
+    from music_app.services import user_cover_choice
+
+    older, older_bytes = _image(shared, "older.jpg", "different", 500)
+    newest, newest_bytes = _image(shared, "newest.jpg", "newer", 500)
+    root_cover = shared.target.parent.parent / "cover.jpg"
+    read, newer_saves = user_cover_choice.read_chosen_image, []
+
+    def read_then_the_newer_save(connect, path):
+        chosen = read(connect, path)  # X is accepted here, before it waits
+        monkeypatch.setattr(user_cover_choice, "read_chosen_image", read)
+        newer_saves.append(_select_main(shared, monkeypatch, source=newest))
+        return chosen
+
+    monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_the_newer_save)
+    status, body = _select_main(shared, monkeypatch, source=older)
+
+    assert [saved[0] for saved in newer_saves] == [200], "the newer save failed, so this proves nothing"
+    assert (status, body) == (409, {"ok": False, "error": user_cover_choice.NEWER_SAVE_MESSAGE})
+    row = _album_row(shared, shared.a)
+    assert (row["origin"], row["revision"]) == ("user", _sha(newest_bytes)), "the older save replaced the newer one"
+    assert Path(row["cover_path"]) == root_cover and root_cover.read_bytes() == newest_bytes
+    assert row["source"] == str(newest)
+    assert older.read_bytes() == older_bytes and newest.read_bytes() == newest_bytes
+
+
+@pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)
+def test_live_a_later_save_of_the_album_still_applies(shared, monkeypatch):
+    """The order only drops older saves: X, then Y, then X again, each in turn, ends on X."""
+    older, older_bytes = _image(shared, "older.jpg", "different", 500)
+    newest, newest_bytes = _image(shared, "newest.jpg", "newer", 500)
+    for source, data in ((older, older_bytes), (newest, newest_bytes), (older, older_bytes)):
+        assert _select_main(shared, monkeypatch, source=source)[0] == 200
+        row = _album_row(shared, shared.a)
+        assert (row["origin"], row["revision"], row["source"]) == ("user", _sha(data), str(source))
+
+
+@pytest.mark.parametrize("shared", ["same_folder"], indirect=True)
+def test_live_two_albums_in_one_folder_keep_the_newest_pick_of_their_shared_cover_file(shared, monkeypatch):
+    """A and B share one folder, so a pick of either promotes into the same cover.jpg.
+
+    A's pick waits; B's user picks another image after it and saves first. A's older save must not write over the
+    file B now shows: it fails readably, B keeps its pick, and nothing is recorded for A.
+    """
+    from music_app.services import user_cover_choice
+
+    folder = shared.target.parent
+    older, older_bytes = folder / "older.jpg", _jpeg("different", 500)
+    newest, newest_bytes = folder / "newest.jpg", _jpeg("newer", 500)
+    older.write_bytes(older_bytes)
+    newest.write_bytes(newest_bytes)
+    album = _album_row(shared, shared.a)
+    read, others = user_cover_choice.read_chosen_image, []
+
+    def read_then_b_picks(connect, path):
+        chosen = read(connect, path)
+        monkeypatch.setattr(user_cover_choice, "read_chosen_image", read)
+        others.append(_select_main(shared, monkeypatch, who="b", source=newest))
+        return chosen
+
+    monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_b_picks)
+    status, body = _select_main(shared, monkeypatch, source=older)
+
+    assert [saved[0] for saved in others] == [200], "B's save failed, so this proves nothing"
+    other = _album_row(shared, shared.b)
+    assert other["origin"] == "user" and other["revision"] == _sha(newest_bytes)
+    assert Path(other["cover_path"]).read_bytes() == newest_bytes, "A's older save wrote over B's newer pick"
+    assert (status, body) == (409, {"ok": False, "error": user_cover_choice.NEWER_SAVE_MESSAGE})
+    assert _album_row(shared, shared.a) == album, "the dropped save was recorded"
+    assert older.read_bytes() == older_bytes and newest.read_bytes() == newest_bytes
+
+
+@pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)
+def test_live_a_cover_the_user_sets_during_a_scan_wins_over_the_scans_pick(shared, monkeypatch):
+    """The scan read A with an automatic pick; while it ran the user picked X, then Y, and X's save finished last.
+    The newest accepted save (Y) wins (0322), and the scan's save keeps it instead of its own pick, without being
+    discarded: it still publishes what else it found and reports the kept cover for the runtime library."""
+    from music_app.services import user_cover_choice
+    from music_app.services.library import build_albums_from_file_cache
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    adapter = PostgresScanCacheAdapter(shared.config)
+    repository = PostgresLibraryBrowseRepository(shared.config)
+    scan_revision = adapter.load_cover_mutation_revision()  # the scan starts
+    automatic, automatic_bytes = _image(shared, "folder.jpg", "different", 800)
+    scanned = repository.build_track_file_entries_by_paths(shared.paths_a | shared.paths_b)
+    for path in shared.paths_a:  # the scan's own pick for A, as it read the folder
+        scanned[path] = {**scanned[path], "cover_path": str(automatic), "cover_revision": _sha(automatic_bytes),
+                         "cover_selection_origin": "automatic"}
+    renamed = next(iter(shared.paths_b))
+    scanned[renamed] = {**scanned[renamed], "title": "Renamed By The Scan"}
+
+    # While the scan runs: X is accepted and waits, Y saves, then X finishes last.
+    older, _older_bytes = _image(shared, "older.jpg", "different", 500)
+    read, newer_saves = user_cover_choice.read_chosen_image, []
+
+    def read_then_the_newer_save(connect, path):
+        chosen = read(connect, path)
+        monkeypatch.setattr(user_cover_choice, "read_chosen_image", read)
+        newer_saves.append(_select_main(shared, monkeypatch))  # Y: the shared target image
+        return chosen
+
+    monkeypatch.setattr(user_cover_choice, "read_chosen_image", read_then_the_newer_save)
+    assert _select_main(shared, monkeypatch, source=older) == (
+        409, {"ok": False, "error": user_cover_choice.NEWER_SAVE_MESSAGE}), "the older save replaced the newer one"
+    assert [saved[0] for saved in newer_saves] == [200], "the newer save failed, so this proves nothing"
+    chosen = _album_row(shared, shared.a)
+    assert (chosen["origin"], chosen["revision"]) == ("user", _sha(shared.chosen_bytes))
+
+    committed = adapter.save_snapshot(scanned, "watcher-repair", 2.0, expected_cover_mutation_revision=scan_revision)
+
+    row = _album_row(shared, shared.a)
+    assert (row["origin"], row["revision"], row["cover_path"]) == (
+        "user", _sha(shared.chosen_bytes), chosen["cover_path"]), "the scan replaced the user's newest choice"
+    stored = repository.build_track_file_entries_by_paths(shared.paths_a | shared.paths_b)
+    for path in shared.paths_a:
+        assert stored[path]["cover_path"] == chosen["cover_path"], "a track still records the scan's pick"
+    assert stored[renamed]["title"] == "Renamed By The Scan", "the scan's other work was thrown away"
+    # The kept covers are reported, and the caller lays them over its runtime entries (state.save_relation_snapshot).
+    reported = (committed or {}).get("repaired_cover_entries") or {}
+    assert set(reported) >= shared.paths_a, "the runtime is not told about the kept cover"
+    for path in shared.paths_a:
+        assert (reported[path]["cover_selection_origin"], reported[path]["cover_revision"]) == (
+            "user", _sha(shared.chosen_bytes)), "the runtime shows the scan's pick"
+    runtime = {path: {**entry, **reported.get(path, {})} for path, entry in scanned.items()}
+    shown = [album for album in build_albums_from_file_cache(runtime, set())
+             if shared.paths_a & {str(track.path) for track in album.tracks}]
+    assert shown and {album.cover_revision for album in shown} == {_sha(shared.chosen_bytes)}

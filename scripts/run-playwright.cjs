@@ -128,6 +128,13 @@ function safeErrorSummary(error) {
   return Object.keys(summary).length > 0 ? summary : null;
 }
 
+// The wrapper's own failure messages ("Timed out after 120000 ms waiting for managed scan app on port 4325.")
+// say why a target failed before any test ran. A message that could quote a URL, a credential or a path is left out.
+function safeWrapperErrorMessage(error) {
+  const message = String(error?.message || '');
+  return /^[A-Za-z0-9 .,:;()_-]{1,200}$/.test(message) ? { message } : {};
+}
+
 const SAFE_LIFECYCLE_STAGE_STATUSES = new Set([
   'not-required',
   'pending',
@@ -929,8 +936,11 @@ async function startManagedScanApp(childEnv, options = {}) {
       windowsHide: true,
     },
   );
-  child.stdout?.on('data', (chunk) => stdout.write(chunk));
-  child.stderr?.on('data', (chunk) => stderr.write(chunk));
+  // A copy of the app's log for the case to read (ALBUM_HAVEN_SCAN_APP_LOG_PATH), when the runner names one.
+  const appLogPath = String(managedEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  const appendAppLog = appLogPath ? (chunk) => fs.appendFileSync(appLogPath, chunk) : () => {};
+  child.stdout?.on('data', (chunk) => { stdout.write(chunk); appendAppLog(chunk); });
+  child.stderr?.on('data', (chunk) => { stderr.write(chunk); appendAppLog(chunk); });
   let launchError = null;
   child.once('error', (error) => {
     launchError = error;
@@ -1448,8 +1458,11 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
     options.onSpawnFn(child);
     spawnHandedOff = true;
   }
-  child.stdout?.on('data', (chunk) => stdout.write(chunk));
-  child.stderr?.on('data', (chunk) => stderr.write(chunk));
+  // A copy of the app's log for the case to read (ALBUM_HAVEN_SCAN_APP_LOG_PATH), when the runner names one.
+  const appLogPath = String(managedEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  const appendAppLog = appLogPath ? (chunk) => fs.appendFileSync(appLogPath, chunk) : () => {};
+  child.stdout?.on('data', (chunk) => { stdout.write(chunk); appendAppLog(chunk); });
+  child.stderr?.on('data', (chunk) => { stderr.write(chunk); appendAppLog(chunk); });
   let launchError = null;
   child.once('error', (error) => {
     launchError = error;
@@ -1578,7 +1591,7 @@ function writeJsonAtomically(targetPath, value) {
 async function cleanupManagedWatcherFixture(childEnv, options = {}) {
   const { resolveWritableFixtureMediaRoot } = await import('../tests/e2e/helpers/fixtureMediaRoot.js');
   const ownedDirectoryName = String(options.ownedDirectoryName || 'watcher-reconciliation').trim();
-  if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
+  if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
     throw new Error('Watcher cleanup requires a runner-owned directory identity.');
   }
   const mediaRoot = resolveWritableFixtureMediaRoot(childEnv, {
@@ -1589,8 +1602,23 @@ async function cleanupManagedWatcherFixture(childEnv, options = {}) {
     '-m', 'tests.e2e.support.watcherFixture', '--owned-root', ownedRoot,
   ], { cwd: repoRoot, env: childEnv, timeout: ISOLATED_LIBRARY_CLEANUP_TIMEOUT_MS });
   if (result.error || result.signal || result.status !== 0) {
+    console.error(`[watcher-inventory-cleanup] ${JSON.stringify(watcherCleanupFailureKind(result))}`);
     throw new Error('Runner-owned watcher inventory cleanup failed; evidence retained.');
   }
+}
+
+// The cleanup module's last stderr line names the failure's kind; its messages can carry fixture paths.
+function watcherCleanupFailureKind(result) {
+  const lastLine = String(result.stderr || '').trim().split(/\r?\n/u).pop() || '';
+  let reported = {};
+  try { reported = JSON.parse(lastLine); } catch (_error) { /* not the module's own report */ }
+  return {
+    status: Number.isInteger(result.status) ? result.status : null,
+    signal: result.signal ? String(result.signal) : null,
+    spawnError: result.error?.code ? String(result.error.code) : null,
+    error: /^\w{1,64}$/u.test(String(reported?.error || '')) ? reported.error : null,
+    sqlstate: /^\w{5}$/u.test(String(reported?.sqlstate || '')) ? reported.sqlstate : null,
+  };
 }
 
 function createManagedIsolatedAppRestartController(options = {}) {
@@ -1746,7 +1774,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
       ? String(request.ownedDirectoryName || 'watcher-reconciliation').trim()
       : null;
     if (operation === 'watcher-cleanup'
-        && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
+        && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects'].includes(ownedDirectoryName)) {
       throw new Error('Watcher cleanup requires a runner-owned directory identity.');
     }
     // A restart may start the app with its device copy switched off (ALBUM_HAVEN_APP_COPY=off).
@@ -3840,9 +3868,10 @@ if (require.main === module) {
     (error) => {
       const lifecycle = error?.lifecycle || {};
       console.error(
-        `[playwright-wrapper-error] ${JSON.stringify(
-          safeErrorSummary(error) || { name: 'Error' },
-        )}`,
+        `[playwright-wrapper-error] ${JSON.stringify({
+          ...(safeErrorSummary(error) || { name: 'Error' }),
+          ...safeWrapperErrorMessage(error),
+        })}`,
       );
       const exitCode = finalizeMainResult({ exitCode: 1, lifecycle });
       process.exit(exitCode);

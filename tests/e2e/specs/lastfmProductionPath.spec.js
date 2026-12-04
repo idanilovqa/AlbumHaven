@@ -326,19 +326,21 @@ test('FTC-PLAYBACK-LASTFM-016 consecutive tracks over 30 s each scrobble exactly
     expect(completionStartedAt.slice(1)).toEqual(scrobbleStartedAt);
   });
 
-  await stepLogger.step('Show every listen in playback statistics and only the longer tracks as scrobbled', async () => {
+  await stepLogger.step('Count the longer tracks as full plays and scrobbles, the short one as a partial play', async () => {
     // The tracks played from Album Details, which covers the app bar until it is closed.
     await trackModalActions.close();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('integrations');
     await utilityIntegrationsActions.waitForReady();
-    await utilityIntegrationsActions.expectPlaybackStatistics(
-      statisticsBaseline.local_playcount + playedTitles.length,
-      statisticsBaseline.total_listening_seconds + journeys.completions.reduce(
+    // A track of 30 s or less is only ever a partial play, as Last.fm never counts it.
+    await utilityIntegrationsActions.expectPlaybackStatistics({
+      fullPlays: statisticsBaseline.full_plays + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+      partialPlays: statisticsBaseline.partial_plays + playedTitles.length - LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+      totalListeningSeconds: statisticsBaseline.total_listening_seconds + journeys.completions.reduce(
         (total, event) => total + Number(event.response.entry.measured_listened_seconds),
         0,
       ),
-    );
+    });
     await utilityIntegrationsActions.waitForLastfmSummary({
       scrobbled: summaryBaseline.scrobbled + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
       pending: summaryBaseline.pending,
@@ -543,4 +545,136 @@ test('FTC-PLAYBACK-LASTFM-017 pending scrobbles report failure in Logs and submi
       && request.session_key_valid
     ))).toBe(true);
   });
+});
+
+// A listen paused with the network gone is kept on the device; a reload with the network still gone
+// does not lose it, and once the network is back it is stored and scrobbled exactly once with the
+// time it started, and Settings shows it in Scrobbled and the plays together.
+test('FTC-PLAYBACK-LASTFM-018 a listen paused and reloaded offline is saved and scrobbled once with its start time when the network returns, and the plays and listening time refresh with Scrobbled', { tag: '@area:playback' }, async ({
+  page,
+  galleryActions,
+  globalPlayerActions,
+  navigationPanelActions,
+  playbackEvidence,
+  settingsModalAppBarActions,
+  stepLogger,
+  trackModalActions,
+  utilityIntegrationsActions,
+  utilityTabBarActions,
+}, testInfo) => {
+  test.setTimeout(4 * 60 * 1000);
+  const player = globalPlayerActions.globalPlayer;
+  const { fullPlays, lastfmScrobbled, partialPlays, scrobbling } = utilityIntegrationsActions.utilityIntegrationsTab;
+  const shownCount = async (locator) => Number(String(await locator.textContent() || '').replace(/^\D+/u, ''));
+  const providerScrobbles = async (baseline) => (await readLastfmProviderRequests(testInfo)).slice(baseline)
+    .filter((request) => request.method === 'track.scrobble');
+  const openIntegrations = async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('integrations');
+    await utilityIntegrationsActions.waitForReady();
+  };
+  // The kept listen, counted once: one full play, one scrobble, and its heard seconds.
+  const expectCountedOnce = async () => {
+    const statistics = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
+    const listened = statistics.total_listening_seconds - statisticsBaseline.total_listening_seconds;
+    expect(listened).toBeGreaterThanOrEqual(16);
+    expect(listened).toBeLessThanOrEqual(32);
+    await utilityIntegrationsActions.expectPlaybackStatistics({
+      fullPlays: statisticsBaseline.full_plays + 1,
+      partialPlays: statisticsBaseline.partial_plays,
+      totalListeningSeconds: statistics.total_listening_seconds,
+    });
+    await utilityIntegrationsActions.waitForLastfmSummary({
+      scrobbled: summaryBaseline.scrobbled + 1,
+      pending: summaryBaseline.pending,
+      lastfmTotal: summaryBaseline.lastfmTotal + 1,
+    });
+  };
+  let providerRequestBaseline = 0;
+  let statisticsBaseline;
+  let summaryBaseline;
+  let startedNoEarlierThan = 0;
+  let startedNoLaterThan = 0;
+
+  try {
+    await stepLogger.step('Connect the fixture account and read Scrobbled, the plays and the provider before', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await openIntegrations();
+      await utilityIntegrationsActions.ensureLastfmConnected({ username: LASTFM_USER, password: LASTFM_PASSWORD });
+      statisticsBaseline = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
+      summaryBaseline = await utilityIntegrationsActions.readLastfmSummary();
+      await settingsModalAppBarActions.closeSettings();
+      providerRequestBaseline = (await readLastfmProviderRequests(testInfo)).length;
+    });
+
+    await stepLogger.step('Play the 32 s track, then lose the network before it reaches the scrobble point', async () => {
+      await navigationPanelActions.selectSidebarArtistByName(LASTFM_PLAYBACK_TARGET.artist);
+      await navigationPanelActions.waitForSidebarSelection(LASTFM_PLAYBACK_TARGET.artist);
+      await galleryActions.waitForAlbumVisibleUnderHeading(LASTFM_PLAYBACK_TARGET.artist, LASTFM_PLAYBACK_TARGET.album);
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(LASTFM_PLAYBACK_TARGET.artist, LASTFM_PLAYBACK_TARGET.album);
+      await trackModalActions.waitForInteractiveSummary();
+      const track = await trackModalActions.readTrackAt(LASTFM_SCROBBLE_TRACK.index);
+      const mark = await playbackEvidence.playbackMark();
+      startedNoEarlierThan = Math.floor(Date.now() / 1000);
+      await trackModalActions.playTrackByTitle(SCROBBLE_TRACK);
+      await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path }, { timeout: 30_000 });
+      startedNoLaterThan = Math.ceil(Date.now() / 1000);
+      await trackModalActions.close();
+      await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+      await page.context().setOffline(true);
+      expect(await globalPlayerActions.readDisplayedCurrentTimeSeconds(), 'offline before half the track').toBeLessThan(16);
+    });
+
+    await stepLogger.step('Offline: the song plays past half its length, Pause shows Play, and no alert appears', async () => {
+      await expect.poll(() => globalPlayerActions.readDisplayedCurrentTimeSeconds(), { timeout: 30_000 })
+        .toBeGreaterThanOrEqual(20);
+      await player.playButton.click();
+      await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
+      await expect(player.listenHistoryAlert).toHaveCount(0);
+    });
+
+    await stepLogger.step('Reload with the network still gone: the page cannot load, and nothing reaches the provider', async () => {
+      await expect(page.reload()).rejects.toThrow(/ERR_INTERNET_DISCONNECTED/u);
+      expect(await providerScrobbles(providerRequestBaseline)).toHaveLength(0);
+    });
+
+    await stepLogger.step('Network back: the kept listen shows in Scrobbled, Full plays and Total listening time in one view', async () => {
+      await page.context().setOffline(false);
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await openIntegrations();
+      // Each Scrobbling refresh brings Scrobbled and the plays from one read, without reopening Settings.
+      await expect.poll(async () => {
+        await scrobbling.click();
+        return [await shownCount(lastfmScrobbled), await shownCount(fullPlays), await shownCount(partialPlays)];
+      }, { timeout: 30_000 }).toEqual([
+        summaryBaseline.scrobbled + 1,
+        statisticsBaseline.full_plays + 1,
+        statisticsBaseline.partial_plays,
+      ]);
+      await expectCountedOnce();
+      await settingsModalAppBarActions.closeSettings();
+    });
+
+    await stepLogger.step('The provider got exactly one signed scrobble with the time the listen started, and a later reload adds none', async () => {
+      const [scrobble, ...others] = await providerScrobbles(providerRequestBaseline);
+      expect(others).toHaveLength(0);
+      expect(scrobble).toMatchObject({
+        track: SCROBBLE_TRACK, signature_valid: true, api_key_valid: true, session_key_valid: true,
+      });
+      expect(Number(scrobble.timestamp)).toBeGreaterThanOrEqual(startedNoEarlierThan);
+      expect(Number(scrobble.timestamp)).toBeLessThanOrEqual(startedNoLaterThan);
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await openIntegrations();
+      // A replay would follow the page's first account read at once; give it time to show if it came.
+      await page.waitForTimeout(5000);
+      await expectCountedOnce();
+      expect(await providerScrobbles(providerRequestBaseline)).toHaveLength(1);
+      await settingsModalAppBarActions.closeSettings();
+    });
+  } finally {
+    await page.context().setOffline(false);
+  }
 });

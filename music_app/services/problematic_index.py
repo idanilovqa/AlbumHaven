@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, NoReturn
 
+from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,10 +33,14 @@ _LOGGER = logging.getLogger(__name__)
 # Bump when an item's content for the same library data changes; a different
 # version backfills the index again. 2: the strict multi-album folder rule and proven copies
 # (2026-11-24) changed which entries and reasons are listed. 3: album problems list their tracks.
-BUILDER_VERSION = "3"
+# 4: a loose card no longer names a placeholder artist or album ("Unknown Artist"), and a loose group records
+# each track's own reasons for its Loose Tracks "!" (own plus the folder's shared ones).
+# 5: copies one folder holds (owner, 2026-12-01: FLAC and MP3 of one track, several MP3s, a CUE image) list
+# the album with "Duplicate files".
+BUILDER_VERSION = "5"
 # Bump when a stored duplicate result changes for the same library data; a different
-# version backfills only library.album_duplicate_results.
-DUPLICATE_RESULTS_VERSION = "1"
+# version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
+DUPLICATE_RESULTS_VERSION = "2"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"
@@ -351,6 +356,13 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
             if album_id is None:
                 # Without its album an item could never be replaced again.
                 raise RuntimeError(f"Problematic Files index found no album for {key!r}.")
+        elif album:
+            # A loose group's "!" on Loose Tracks names that track's own problems, as Album Details does.
+            item = {**item, "track_problem_reasons": {
+                str(row["path"]): list(row.get("reasons") or [])
+                for row in browse._problematic_track_problem_rows(album, include_repair_metadata=False)
+                if row.get("path") and row.get("reasons")
+            }}
         sort_name, sort_artist, sort_year, sort_key = browse._problematic_summary_sort_key(item)
         index_rows.append({
             "library_id": library_id,
@@ -1251,8 +1263,10 @@ def _read(repository: Any, *, limit: int | None, after: tuple[str, str, str, str
              "reasons": list(reasons), "with_reason_types": with_reason_types,
              "limit": None if limit is None else limit + 1},
         ).fetchall()
+        # A loose group's per-track reasons serve Loose Tracks alone; the list never sends them.
         items = [
-            json.loads(item) if isinstance(item, str) else dict(item)
+            {key: value for key, value in (json.loads(item) if isinstance(item, str) else dict(item)).items()
+             if key != "track_problem_reasons"}
             for row in rows
             if (item := _value(row, "item")) is not None
         ]
@@ -1340,20 +1354,41 @@ def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, di
     if not wanted:
         return {}
     with repository._browse_connection_context() as connection:
-        rows = connection.execute(
-            f"""select item from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item -> 'track_paths' ?| %(paths)s::text[]
-                order by sort_name, sort_artist, sort_year, sort_key""",
+        # One lookup per path through 0310's GIN index (0317 keeps it free of a pending list). As one `?|` array
+        # the planner costed the index per key and read every item instead: 1.4 s for 926 loose tracks (11-29).
+        # The lookups drive the read and sequential scans are off, so a table without fresh statistics after
+        # a rebuild cannot turn them into a scan per path.
+        rows = read_without_sequential_scans(connection, lambda: connection.execute(
+            f"""with hits as materialized (
+                  select distinct hit.library_id, hit.item_key
+                  from unnest(%(paths)s::text[]) as wanted(path)
+                  cross join lateral (
+                    select item_key, library_id from library.problematic_index_items
+                    where item -> 'track_paths' ? wanted.path) hit)
+                select items.item
+                from hits
+                join library.problematic_index_items items
+                  on items.library_id = hits.library_id and items.item_key = hits.item_key
+                where hits.library_id = ({_LIBRARY_SQL})
+                order by items.sort_name, items.sort_artist, items.sort_year, items.sort_key""",
             {"paths": sorted(wanted)},
-        ).fetchall()
+        ).fetchall())
         items = _with_pending_ignores(repository, connection, [
             json.loads(item) if isinstance(item, str) else dict(item) for row in rows if (item := _value(row, "item"))
         ])
     listed: dict[str, dict[str, object]] = {}
     for item in items:
-        entry = {"key": str(item.get("key") or ""), "problem_reasons": list(item.get("problem_reasons") or [])}
+        reasons = list(item.get("problem_reasons") or [])
+        by_track = item.get("track_problem_reasons")
+        # A loose group's track names its own problems plus the folder's shared ones (no track's own problem,
+        # such as Missing cover art), never another track's (owner, 2026-12-01: "Own + shared folder").
+        # An album item, or a group indexed before its tracks' reasons were, names the entry's reasons.
+        tracks_own = {reason for track_reasons in (by_track or {}).values() for reason in track_reasons}
         for path in wanted.intersection(map(str, item.get("track_paths") or [])):
-            listed.setdefault(path, entry)
+            own = set((by_track or {}).get(path) or ())
+            shown = reasons if by_track is None else [
+                reason for reason in reasons if reason in own or reason not in tracks_own]
+            listed.setdefault(path, {"key": str(item.get("key") or ""), "problem_reasons": shown})
     return listed
 
 

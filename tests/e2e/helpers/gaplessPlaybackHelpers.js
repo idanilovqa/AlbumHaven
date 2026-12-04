@@ -20,6 +20,15 @@ function parseControlFrame(payload) {
   return value && typeof value === 'object' ? value : null;
 }
 
+// Pages name every song by the opaque reference the server gave it, and the player names it the
+// same way on its socket, as `track` (or as `path`, which then holds that reference). An observed
+// control is named by its reference as `path`, as every assertion reads it; a test that knows a
+// fixture file compares with that file's reference (trackReferences.js).
+function namedControl(control) {
+  if (typeof control?.track !== 'string' || 'path' in control) return control;
+  return { ...control, path: control.track };
+}
+
 function parsePcmFrame(payload) {
   if (typeof payload === 'string') return null;
   const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
@@ -259,7 +268,7 @@ export function observePlaybackPcmTraffic(page) {
     const record = { url: socket.url(), openedAtEpochMs: Date.now(), closedAtEpochMs: null };
     sockets.push(record);
     socket.on('framesent', ({ payload }) => {
-      const control = parseControlFrame(payload);
+      const control = namedControl(parseControlFrame(payload));
       if (control) {
         const record = { ...control, sentAtEpochMs: Date.now() };
         controls.push(record);
@@ -450,7 +459,7 @@ export function observeWaveformTraffic(page) {
     requests.push({
       cachedOnly: url.searchParams.get('cachedOnly') === '1',
       priority: url.searchParams.get('priority') || '',
-      path: String(url.searchParams.get('path') || ''),
+      path: String(url.searchParams.get('path') || url.searchParams.get('track') || ''),
       requestedAtEpochMs: Date.now(),
       request,
       response: null,

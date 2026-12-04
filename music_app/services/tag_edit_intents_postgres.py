@@ -168,7 +168,20 @@ class PostgresTagEditIntentRepository:
         exception_updates: Mapping[str, object] | None = None,
         status: str = "completed",
         last_error: str | None = None,
-    ) -> None:
+        holds_inventory_lock: bool = True,
+    ) -> str:
+        """Write the edit's exception overrides and its terminal status in the caller's transaction.
+
+        A tag save calls this before its commit, holding the inventory publication lock: overrides kept
+        earlier as intents apply first, so this save never overtakes them. Otherwise (``holds_inventory_lock``
+        false) the overrides take the bounded write an override always takes (rule_state_postgres); the
+        result is "pending" when a publication held the lock and they were kept as an intent."""
+        from music_app.services.rule_state_postgres import (
+            apply_pending_exception_override_intents,
+            write_exception_overrides_bounded,
+        )
+
+        outcome = "applied"
         normalized_updates = {
             str(path or "").strip(): (
                 {
@@ -188,6 +201,10 @@ class PostgresTagEditIntentRepository:
                 raise RuntimeError(
                     "Postgres tag edit intent requires the bootstrap local library context."
                 )
+        if normalized_updates and not holds_inventory_lock:
+            outcome = write_exception_overrides_bounded(connection, "upsert", normalized_updates)
+        elif normalized_updates:
+            apply_pending_exception_override_intents(connection)
             for track_key, override_payload in sorted(normalized_updates.items()):
                 connection.execute(
                     _upsert_exception_override_sql(),
@@ -204,6 +221,7 @@ class PostgresTagEditIntentRepository:
             status=status,
             last_error=last_error,
         )
+        return outcome
 
     def complete(
         self,
@@ -215,14 +233,20 @@ class PostgresTagEditIntentRepository:
     ) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
-                self.complete_in_transaction(
+                outcome = self.complete_in_transaction(
                     connection,
                     intent_id,
                     exception_updates=exception_updates,
                     status=status,
                     last_error=last_error,
+                    holds_inventory_lock=False,
                 )
-        if exception_updates:
+        if exception_updates and outcome == "pending":
+            # A publication held the library: the background drain applies the overrides after it.
+            from music_app.services import ignored_repair_intents
+
+            ignored_repair_intents.queue_drain(self._config)
+        elif exception_updates:
             # Completed on its own, outside the tag save: its overrides' albums go to the relation owner.
             from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 

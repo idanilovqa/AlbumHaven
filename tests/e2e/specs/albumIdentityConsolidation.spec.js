@@ -3,6 +3,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { restoreDdtStudioRecordsFixture } from '../helpers/ddtStudioRecordsFixture.js';
 import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 import { queryPersistedAlbumIdentity } from '../helpers/postgresAlbumIdentityHelpers.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 import { prepareConsolidatedProblematicRelease } from '../actions/albumIdentityProblemSetupActions.js';
 import {
   captureRendererCheckpoint,
@@ -330,8 +331,9 @@ test('FTC-UTIL-PROBLEMS-013 shows one logical album with exact scoped reasons an
     expect(payload.hasDuplicateFolders).toBe(false);
     expect(rendered.album.label).toBe(folders.length === 1 ? 'Path:' : 'Paths:');
     expect(new Set(folders).size, 'each folder appears once').toBe(folders.length);
-    for (const row of detectedRows) {
-      expect(folders.some((folder) => row.path.startsWith(folder + path.sep)), `${row.path} lies in a named folder`).toBe(true);
+    // Rows name their files by reference; each is checked as the fixture file it names.
+    for (const trackPath of await withTrackPaths(detectedRows.map((row) => row.path))) {
+      expect(folders.some((folder) => trackPath.startsWith(folder + path.sep)), `${trackPath} lies in a named folder`).toBe(true);
     }
     expect(rendered.duplicates).toBeUndefined();
     await utilityProblematicFilesActions.openTagEditor();

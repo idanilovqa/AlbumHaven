@@ -1615,6 +1615,40 @@ test('Play while another client plays, for an engine with its own claim, opens i
   assert.equal(context.state.player.playbackQueue, null, 'their song is not this tab\'s old queue');
 });
 
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 46790523991, 2026-12-02): on a starved host the server answered Play
+// here 15 s after the press, having stopped the other browser and moved the claim here; the press had given
+// up at 10 s, so nothing sounded anywhere.
+test('Play here waits for the server\'s answer past the heartbeat deadline, as the server carries the press out', async () => {
+  const timers = [];
+  let signal;
+  let answer;
+  const started = [];
+  const { context } = loadHelper({
+    state: playingElsewhereState(),
+    setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
+    currentPlaybackEngine: () => ({ holdsOwnClaim: true, takesOver: () => true,
+      claimClientId: () => '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70', ownsPlayback: () => false }),
+    playTrackFromPayload: async (track, options) => { started.push({ track, options }); return true; },
+    fetch: (_url, init = {}) => new Promise((resolve, reject) => {
+      signal = init.signal;
+      signal?.addEventListener('abort', () => reject(new Error('request aborted')), { once: true });
+      answer = () => resolve(jsonResponse({ protocol: 1, claimToken: 'phone-claim', expiresAt: '2099-01-01T00:00:00Z',
+        leaseMs: 30000, confirmed: true, path: 'C:/Music/their.flac',
+        track: { playbackRef: 'their-ref', title: 'Their Song', artist: 'Them', album: 'Their Album', artworkUrl: null },
+        position: { ms: 61500, durationMs: 300000 } }));
+    }),
+  });
+
+  const pressed = context.takeOverPlaybackHere();
+  await new Promise(resolve => setImmediate(resolve));
+  for (const timer of timers.filter(({ delay }) => delay <= 15000)) timer.callback();
+  assert.equal(signal.aborted, false, 'still waiting 15 s on');
+  answer();
+  assert.equal(await pressed, true);
+  assert.equal(started.length, 1);
+  assert.equal(started[0].options.startSeconds, 61.5);
+});
+
 test('a takeover claim asks to replace the other claim once and every claim request reports the place', async () => {
   const bodies = [];
   const { context } = loadHelper({
@@ -1808,6 +1842,25 @@ test('during a switch it answers the song still sounding, not the one it claimed
   assert.equal(answers[0].position.ms, 88200);
 });
 
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 46812421634, 2026-12-02): the audio thread cut over to the pressed song
+// while it fell silent, so the answer named that song at 0:00 though the old one at 0:19 was the last heard.
+test('a switch that cuts over while it falls silent was never heard: it answers the song that sounded', async () => {
+  const old = { src: '/track?path=old.flac', path: 'C:/Music/old.flac', title: 'Still Sounding', artist: 'A', album: 'B' };
+  const pressed = { ...localTrack, title: 'Pressed' };
+  let silenced = false;
+  const { context, answers } = handoverHolder();
+  context.getSoundingStreamingPlayback = () => (silenced
+    ? { track: pressed, seconds: 0, durationSeconds: 195 }
+    : { track: old, seconds: 19.2, durationSeconds: 60 });
+  context.silenceStreamingPlaybackForHandover = async () => {
+    silenced = true;
+    return async () => true;
+  };
+  await context.answerPlaybackHandover('request-4');
+  assert.equal(answers[0].track.title, 'Still Sounding');
+  assert.equal(answers[0].position.ms, 19200);
+});
+
 test('a tab that just paused answers its paused place with the claim it gave back', async () => {
   const { context, state, answers, order } = handoverHolder({ paused: true, claim: null });
   state.player.ownership.releasedClaim = {
@@ -1918,6 +1971,95 @@ for (const [name, here, paused, playsOn] of [
     assert.deepEqual(resumed, playsOn ? [null] : []);
   });
 }
+
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 46857320909, 2026-12-02): asked during a switch, the tab handed on and
+// later took playback back with Play here; the word on the first press came only then, and it played the song
+// pressed for that switch from its start instead of what it had just taken over.
+test('a press settled after this tab took playback over since replays nothing of the earlier hand-over', async () => {
+  const { context, state } = handoverHolder();
+  const replayed = [];
+  state.player.selectedTrack = { ...localTrack, title: 'Pressed For The Switch' };
+  await context.answerPlaybackHandover('request-13');
+  state.player.ownership.activeClaim = { claimToken: 'taken-over-since', leaseDeadline: Infinity,
+    path: 'C:/Music/theirs.flac', referenceExpiresAt: '2099-01-01T00:00:00Z', track: { playbackRef: 'theirs' } };
+  context.getPlayerPlaybackSnapshot = () => ({ paused: true, ended: false, currentTime: 0, duration: 300 });
+  context.playTrackFromPayload = async (track) => { replayed.push(track.title); return true; };
+  context.togglePlayerPlayback = () => { replayed.push('resumed'); };
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: true, is_playing_elsewhere: false });
+
+  await context.settlePlaybackHandover();
+
+  assert.deepEqual(replayed, []);
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'taken-over-since');
+});
+
+// Hosted FTC-PLAYBACK-TAKEOVER-006 (run 47339254009, 2026-12-04): asked during a switch, the tab fell silent and
+// answered, then the switch's own claim was granted before the server moved playback to the taker. It sounded
+// that song until the taker's claim was read, and the two browsers sounded together for 3 ms.
+function switchGrantedWhileAsked() {
+  const harness = handoverHolder();
+  const permissions = [];
+  harness.context.syncStreamingSoundPermission = () => permissions.push(harness.context.playbackSoundPermission());
+  const grant = async () => {
+    harness.context.fetch = async () => jsonResponse({ protocol: 1, claimToken: 'switch-claim',
+      expiresAt: '2099-01-01T00:00:00Z', leaseMs: 30000 });
+    assert.equal(await harness.context.claimPlaybackOwnership({ ...localTrack, title: 'Pressed For The Switch' }), true);
+  };
+  return { ...harness, permissions, grant };
+}
+
+test('a song claimed after this tab answered Play here elsewhere never sounds, and goes to the taker with the press', async () => {
+  const { context, state, permissions, grant, answers } = switchGrantedWhileAsked();
+  await context.answerPlaybackHandover('request-14');
+  assert.equal(answers[0].type, 'handover-answer');
+  await grant();
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'switch-claim');
+  assert.equal(permissions.every(({ untilMs, forMs }) => untilMs === 0 && forMs === 0), true,
+    'no moment of sound while the press is not over');
+
+  const stopped = [];
+  context.pauseStreamingPlayback = () => {};
+  context.stopStreamingPlayback = (reason) => { stopped.push(reason); };
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: false, is_playing_elsewhere: true,
+    track: { title: 'Theirs' } });
+  await context.settlePlaybackHandover(true);
+
+  assert.equal(state.player.ownership.activeClaim, null, 'the press took that song over');
+  assert.deepEqual(stopped.slice(0, 1), ['ownership-takeover']);
+  assert.equal(state.player.ownership.blockedReason, 'playing_in_another_tab');
+  assert.equal(permissions.every(({ untilMs, forMs }) => untilMs === 0 && forMs === 0), true);
+});
+
+test('a song claimed while asked sounds once the press is refused', async () => {
+  const { context, state, permissions, grant } = switchGrantedWhileAsked();
+  await context.answerPlaybackHandover('request-15');
+  await grant();
+  assert.equal(permissions.at(-1).untilMs, 0);
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: true, is_playing_elsewhere: false });
+
+  await context.settlePlaybackHandover(false);
+
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'switch-claim');
+  assert.equal(permissions.at(-1).untilMs > 0, true, 'it plays on');
+  context.state.player.ownership.askedToStop = true;
+  context.updatePlaybackSoundPermission();
+  assert.equal(permissions.at(-1).untilMs > 0, true, 'asked again, it fades out as any song that sounds');
+});
+
+test('an asked tab that never hears the press is over sounds only once the server says it plays here', async () => {
+  const { context, state, permissions, grant } = switchGrantedWhileAsked();
+  await context.answerPlaybackHandover('request-16');
+  await grant();
+  context.fetch = async () => { throw new Error('offline'); };
+  await context.settlePlaybackHandover();
+  assert.equal(permissions.at(-1).untilMs, 0, 'a failed read lifts nothing');
+  context.fetch = async () => jsonResponse({ protocol: 1, is_playing_here: true, is_playing_elsewhere: false });
+
+  await context.settlePlaybackHandover();
+
+  assert.equal(state.player.ownership.activeClaim.claimToken, 'switch-claim');
+  assert.equal(permissions.at(-1).untilMs > 0, true);
+});
 
 test('told the press is over while still falling silent, the asked tab still plays on', async () => {
   const { context } = handoverHolder();

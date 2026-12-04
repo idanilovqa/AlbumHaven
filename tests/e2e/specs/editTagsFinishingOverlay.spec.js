@@ -79,12 +79,14 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
   tagEditorActions,
   trackModalActions,
 }, testInfo) => {
-  const gate = await holdStructuralSavePersistence({ lockSql: HOLD_INVENTORY_PUBLICATION });
+  let gate = null;
   let secondTab = null;
   try {
     await stepLogger.step('Rename the album while a publication holds the library; the new name shows at once', async () => {
       await galleryActions.goto(ARTIST_VIEW_URL);
       await galleryActions.waitForGalleryReady();
+      // The owner's scenario: the album is on screen when a scan takes the library, then the save is made.
+      gate = await holdStructuralSavePersistence({ lockSql: HOLD_INVENTORY_PUBLICATION });
       await galleryActions.selectAlbumDetailsByIdentity({ artist: FIXTURE_ARTIST, album: FINISHING_ALBUM, year: FINISHING_YEAR });
       await trackModalActions.waitForInteractiveSummary();
       await trackModalActions.openTagEditor();
@@ -94,6 +96,8 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       // Owner (2026-11-23): the new name shows at the Save, on the saving page, before the server answers.
       // Owner (2026-11-29): "immediately" is proven per frame, so an old name shown for one frame is caught.
       const frames = new GalleryStructureFrames(page);
+      const answerLoads = galleryActions.trackViewLoadsAfterResponse((response) => (
+        response.request().method() === 'POST' && new URL(response.url()).pathname === '/utilities/edit-tags'));
       await frames.start();
       const accepted = await tagEditorActions.applyAndReturnFinishingEdit({
         timeout: FINISHING_ANSWER_TIMEOUT_MS,
@@ -120,8 +124,14 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
       const physicalTags = await readGeneratedMp3AlbumTags({ artist: FIXTURE_ARTIST, album: FINISHING_ALBUM });
       expect(physicalTags).toHaveLength(FINISHING_TRACK_COUNT);
       for (const track of physicalTags) expect(track.albumValues).toEqual([FINISHING_RENAMED_ALBUM]);
-      // The save has answered: the gallery's result names the new album.
-      await galleryActions.waitForAlbumVisibleUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM);
+      // Answered: the server names the album only once the library holds it (proven after release), so the applied page shows the card.
+      await expect.poll(() => pendingTagEditIds(page), { timeout: 30000 }).toHaveLength(1);
+      try {
+        await galleryActions.waitForTrackedViewLoadsApplied(answerLoads);
+      } finally {
+        answerLoads.stop();
+      }
+      await galleryActions.waitForAlbumCardShownUnderHeading(FIXTURE_ARTIST, FINISHING_RENAMED_ALBUM, { year: FINISHING_YEAR });
       await galleryActions.waitForAlbumHidden(FINISHING_ALBUM);
     });
 
@@ -202,7 +212,7 @@ test('FTC-TAGS-043 a save that finishes while a scan holds the library shows its
     });
   } finally {
     await secondTab?.close();
-    await gate.dispose();
+    await gate?.dispose();
   }
 });
 

@@ -511,9 +511,40 @@ def relative_parts_within_roots(
     return None
 
 
+def open_directory_ref(track_path: object, directory: object) -> str:
+    """Names `directory` by a track file inside it and how many folders up from that file it is:
+    `"<track path>::<levels>"`. The boundary sends the track part as its opaque reference."""
+    track = str(track_path or "").strip()
+    folder = str(directory or "").strip()
+    if not track or not folder:
+        return ""
+    kind = PureWindowsPath if re.match(r"^[A-Za-z]:", track) or "\\" in track else PurePosixPath
+    target = kind(folder)
+    for levels, parent in enumerate(kind(track).parents):
+        if parent == target:
+            return f"{track}::{levels}"
+    return ""
+
+
+def _open_directory_from_ref(value: object) -> str:
+    track, separator, levels = str(value or "").rpartition("::")
+    if not separator or not track or not levels.isdigit():
+        return ""
+    kind = PureWindowsPath if re.match(r"^[A-Za-z]:", track) or "\\" in track else PurePosixPath
+    parents = kind(track).parents
+    return str(parents[int(levels)]) if int(levels) < len(parents) else ""
+
+
 def resolve_album_open_directories(config: dict[str, object], album_payload: dict[str, object]) -> list[Path]:
     root_paths = iter_library_root_paths(config)
-    preview_directories = album_payload.get("open_directory_paths") if isinstance(album_payload, dict) else None
+    preview_directories = None
+    if isinstance(album_payload, dict):
+        references = album_payload.get("open_directory_ref")
+        preview_directories = (
+            [_open_directory_from_ref(value) for value in references]
+            if isinstance(references, list) and references
+            else album_payload.get("open_directory_paths")
+        )
     if isinstance(preview_directories, list):
         resolved_preview_dirs: list[Path] = []
         seen_preview_dirs: set[str] = set()

@@ -12,10 +12,19 @@ def load_exception_overrides(config: dict[str, object]) -> dict[str, str]:
 
 def save_exception_overrides(config: dict[str, object], overrides: dict[str, str]) -> None:
     select_runtime_persistence_adapter("exception_overrides", config)
-    RuleStatePostgresAdapter(config).save_exception_overrides(overrides)
+    _after_override_write(config, RuleStatePostgresAdapter(config).save_exception_overrides(overrides))
+
+
+def _after_override_write(config: dict[str, object], outcome: str) -> None:
+    """A write kept as an intent (a publication held the library) is applied by the background drain."""
     from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
     from music_app.services.library_browse_postgres import invalidate_postgres_utility_projection_cache
 
+    if outcome == "pending":
+        from music_app.services import ignored_repair_intents
+
+        ignored_repair_intents.queue_drain(config)
+        return
     queue_journaled_relation_drain(config)
 
     invalidate_postgres_utility_projection_cache(
@@ -65,16 +74,7 @@ def set_track_exception_overrides(
         return {}
 
     select_runtime_persistence_adapter("exception_overrides", config)
-    RuleStatePostgresAdapter(config).upsert_exception_overrides(persisted_updates)
-    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
-    from music_app.services.library_browse_postgres import invalidate_postgres_utility_projection_cache
-
-    queue_journaled_relation_drain(config)
-
-    invalidate_postgres_utility_projection_cache(
-        database_url=config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
-        kinds=("loose-tracks",),
-    )
+    _after_override_write(config, RuleStatePostgresAdapter(config).upsert_exception_overrides(persisted_updates))
     return normalized_updates
 
 

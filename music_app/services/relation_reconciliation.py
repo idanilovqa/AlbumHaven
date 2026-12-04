@@ -104,7 +104,8 @@ class RelationReconciliationOwner:
 
         plan = scoped.relation_reconciliation_plan(self._config)
         if plan["action"] == "replay":
-            scoped.ensure_pending_relation_projection_ready(self._config, cancel_requested=self._stop, keyed_only=True)
+            scoped.ensure_pending_relation_projection_ready(
+                self._config, cancel_requested=self._stop, keyed_only=True, progress=self._progress)
         elif plan["action"] == "backfill":
             scoped.run_relation_compatibility_backfill(
                 self._config, plan["evidence"], attempted=plan["attempted"], cancel_requested=self._stop,

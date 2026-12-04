@@ -1,4 +1,6 @@
 """Single-album edits preserve unrelated cached gallery membership."""
+import re
+
 import pytest
 from music_app.services import gallery_projection_postgres as gallery
 from music_app.services import library_browse_postgres as browse
@@ -9,6 +11,31 @@ def test_scoped_missing_gallery_candidates_are_filtered_before_materialization()
     candidate = sql.split("stale_album_candidates as materialized (", 1)[1].split("missing_albums as (", 1)[0]
     assert "scoped_album.album_key = any(%(album_keys)s::text[])" in candidate
     assert "__STALE_ALBUM_SCOPE__" not in browse._missing_albums_sql()
+
+
+@pytest.mark.parametrize("build", [
+    lambda: browse._root_gallery_membership_sql(candidate_albums_only=True),
+    browse._root_gallery_page_rows_sql,
+    browse._exact_artist_match_sql,
+    browse._selected_artist_preview_sql,
+    browse._artist_preview_rows_sql,
+    browse._search_preview_sql,
+], ids=["membership", "page_rows", "exact_artist", "selected_artist_preview", "artist_preview", "search_preview"])
+def test_every_named_album_read_finds_eligible_tracks_by_key(build):
+    # Measured 2026-12-01: joined, the planner paired each named album with a full read of the library's files
+    # (2.3 billion comparisons for 14,671 albums). Each album's tracks, then each track's files, by index.
+    sql = " ".join(build().split())
+    eligible = re.split(r"eligible_album_tracks as (?:not )?materialized \(", sql, maxsplit=1)[1].lstrip()
+    assert eligible.startswith(
+        "select candidate_track.library_id, candidate_track.album_id, candidate_track.id as track_id")
+    assert "from search_candidate_album_ids join bootstrap_context" in eligible
+    assert ("select keyed.* from library.local_tracks keyed where keyed.library_id = "
+            "search_candidate_album_ids.library_id and keyed.album_id = search_candidate_album_ids.album_id "
+            "offset 0") in eligible
+    assert ("select keyed.* from library.local_track_files keyed where keyed.track_id = candidate_track.id "
+            "and keyed.scan_cache_stale is false offset 0") in eligible
+    body = eligible.split(") as candidate_file", 1)[1].split("eligible_album_tracks", 1)[0]
+    assert "library.local_tracks" not in body and "library.local_track_files" not in body
 
 
 def test_incremental_rows_preserve_root_oracle_sort_and_occurrence_identity():
@@ -453,7 +480,9 @@ def test_shared_gallery_refresh_replays_dirty_keys_without_a_full_build(monkeypa
 
 
 @pytest.mark.parametrize("present", [False, True])
-def test_shared_custom_scope_is_seeded_once_not_rebuilt_when_stale(monkeypatch, present):
+def test_shared_custom_scope_is_seeded_at_startup_not_rebuilt_when_stale(monkeypatch, present):
+    """A shared reader's custom Sources scope is seeded once, by startup with every scope (6e6b25199): startup
+    is not ready without its header, and a later shared refresh replays journaled keys without rebuilding it."""
     from music_app.services import scoped_relation_projection as relations
 
     class Connection:
@@ -463,26 +492,37 @@ def test_shared_custom_scope_is_seeded_once_not_rebuilt_when_stale(monkeypatch, 
         def __exit__(self, *_args):
             return False
 
-        def execute(self, sql, params):
-            assert "gallery_membership_headers" in sql
-            assert "source_generation" not in sql
-            return type("Cursor", (), {"fetchone": lambda _: {"present": 1} if present else None})()
+    custom = gallery.gallery_projection_scope_key({"gallery_scope": "all", "visible_library_categories": ["hoard"]})
+    assert custom in {gallery.gallery_projection_scope_key(browse._root_sidebar_view_state(params))
+                      for params in gallery.common_gallery_scope_params()}
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated", "SHARED_LIBRARY_BROWSE_ONLY": True}
+
+    def connect(_url):
+        return Connection()
 
     calls = []
-    state = {"gallery_scope": "all", "visible_library_categories": ["hoard"]}
-    monkeypatch.setattr(relations, "ensure_pending_relation_projection_ready",
-                        lambda *_args, **_kwargs: {"initialized": True, "updated": False})
+    monkeypatch.setattr(gallery, "_membership_installed", lambda _: True)
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _: {"library_id": 1, "generation": 3})
-    monkeypatch.setattr(gallery, "_queue", lambda _config, _key, action, **_options: action())
+    monkeypatch.setattr(gallery, "_ready_header", lambda _connection, _context, state: (
+        None if not present and gallery.gallery_projection_scope_key(state) == custom else {"revision": "a" * 64}))
     monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready",
                         lambda *_args, **options: calls.append(options) or {"built": 1})
-    gallery._schedule_gallery_projection_refresh({
-        "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated", "SHARED_LIBRARY_BROWSE_ONLY": True,
-    }, connect=lambda _: Connection(), view_state=state, incremental_membership=True)
-    assert len(calls) == (0 if present else 1)
-    if calls:
-        assert calls[0]["view_state"] == state
-        assert calls[0]["allow_shared_seed"] is True
+    if present:
+        assert gallery.initialize_gallery_membership(config, connect=connect) == {"built": 1}
+    else:
+        with pytest.raises(RuntimeError, match="startup is not ready"):
+            gallery.initialize_gallery_membership(config, connect=connect)
+    assert calls == [{"connect": connect, "allow_shared_seed": True}]
+
+    monkeypatch.setattr(relations, "ensure_pending_relation_projection_ready",
+                        lambda *_args, **_kwargs: {"initialized": True, "updated": False})
+    monkeypatch.setattr(gallery, "_queue", lambda _config, _key, action, **_options: action())
+    monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
+                        lambda *_args, **_kwargs: pytest.fail("a stale shared scope is never rebuilt"))
+    assert gallery._schedule_gallery_projection_refresh(
+        config, connect=connect, incremental_membership=True,
+    ) == {"initialized": True, "updated": False}
+    assert len(calls) == 1
 
 
 def test_stray_ownership_returns_only_its_input_albums_and_those_it_changed():
@@ -500,3 +540,104 @@ def test_stray_ownership_returns_only_its_input_albums_and_those_it_changed():
     final_select = captured[0].rsplit(")", 1)[-1]
     assert "scoped_albums" not in final_select, final_select
     assert "select unnest(%(album_ids)s::bigint[]) as id union select id from changed" in captured[0]
+    # The owner a stray joins or leaves lists it among its duplicates, so it is republished too (SMALL-SOUNDTRACK-GUEST).
+    assert "union select owner_id from changed where owner_id is not null" in final_select
+    assert "union select previous_owner_id from changed where previous_owner_id is not null" in final_select
+
+
+def _joining_future(monkeypatch):
+    """Preparations whose result() signals that a second caller is waiting on them."""
+    import threading
+    from concurrent.futures import Future
+
+    joined = threading.Event()
+
+    class JoinedFuture(Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout)
+
+    monkeypatch.setattr(gallery, "Future", JoinedFuture)
+    return joined
+
+
+def test_startup_rechecks_after_joining_a_refresh_that_published_nothing(monkeypatch):
+    # FTC-OPS-016: a scan that began before startup built the scopes queues the post-snapshot refresh while the
+    # relations are not servable, so it publishes nothing. Startup joins that preparation, then, as the scopes'
+    # owner, checks again and builds what is still missing in its own background preparation.
+    import threading
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated-race"}
+    refresh_started, release_refresh = threading.Event(), threading.Event()
+    published = {"scopes": 0}
+    calls = []
+
+    def prepare(*_args, source_snapshot, **_kwargs):
+        calls.append(threading.current_thread().name)
+        if threading.current_thread().name == "refresh":
+            source_snapshot["token"] = (1, {"status": "stale"})
+            refresh_started.set()
+            release_refresh.wait(5)
+            return {"built": 0}  # the relations were stale: nothing published
+        published["scopes"] = 8
+        return {"built": 8}
+
+    monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready", prepare)
+    # The relations were rebuilt after the refresh started: the library is no longer at its snapshot.
+    monkeypatch.setattr(gallery, "_current_gallery_source_token", lambda *_args: (1, {"status": "ready"}))
+    joined = _joining_future(monkeypatch)
+    refresh = threading.Thread(target=gallery.ensure_gallery_projection_ready, args=(config,), name="refresh")
+    refresh.start()
+    assert refresh_started.wait(5)
+    results = []
+    startup = threading.Thread(name="startup", target=lambda: results.append(
+        gallery.ensure_gallery_projection_ready(config)))
+    startup.start()
+    assert joined.wait(5)  # startup is waiting on the refresh's preparation
+    release_refresh.set()
+    refresh.join(5)
+    startup.join(5)
+
+    assert results == [{"built": 8}]
+    assert calls == ["refresh", "startup"]
+    assert published["scopes"] == 8
+
+
+def test_a_refresh_queued_after_a_scan_rebuilds_what_the_running_preparation_left_behind(monkeypatch):
+    # FTC-OPS-016 (hosted, 2026-12-01): startup's preparation read the library before the scan's final
+    # publication and published its scopes a generation behind; the scan's refresh joined it. The library is no
+    # longer at the snapshot startup started from, so the joiner checks again once it ends and builds what is
+    # still missing; a later check with every scope current builds nothing.
+    import threading
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated-join"}
+    started, release = threading.Event(), threading.Event()
+    current = {"scopes": 0}
+    calls = []
+
+    def prepare(*_args, source_snapshot, **_kwargs):
+        calls.append(threading.current_thread().name)
+        source_snapshot["token"] = (1, None)
+        if threading.current_thread().name == "startup":
+            started.set()
+            release.wait(5)
+            return {"built": 6}  # a generation behind: the scan published meanwhile
+        built, current["scopes"] = 8 - current["scopes"], 8
+        return {"built": built}
+
+    monkeypatch.setattr(gallery, "_ensure_gallery_projection_ready", prepare)
+    monkeypatch.setattr(gallery, "_current_gallery_source_token", lambda *_args: (2, None))  # the scan published
+    joined = _joining_future(monkeypatch)
+    owner =threading.Thread(target=gallery.ensure_gallery_projection_ready, args=(config,), name="startup")
+    owner.start()
+    assert started.wait(5)
+    results = []
+    joiner = threading.Thread(name="refresh", target=lambda: results.append(gallery.ensure_gallery_projection_ready(config)))
+    joiner.start()
+    assert joined.wait(5)
+    release.set()
+    owner.join(5)
+    joiner.join(5)
+
+    assert calls == ["startup", "refresh"] and results == [{"built": 8}]
+    assert gallery.ensure_gallery_projection_ready(config) == {"built": 0}

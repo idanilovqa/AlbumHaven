@@ -338,6 +338,65 @@ def _finish_live_reconciliation(config):
     ensure_gallery_projection_ready(config)
 
 
+def _clone_first_album_rows(connection, albums):
+    """Albums 1 .. albums - 1 ("Artist {i % 1500:04d}/Album {i:05d}/01.flac") as copies of album 0's rows as the
+    save wrote them: every text and JSON value names the copy, and each reference points at the copy's own row."""
+    def renamed(expression, data_type="text"):
+        if data_type not in ("text", "jsonb"):
+            return expression
+        text = f"{expression}::text" if data_type == "jsonb" else expression
+        for old, new in (("Artist 0000", "copy.artist"), ("artist 0000", "lower(copy.artist)"),
+                         ("Album 00000", "copy.album"), ("album 00000", "lower(copy.album)")):
+            text = f"replace({text}, '{old}', {new})"
+        return f"({text})::jsonb" if data_type == "jsonb" else text
+
+    def copy_of(table, key, reference):
+        copied_key = renamed(f"original.{key}")
+        return f"""(select id from library.{table} where (library_id, {key}) = (
+                      select original.library_id, {copied_key} from library.{table} original
+                      where original.id = template.{reference}))"""
+
+    first_album = "library.local_albums.album_key = 'artist 0000::album 00000'"
+    artist, album, track = (("local_artists", "artist_key", "artist_id"), ("local_albums", "album_key", "album_id"),
+                            ("local_tracks", "track_key", "track_id"))
+    for table, template, references, last in (
+        ("local_artists", "select * from library.local_artists where artist_key = 'artist 0000'", (), 1499),
+        ("local_albums", f"select * from library.local_albums where {first_album}", (artist,), albums - 1),
+        ("local_tracks", f"""select library.local_tracks.* from library.local_tracks
+                             join library.local_albums on library.local_albums.id = library.local_tracks.album_id
+                             where {first_album}""", (artist, album), albums - 1),
+        ("local_track_files", f"""select library.local_track_files.* from library.local_track_files
+                                  join library.local_tracks on library.local_tracks.id = library.local_track_files.track_id
+                                  join library.local_albums on library.local_albums.id = library.local_tracks.album_id
+                                  where {first_album}""", (track,), albums - 1),
+        ("local_album_featured_artists", f"""select library.local_album_featured_artists.*
+                                             from library.local_album_featured_artists
+                                             join library.local_albums
+                                               on library.local_albums.id = library.local_album_featured_artists.album_id
+                                             where {first_album}""", (artist, album), albums - 1),
+    ):
+        columns = connection.execute(
+            """select column_name, data_type from information_schema.columns
+               where table_schema = 'library' and table_name = %s and column_name <> 'id' and is_generated = 'NEVER'
+               order by ordinal_position""",
+            (table,),
+        ).fetchall()
+        by_reference = {reference: copy_of(table_name, key, reference) for table_name, key, reference in references}
+        values = [by_reference.get(row["column_name"]) or renamed(f"template.{row['column_name']}", row["data_type"])
+                  for row in columns]
+        inserted = connection.execute(
+            f"""insert into library.{table} ({", ".join(row["column_name"] for row in columns)})
+                select {", ".join(values)}
+                from ({template}) template
+                cross join lateral (
+                  select 'Artist ' || lpad((i %% 1500)::text, 4, '0') as artist, 'Album ' || lpad(i::text, 5, '0') as album
+                  from generate_series(1, %(last)s) i
+                ) copy""",
+            {"last": last},
+        ).rowcount
+        assert inserted == last, table
+
+
 @pytest.fixture
 def watcher_repair_inventory(monkeypatch, tmp_path):
     """Real migrated inventory used only by the bounded watcher repair cases."""
@@ -1604,6 +1663,11 @@ def test_live_stray_soundtrack_copy_is_duplicate_not_gallery_album(
         for duplicate_source in source["duplicate_sources"]
         for track in duplicate_source["tracks"]
     )
+    # SMALL-SOUNDTRACK-GUEST: the guest copy has its own Duplicate files row in the soundtrack's open entry.
+    guest_rows = [row for row in source["track_problem_rows"]
+                  if row["path"].endswith("Ofra Haza & Eden Riegel - Deliver Us.flac")]
+    assert [row["reasons"] for row in guest_rows] == [["Duplicate files"]], source["track_problem_rows"]
+    assert guest_rows[0]["path"] in source["problematic_track_paths"]
 
     from music_app.services.scoped_relation_projection import (
         _refresh_stray_duplicate_ownership,
@@ -1618,15 +1682,15 @@ def test_live_stray_soundtrack_copy_is_duplicate_not_gallery_album(
             """,
             (albums[source_key]["id"],),
         )
-        _refresh_stray_duplicate_ownership(
-            connection,
-            connection.execute(
-                "select library_id from library.local_albums where id=%s",
-                (albums[stray_key]["id"],),
-            ).fetchone()["library_id"],
-            {albums[source_key]["id"]},
-        )
+        library_id = connection.execute(
+            "select library_id from library.local_albums where id=%s",
+            (albums[stray_key]["id"],),
+        ).fetchone()["library_id"]
+        # Only the guest copy is the input: the owner it leaves is republished too, so the soundtrack's
+        # Problematic Files duplicates drop it (SMALL-SOUNDTRACK-GUEST).
+        republished = _refresh_stray_duplicate_ownership(connection, library_id, {albums[stray_key]["id"]})
         connection.commit()
+        assert republished == {albums[stray_key]["id"], albums[source_key]["id"]}
         assert connection.execute(
             "select metadata -> 'stray_duplicate_of' as ownership from library.local_albums where id=%s",
             (albums[stray_key]["id"],),
@@ -1639,6 +1703,28 @@ def test_live_stray_soundtrack_copy_is_duplicate_not_gallery_album(
             ).fetchall()
         }
     assert stray_key in gallery_keys
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        connection.execute(
+            """
+            update library.local_track_files files
+            set metadata=jsonb_set(files.metadata, '{scan_cache,stale}', 'false'::jsonb)
+            from library.local_tracks tracks
+            where tracks.id=files.track_id and tracks.album_id=%s
+            """,
+            (albums[source_key]["id"],),
+        )
+        # The guest copy joins the soundtrack again: the owner it joins is republished with it, and an
+        # unchanged same-title album is not.
+        republished = _refresh_stray_duplicate_ownership(connection, library_id, {albums[stray_key]["id"]})
+        connection.commit()
+        assert republished == {albums[stray_key]["id"], albums[source_key]["id"]}
+        assert connection.execute(
+            "select metadata #>> '{stray_duplicate_of,album_key}' as owner from library.local_albums where id=%s",
+            (albums[stray_key]["id"],),
+        ).fetchone()["owner"] == source_key
+        assert _refresh_stray_duplicate_ownership(connection, library_id, {albums[stray_key]["id"]}) == {
+            albums[stray_key]["id"]}
 
 
 @pytest.mark.parametrize("stored_albums", [2, 1])
@@ -1768,21 +1854,15 @@ def test_live_problematic_files_retains_source_album_after_rarity_override(watch
     first = fixture.entry("Owner/Rarity Source/01.flac", album="Rarity Source")
     second = fixture.entry("Owner/Rarity Source/02.flac", album="Rarity Source")
     first["track_number"] = 2
-    cover = Path(first["path"]).with_name("cover.jpg")
-    cover.write_bytes(b"existing-test-cover")
-    for entry in (first, second):
-        entry.update(
-            cover_path=str(cover),
-            local_cover_width=1200,
-            local_cover_height=1200,
-        )
+    # An exception alone never lists an album (owner, 2026-11-30): this one is listed for its missing cover.
     fixture.seed(first, second)
     repository = PostgresLibraryBrowseRepository(
         fixture.config,
         connect=isolatedPostgres._connect,
     )
 
-    assert all(item["name"] != "Rarity Source" for item in repository.build_problematic_files_payload()["items"])
+    [listed] = [item for item in repository.build_problematic_files_payload()["items"] if item["name"] == "Rarity Source"]
+    assert listed["problem_reasons"] == ["Missing cover art"]
 
     set_track_exception_override(fixture.config, first["path"], "Non-album rarity")
     persist_structural_tag_edit_for_config(
@@ -1800,6 +1880,7 @@ def test_live_problematic_files_retains_source_album_after_rarity_override(watch
         for item in repository.build_problematic_files_payload()["items"]
         if item["name"] == "Rarity Source"
     )
+    assert item["problem_reasons"] == ["Missing cover art"]
     detail = repository.build_problematic_file_detail_payload(item["key"])
     assert detail is not None
     assert first["path"] in detail["track_paths"]
@@ -1859,6 +1940,12 @@ def _rate_live_album(fixture, album_key, rating=5):
                where albums.album_key = %s""",
             (rating, album_key),
         )
+
+
+def freeze_legacy_copy(connection):
+    """A database prepared before 0312 kept a copy of the legacy contract in the library row."""
+    connection.execute("""update library.libraries set metadata=jsonb_set(metadata,'{scan_cache,relation_views}',
+        library.local_relation_compatibility_views(id)) where library_kind='local'""")
 
 
 def _live_album_rows(fixture):
@@ -2250,6 +2337,221 @@ def test_live_published_file_counts_are_per_configured_root_and_skip_stale(watch
     assert fixture.adapter.count_published_files_by_root() == {"repair-main": 1, "repair-hoard": 1}
 
 
+def _row_versions(fixture, album_key):
+    """The xmin of an album's own row and of its tracks' and files' rows: unchanged unless a write touched them."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return sorted(tuple(row.values()) for row in connection.execute(
+            """select albums.xmin::text as album, tracks.xmin::text as track, files.xmin::text as file
+               from library.local_albums albums
+               join library.local_tracks tracks on tracks.album_id = albums.id
+               join library.local_track_files files on files.track_id = tracks.id
+               where albums.album_key = %s""", (album_key,)).fetchall())
+
+
+def _live_quick_scan(fixture, previous, scanned, changed):
+    """The status button's quick scan, driven through the real scan state machine and Postgres publication: the
+    walk reports `scanned` (each folder once, flagging `changed` as the scanner's stat check would)."""
+    from music_app.services import scan_state, state as state_service
+
+    config = {**fixture.config, "CACHE_MAX_AGE_SECONDS": 0}
+    library_state = {
+        "file_cache": dict(previous), "albums": [], "last_scan": 2.0, "scan_mode": "background",
+        "scan_in_progress": True,
+        "relation_views": fixture.adapter.load_snapshot_strict("watcher-repair")[2],
+    }
+    folders = {}
+    for path, entry in scanned.items():
+        folders.setdefault((entry["library_root_id"], str(Path(path).parent)), {})[path] = entry
+
+    def walk(*, publication_state, on_entries_ready, **_options):
+        publication_state["observed_library_root_ids"] = {root["id"] for root in fixture.roots}
+        for (root_id, folder), entries in folders.items():
+            on_entries_ready(root_id, {folder: entries}, False, frozenset(set(entries) & set(changed)))
+        return dict(scanned), 3.0
+
+    def no_full_publication(**_options):
+        raise AssertionError("a quick scan never runs the whole-library publication")
+
+    scan_state.refresh_library_state(
+        library_state, config=config, logger=logging.getLogger("quick-scan"), force=True, cache_lock=Lock(),
+        scan_music_incremental=walk, refresh_relation_views=no_full_publication,
+        finish_quick_scan=lambda **options: state_service.finish_quick_scan_for_state(library_state, config, **options),
+        start_manual_cover_refresh=lambda **_options: {}, start_background_cover_refresh=lambda **_: None,
+    )
+    assert library_state["scan_outcome"] == "completed", library_state.get("last_error")
+    _finish_live_reconciliation(config)
+    return library_state
+
+
+def test_live_quick_scan_publishes_only_the_albums_whose_files_changed(watcher_repair_inventory, monkeypatch):
+    # Owner, 2026-12-01 ("Fix before release"): a quick scan of sandbox2's library spent 14 of its 23 minutes
+    # republishing every album, fingerprinting every relation and comparing every file with the walk.
+    from music_app.services import gallery_projection_postgres
+    from music_app.services.relation_projection_postgres import (
+        build_relation_views_from_postgres_rows,
+        load_relation_source_rows_sql,
+    )
+
+    fixture = watcher_repair_inventory
+    unchanged = [fixture.entry(f"Owner/Kept/{index:02d}.flac", album="Kept") for index in (1, 2)]
+    retitled = fixture.entry("Owner/Retitled/01.flac", album="Retitled")
+    removed = fixture.entry("Owner/Removed/01.flac", album="Removed")
+    hoarded = fixture.entry("Owner/Hoarded/01.flac", root=1, album="Hoarded")
+    previous = {entry["path"]: entry for entry in (*unchanged, retitled, removed, hoarded)}
+    fixture.seed(*previous.values())
+    _rate_live_album(fixture, "owner::removed")  # a rated album waits as Missing instead of being removed
+    kept_before, hoarded_before = _row_versions(fixture, "owner::kept"), _row_versions(fixture, "owner::hoarded")
+
+    Path(removed["path"]).unlink()
+    added = {**fixture.entry("Newcomer/Arrival/01.flac", artist="Newcomer", album="Arrival"),
+             "album_artist": "Newcomer"}
+    changed = {**retitled, "title": "Retitled Track", "mtime": retitled["mtime"] + 5}
+    scanned = {entry["path"]: entry for entry in (*unchanged, hoarded, changed, added)}
+    # The scan's own end publishes whatever its albums journaled, before it makes the gallery scopes current and
+    # reports done; no background drain does it for the scan.
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
+    scan_state = _live_quick_scan(fixture, previous, scanned, changed={changed["path"], added["path"]})
+
+    assert _row_versions(fixture, "owner::kept") == kept_before, "an unchanged album's rows are not rewritten"
+    assert _row_versions(fixture, "owner::hoarded") == hoarded_before
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        titles = {row["private_path"]: (row["title"], row["scan_cache_stale"]) for row in connection.execute(
+            """select files.private_path, tracks.title, files.scan_cache_stale from library.local_track_files files
+               join library.local_tracks tracks on tracks.id = files.track_id""").fetchall()}
+        source_rows = connection.execute(load_relation_source_rows_sql()).fetchall()
+        journaled = connection.execute("select count(*) as count from library.local_relation_dirty_albums").fetchone()
+    assert titles[changed["path"]] == ("Retitled Track", False), "the changed file's album is republished"
+    assert titles[added["path"]] == ("01", False), "the added album is published"
+    assert titles[removed["path"]][1] is True, "the file the walk no longer found is marked missing"
+    assert journaled["count"] == 0, "the keyed drain published every journaled album"
+    from music_app.services.library_roots import library_root_cache_identity
+
+    published = fixture.adapter.load_snapshot_strict(library_root_cache_identity(fixture.config))[2]
+    rebuilt = build_relation_views_from_postgres_rows(fixture.config, source_rows)
+    assert set(published["artists"]) == set(rebuilt["artists"]) >= {"Owner", "Newcomer"}
+    assert published == rebuilt, "the per-album relations equal a whole-library rebuild"
+    assert scan_state["relations_total"] == scan_state["relations_processed"] == len(rebuilt["artists"]), (
+        "the relations step reports the published artists after a quick scan")
+
+
+def test_live_quick_scan_with_no_change_writes_no_album_and_marks_nothing(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    previous = {entry["path"]: entry for entry in (
+        fixture.entry("Owner/Kept/01.flac", album="Kept"), fixture.entry("Owner/Other/01.flac", album="Other"))}
+    fixture.seed(*previous.values())
+    before = {key: _row_versions(fixture, key) for key in ("owner::kept", "owner::other")}
+
+    _live_quick_scan(fixture, previous, previous, changed=set())
+
+    assert {key: _row_versions(fixture, key) for key in before} == before
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        stale = connection.execute("select count(*) as count from library.local_track_files where scan_cache_stale")
+        assert stale.fetchone()["count"] == 0
+        scan_cache = connection.execute(
+            "select metadata -> 'scan_cache' as scan_cache from library.libraries where library_kind = 'local'"
+        ).fetchone()["scan_cache"]
+    assert scan_cache["last_scan"] == 3.0, "the scan's time is recorded"
+    assert scan_cache.get("relation_projection"), "the stored relation metadata is kept"
+
+
+def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batches(watcher_repair_inventory):
+    # Measured 2026-12-01: one replay of a 14,671-album journal ran over 2 h as a single transaction, holding the
+    # inventory lock every save waits for; its gallery membership read compared every candidate album with every
+    # eligible track. Each batch is now its own transaction of at most REPLAY_BATCH_ALBUMS albums by key.
+    import time
+
+    from music_app.services import scoped_relation_projection as scoped
+    from music_app.services.relation_projection_postgres import (
+        build_relation_views_from_postgres_rows,
+        inventory_publication_advisory_lock_sql,
+        load_relation_source_rows_sql,
+    )
+
+    albums = 15_000
+    fixture = watcher_repair_inventory
+
+    def album_entry(index):
+        artist = f"Artist {index % 1500:04d}"
+        return {**fixture.entry(f"{artist}/Album {index:05d}/01.flac", artist=artist, album=f"Album {index:05d}"),
+                "album_artist": artist}
+
+    # The first album goes through a scan's save and startup publishes it. The others are its rows, cloned in one
+    # statement per table: publishing 15,000 albums through the save took 379 s of this test's 30-minute shard
+    # (PR Gates 46973386404), and the replay below is what this test measures. Their inserts journal them too.
+    fixture.seed(album_entry(0))
+    for index in range(1, albums):
+        album_entry(index)  # each album's file exists, as a scan's would
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        _clone_first_album_rows(connection, albums)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # One statement over every file, as a migration or a large missing-file mark: every album is journaled.
+        connection.execute("update library.local_track_files set metadata = metadata || '{\"touched\": true}'::jsonb")
+        assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"] >= albums
+
+    batches, lock_waits, replaying = [], [], Event()
+    replaying.set()
+
+    def a_save_takes_the_inventory_lock():  # saves keep arriving while the replay runs
+        while replaying.is_set():
+            started = time.monotonic()
+            with isolatedPostgres._connect(fixture.setup_url) as connection:
+                connection.execute(inventory_publication_advisory_lock_sql())
+            lock_waits.append(time.monotonic() - started)
+            time.sleep(0.2)
+
+    saves = Thread(target=a_save_takes_the_inventory_lock, daemon=True)
+    saves.start()
+    started = time.monotonic()
+    try:
+        result = scoped.ensure_pending_relation_projection_ready(
+            fixture.config, keyed_only=True, progress=lambda update: batches.append((time.monotonic(), update)))
+    finally:
+        replaying.clear()
+        saves.join(30)
+    elapsed = time.monotonic() - started
+    # One update as each batch commits; the last batch's says the replay completed.
+    durations = [later - earlier for (earlier, _), (later, _) in zip([(started, None), *batches], batches)]
+
+    assert result["replayed"]["albums"] >= albums
+    assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
+    steps = [update["step"] for _, update in batches]
+    assert steps == sorted(steps) and batches[-1][1] == {
+        "state": "completed", "step": result["replayed"]["albums"], "steps": result["replayed"]["albums"]}
+    assert {update["state"] for _, update in batches[:-1]} == {"running"}
+    assert all(later - earlier <= scoped.REPLAY_BATCH_ALBUMS for earlier, later in zip([0, *steps], steps))
+    assert max(durations) < 15, f"the longest batch took {max(durations):.1f} s"
+    assert max(lock_waits) < max(durations) + 1, "a save waits at most one batch, never the whole replay"
+    assert elapsed < 600, f"the replay finished in {elapsed:.0f} s"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_relation_dirty_albums").fetchone()["n"] == 0
+        source_rows = connection.execute(load_relation_source_rows_sql()).fetchall()
+    published = fixture.adapter.load_snapshot_strict("watcher-repair")[2]
+    assert published == build_relation_views_from_postgres_rows(fixture.config, source_rows)
+
+    # The named-album gallery read over every album: index-driven, so it scales with the albums asked for. Joined,
+    # its plan paired each album with a full read of the files (2.3 billion comparisons at 14,671 albums).
+    from music_app.services import library_browse_postgres as browse
+
+    keyed_sql = browse._root_gallery_membership_sql(candidate_albums_only=True)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze")
+        album_ids = [row["id"] for row in connection.execute("select id from library.local_albums").fetchall()]
+        params = {**browse._root_sidebar_params({}), "gallery_album_ids": album_ids}
+        plan = connection.execute("explain (format json) " + keyed_sql, params).fetchone()["QUERY PLAN"][0]["Plan"]
+        started = time.monotonic()
+        keyed = connection.execute(keyed_sql, params).fetchall()
+        keyed_seconds = time.monotonic() - started
+        library_wide = connection.execute(browse._root_gallery_membership_sql(), browse._root_sidebar_params({})).fetchall()
+
+    def file_reads(node):
+        found = [node["Node Type"]] if node.get("Relation Name") == "local_track_files" else []
+        return found + [read for child in node.get("Plans", ()) for read in file_reads(child)]
+
+    assert set(file_reads(plan)) == {"Index Scan"}, "every file read goes through the track_id index"
+    assert keyed_seconds < 30, f"the named-album read of {len(album_ids)} albums took {keyed_seconds:.1f} s"
+    assert {row["album_id"] for row in keyed} == {row["album_id"] for row in library_wide} != set()
+
+
 def test_live_one_album_identity_collision_does_not_roll_back_its_root(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     retagged = {**fixture.entry("Owner/Untagged/01.flac", album="Demo Album"), "year": 2020}
@@ -2259,13 +2561,14 @@ def test_live_one_album_identity_collision_does_not_roll_back_its_root(watcher_r
             "select id, library_id from library.local_artists where artist_key = 'owner'"
         ).fetchone()
         # A row keyed from another owner spelling already holds Owner / Demo Album / 2021.
-        connection.execute(
+        holder = connection.execute(
             """
             insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)
             values (%s, %s, 'owner (legacy)::demo album', 'Demo Album', 2021, '{"source": "legacy"}'::jsonb)
+            returning id
             """,
             (owner["library_id"], owner["id"]),
-        )
+        ).fetchone()
     retagged = {**retagged, "year": 2021}
     clean = {**fixture.entry("Owner/Clean Album/01.flac", album="Clean Album"), "year": 2021}
 
@@ -2277,9 +2580,14 @@ def test_live_one_album_identity_collision_does_not_roll_back_its_root(watcher_r
     assert result.revision > 0, "the rest of the root still publishes"
     albums, members = _live_album_rows(fixture)
     assert members[clean["path"]] == "owner::clean album"
-    assert albums["owner (legacy)::demo album"]["source"] == "legacy", "existing rows are untouched"
-    assert albums["owner::demo album"]["release_year"] == 2020, "the colliding album is withheld, not merged"
-    assert members[retagged["path"]] == "owner::demo album"
+    # The retag joins the album holding its identity, the one a full scan matches (29cb0e7b7).
+    assert members[retagged["path"]] == "owner (legacy)::demo album"
+    assert albums["owner (legacy)::demo album"]["release_year"] == 2021
+    assert "owner::demo album" not in albums, "the emptied album does not linger beside its holder"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select id from library.local_albums where album_key = 'owner (legacy)::demo album'"
+        ).fetchone()["id"] == holder["id"], "the holder keeps its identity"
 
 
 def test_live_nul_in_one_files_tags_does_not_block_its_root(watcher_repair_inventory):
@@ -2603,10 +2911,7 @@ def test_live_artist_search_projection_requires_matching_stale_authority(
         assert repository._artist_search_projection_is_authoritative(connection=connection) is bool(expected)
 
 
-def _drop_application_schemas(setup_url: str) -> None:
-    with isolatedPostgres._connect(setup_url) as connection:
-        isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
-        connection.execute("drop schema if exists app, integration, library, ops cascade")
+_drop_application_schemas = isolatedPostgres.drop_application_schemas
 
 
 def _lifecycle_counts(setup_url: str) -> tuple[int, int]:
@@ -8981,6 +9286,10 @@ def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_t
     differs = next(item for item in items if item["name"] == "Differs")
     detail = repository.build_problematic_file_detail_payload(differs["key"])
     assert "File rating mismatch" in detail["problem_reasons"]
+    # FTC-UTIL-PROBLEMS-019: the open entry lists every file whose rating tag differs, with that file rating.
+    rating_rows = [row for row in detail["track_problem_rows"] if "File rating mismatch" in row["reasons"]]
+    assert len(rating_rows) == 4
+    assert all({"field": "album_rating", "label": "Rating", "value": 5} in row["current_values"] for row in rating_rows)
     page = repository.build_problematic_files_page(limit=50)
     assert "File rating mismatch" in next(
         item for item in page["items"] if item["name"] == "Differs"
@@ -9108,6 +9417,7 @@ def test_live_reconciliation_owner_replays_journaled_albums_so_tag_edits_resume(
         fixture.entry("Guest/Album Two/01.flac", artist="Guest", album="Album Two"),
     )
     with isolatedPostgres._connect(fixture.setup_url) as connection:
+        freeze_legacy_copy(connection)
         connection.execute("delete from library.local_relation_compatibility_state")
         connection.execute("""
             update library.local_albums albums set artist_id = other.id
@@ -9244,6 +9554,10 @@ def test_live_relation_snapshot_decodes_stay_on_start_up_and_saves_never_rebuild
 
     # Missing evidence runs the backfill once for that evidence state: a failure parks it, and neither a retry
     # nor a restarted owner runs it again; its phases show in /status.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        freeze_legacy_copy(connection)
+    # A database from before 0312 held that copy all along; the gallery catches up with the write that put it there.
+    gallery.ensure_gallery_projection_ready(fixture.config)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("delete from library.local_relation_compatibility_state")
     preparations, reported = [], []
@@ -9419,3 +9733,83 @@ def test_live_two_joint_credit_albums_in_one_folder_never_list_the_credit(watche
         trees[query] = [item["artist"] for item in
                         repository.build_search_payload(query_params={"q": query, "surface": "albums"})["artists_sidebar"]]
     assert {query: credit in tree for query, tree in trees.items()} == {query: False for query in trees}
+
+
+def test_live_scan_keeps_its_save_and_a_cover_saved_while_it_ran(monkeypatch, tmp_path):
+    """The cover lookup runs during scans: a cover saved meanwhile must not throw the scan away."""
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    cleanup_complete = False
+    music_dir = (tmp_path / "Music").resolve()
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url, "MUSIC_DIR": str(music_dir), "APP_NAME": "Album Haven"}
+    album_dir = music_dir / "Scan Artist" / "Covered Album"
+    old_cover = album_dir / "folder.jpg"
+    new_cover = album_dir / "cover.jpg"
+
+    def file_entry(path: Path, *, title: str, track_number: int) -> dict[str, object]:
+        return {
+            "path": str(path), "mtime": 1.0, "size": 100,
+            "album": "Covered Album", "album_artist": "Scan Artist", "artist": "Scan Artist",
+            "title": title, "track_number": track_number, "disc_number": 1, "duration_seconds": 60,
+            "cover_path": str(old_cover), "cover_revision": "old-cover-sha",
+            "local_cover_width": 200, "local_cover_height": 200,
+            "year": 2026, "edition": "", "album_rating": 0,
+            "library_root_id": "scan-root", "library_root_category": "main_library", "exception_type": None,
+        }
+
+    try:
+        _drop_application_schemas(setup_url)
+        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+
+        from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
+        from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+        PostgresLibraryRootSettingsStore(config).save_settings({
+            "main_library_roots": [{"id": "scan-root", "path": str(music_dir), "layout_mode": "artist"}],
+            "hoarding_library_roots": [], "new_arrivals_roots": [],
+        })
+        first, second = album_dir / "01 First.flac", album_dir / "02 Second.flac"
+        before = {
+            str(first): file_entry(first, title="First", track_number=1),
+            str(second): file_entry(second, title="Second", track_number=2),
+        }
+        adapter = PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect)
+        adapter.save_snapshot(before, "scan-root-identity", 1.0, observed_library_root_ids={"scan-root"})
+
+        # The scan starts: it records the revisions, then reads the library.
+        prepared_cover = adapter.load_cover_mutation_revision()
+        prepared_inventory = adapter.load_inventory_mutation_revision()
+        # Meanwhile the cover lookup saves a better cover for the album.
+        adapter.persist_cover_selection(
+            track_paths={str(first), str(second)}, selected_cover_path=new_cover,
+            cover_revision="new-cover-sha", cover_selection_origin="automatic",
+            local_cover_width=1500, local_cover_height=1500,
+        )
+        assert adapter.load_cover_mutation_revision() == prepared_cover + 1
+        # The scan read the old cover, and found a renamed track title.
+        scanned = {**before, str(second): {**before[str(second)], "title": "Second (Renamed)"}}
+
+        adapter.save_snapshot(
+            scanned, "scan-root-identity", 2.0,
+            expected_cover_mutation_revision=prepared_cover,
+            expected_inventory_mutation_revision=prepared_inventory,
+            observed_library_root_ids={"scan-root"},
+        )
+
+        saved = adapter.load_file_entries({str(first), str(second)})
+        assert {entry["cover_path"] for entry in saved.values()} == {str(new_cover)}
+        assert {entry["cover_revision"] for entry in saved.values()} == {"new-cover-sha"}
+        assert {entry["local_cover_width"] for entry in saved.values()} == {1500}
+        assert saved[str(second)]["title"] == "Second (Renamed)", "the scan's own change is saved"
+        with isolatedPostgres._connect(setup_url) as connection:
+            album = connection.execute(
+                "select cover_path, metadata from library.local_albums where title = 'Covered Album'"
+            ).fetchone()
+        assert album["cover_path"] == str(new_cover)
+        assert album["metadata"]["cover_revision"] == "new-cover-sha"
+        assert album["metadata"]["cover_selection_origin"] == "automatic"
+
+        isolatedPostgres.reset_application_tables(setup_url)
+        cleanup_complete = True
+    finally:
+        if not cleanup_complete:
+            isolatedPostgres.reset_application_tables(setup_url)

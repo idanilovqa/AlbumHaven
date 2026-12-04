@@ -187,10 +187,10 @@ test('tag editor selection render preserves live track buttons during a pointer 
     escapeHtml(value) {
       return String(value);
     },
-    getFilenameFromPath(path) {
-      return String(path).split('\\').pop();
+    getTrackFileName(track) {
+      return String(track?.file_name || '');
     },
-    getFileTypeFromPath() {
+    getTrackFileType() {
       return 'MP3';
     },
     getTagEditorElements() {

@@ -3234,6 +3234,15 @@ test('cover suspension remains until pending grid settlement finishes', () => {
   }
   assert.equal(diagnostics.events.length, diagnostics.maxEvents);
   assert.equal(diagnostics.events.at(-1).index, diagnostics.maxEvents + 4);
+
+  // A deferral recorded before a busy burst stays readable after the bounded list turns over.
+  const deferred = virtualGrid.recordDiagnosticEvent('group-update-deferred', { reason: 'probe' });
+  for (let index = 0; index < diagnostics.maxEvents; index += 1) {
+    virtualGrid.recordDiagnosticEvent('scroll-event');
+  }
+  assert.ok(!diagnostics.events.some((event) => event.type === 'group-update-deferred'));
+  assert.equal(diagnostics.lastByType['group-update-deferred'].sequence, deferred.sequence);
+  assert.equal(diagnostics.lastByType['scroll-event'].sequence, diagnostics.events.at(-1).sequence);
 }
 
 {
@@ -4160,6 +4169,35 @@ test('canonical same-artist reconciliation retains mounted cards without an opti
   assert.match(containerEl.innerHTML, /data-gallery-empty-selection/);
   assert.match(containerEl.innerHTML, /Select at least one artist in Artist Family\./);
   assert.doesNotMatch(containerEl.innerHTML, /Neal Morse|Cosmic Cathedral/);
+}
+
+// An artist shown with no albums in the selected sources says so and offers every source
+// again (owner, 2026-12-01).
+{
+  const { context, containerEl } = createRuntimeContext();
+  context.ButtonComponent ||= require('../../../music_app/static/js/button-component.js');
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  context.state.view.selected_artist = 'Source filter artist';
+  context.state.view.primary_artist_groups = [{
+    artist: 'Source filter artist',
+    albums: [{ key: 'main-1', name: 'Main Album', library_root_category: 'main_library', tracks: [] }],
+  }];
+  virtualGrid.setGroups = () => { containerEl.innerHTML = ''; };
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false } });
+  context.renderArtistGroups();
+  assert.match(containerEl.innerHTML, /data-gallery-source-filter-empty/);
+  assert.match(containerEl.innerHTML, /No albums in the selected sources/);
+  assert.match(containerEl.innerHTML, /<button[^>]*data-gallery-show-all-sources[^>]*>.*Show all sources/);
+  assert.doesNotMatch(containerEl.innerHTML, /Main Album/);
+  // A repaint with no rows (the gallery revealed after the source switch's loader) keeps the notice.
+  containerEl.innerHTML = '';
+  virtualGrid.patchRenderedSections([]);
+  assert.match(containerEl.innerHTML, /data-gallery-source-filter-empty/);
+  context.state.gallery.mainState = context.reduceGalleryMainState(context.state.gallery.mainState, { type: 'show-all-sources' });
+  assert.deepEqual({ ...context.state.gallery.mainState.sources }, { main_library: true, new_arrivals: true, hoard: true });
+  context.state.view.primary_artist_groups = [];
+  context.renderArtistGroups();
+  assert.doesNotMatch(containerEl.innerHTML, /data-gallery-source-filter-empty/, 'an unfiltered empty artist keeps the plain empty gallery');
 }
 
 // A view the server could not be reached for says why it is empty.
@@ -6224,6 +6262,39 @@ test('gallery cover activation schedules visible images before overscan images',
   );
 });
 
+test('gallery cover activation shows a cover the startup preview decoded and still stores it', () => {
+  const { context } = createRuntimeContext();
+  const virtualGrid = vm.runInContext('virtualGrid', context);
+  const decoded = new Map([['/cover/preview', 'http://127.0.0.1/cover/preview']]);
+  const released = [];
+  context.takeStartupDecodedGalleryCover = (url) => {
+    const displayUrl = decoded.get(url) || '';
+    decoded.delete(url);
+    return displayUrl;
+  };
+  context.releaseStartupDecodedGalleryCovers = () => released.push(true);
+  const image = (id) => {
+    const element = new context.HTMLImageElement();
+    element.setAttribute('data-gallery-cover-src', `/cover/${id}`);
+    element.setAttribute('data-gallery-cover-priority', 'visible');
+    return element;
+  };
+  const preview = image('preview');
+  const other = image('other');
+
+  virtualGrid.activateGalleryCoverImages({ querySelectorAll: () => [preview, other] });
+
+  assert.equal(preview.getAttribute('src'), 'http://127.0.0.1/cover/preview');
+  assert.equal(preview.getAttribute('data-gallery-cover-src') || null, null);
+  assert.equal(preview.getAttribute('data-gallery-cover-loading') || null, null);
+  assert.equal(other.getAttribute('data-gallery-cover-loading'), '1');
+  assert.deepEqual(
+    context.galleryCoverSchedulerEnqueues.map(({ productionUrl, priority, image: target }) => [productionUrl, priority, Boolean(target)]),
+    [['/cover/preview', 'background', false], ['/cover/other', 'visible', true]],
+  );
+  assert.deepEqual(released, [], 'only the gallery root releases the preview covers');
+});
+
 test('artist blocks place owned albums before a counted Featured On subsection', () => {
     const { context } = createRuntimeContext();
     const virtualGrid = vm.runInContext('virtualGrid', context);
@@ -7637,3 +7708,22 @@ test('a card gesture resolves its album from the current view when the album ind
   context.state.gallery.albumIndex.set('ддт::ремиксы2', indexed);
   assert.equal(context.resolveGalleryCardAlbum('ддт::ремиксы2'), indexed, 'a live index entry still wins');
 });
+
+// A source change replaces the artist tree a tree click kept, so artists leave or return with it.
+{
+  const { context } = createRuntimeContext();
+  const requests = [];
+  context.buildApiUrl = view => `/view-data?category=${(view.visible_library_categories || []).join(',')}`;
+  context.fetchAndRender = (url, _push, options) => { requests.push({ url, options }); return Promise.resolve(); };
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false } });
+  context.state.gallery.sidebarArtistsOverride = [{ artist: 'Kept tree artist', count: 1 }];
+  context.state.gallery.sidebarShowAllArtistsOverride = true;
+  // The candidate's Sources switch waits for current source totals first; these are current.
+  context.state.gallery.sourceTotalsRevision = 0;
+  context.state.gallery.sourceTotalsByScope = new Proxy({}, { get: () => ({ albums: 1 }) });
+  context.transitionGalleryMain({ type: 'toggle-source', source: 'main_library' });
+  assert.equal(context.state.gallery.sidebarArtistsOverride, null);
+  assert.equal(context.state.gallery.sidebarShowAllArtistsOverride, null);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].options.preserveSidebarState, false);
+}

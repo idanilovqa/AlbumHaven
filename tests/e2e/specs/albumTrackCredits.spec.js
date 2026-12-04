@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { holdStructuralSavePersistence } from '../helpers/structuralSavePollWindowHelpers.js';
+import { withTrackPaths } from '../helpers/trackReferences.js';
 
 const ALBUM_ARTIST = 'Various Artists';
 const ALBUM = 'Featured Signal Collection';
@@ -188,7 +189,7 @@ test('FTC-ALBUM-DETAILS-006 preserves mixed credits through an optimistic album-
       expect(await tagEditorActions.readSelectedTrackFilenames()).toEqual([
         FIRST_TRACK_FILENAME,
       ]);
-      const [sourceTrackPath] = await tagEditorActions.readTrackPaths();
+      const [sourceTrackPath] = await withTrackPaths(await tagEditorActions.readTrackPaths());
       sourceFolderPath = String(sourceTrackPath || '').replace(/[\\/][^\\/]+$/u, '');
       expect(sourceFolderPath).not.toBe('');
       await tagEditorActions.setAlbumName(OPTIMISTIC_SPLIT_ALBUM);

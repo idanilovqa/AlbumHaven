@@ -66,24 +66,35 @@ def _counted_totals(repository, view_state):
     return {"artist_count": len(artist_counts), "album_count": album_count + len(missing)}
 
 
-def test_live_home_serves_published_scope_totals_equal_to_the_counted_ones_and_reports_the_rest_pending(
+def test_live_home_serves_published_scope_totals_equal_to_the_counted_ones_and_reports_an_unpublished_one_pending(
     watcher_repair_inventory,
 ):
-    """(b) The common root scope and an already built custom scope serve their published totals, equal to the
-    whole-library recount; every other source combination is pending."""
+    """(b) Every source combination, all built at startup (6e6b25199), serves its published totals, equal to the
+    whole-library recount; a combination without a published header is pending, never counted."""
+    from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
     fixture = watcher_repair_inventory
     _seed(fixture, _SMALL)
     repository = _repository(fixture)
 
     payload = repository.build_root_source_totals_payload()
 
-    published = {_key(_CUSTOM), "hoard|main_library|new_arrivals"}
-    assert sorted(payload["pending_source_scopes"]) == sorted(
-        _key(state) for state in _home_view_states() if _key(state) not in published)
+    assert payload["pending_source_scopes"] == []
+    counted = {_key(state): _counted_totals(repository, state) for state in _home_view_states()}
+    assert payload["source_totals_by_scope"] == {"": {"artist_count": 0, "album_count": 0}, **counted}
+
+    unpublished = {"gallery_scope": "all", "visible_library_categories": ["main_library", "new_arrivals"]}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("""
+            delete from library.gallery_membership_headers where scope_key = %s
+        """, (gallery_projection_scope_key(unpublished),)).rowcount == 1
+
+    payload = repository.build_root_source_totals_payload()
+
+    assert payload["pending_source_scopes"] == [_key(unpublished)]
     assert payload["source_totals_by_scope"] == {
         "": {"artist_count": 0, "album_count": 0},
-        **{_key(state): _counted_totals(repository, state)
-           for state in _home_view_states() if _key(state) in published},
+        **{key: totals for key, totals in counted.items() if key != _key(unpublished)},
     }
 
 

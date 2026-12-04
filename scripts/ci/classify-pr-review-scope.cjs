@@ -25,7 +25,7 @@ const SUPPORTED_FOCUSED_AREAS = Object.freeze([
 ]);
 const FUNCTIONAL_SHARDS = Object.freeze(Object.keys(FUNCTIONAL_SHARD_CONFIGS));
 const FUNCTIONAL_SHARD_LABELS = Object.freeze({
-  'gallery-search-visual': ['gallery-search-visual-1', 'gallery-search-visual-2'],
+  'gallery-search-visual': ['gallery-search-visual-1', 'gallery-search-visual-2', 'gallery-search-visual-3'],
   'cover-providers': ['cover-providers-1', 'cover-providers-2'],
   'metadata-mutations': ['metadata-mutations'],
   'playback-utilities': [
@@ -68,6 +68,18 @@ const ANDROID_PATH_PATTERNS = Object.freeze([
   'tests/fixtures/playback-protocol-v1.json',
   'scripts/ci/android-update-e2e.py',
   'tests/py/test_playback_decoder_conformance.py',
+  // The emulator's real-server cases' own web side and runner.
+  'tests/e2e/android-handover/**',
+  'playwright.android-handover.config.js',
+  'scripts/ci/android-real-server-e2e.sh',
+  'scripts/ci/make-test-server-certificate.sh',
+  'scripts/ci/check-release-network-security.sh',
+  // Server owners the phone's real-server cases drive (owner, 2026-11-30): playback claims,
+  // handover, the playback routes and the listen write.
+  'music_app/services/playback_claims_postgres.py',
+  'music_app/services/playback_handover.py',
+  'music_app/routes/playback_*.py',
+  'music_app/services/lastfm_sync_bridge.py',
 ]);
 // A release bump (scripts/prepare_release.py always writes version.py) names the version stable
 // promotion builds and the changelog it requires; promotion accepts only a head whose own run

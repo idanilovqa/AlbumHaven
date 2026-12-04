@@ -774,3 +774,33 @@ def test_joint_album_credit_track_rows_follow_published_ownership(
     assert album_rows[0]["artist_key"] == expected_owner_key
     assert {row["artist_key"] for row in artist_rows} == {name.casefold() for name in track_artists}
     assert [row["secondary_artist"] for row in build_track_rows(tracks, album=published_album)] == expected_credits
+
+
+@pytest.mark.parametrize(("album_artist", "track_artists", "split", "expected_album_artist"), [
+    # Owner, 2026-12-01: consecutive halves by two artists are a split release, credited "A / B".
+    ("IR8 / Sexoturica", ("IR8",) * 5 + ("Sexoturica",) * 5, True, "IR8 / Sexoturica"),
+    ("Various Artists", ("IR8",) * 4 + ("Sexoturica",) * 6, True, "IR8 / Sexoturica"),
+    # ID-009: interleaved or uneven albums are no split release and keep their ownership rules.
+    ("Odric Vale / Senna Hollis", ("Odric Vale", "Senna Hollis") * 3, False, "Odric Vale / Senna Hollis"),
+    ("Odric Vale / Senna Hollis", ("Odric Vale",) * 7 + ("Senna Hollis",) * 3, False, "Odric Vale / Senna Hollis"),
+    # Owner, 2026-12-01: "Split wins" over a single tagged album artist.
+    ("Control Signal Lead", ("Control Signal Lead",) * 3 + ("Control Signal Partner",) * 3, True,
+     "Control Signal Lead / Control Signal Partner"),
+    # A two-track album with one track per artist is no split; its tagged owner keeps it.
+    ("Control Signal Lead", ("Control Signal Lead", "Control Signal Partner"), False, "Control Signal Lead"),
+])
+def test_split_release_is_recorded_from_consecutive_track_halves(
+    monkeypatch, album_artist, track_artists, split, expected_album_artist,
+):
+    monkeypatch.setattr(scan_cache_persistence, 'Jsonb', None)
+    cache = _file_cache(album='Split Rule', album_artist=album_artist, track_artists=track_artists)
+    albums = build_albums_from_file_cache(cache)
+    _, rows, credits, _, _ = scan_cache_persistence._inventory_rows_from_albums(cache, albums)
+    metadata = rows[0]['metadata']
+    assert metadata['split_release'] is split
+    assert metadata['album_artist'] == expected_album_artist
+    if split:
+        # No artist is made of the "A / B" credit (ID-009): both artists own the release.
+        assert rows[0]['artist_key'] is None
+        assert {key for key, kind in ((r['artist_key'], r['featured_kind']) for r in credits) if kind == 'owner' and key} \
+            == {name.casefold() for name in dict.fromkeys(track_artists)}

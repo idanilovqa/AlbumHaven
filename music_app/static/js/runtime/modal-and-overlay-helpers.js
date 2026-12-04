@@ -135,24 +135,23 @@ function normalizeVersionTitle(value) {
     .replace(/[([][^)\]]*[)\]]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
+// A gallery album lists its credited artists, or none (an empty list): then its album artist names it.
+function versionPickerArtists(album) {
+  const artists = Array.isArray(album?.artists) && album.artists.length ? album.artists : [album?.album_artist];
+  return artists.map((value) => String(value || '').trim()).filter(Boolean);
+}
+
 function getVersionPickerCandidates(sourceAlbum) {
   const sourceKey = String(sourceAlbum?.key || '');
   const sourceTitle = normalizeVersionTitle(sourceAlbum?.name);
-  const sourceArtists = new Set(
-    (Array.isArray(sourceAlbum?.artists) ? sourceAlbum.artists : [sourceAlbum?.album_artist])
-      .map((value) => String(value || '').trim())
-      .filter(Boolean),
-  );
+  const sourceArtists = new Set(versionPickerArtists(sourceAlbum));
   const seen = new Set();
   if (!sourceTitle) return [];
   return flattenVisibleAlbums()
     .filter((item) => (
       String(item?.key || '') !== sourceKey
       && normalizeVersionTitle(item?.name) === sourceTitle
-      && (Array.isArray(item?.artists) ? item.artists : [item?.album_artist])
-        .map((value) => String(value || '').trim())
-        .filter(Boolean)
-        .some((artist) => sourceArtists.has(artist))
+      && versionPickerArtists(item).some((artist) => sourceArtists.has(artist))
     ))
     .filter((item) => {
       const key = String(item?.key || '');
@@ -448,7 +447,15 @@ function isLibraryLooseTracksSearchPending(view = state.view || {}) {
   if (!String(view.query || '').trim()) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
   return view.library_non_album_tracks_hydrated_scope !== scopeKey
-    && view.library_non_album_search_probe_scope !== scopeKey;
+    && view.library_non_album_search_probe_scope !== scopeKey
+    // A wait for a store still being prepared that ran out settles the search as well.
+    && !libraryNonAlbumWaitExhausted();
+}
+
+// The gallery's loader shows "Searching" while a search's loose tracks are unknown; each answer that settles them
+// redraws it, or it would spin on under (and after closing) the Loose Tracks page a loose-only match opened.
+function renderLooseTracksSearchSettled() {
+  if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
 }
 
 // While the server still builds Loose Tracks, the rows it stored so far are shown (owner, 2026-11-22).
@@ -558,10 +565,11 @@ async function refreshLooseTrackProblemFlags(paths) {
     if (!answered) return;
     const problematic = Boolean(answered.is_problematic);
     rowsFor(path).forEach((row) => {
-      if (Boolean(row.is_problematic) === problematic) return;
+      const before = Boolean(row.is_problematic);
+      // Recorded even when unchanged: the row now holds the server's flag (see readMissingLooseTrackProblemFlags).
       row.is_problematic = problematic;
       row.problem_reasons = problematic && Array.isArray(answered.problem_reasons) ? answered.problem_reasons : [];
-      changed = true;
+      if (before !== problematic) changed = true;
     });
   });
   const overlay = getNonAlbumModalElements().overlay;
@@ -569,6 +577,21 @@ async function refreshLooseTrackProblemFlags(paths) {
     openNonAlbumModal({ libraryWide: Boolean(state.ui?.nonAlbumLibraryWide), syncNavigation: false });
   }
   return changed;
+}
+
+// Only the Loose Tracks read names a row's Problematic Files flag; a gallery payload's loose rows carry none
+// (FTC-NON-ALBUM-013: the gallery refresh after a rescan replaced the flagged rows, so the "!" was lost). An
+// opened page whose rows never received the flag reads it once for those rows and repaints.
+function readMissingLooseTrackProblemFlags(tracks) {
+  const paths = (tracks || [])
+    .filter((track) => track && !Object.prototype.hasOwnProperty.call(track, 'is_problematic'))
+    .map((track) => String(track.path || ''))
+    .filter(Boolean);
+  if (!paths.length) return false;
+  void refreshLooseTrackProblemFlags(paths).catch((error) => {
+    console.warn('[AlbumHaven][Loose Tracks] Failed to read the Problematic Files flags.', error);
+  });
+  return true;
 }
 
 // A save queues the Problematic Files index pass for its albums, so the read right after it can still see the
@@ -612,22 +635,26 @@ function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
   if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
   looseOnlySearchOpenedScope = scopeKey;
   openNonAlbumModal({ libraryWide: true });
-  // After the page's own two-frame enhancement, which lays out its sections.
-  scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(() => {
+  // Once every row is in the page (a long list adds its rows over several frames), in the frame after.
+  return whenNonAlbumRowsRendered().then(() => scheduleBrowserAnimationFrame(() => {
     const match = getNonAlbumModalElements().table?.querySelector('[data-track-search-match="true"]');
     const section = match?.closest('.album-track-table__disc');
     if (section) revealAlbumTrackTableDisc(section);
     else match?.scrollIntoView({ block: 'center' });
-  })));
+  }));
 }
 
 function hasNonAlbumSearchMatches(options = {}) {
   const view = state.view || {};
   if (!String(view.query || '').trim()) return false;
   if (options.libraryWide) {
-    return hasHydratedLibraryNonAlbumTracks()
-      && view.library_non_album_tracks_search_matched === true
-      && getVisibleNonAlbumTracks(options).length > 0;
+    if (hasHydratedLibraryNonAlbumTracks()) {
+      return view.library_non_album_tracks_search_matched === true
+        && getVisibleNonAlbumTracks(options).length > 0;
+    }
+    // Decision A (owner, 2026-11-29): the search answer says whether a loose track matches, so the dot shows
+    // with its first results frame; the Loose Tracks read's own answer replaces it once hydrated.
+    return view.library_non_album_search_match === true;
   }
   if (view.non_album_tracks_deferred) return false;
   return getVisibleNonAlbumTracks(options).length > 0;
@@ -665,7 +692,10 @@ function scheduleDeferredNonAlbumRetry(kind, scopeKey, isCurrentScope, retry) {
   const delay = DEFERRED_NON_ALBUM_RETRY_DELAYS_MS[attempt];
   if (delay === undefined) {
     deferredNonAlbumRetries.set(kind, { scopeKey, attempt, timer: 0, exhausted: true });
-    if (kind === 'library') rerenderOpenLibraryNonAlbumModal();
+    if (kind === 'library') {
+      rerenderOpenLibraryNonAlbumModal();
+      renderLooseTracksSearchSettled();
+    }
     return;
   }
   const entry = { scopeKey, attempt, timer: 0, retrying: false };
@@ -823,8 +853,9 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     if (searching && !searchMatched) {
       openLooseTracksForLooseOnlySearch(scopeKey, false);
       state.view.library_non_album_search_probe_scope = scopeKey;
+      state.view.library_non_album_search_match = false;  // the read's answer replaces the search answer's
       // The search is settled: an empty gallery may now say "Nothing found".
-      if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
+      renderLooseTracksSearchSettled();
       if (!resolveLibrary) {
         if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
         return [];
@@ -842,9 +873,9 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
-    // Whether the search found only loose tracks decides the empty gallery's "Nothing found".
-    if (typeof renderLibraryLoader === 'function') renderLibraryLoader(state.status);
     if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
+    // After the page opens over it, so a loose-only match never shows a "Nothing found" frame (FTC-LOOSE-OWNER-003).
+    if (searching) renderLooseTracksSearchSettled();
     return tracks;
   })().finally(() => {
     if (libraryNonAlbumHydrationRequest !== request) return;
@@ -924,7 +955,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     const problematicAlbum = problematicIndex.get(trackPath) || null;
     const displayPath = String(item.display_path || '').trim();
     const metadataTitle = String(item.title || '').trim();
-    const filename = String(item.filename || trackPath.split(/[\\/]/).pop() || '').trim();
+    const filename = String(item.filename || item.file_name || '').trim();
     const title = metadataTitle && metadataTitle.toLocaleLowerCase() !== 'unknown track'
       ? metadataTitle
       : filename || 'Unknown track';
@@ -935,6 +966,8 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
     const yearLabel = String(item.year_label || '').trim();
     return {
       path: trackPath,
+      trackId: String(item.track_id || ''),
+      fileFormat: String(item.file_format || ''),
       // Loose Tracks rows lead with the title; artist and year share the quieter second line.
       title,
       playbackTitle: title,
@@ -947,7 +980,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       originalDuration: duration,
       trackNumber: rowIndex,
       secondaryArtist: [knownArtist, yearLabel && yearLabel !== 'Unknown' ? yearLabel : ''].filter(Boolean).join(' • '),
-      displayPath,
+      displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
       isProblematic: Boolean(problematicAlbum || item.is_problematic),
@@ -1060,6 +1093,15 @@ function syncLibraryNavigationMode(mode) {
 }
 
 function buildNonAlbumTrackSectionsMarkup(items) {
+  return planNonAlbumTrackSections(items).html;
+}
+
+// Up to this many rows paint with the page; the rest follow this many per frame, so a library-wide list of
+// ~1,000 rows never builds and lays out in one frozen task (FTC-LOOSE-PERF-001P). Sections, counts and
+// totals are whole from the first paint; only rows arrive later.
+const LOOSE_TRACKS_ROWS_PER_CHUNK = 100;
+
+function planNonAlbumTrackSections(items, { firstRows = Infinity } = {}) {
   const exceptionType = (item) => String(
     Object.prototype.hasOwnProperty.call(item || {}, 'exception_type')
       ? item.exception_type
@@ -1091,6 +1133,8 @@ function buildNonAlbumTrackSectionsMarkup(items) {
     { key: 'other', title: 'Other', exceptionType: '' },
   ];
   let runningIndex = 0;
+  let rowsLeft = firstRows;
+  const later = [];
   const problematicIndex = buildProblematicAlbumTrackPathIndex();
   const groups = sectionDefinitions.map((section) => {
     const sectionItems = items.filter((item) => (
@@ -1101,7 +1145,13 @@ function buildNonAlbumTrackSectionsMarkup(items) {
       )
     ));
     if (!sectionItems.length) return null;
-    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems, runningIndex, problematicIndex);
+    const shown = Math.max(0, Math.min(sectionItems.length, rowsLeft));
+    rowsLeft -= shown;
+    const tracks = buildNonAlbumTrackRowsMarkup(sectionItems.slice(0, shown), runningIndex, problematicIndex);
+    for (let offset = shown; offset < sectionItems.length; offset += LOOSE_TRACKS_ROWS_PER_CHUNK) {
+      later.push({ section: section.key, items: sectionItems.slice(offset, offset + LOOSE_TRACKS_ROWS_PER_CHUNK),
+        startingIndex: runningIndex + offset, rowOffset: offset });
+    }
     runningIndex += sectionItems.length;
     const sectionSeconds = sectionItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
     return {
@@ -1113,8 +1163,11 @@ function buildNonAlbumTrackSectionsMarkup(items) {
     };
   }).filter(Boolean);
   const totalSeconds = items.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
-  return buildAlbumTrackTableHtml({
+  const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
+  const config = {
     groups,
+    // Decided over every row, so rows appended later fit the columns the first paint drew.
+    problemColumn: items.some((item) => Boolean(problematicIndex.get(String(item?.path || '')) || item?.is_problematic)),
     // The server sends display paths only to viewers allowed to read library paths.
     showPath: items.some((item) => String(item?.display_path || '').trim()),
     forceGroupLabels: true,
@@ -1124,7 +1177,45 @@ function buildNonAlbumTrackSectionsMarkup(items) {
     density: 'default',
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
-  });
+  };
+  return {
+    html: buildAlbumTrackTableHtml(config),
+    config,
+    problematicIndex,
+    later: later.map(({ section, ...chunk }) => ({ ...chunk, groupIndex: groupIndexes.get(section) })),
+  };
+}
+
+// The rows of one later chunk, built when they are added so they show the playback state of that moment.
+function appendNonAlbumTrackChunk(table, plan, chunk) {
+  const tableId = `${plan.config.idPrefix}-tracks-${chunk.groupIndex + 1}`;
+  const section = table.querySelector(`[id="${tableId}"]`);
+  const body = section?.querySelector('.compact-data-table-body');
+  if (!body) return false;
+  section.querySelector('[data-cdt-empty]')?.remove();
+  body.insertAdjacentHTML('beforeend', buildAlbumTrackTableSectionRowsHtml(plan.config, chunk.groupIndex, {
+    tracks: buildNonAlbumTrackRowsMarkup(chunk.items, chunk.startingIndex, plan.problematicIndex),
+    rowOffset: chunk.rowOffset,
+  }));
+  return true;
+}
+
+// The open list's row rendering. A waiter (a search opening Loose Tracks at its match) follows a newer render.
+let nonAlbumRowsRender = null;
+
+function beginNonAlbumRowsRender() {
+  nonAlbumRowsRender?.settle();
+  let settle;
+  const done = new Promise((resolve) => { settle = resolve; });
+  nonAlbumRowsRender = { done, settle };
+  return nonAlbumRowsRender;
+}
+
+async function whenNonAlbumRowsRendered() {
+  for (let render = nonAlbumRowsRender; render; render = nonAlbumRowsRender) {
+    await render.done;
+    if (render === nonAlbumRowsRender) return;
+  }
 }
 
 const LIBRARY_CATEGORY_LABELS = Object.freeze({
@@ -1245,24 +1336,48 @@ function openNonAlbumModal(options = {}) {
       { syncNavigation: options.syncNavigation !== false });
   }
   const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
+  const plan = !hydrationPending && looseTracks.length
+    ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK })
+    : null;
+  const rowsRender = beginNonAlbumRowsRender();
   els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (waitExhausted
     ? `<div class="utility-empty-state">${escapeHtml(LOOSE_TRACKS_STILL_PREPARING)}</div>`
     : hydrationPending
     ? buildNonAlbumTrackLoadingMarkup()
-    : looseTracks.length
-      ? `${buildNonAlbumTrackSectionsMarkup(looseTracks)}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
+    : plan
+      ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
       : '<div class="utility-empty-state">No non-album tracks found in this view.</div>');
   const enhancementRevision = String((Number(els.table.dataset.enhancementRevision) || 0) + 1);
   els.table.dataset.enhancementRevision = enhancementRevision;
   els.overlay.hidden = false;
+  if (!hydrationPending) readMissingLooseTrackProblemFlags(looseTracks);
   if (!setNonAlbumPagePresentation(els.overlay, true, true, options.syncNavigation !== false)
       && !els.overlay.classList.contains('is-mobile-page')) document.body.classList.add('modal-open');
+  const current = () => !els.overlay.hidden && els.table.dataset.enhancementRevision === enhancementRevision;
+  const finishRows = () => {
+    if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
+    rowsRender.settle();
+  };
+  const later = plan?.later || [];
+  const appendLater = (index) => scheduleBrowserAnimationFrame(() => {
+    if (!current() || !appendNonAlbumTrackChunk(els.table, plan, later[index])) {
+      rowsRender.settle();
+      return;
+    }
+    attachSharedPlayer();
+    if (index + 1 < later.length) appendLater(index + 1);
+    else finishRows();
+  });
   scheduleBrowserAnimationFrame(() => {
     scheduleBrowserAnimationFrame(() => {
-      if (els.overlay.hidden || els.table.dataset.enhancementRevision !== enhancementRevision) return;
-      if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.table);
+      if (!current()) {
+        rowsRender.settle();
+        return;
+      }
+      if (!later.length) finishRows();
       syncAlbumTrackTableSections(els.table);
       attachSharedPlayer();
+      if (later.length) appendLater(0);
     });
   });
   // A partial list reopened after leaving (which cancelled its retry) asks once more, then backs off again.
@@ -1572,6 +1687,8 @@ function getLightboxGalleryItems() {
 }
 
 const DISPLAY_COVER_MAX_SIZE = 480;
+// Album Details on a dense screen (a phone draws it 1,000 to 1,400 device pixels wide) takes this tier.
+const DISPLAY_COVER_SHARP_SIZE = 1000;
 
 function getFailedLocalDisplayCoverRefState() {
   if (!state.coverFailures || typeof state.coverFailures !== 'object') {
@@ -1850,6 +1967,12 @@ function albumHasDisplayCover(album) {
   );
 }
 
+// A cover URL's revision: the saved cover_revision, else the hash the local cover inventory published for the
+// album's current cover file. Only image addresses use the hash; it never identifies a saved art choice.
+function albumCoverUrlRevision(album) {
+  return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
+}
+
 function buildAlbumDisplayCoverUrl(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
@@ -1860,7 +1983,7 @@ function buildAlbumDisplayCoverUrl(album) {
   const canonicalPreviewUrl = String(album?.cover_preview_url || '').trim();
   if (!localCoverRef && canonicalPreviewUrl) return canonicalPreviewUrl;
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    const coverRevision = String(album?.cover_revision || '').trim();
+    const coverRevision = albumCoverUrlRevision(album);
     const rememberedStartupUrls = globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__ instanceof Map
       ? globalThis.__ALBUM_HAVEN_STARTUP_COVER_URLS__
       : new Map();
@@ -1888,6 +2011,38 @@ function buildAlbumDisplayCoverUrl(album) {
   return '';
 }
 
+// The local cover's sharp tier where the display one would be enlarged at [drawnCssPx] times
+// [devicePixelRatio]; '' where 480 is enough or the cover is not local.
+function buildAlbumDetailsSharpCoverUrl(album, drawnCssPx, devicePixelRatio) {
+  const localCoverRef = String(album?.cover_ref || '').trim();
+  if (!localCoverRef || isKnownFailedLocalDisplayCoverRef(localCoverRef)) return '';
+  if (!(Number(drawnCssPx) * (Number(devicePixelRatio) || 1) > DISPLAY_COVER_MAX_SIZE)) return '';
+  return buildCoverUrl(localCoverRef, {
+    size: DISPLAY_COVER_SHARP_SIZE,
+    revision: String(album?.cover_revision || '').trim(),
+  });
+}
+
+// Album Details' cover, shown at the display tier, takes the sharp one once that has decoded off
+// the page, so it never blanks; never again for the same tier, nor on a cover [isShown] says moved on.
+async function sharpenAlbumDetailsCover(image, album, isShown, {
+  devicePixelRatio = globalThis.devicePixelRatio || 1,
+  createImage = () => new Image(),
+} = {}) {
+  const sharpSrc = buildAlbumDetailsSharpCoverUrl(album, image.getBoundingClientRect().width, devicePixelRatio);
+  if (!sharpSrc || image.getAttribute('data-sharp-cover-src') === sharpSrc) return;
+  const loader = createImage();
+  loader.src = sharpSrc;
+  try {
+    await loader.decode();
+  } catch (_error) {
+    return;
+  }
+  if (!isShown()) return;
+  image.setAttribute('data-sharp-cover-src', sharpSrc);
+  image.src = sharpSrc;
+}
+
 function buildAlbumLightboxCoverUrl(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
@@ -1896,7 +2051,7 @@ function buildAlbumLightboxCoverUrl(album) {
   }
   const localCoverRef = String(album?.cover_ref || '').trim();
   if (localCoverRef && !isKnownFailedLocalDisplayCoverRef(localCoverRef)) {
-    return buildCoverUrl(localCoverRef, { revision: String(album?.cover_revision || '').trim() });
+    return buildCoverUrl(localCoverRef, { revision: albumCoverUrlRevision(album) });
   }
   if (String(album?.remote_cover_url || '').trim() || String(album?.remote_cover_thumbnail_url || '').trim()) {
     return buildAlbumRemoteCoverUrl(album, { preferThumbnail: false });
@@ -2213,6 +2368,7 @@ function setLightboxTransform(options = {}) {
     state.lightbox.zoomOriginX = 50;
     state.lightbox.zoomOriginY = 50;
   }
+  clampLightboxPan();
   els.image.style.transformOrigin = `${state.lightbox.zoomOriginX}% ${state.lightbox.zoomOriginY}%`;
   const targetTransform = `translate(${state.lightbox.panX}px, ${state.lightbox.panY}px) scale(${state.lightbox.zoom})`;
   els.image.style.transform = targetTransform;
@@ -2221,6 +2377,23 @@ function setLightboxTransform(options = {}) {
   els.image.dataset.lightboxTargetOrigin = els.image.style.transformOrigin;
   els.image.classList.toggle('is-zoomed', state.lightbox.zoom > 1);
   els.image.classList.toggle('is-dragging', Boolean(state.lightbox.dragging));
+}
+
+/**
+ * Keeps the zoomed picture covering the frame it fills at fit: no edge is ever pulled inside it.
+ * The allowed offset shrinks with the zoom, so zooming out (wheel, double tap or pinch) brings a
+ * far-panned picture back gradually and centres it at fit, never leaving an empty overlay.
+ */
+function clampLightboxPan() {
+  const basis = state.lightbox.zoomBasisRect;
+  if (!(basis?.width > 0) || !(basis?.height > 0)) return;
+  const zoom = Math.max(1, Number(state.lightbox.zoom) || 1);
+  const clampAxis = (pan, size, originPercent) => {
+    const origin = (size * Number(originPercent ?? 50)) / 100;
+    return Math.min(origin * (zoom - 1), Math.max(-(size - origin) * (zoom - 1), Number(pan) || 0));
+  };
+  state.lightbox.panX = clampAxis(state.lightbox.panX, basis.width, state.lightbox.zoomOriginX);
+  state.lightbox.panY = clampAxis(state.lightbox.panY, basis.height, state.lightbox.zoomOriginY);
 }
 
 function startLightboxDrag(event) {

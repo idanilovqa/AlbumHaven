@@ -13,6 +13,7 @@ test('functional shard resolver preserves the existing port and artifact mapping
     outputDir: 'functional-output-gallery-search-visual-1',
     blobName: 'functional-blob-gallery-search-visual-1',
   });
+  assert.equal(resolveFunctionalShard('gallery-search-visual-3').portBase, 5450);
   assert.equal(resolveFunctionalShard('cover-providers-2').portBase, 5350);
   assert.equal(resolveFunctionalShard('playback-utilities-3').portBase, 5600);
   assert.throws(() => resolveFunctionalShard('unknown'), /Unknown functional shard/);
@@ -34,7 +35,7 @@ test('performance shard resolver preserves the existing fixture and target mappi
   assert.deepEqual(resolvePerformanceShard('synthetic-production-library').targets, [
     'artist-family', 'search-all-artists', 'selected-artist', 'edit-tags-post-edit',
     'cover-lookup', 'search-browse', 'artist-tree-scroll-navigation', 'notification-history',
-    'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start',
+    'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-during-scan',
   ]);
   assert.deepEqual(resolvePerformanceShard('gallery-artwork-diversity'), {
     shard: 'gallery-artwork-diversity',

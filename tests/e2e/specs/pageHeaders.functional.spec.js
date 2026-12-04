@@ -3,6 +3,9 @@ import { PageHeaders } from '../poms/pageHeaders.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 
 const SETTINGS_PAGES = [['Password', '/account'], ['Users & access', '/admin/members'], ['Server', '/admin/server']];
+// Owner (2026-12-01, admin-members mockup v010): desktop Users & access keeps Back to library, where the Gallery
+// title starts; the other account and admin pages have no Back on web.
+const DESKTOP_BACK_PAGES = new Set(['/admin/members']);
 const UTILITY_TABS = ['problematic-files', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
 
 // Owner (UI-9, ADMIN-HEADERS, NEW-ADMIN-HEADERS-01): the Password, Users & access and Server headers are the
@@ -31,7 +34,9 @@ test('FTC-PAGE-HEADERS-001 desktop account and admin page headers are the Galler
     await stepLogger.step(`${title} (${path})`, async () => {
       await page.goto(path);
       await expect(headers.settingsPageTitle).toHaveText(title);
-      await expect(headers.settingsPageBack, `${title}: no Back on web`).toBeHidden();
+      const hasBack = DESKTOP_BACK_PAGES.has(path);
+      if (hasBack) await expect(headers.settingsPageBack, `${title}: Back to library on web`).toBeVisible();
+      else await expect(headers.settingsPageBack, `${title}: no Back on web`).toBeHidden();
       // Owner (INT-025): the admin and account app bar keeps Settings and Sign Out, without Admin Panel.
       await headers.accountMenuTrigger.click();
       await expect(headers.accountMenu).toBeVisible();
@@ -45,7 +50,13 @@ test('FTC-PAGE-HEADERS-001 desktop account and admin page headers are the Galler
       expect(header.title.fontSize, label).toBe(gallery.title.fontSize);
       expect(header.summary.fontSize, label).toBe(gallery.summary.fontSize);
       expect(Math.abs((header.title.run.top - header.header.top) - (gallery.title.run.top - gallery.header.top)), label).toBeLessThanOrEqual(1);
-      expect(Math.abs((header.title.run.left - header.header.left) - (gallery.title.run.left - gallery.header.left)), label).toBeLessThanOrEqual(1);
+      if (hasBack) {
+        expect(Math.abs((header.back.box.left - header.header.left) - (gallery.title.run.left - gallery.header.left)),
+          `${label} Back starts where the Gallery title starts`).toBeLessThanOrEqual(1);
+        expect(header.title.run.left, `${label} the title follows Back`).toBeGreaterThanOrEqual(header.back.box.right - 0.5);
+      } else {
+        expect(Math.abs((header.title.run.left - header.header.left) - (gallery.title.run.left - gallery.header.left)), label).toBeLessThanOrEqual(1);
+      }
       expect(Math.abs((header.summary.run.top - header.title.run.bottom) - (gallery.summary.run.top - gallery.title.run.bottom)), label)
         .toBeLessThanOrEqual(1);
       await headers.settingsPageScroller.hover();
@@ -122,7 +133,8 @@ test.describe('phone page headers', () => {
   }, async ({ page, galleryActions, stepLogger }) => {
     const headers = new PageHeaders(page);
     const mobile = new MobileLayoutPage(page);
-    for (const artist of ['Metallica', 'Neal Morse']) {
+    // Owner (2026-12-01): the artist-header checks use single-artist pages (Neal Morse opens the family header).
+    for (const artist of ['Metallica', 'Mastodon']) {
       await stepLogger.step(artist, async () => {
         await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
         await galleryActions.waitForGalleryReady();
@@ -141,5 +153,21 @@ test.describe('phone page headers', () => {
         expect(header.summary.run.bottom - header.title.run.top, `${label} two lines at most`).toBeLessThanOrEqual(2 * 24 + 4);
       });
     }
+    // Owner (2026-12-01): Neal Morse's page is the family header. It has no "i" by design; its hamburger is centred on
+    // the family name, the count sits under the name and the buttons keep the title line.
+    await stepLogger.step('Neal Morse family header', async () => {
+      await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent('Neal Morse')}`);
+      await galleryActions.waitForGalleryReady();
+      await expect(mobile.galleryContextName).toHaveText('Neal Morse family');
+      const header = await headers.readHeader();
+      const label = `Neal Morse family: ${JSON.stringify(header)}`;
+      expect(header.info, `${label} the family header has no "i"`).toBeNull();
+      expect(Math.abs(header.menu.icon.middle - header.title.run.middle), `${label} hamburger centred on the family name`).toBeLessThanOrEqual(1);
+      expect(header.title.run.left, `${label} the name follows the hamburger`).toBeGreaterThanOrEqual(header.menu.box.right - 0.5);
+      expect(header.summary.run.top, `${label} count under the name`).toBeGreaterThanOrEqual(header.title.run.bottom - 1);
+      expect(Math.abs(header.summary.run.left - header.title.run.left), `${label} count under the name`).toBeLessThanOrEqual(1);
+      expect(header.actions.top, `${label} buttons stay on the title line`).toBeLessThan(header.title.run.bottom);
+      expect(header.summary.run.bottom - header.title.run.top, `${label} two lines at most`).toBeLessThanOrEqual(2 * 24 + 4);
+    });
   });
 });

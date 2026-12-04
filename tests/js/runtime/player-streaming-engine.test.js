@@ -18,6 +18,8 @@ function makeTrack(name = '01.flac') {
   return {
     path: `C:/Music/Album/${name}`,
     src: `/api/tracks/${encodeURIComponent(name)}`,
+    // The server names each track's format beside its opaque reference.
+    fileFormat: name.split('.').pop().toLowerCase(),
     durationSeconds: 240,
   };
 }
@@ -438,6 +440,22 @@ function createEngineHarness(options = {}) {
     },
   };
 }
+
+test('a song the server named by reference is probed and opened by that reference, not by its path', async () => {
+  const harness = createEngineHarness();
+
+  const start = harness.api.start({ ...makeTrack(), trackId: 'TrackReference00000001' });
+  await harness.settle();
+
+  const [opened] = harness.sent('open');
+  assert.equal(opened.track, 'TrackReference00000001');
+  assert.equal('path' in opened, false);
+  for (const probe of harness.sockets.flatMap(socket => socket.probes)) {
+    assert.equal(probe.track, 'TrackReference00000001');
+    assert.equal('path' in probe, false);
+  }
+  await start;
+});
 
 test('first playback does not wait for background decoder verification', async () => {
   let finishDecoderVerification;
@@ -4342,7 +4360,7 @@ test('one buffering episode requests one coarse refill and preserves play intent
   assert.equal(harness.engine.diagnostics.buffering, false);
 });
 
-test('a new current generation asks for its waveform when its stream opens, before playback readiness', async () => {
+test('a new current generation asks for its waveform once the server answers its open, before playback readiness', async () => {
   const probes = [];
   const harness = createEngineHarness({
     loadPlayingWaveformPeaks: (path, generation) => {
@@ -4353,6 +4371,10 @@ test('a new current generation asks for its waveform when its stream opens, befo
   const track = makeTrack('cached-waveform.flac');
 
   const current = await harness.api.start(track);
+  // The song's waveform build would compete with its start on the server.
+  assert.deepEqual(probes, [], 'nothing is asked for while the open is unanswered');
+
+  acceptMetadata(harness, harness.sent('open')[0]);
 
   assert.deepEqual(probes, [{ path: track.path, generation: current.generation }]);
 });
@@ -6992,7 +7014,7 @@ test('the socket names its client, hands a handover to the player and answers on
   const harness = createEngineHarness({
     getPlaybackOwnershipTabId: () => '0c8f5a54-2d1e-4b7a-9a43-6f2d8b1c3e70',
     answerPlaybackHandover: async (requestId) => { asked.push(requestId); },
-    settlePlaybackHandover: async () => { settled.push(true); },
+    settlePlaybackHandover: async (takenOver) => { settled.push(takenOver); },
   });
   const track = makeTrack();
   await harness.api.start(track, { startSeconds: 87 });
@@ -7005,10 +7027,13 @@ test('the socket names its client, hands a handover to the player and answers on
   assert.equal(socket.sent.at(-1).type, 'handover-wanted');
   assert.equal(socket.sent.at(-1).requestId, 'request-1');
   socket.receive({ type: 'handover-stop', requestId: 'request-1' });
-  socket.receive({ type: 'handover-done', requestId: 'request-1' });
+  socket.receive({ type: 'handover-done', requestId: 'request-1', takenOver: true });
   await harness.settle();
   assert.deepEqual(asked, ['request-1']);
-  assert.deepEqual(settled, [true]);
+  assert.deepEqual(settled, [true], 'it passes on whether the press took playback over');
+  socket.receive({ type: 'handover-done', requestId: 'request-1', takenOver: false });
+  await harness.settle();
+  assert.deepEqual(settled, [true, false]);
 
   const sounding = harness.context.getSoundingStreamingPlayback();
   assert.equal(sounding.track.path, track.path);
@@ -7373,7 +7398,7 @@ test('audio output details are reported once and again only when dropouts grow',
   assert.equal(report.statsAvailable, true);
 });
 
-test('a prepared replacement asks for its waveform before audio is ready', async () => {
+test('a replacement asks for its waveform once the server answers its open, before audio is ready', async () => {
   const probes = [];
   const harness = createEngineHarness({
     loadPlayingWaveformPeaks: (path, generation) => probes.push({ path, generation }),
@@ -7393,6 +7418,9 @@ test('a prepared replacement asks for its waveform before audio is ready', async
 
   void harness.api.start(makeTrack('02.flac'));
   await harness.settle();
+  assert.deepEqual(probes, [], 'nothing is asked for while the open is unanswered');
+
+  acceptMetadata(harness, harness.sent('open').at(-1));
 
   assert.deepEqual(JSON.parse(JSON.stringify(probes)), [
     { path: 'C:/Music/Album/02.flac', generation: open.generation },

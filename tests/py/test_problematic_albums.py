@@ -927,8 +927,8 @@ def test_live_indexed_duplicate_cards_equal_the_live_overlay_and_follow_each_sav
     """FTC-TAGS-015: gallery and search cards read each album's stored duplicate result. It
     equals the overlay computed live, key for key: main and hoard copies, an exception track,
     an album spanning two years, a pair whose duplicate problem is excluded from Problematic
-    Files and one folder holding the same song twice. A save that forms or breaks a pair, or changes a
-    twin's track, shows on the other card in the very next read."""
+    Files and one folder holding the same song twice (two copies since the owner's 2026-12-01 rule). A save
+    that forms or breaks a pair, or changes a twin's track, shows on the other card in the very next read."""
     import psycopg
 
     from music_app.services import library_browse_postgres as browse
@@ -1031,7 +1031,11 @@ def test_live_indexed_duplicate_cards_equal_the_live_overlay_and_follow_each_sav
     first = overlays()
     assert marked(first, main_copy, hoard_copy, excluded, excluded_twin) == [True] * 4
     # An exception track belongs to no album, so it never makes its namesake a duplicate.
-    assert marked(first, other, interview_twin, repeated) == [False] * 3
+    assert marked(first, other, interview_twin) == [False] * 2
+    # Owner, 2026-12-01: two files of one track in one folder are two copies, each its own tab.
+    assert marked(first, repeated) == [True]
+    assert [(source["copy_format"], source["track_count"])
+            for source in first[album_key(repeated)]["duplicate_sources"]] == [("FLAC", 1), ("FLAC", 1)]
     assert not any(card.get("has_duplicate_files") for key, card in first.items() if key.startswith("split::"))
     listed = {item["key"]: item["problem_reasons"] for item in _indexed_problematic_items(database_url)}
     assert "Duplicate files" not in listed.get(excluded_key, []), "The exclusion hides it from Problematic Files only."

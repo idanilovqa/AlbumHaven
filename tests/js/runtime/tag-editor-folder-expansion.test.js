@@ -31,7 +31,8 @@ function loadHelpers(overrides = {}) {
     document: { getElementById: () => null },
     getTagEditorElements: () => ({ overlay: { hidden: false } }),
     buildMissingAlbumMarkHtml: () => '<span class="missing-mark"></span>',
-    getFilenameFromPath: (value) => String(value).split(/[\\/]/).pop(),
+    getTrackFileName: (track) => String(track?.file_name || ''),
+    getTrackFileType: (track) => String(track?.file_format || '').trim().toUpperCase(),
     showRepairAlert() {},
     ...overrides,
   };
@@ -54,31 +55,31 @@ test('tag editor shows folder path beside artwork with its open-folder action', 
   assert.match(css, /\.tag-editor-artwork\s*\{[^}]*display:\s*flex/s);
   assert.match(css, /\.tag-editor-folder-path\s*\{/);
 
+  // Tracks are named by opaque references; only an actor who may read paths gets `display_path`.
+  const tracks = [
+    { path: 'TrackReference00000001', file_name: '01 - One.mp3', display_path: 'C:\\Music\\Album\\01 - One.mp3' },
+    { path: 'TrackReference00000002', file_name: '02 - Two.mp3', display_path: 'C:\\Music\\Album\\02 - Two.mp3' },
+  ];
   const artwork = { innerHTML: '' };
   const context = loadHelpers({
-    state: {
-      tagEditor: {
-        anchorPath: 'C:\\Music\\Album\\02 - Two.mp3',
-        album: {},
-        tracks: [
-          { path: 'C:\\Music\\Album\\01 - One.mp3' },
-          { path: 'C:\\Music\\Album\\02 - Two.mp3' },
-        ],
-      },
-    },
+    state: { tagEditor: { anchorPath: 'TrackReference00000002', album: {}, tracks } },
     getTagEditorElements: () => ({ artwork }),
   });
 
-  context.renderTagEditorArtwork([
-    'C:\\Music\\Album\\01 - One.mp3',
-    'C:\\Music\\Album\\02 - Two.mp3',
-  ]);
+  context.renderTagEditorArtwork(['TrackReference00000001', 'TrackReference00000002']);
   assert.match(artwork.innerHTML, /class="tag-editor-folder-path"/);
   assert.match(artwork.innerHTML, />C:\\Music\\Album<\/div>/);
   assert.match(artwork.innerHTML, /tag-editor-folder-path[^>]*>[^<]*<\/div><\/div><button[^>]*class="[^"]*action-button[^"]*tag-editor-open-folder"[^>]*aria-label="Open this folder in File Explorer"/);
-  assert.match(artwork.innerHTML, /data-open-tag-editor-folder="C:\\Music\\Album\\02 - Two\.mp3"/);
+  // The action names the focused track by its reference; the open-location route resolves it to the folder.
+  assert.match(artwork.innerHTML, /data-open-tag-editor-folder="TrackReference00000002"/);
   assert.doesNotMatch(artwork.innerHTML, / disabled/);
   assert.match(artwork.innerHTML, /<button[^>]*class="[^"]*action-button--bare[^"]*tag-editor-open-folder/, 'UI-6: the folder button has no outline');
+
+  // Without a real location the label stays empty: a reference never reads as a folder.
+  context.state.tagEditor.tracks = tracks.map(({ display_path: _location, ...track }) => track);
+  context.renderTagEditorArtwork(['TrackReference00000001', 'TrackReference00000002']);
+  assert.match(artwork.innerHTML, /class="tag-editor-folder-path" title=""><\/div>/);
+  assert.match(artwork.innerHTML, /alt="Artwork for 02 - Two\.mp3"|tag-editor-artwork-placeholder/);
 
   // UI-6 (owner, 11-08 evening): a client that cannot open folders sees the path without any folder button.
   context.window = { AlbumHavenCapabilities: { allows: () => false } };
@@ -90,6 +91,7 @@ test('tag editor shows folder path beside artwork with its open-folder action', 
 test('the Edit Tags open-folder action opens the focused track folder through the shared location route', () => {
   const source = fs.readFileSync(path.join(root, 'music_app', 'static', 'js', 'runtime', 'bootstrap-utility-event-handlers.js'), 'utf8');
   assert.match(source, /closest\('\[data-open-tag-editor-folder\]'\)[\s\S]*?openAlbumInExplorer\(\{ name: '', tracks: \[\{ path: trackPath \}\] \}\)/);
+
 });
 
 test('loading folder files preserves selection and pending values while deduplicating paths', async () => {
@@ -211,15 +213,17 @@ function loadDiscNumberRule() {
   const ruleStart = source.indexOf('const ALBUM_TRACK_DISC_FOLDER_PATTERN');
   const end = source.indexOf('\n}', source.indexOf('function getAlbumTrackDiscNumber')) + 2;
   const context = vm.createContext({});
-  vm.runInContext(`${source.slice(start, helperEnd)}\n${source.slice(ruleStart, end)}\nthis.getAlbumTrackDiscNumber = getAlbumTrackDiscNumber;`, context);
-  return context.getAlbumTrackDiscNumber;
+  vm.runInContext(`${source.slice(start, helperEnd)}\n${source.slice(ruleStart, end)}\nthis.getAlbumTrackDiscNumber = getAlbumTrackDiscNumber;\nthis.getAlbumTrackFolderName = getAlbumTrackFolderName;`, context);
+  return { getAlbumTrackDiscNumber: context.getAlbumTrackDiscNumber, getAlbumTrackFolderName: context.getAlbumTrackFolderName };
 }
 
 test('loading the folder puts CD1 files before CD2 files and marks each file with its disc', async () => {
-  const cd2 = 'C:/Music/Album/CD2/01 - Late.mp3';
-  const cd1a = 'C:/Music/Album/Disc 1/01 - Early.mp3';
-  const cd1b = 'C:/Music/Album/Disc 1/02 - Middle.mp3';
-  const tagEditor = { album: { key: 'a::b' }, anchorPath: cd2, tracks: [{ path: cd2 }], selectedPaths: [cd2], values: {}, folderHasUnloadedTracks: true };
+  // Tracks are named by opaque references; an actor who may read paths gets each real location.
+  const cd2 = 'TrackReferenceCd2Late01';
+  const cd1a = 'TrackReferenceCd1Early1';
+  const cd1b = 'TrackReferenceCd1Middl2';
+  const located = (reference, location, title) => ({ path: reference, title, file_name: location.split('/').pop(), display_path: location });
+  const tagEditor = { album: { key: 'a::b' }, anchorPath: cd2, tracks: [located(cd2, 'C:/Music/Album/CD2/01 - Late.mp3')], selectedPaths: [cd2], values: {}, folderHasUnloadedTracks: true };
   const list = { innerHTML: '', setAttribute() {}, querySelectorAll: () => [] };
   const context = loadHelpers({
     state: { tagEditor },
@@ -227,11 +231,15 @@ test('loading the folder puts CD1 files before CD2 files and marks each file wit
     getSelectedTagEditorPaths: () => [cd2],
     getTrackTagInitialValues: (track) => ({ title: track.title }),
     getFileTypeFromPath: () => 'MP3',
-    getAlbumTrackDiscNumber: loadDiscNumberRule(),
+    ...loadDiscNumberRule(),
     syncTagEditorCollectionFields() {},
     syncTagEditorPendingChanges() {},
     fetch: async () => ({ ok: true, async json() {
-      return { ok: true, folder_path: 'C:/Music/Album', tracks: [{ path: cd1a, title: 'Early' }, { path: cd1b, title: 'Middle' }, { path: cd2, title: 'Late' }] };
+      return { ok: true, folder_path: 'C:/Music/Album', tracks: [
+        located(cd1a, 'C:/Music/Album/Disc 1/01 - Early.mp3', 'Early'),
+        located(cd1b, 'C:/Music/Album/Disc 1/02 - Middle.mp3', 'Middle'),
+        located(cd2, 'C:/Music/Album/CD2/01 - Late.mp3', 'Late'),
+      ] };
     } }),
   });
   await context.loadTagEditorFolderFiles();
@@ -240,4 +248,9 @@ test('loading the folder puts CD1 files before CD2 files and marks each file wit
   assert.match(list.innerHTML, /01 - Early\.mp3<\/span><span class="tag-editor-track-folder">CD 1<\/span>/);
   assert.match(list.innerHTML, /01 - Late\.mp3<\/span><span class="tag-editor-track-folder">CD 2<\/span>/);
   assert.doesNotMatch(list.innerHTML, /tag-editor-track-folder">C:/, 'the folder name, never its path');
+
+  // Without a real location (an actor who may not read paths) a reference never reads as a folder.
+  tagEditor.tracks = tagEditor.tracks.map(({ display_path: _location, ...track }) => track);
+  context.renderTagEditor();
+  assert.doesNotMatch(list.innerHTML, /tag-editor-track-folder/);
 });

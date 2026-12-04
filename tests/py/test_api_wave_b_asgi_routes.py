@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import time
 from uuid import uuid4
 
 import pytest
@@ -34,10 +35,11 @@ from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
 from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
 from tests.py.asgi_testing import runtime_app_from_asgi_app
-from tests.py.test_settings_measured_listen_ledger import ledger, measured, rows as measured_rows
+from tests.py.asgi_testing import InMemoryTrackReferences
+from tests.py.test_settings_measured_listen_ledger import ledger, listen_time, measured, rows as measured_rows
 
 
-@pytest.mark.parametrize('statistics', [None, {'local_playcount': 7}])
+@pytest.mark.parametrize('statistics', [None, {'full_plays': 7, 'partial_plays': 2}])
 def test_integrations_endpoint_reuses_scoped_statistics(monkeypatch, statistics):
     import asyncio
     from music_app.routes import api_wave_b_asgi_routes as routes
@@ -99,7 +101,7 @@ def empty_scoped_lastfm_history(monkeypatch):
 
     def statistics(config, *, account_id, library_id):
         assert (account_id, library_id) == (1, 1)
-        return {"local_playcount": 0, "total_listening_seconds": 0.0}
+        return {"full_plays": 0, "partial_plays": 0, "total_listening_seconds": 0.0}
 
     monkeypatch.setattr(routes, "build_listen_history_status_counts", counts)
     monkeypatch.setattr(listen_history, "build_measured_playback_statistics", statistics)
@@ -402,7 +404,7 @@ def test_asgi_integrations_and_foobar_asset_routes_preserve_payload_and_file_hea
     assert isinstance(lastfm["pending_scrobble_count"], int)
     assert lastfm["pending_scrobble_count"] >= 0
     assert lastfm["playback_statistics"] == {
-        "local_playcount": 0, "total_listening_seconds": 0.0,
+        "full_plays": 0, "partial_plays": 0, "total_listening_seconds": 0.0,
     }
     assert integrations_payload["playback_statistics"] == lastfm["playback_statistics"]
     assert "last_retry_summary" not in lastfm
@@ -435,7 +437,11 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
     counts = []
     monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: (
         counts.append((account_id, library_id)) or
-        {"listen_history_count": 42, "pending_scrobble_count": 3}
+        {"listen_history_count": 42, "pending_scrobble_count": 3, "too_old_scrobble_count": 2}
+    ))
+    statistics = {"full_plays": 40, "partial_plays": 5, "total_listening_seconds": 9000.0}
+    monkeypatch.setattr(routes, "_playback_statistics", lambda config, *, account_id, library_id: (
+        counts.append(("statistics", account_id, library_id)) or statistics
     ))
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda config, *, account_id: SimpleNamespace(username="listener"))
     monkeypatch.setattr(
@@ -454,8 +460,8 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
 
     assert status == 200
     assert _decode_json(body) == {
-        "ok": True, "scrobbled": 42, "pending": 3,
-        "lastfm_total": None, "lastfm_total_current": False, "can_submit": True,
+        "ok": True, "scrobbled": 42, "pending": 3, "too_old": 2,
+        "lastfm_total": None, "lastfm_total_current": False, "playback_statistics": statistics, "can_submit": True,
         "submission": {"state": "idle", "error": ""},
     }
     status, _headers, body = _run_asgi_request(
@@ -463,7 +469,7 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
     )
     assert status == 200
     assert _decode_json(body)["lastfm_total"] is None
-    assert counts == [(1, 1), (1, 1)]
+    assert counts == [(1, 1), ("statistics", 1, 1), (1, 1), ("statistics", 1, 1)]
 
     # A progress read during a background submission leaves out the Last.fm total.
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *_args, **_kwargs: pytest.fail("no provider total"))
@@ -472,8 +478,8 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
     )
     assert status == 200
     assert _decode_json(body) == {
-        "ok": True, "scrobbled": 42, "pending": 3, "can_submit": True,
-        "submission": {"state": "idle", "error": ""},
+        "ok": True, "scrobbled": 42, "pending": 3, "too_old": 2, "playback_statistics": statistics,
+        "can_submit": True, "submission": {"state": "idle", "error": ""},
     }
 
 
@@ -824,7 +830,7 @@ def test_asgi_integrations_lastfm_enrichment_uses_route_sources(app, monkeypatch
     threadpool_calls = []
     history_count_calls = []
     statistics_calls = []
-    statistics = {"local_playcount": 12, "total_listening_seconds": 1800.0}
+    statistics = {"full_plays": 12, "partial_plays": 3, "total_listening_seconds": 1800.0}
 
     from starlette.concurrency import run_in_threadpool
 
@@ -1112,7 +1118,7 @@ def test_asgi_lastfm_settings_disconnects_saved_session(app, monkeypatch, empty_
         "integration": {
             "key": "lastfm", "connected": False, "user_timezone": "America/Denver",
             "listen_history_count": 0, "pending_scrobble_count": 0,
-            "playback_statistics": {"local_playcount": 0, "total_listening_seconds": 0.0},
+            "playback_statistics": {"full_plays": 0, "partial_plays": 0, "total_listening_seconds": 0.0},
         },
     }
     assert clear_calls == [(app.config, 1)]
@@ -1609,7 +1615,7 @@ def test_asgi_playback_session_complete_persists_listen_history(
         owner, library_track_id=str(owner["track_id"]), title="Song", album="Album",
         album_artist="Artist", duration_seconds=240, measured_listened_seconds=180,
         max_measured_contiguous_seconds=180, total_listened_seconds=180,
-        max_contiguous_seconds=180, ended_at="2026-09-09T12:03:00+00:00",
+        max_contiguous_seconds=180, ended_at=listen_time(180),
         finalized=True, skipped=True, completion_reason="track-change",
         scrobble_eligible=True, track_number="1", request_origin=request_origin,
         segments=[{"start_seconds": 0, "end_seconds": 180}],
@@ -1961,7 +1967,7 @@ def test_asgi_track_preferences_write_persists_in_selected_postgres_store_withou
     assert _decode_json(body) == {
         "ok": True,
         "actor_id": "local",
-        "track_ref": track_ref,
+        "track_ref": InMemoryTrackReferences.reference(track_ref),
         "track_preference": {
             "rating": 5,
             "love_tier": "obsessed",
@@ -2011,7 +2017,7 @@ def test_asgi_track_preferences_write_ignores_stale_json_when_postgres_selected(
     )
 
     assert status == 200
-    assert _decode_json(body)["track_ref"] == track_ref
+    assert _decode_json(body)["track_ref"] == InMemoryTrackReferences.reference(track_ref)
     assert track_preferences_postgres_runtime.payload["actors"]["local"]["track_preferences"] == {
         track_ref: {"rating": 5, "love_tier": "obsessed"}
     }
@@ -2411,8 +2417,9 @@ def test_lastfm_total_answers_from_memory_and_only_a_refresh_contacts_lastfm(mon
         # A scrobble recorded since the total was read makes it stale at once.
         assert read(False, scrobbled=6) == (1234, False)
         assert len(calls) == 1
-        # An expired total is still shown at once; a failed refresh keeps it.
-        routes._LASTFM_TOTAL_CACHE[987] = (0.0, 5, 1234)
+        # An expired total is still shown at once; a failed refresh keeps it. Read one window before now: a
+        # just-booted runner's monotonic clock can be younger than the window, so 0.0 is no expired time.
+        routes._LASTFM_TOTAL_CACHE[987] = (time.monotonic() - routes._LASTFM_TOTAL_TTL_SECONDS - 1, 5, 1234)
         assert read(False) == (1234, False)
         assert len(calls) == 1
         assert read(True) == (1234, False)
@@ -2430,9 +2437,11 @@ def test_lastfm_submission_progress_reports_what_the_optimistic_page_confirms_or
 
     submissions = {}
     monkeypatch.setattr(lastfm_retry, "_SUBMISSIONS", submissions)
-    saved = {"listen_history_count": 17, "pending_scrobble_count": 120}
+    saved = {"listen_history_count": 17, "pending_scrobble_count": 120, "too_old_scrobble_count": 0}
     monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: dict(saved))
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *_args, **_kwargs: pytest.fail("progress reads never ask Last.fm"))
+    # Main's summary carries playback statistics; this route test has no database for them.
+    monkeypatch.setattr(routes, "_playback_statistics", lambda config, *, account_id, library_id: None)
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
@@ -2446,7 +2455,8 @@ def test_lastfm_submission_progress_reports_what_the_optimistic_page_confirms_or
         return _decode_json(body)
 
     submissions[1] = {"state": "running", "error": ""}
-    assert progress() == {"ok": True, "scrobbled": 17, "pending": 120, "can_submit": True,
+    assert progress() == {"ok": True, "scrobbled": 17, "pending": 120, "too_old": 0, "playback_statistics": None,
+                          "can_submit": True,
                           "submission": {"state": "running", "error": ""}}
 
     # Confirmed: the run ended and the counts are what the worker saved.

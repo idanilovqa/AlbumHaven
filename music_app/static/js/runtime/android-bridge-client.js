@@ -125,19 +125,14 @@ function sendAndroidBridgeCommand(name, payload = {}) {
   });
 }
 
-function foregroundDocumentHealthy() {
-  const loader = document.getElementById?.('library-loader');
-  const loadingSelection = loader && !loader.hidden
-    && document.getElementById?.('library-loader-title')?.textContent === 'Loading selection';
-  return document.visibilityState !== 'hidden' && !loadingSelection;
-}
-
 // The native shell replaces a foregrounded document only when it cannot paint and report healthy.
+// A page that paints is alive, also while it waits on a slow server ("Loading selection"): its
+// requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable).
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (foregroundDocumentHealthy()) {
+    if (document.visibilityState !== 'hidden') {
       void sendAndroidBridgeCommand('shell.foregroundReady', { token }).catch(() => {});
     } else if (Date.now() < deadline) {
       setTimeout(afterPaint, 100);
@@ -563,6 +558,7 @@ function androidNativeStoredTrack(track) {
   return {
     src: String(track.src || ''),
     path: String(track.path || ''),
+    ...(track.trackId ? { trackId: String(track.trackId) } : {}),
     title: String(track.title || ''),
     artist: String(track.artist || ''),
     ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
@@ -910,7 +906,8 @@ function followAndroidNativeSystemState(payload) {
 function followAndroidNativeSystemStep(payload) {
   const native = androidNativePlayback;
   const incoming = native.items[payload.currentIndex];
-  if (!incoming || payload.currentIndex === native.index) return;
+  if (!incoming || (payload.currentIndex === native.index
+      && String(state.player.current?.path || '') === String(incoming.path || ''))) return;
   const previousPlaybackSnapshot = getAndroidNativePlaybackSnapshot();
   native.index = payload.currentIndex;
   native.streamId += 1;
@@ -949,15 +946,20 @@ function androidNativeReportedSeconds(payload) {
   return hold.seconds;
 }
 
-// Android moved to another item of the applied queue without the page hearing it (an advance
-// reported while the page could not read it): the page selects the item Android plays. A song the
-// page selected itself (pressed, or a queue Android has not applied yet) is left alone.
-function catchUpAndroidNativeItem(payload) {
+// The page shows another song than the item of the applied queue Android plays: an advance it
+// missed, or one it heard without moving its player to the song. Every event names that item, so
+// the page selects it. A song the page pressed itself and is still starting, or a queue Android has
+// not applied yet, is left alone. Logged to the WebView console, so the device log names the cause.
+function catchUpAndroidNativeItem(payload, cause) {
   const native = androidNativePlayback;
+  const playing = native.items[payload.currentIndex];
   const shown = String(state.player.current?.path || '');
-  if (!Number.isInteger(payload.currentIndex) || payload.currentIndex === native.index
-      || payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision
-      || !shown || shown !== String(native.items[native.index]?.path || '')) return false;
+  if (!playing || payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision
+      || !shown || shown === String(playing.path || '')
+      || (typeof isPlayerStartPending === 'function' && isPlayerStartPending(shown))) return false;
+  console.warn('[AlbumHaven][Android] The page follows the item Android plays.', {
+    cause, queueRevision: payload.queueRevision, pageIndex: native.index, androidIndex: payload.currentIndex,
+  });
   followAndroidNativeSystemStep(payload);
   return true;
 }
@@ -965,7 +967,7 @@ function catchUpAndroidNativeItem(payload) {
 function handleAndroidNativeState(payload) {
   const native = androidNativePlayback;
   const snapshot = native.snapshot;
-  catchUpAndroidNativeItem(payload);
+  catchUpAndroidNativeItem(payload, 'state');
   if (payload.initiator === 'system') followAndroidNativeSystemState(payload);
   const trackPath = String(native.items[native.index]?.path || '');
   const nativeState = payload.state;
@@ -1011,6 +1013,7 @@ function handleAndroidNativeState(payload) {
 
 function handleAndroidNativePosition(payload) {
   const native = androidNativePlayback;
+  catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
@@ -1033,7 +1036,7 @@ function handleAndroidNativeCurrentItem(payload) {
   // past the next item means the page missed one: it catches up to the item Android plays.
   if (payload.reason !== 'advance') return;
   if (payload.currentIndex !== native.index + 1) {
-    catchUpAndroidNativeItem(payload);
+    catchUpAndroidNativeItem(payload, 'advance-skipped');
     return;
   }
   const outgoing = native.items[native.index];
@@ -1067,6 +1070,9 @@ function handleAndroidNativeCurrentItem(payload) {
       continuityKind: 'queued-next',
     }), 'boundary-facade-error');
   }
+  // The boundary moves the player before its first wait; a player it left on the outgoing song
+  // would ignore every later event of the incoming one.
+  if (catchUpAndroidNativeItem(payload, 'advance-unshown')) return;
   notifyAndroidNativeWaveformReady();
 }
 
@@ -1140,7 +1146,15 @@ function registerAndroidNativePlaybackEvents() {
     androidBridge.events.set(name, (payload) => {
       // Events echo the applied revision so a replaced or stopped queue cannot overwrite newer state.
       const applied = androidNativePlayback.appliedRevision;
-      if (!applied || payload.queueRevision !== applied) return;
+      if (!applied || payload.queueRevision !== applied) {
+        // An item change the page cannot apply is what leaves its player behind Android's.
+        if (applied && name === 'playback.currentItem') {
+          console.warn('[AlbumHaven][Android] An item change of another queue revision was ignored.', {
+            reason: payload.reason, queueRevision: payload.queueRevision, appliedRevision: applied,
+          });
+        }
+        return;
+      }
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });

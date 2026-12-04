@@ -1548,7 +1548,7 @@ function handleStreamingControl(message) {
     return;
   }
   if (message.type === 'handover-done') {
-    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover();
+    if (typeof settlePlaybackHandover === 'function') void settlePlaybackHandover(message.takenOver === true);
     return;
   }
   // Another client of this account took playback: what plays is read now, not at the next heartbeat.
@@ -1595,6 +1595,10 @@ function handleStreamingControl(message) {
       return;
     }
     roleState.metadataAccepted = true;
+    if (roleState.waveformOnOpen) {
+      roleState.waveformOnOpen = false;
+      loadStreamingTrackWaveform(roleState.track);
+    }
     // A kept track's metadata is the page's own and says nothing for the server.
     if (!roleState.local) {
       engine.timingRequested = message.timing === true;
@@ -2997,10 +3001,15 @@ function knownStreamingSampleRate(track) {
   return streamingEngineState().trackSampleRates?.get(String(track?.path || '')) || 0;
 }
 
+// A FLAC may be sent as 320 kbps MP3; the track says its format (its name is an opaque reference).
+function isFlacStreamingTrack(track) {
+  return String(track?.fileFormat || '').toLowerCase() === 'flac';
+}
+
 function chooseStreamingQuality(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  if (!path.toLowerCase().endsWith('.flac') || !engine.encodedCodecs?.includes('mp3')) {
+  if (!isFlacStreamingTrack(track) || !engine.encodedCodecs?.includes('mp3')) {
     return 'original';
   }
   if (engine.roles.current?.track?.path === track?.path) {
@@ -3025,7 +3034,7 @@ function chooseStreamingQuality(track) {
 function streamingQualityNeedsTrackSize(track) {
   const engine = streamingEngineState();
   const path = String(track?.path || '');
-  return path.toLowerCase().endsWith('.flac')
+  return isFlacStreamingTrack(track)
     && Boolean(engine.encodedCodecs?.includes('mp3'))
     && engine.qualityPreference !== 'original' && engine.qualityPreference !== '320'
     && Number(engine.transferMs) > 0 && Number(track.durationSeconds) > 0
@@ -3090,17 +3099,23 @@ function requestStreamingSampleRate(track) {
   engine.nextSampleRateProbeId = (Number(engine.nextSampleRateProbeId) || 0) + 1;
   const requestId = engine.nextSampleRateProbeId;
   return new Promise((resolve) => {
-    const probe = { path: String(track?.path || ''), resolve, socket: null };
+    const probe = { path: String(track?.path || ''), name: streamingTrackName(track), resolve, socket: null };
     engine.sampleRateProbes.set(requestId, probe);
     if (!sendStreamingProbe(requestId, probe)) settleStreamingSampleRateProbe(requestId, 0);
   });
+}
+
+// How a control names its song: by the opaque reference the server gave it, else by its path.
+function streamingTrackName(track) {
+  const trackId = String(track?.trackId || '');
+  return trackId ? { track: trackId } : { path: String(track?.path || '') };
 }
 
 // A probe sent to a socket that died without closing (a press on another song after the
 // network returned waited forever) goes again on the socket that replaces it.
 function sendStreamingProbe(requestId, probe) {
   probe.socket = streamingEngineState().socket;
-  return sendStreamingControl({ type: 'probe', requestId, path: probe.path });
+  return sendStreamingControl({ type: 'probe', requestId, ...probe.name });
 }
 
 /** Probes still waiting that went to another socket go again on [socket], now open. */
@@ -3402,7 +3417,7 @@ function openStreamingRole(role, track, startFrame = 0, continuityOptions = null
     generation: roleState.generation,
     streamId: roleState.streamId,
     role,
-    path: track.path,
+    ...streamingTrackName(track),
     startFrame,
     sampleRate: engine.sampleRate,
     durationSeconds: Number(track.durationSeconds) || 0,
@@ -3623,7 +3638,13 @@ function openLocalStreamingSeekRole(current, startFrame, continuityOptions) {
   return roleState;
 }
 
-// The waveform is part of starting a song, so it is asked for when its stream opens.
+// A song's waveform is asked for once the server has answered its open: built at the press, it
+// held the server's CPU while the song was still starting.
+function loadStreamingWaveformOnceOpened(roleState) {
+  if (roleState.metadataAccepted) loadStreamingTrackWaveform(roleState.track);
+  else roleState.waveformOnOpen = true;
+}
+
 function loadStreamingTrackWaveform(track) {
   if (typeof loadPlayingWaveformPeaks !== 'function') return;
   try {
@@ -3665,7 +3686,7 @@ function requestPreparedStreamingAuthority(prepared) {
   engine.authorityCheck = { requestId, prepared };
   followStreamingPress(prepared, true);
   return sendStreamingControl({
-    type: 'probe', requestId, path: String(prepared.track.path), authorityOnly: true, ...streamingClientSendTime(),
+    type: 'probe', requestId, ...streamingTrackName(prepared.track), authorityOnly: true, ...streamingClientSendTime(),
   });
 }
 
@@ -3795,7 +3816,7 @@ async function openBrowserStreamingTrack(track, {
       kind: 'seek', startSeconds: Math.max(0, startSeconds), endSeconds: Math.max(0, startSeconds),
     });
     if (!replacement) return null;
-    loadStreamingTrackWaveform(track);
+    loadStreamingWaveformOnceOpened(replacement);
     if (!prepared) {
       replacement.targetBufferFrames = Math.min(
         streamingRoleCapacityFrames(replacement),
@@ -3920,7 +3941,7 @@ async function openBrowserStreamingTrack(track, {
   current.autoplay = autoplay;
   if (engine.pendingStart === pending) engine.pendingStart = null;
   if (guessedSampleRate) current.guessedStart = { startSeconds: Math.max(0, startSeconds), autoplay };
-  loadStreamingTrackWaveform(track);
+  loadStreamingWaveformOnceOpened(current);
   engine.node.port.postMessage({
     type: 'configure',
     generation: engine.generation,

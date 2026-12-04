@@ -28,8 +28,11 @@ export class PageHeaders extends BasePage {
     this.gallerySummary = this.galleryHeader.locator('[data-gallery-context-summary]');
     this.treeHeading = page.locator('#navigation-tree-heading');
     this.treeFoldButton = page.locator('#artist-tree-fold-button');
-    this.accountMenuTrigger = page.locator('#settings-button');
-    this.accountMenu = page.locator('#account-menu');
+    // The app bar's account menu: the library's is #settings-button, the account and admin pages prefix their
+    // copy's ids, and the Users page's member rows reuse the same menu component.
+    const appBar = page.locator('header.app-bar');
+    this.accountMenuTrigger = appBar.locator('[data-account-menu-trigger]');
+    this.accountMenu = appBar.locator('[data-account-menu]');
     this.accountMenuItems = this.accountMenu.getByRole('menuitem');
   }
 
@@ -114,7 +117,7 @@ export class PageHeaders extends BasePage {
         art: control(selectors.art),
         title: title && { text: title.textContent.trim(), run: textBox(title), fontSize: getComputedStyle(title).fontSize },
         summary: summary && { run: textBox(summary.querySelector('.gallery-bar__summary-count') || summary), fontSize: getComputedStyle(summary).fontSize },
-        info: info && { box: box(info.getBoundingClientRect()), glyph: glyph ? box(glyph.getBoundingClientRect()) : null },
+        info: info ? { box: box(info.getBoundingClientRect()), glyph: glyph ? box(glyph.getBoundingClientRect()) : null } : null,
         actions: actions && actions.children.length ? box(actions.getBoundingClientRect()) : null,
       };
     }, SLOTS);

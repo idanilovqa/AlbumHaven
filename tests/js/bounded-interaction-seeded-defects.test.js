@@ -214,8 +214,8 @@ const DEFECTS = [
     id: 'BI-H13 timer callback that sweeps every pending entry (timers were never analyzed)',
     language: 'js',
     file: 'music_app/static/js/runtime/android-bridge-client.js',
-    anchor: '    if (foregroundDocumentHealthy()) {\n',
-    replacement: '    androidBridge.pending.forEach(entry => entry.reject(new Error(\'Android bridge timed out.\')));\n    if (foregroundDocumentHealthy()) {\n',
+    anchor: "    if (document.visibilityState !== 'hidden') {\n",
+    replacement: "    androidBridge.pending.forEach(entry => entry.reject(new Error('Android bridge timed out.')));\n    if (document.visibilityState !== 'hidden') {\n",
     expected: /^js:runtime\/android-bridge-client\.js#afterPaint: \d+ reachable hazard\(s\) need a runtime contract \(.*forEach at music_app\/static\/js\/runtime\/android-bridge-client\.js:\d+/,
   },
   {
@@ -873,7 +873,7 @@ const DEFECTS = [
     file: 'music_app/services/state.py',
     anchor: '        invalidate_targeted_cover_projections(\n            library_state,\n',
     replacement: '        invalidate_targeted_library_projections(\n            library_state,\n            config,\n',
-    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_run_poor_art_cover_lookup:background:executor|_refresh_covers_for_track_paths:refresh:name)/,
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_refresh_scan_cover_page:refresh:name|_refresh_covers_for_track_paths:refresh:name)/,
   },
 ];
 

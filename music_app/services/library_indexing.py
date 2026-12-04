@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from music_app.services import foreground_requests
 from music_app.services.exception_overrides import apply_exception_override
 from music_app.services.covers import image_dimensions
 from music_app.services.cover_workflow import cover_revision_for_path
@@ -106,11 +107,11 @@ def resolve_scan_stage_elapsed_seconds(
 
 
 def _cooperative_scan_yield(processed: int) -> None:
-    if (
-        processed > 0
-        and processed % _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES == 0
-    ):
-        time.sleep(_SCAN_COOPERATIVE_YIELD_SECONDS)
+    """Every few files, hand the interpreter to request threads: a short sleep while a request is in flight, else
+    a bare switch. A timed sleep lasts about 1.5 ms on Windows: unconditional, it was 49 s of a 160k-file quick
+    scan with nobody browsing (measured 2026-12-02)."""
+    if processed > 0 and processed % _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES == 0:
+        time.sleep(_SCAN_COOPERATIVE_YIELD_SECONDS if foreground_requests.busy() else 0)
 
 
 def _record_scan_file_error(
@@ -609,6 +610,16 @@ class _AlbumFolderCompletion:
             frozenset(self._changed_by_folder.pop(folder, ())),
         )
 
+    def report_changed(self, entries: dict[str, dict[str, object]]) -> None:
+        """Entries a rule over the whole walk changed after their folders were reported (the folder cover rule),
+        each folder once with those files as its changed paths."""
+        by_folder: dict[Path, dict[str, dict[str, object]]] = {}
+        for path, entry in entries.items():
+            by_folder.setdefault(_album_folder_for_track_path(Path(path)), {})[path] = entry
+        for folder, folder_entries in by_folder.items():
+            self._on_ready(self._root_by_folder.get(folder, ""), {str(folder): folder_entries}, False,
+                           frozenset(folder_entries))
+
     def finish(self) -> None:
         # Roots that yielded no files still complete, so their absences publish.
         roots_with_files = set(self._root_by_folder.values())
@@ -1010,7 +1021,10 @@ def scan_library_file_cache(
             if publish_partial_snapshot is not None:
                 publish_partial_snapshot()
 
+    cover_rule_changes = clear_ambiguous_folder_covers(updated_file_cache, cooperative=True)
     if folder_completion is not None:
+        # A file the folder cover rule changed publishes like a changed file: a quick scan writes only these.
+        folder_completion.report_changed(cover_rule_changes)
         folder_completion.finish()
     last_scan = time.time()
     library_state["scan_current_path"] = ""
@@ -1019,6 +1033,5 @@ def scan_library_file_cache(
     library_state["scan_bytes_processed"] = total_bytes
     library_state["scan_album_folders_processed"] = album_folders_total
     finish_scan_stage(library_state, "metadata")
-    clear_ambiguous_folder_covers(updated_file_cache)
     _publish_partial_scan_albums(publication_target, updated_file_cache)
     return updated_file_cache, last_scan

@@ -66,6 +66,14 @@ jobs:
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain assembleStableDebug assembleSandboxDebug assembleStableRelease assembleSandboxRelease assembleStableDebugAndroidTest assembleSandboxDebugAndroidTest
 
+      # Only a debug build given albumHavenTestServerCa trusts the emulator test server's throwaway CA.
+      - name: Release APKs trust no test CA, even when the build is given one
+        working-directory: apps/android-shell
+        run: |
+          bash ../../scripts/ci/make-test-server-certificate.sh "$RUNNER_TEMP/test-server-tls"
+          ./gradlew --no-daemon --console=plain assembleStableRelease assembleSandboxRelease -PalbumHavenDevOrigin=https://127.0.0.1:18765 "-PalbumHavenTestServerCa=$RUNNER_TEMP/test-server-tls/ca.pem"
+          bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk
+
       - name: Lint
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain lintStableRelease lintSandboxRelease :playback-engine:lintRelease
@@ -125,9 +133,22 @@ jobs:
       - codex_review
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.pipeline_mode == 'full' && needs.review_scope.outputs.run_android == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
+    # The real server the API 36 emulator's real-server cases play from, with a synthetic library.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: isolated-android-admin
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
+      ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
     steps:
       # The head commit android-promote builds, as in test_android.
       - name: Checkout the pull request head
@@ -190,8 +211,66 @@ jobs:
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=2 -PalbumHavenVersionName=0.10.1
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/offered.apk"
 
+      - name: Set up Python for the real server
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Set up Node.js for the web side
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install the real server and web test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          npm ci
+
+      - name: Set up pinned Chrome for the web side
+        id: handover_chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "151.0.7922.138"
+
+      - name: Provision the real server's disposable database roles
+        env:
+          PGPASSWORD: isolated-android-admin
+        run: |
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE album_haven_migrator LOGIN PASSWORD 'isolated-android-setup';
+          CREATE ROLE album_haven_app LOGIN PASSWORD 'isolated-android-app';
+          CREATE DATABASE album_haven_fake_e2e OWNER album_haven_migrator;
+          SQL
+          umask 077
+          pgpass="$RUNNER_TEMP/android.pgpass"
+          printf '%s\n' '127.0.0.1:5432:album_haven_fake_e2e:album_haven_migrator:isolated-android-setup' '127.0.0.1:5432:album_haven_fake_e2e:album_haven_app:isolated-android-app' > "$pgpass"
+          printf 'PGPASSFILE=%s\n' "$pgpass" >> "$GITHUB_ENV"
+
+      # HTTPS with a CA made here and never kept: Android's WebView keeps the server's Secure cookies
+      # only from a secure origin. Only the debug build the real-server cases install trusts the CA.
+      # The emulator reaches it at 10.0.2.2:18765 (RealServerPhone), the web side at 127.0.0.1:18765.
+      - name: Start the real server with the synthetic handover library
+        run: |
+          tls="$RUNNER_TEMP/test-server-tls"
+          bash scripts/ci/make-test-server-certificate.sh "$tls"
+          nohup python tests/e2e/support/phase7AuthApp.py --port 18765 --smtp-port 18767 --control-port 18768 --android-handover-media --tls-cert "$tls/server.pem" --tls-key "$tls/server.key" > "$RUNNER_TEMP/real-server.log" 2>&1 &
+          for _ in $(seq 1 180); do
+            if curl -fsS --cacert "$tls/ca.pem" https://127.0.0.1:18765/health > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/real-server.log"
+          exit 1
+
+      # Records how the API 36 emulator's process ends if it does (scripts/ci/android-real-server-e2e.sh).
+      - name: Install strace
+        run: command -v strace || sudo apt-get install -y --no-install-recommends strace
+
       # The API 29 image's WebView predates the bridge, so the cases that need the page run here:
-      # leaving for system Settings, and the in-app update with Android's real package replacement.
+      # leaving for system Settings, the in-app update with Android's real package replacement, and
+      # the real-server cases (scripts/ci/android-real-server-e2e.sh).
       - name: WebView and in-app update cases on an API 36 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -199,13 +278,33 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          # Rendered inside the guest: with swiftshader_indirect, one of qemu's host RenderThreads
+          # segfaults (SEGV_MAPERR) about one run in three while the WebView draws, and the emulator ends.
+          emulator-options: -no-window -gpu guest -no-snapshot -noaudio -no-boot-anim
           working-directory: apps/android-shell
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |
             adb shell settings put global hide_error_dialogs 1
             ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ShellSmokeTest#handshakeNegotiatesOverRealBridge,org.albumhaven.shell.ShellSmokeTest#incompatibleWebShowsUpdateRequired,org.albumhaven.shell.ShellSmokeTest#connectionFailureRecoversThroughRetry,org.albumhaven.shell.ShellSmokeTest#activityRecreationKeepsThePageAndRenegotiates,org.albumhaven.shell.ShellSmokeTest#savedStateStaysSmallAfterALongHistory,org.albumhaven.shell.ShellSmokeTest#externalNavigationLeavesTheWebViewOnItsOrigin,org.albumhaven.shell.LeaveForSettingsTest,org.albumhaven.shell.BatteryPromptTest
             python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"
+            bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem"
+        env:
+          PLAYWRIGHT_BROWSER: chrome
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
+
+      # An emulator that ends mid-run leaves its own crash reports; its output is in the step's log, and
+      # how its process ended (a signal, a crash, a kill) is in the runner's kernel log and journal.
+      - name: Keep the emulators' crash reports
+        if: ${{ always() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports/emulator"
+          find /tmp/android-* "$HOME/.android" -maxdepth 3 -name 'emu-crash*' -exec cp -r {} "$RUNNER_TEMP/reports/emulator/" \; 2>/dev/null || true
+          sudo dmesg -T > "$RUNNER_TEMP/reports/emulator/host-dmesg.txt" 2>&1 || true
+          sudo journalctl --since "-3h" --no-pager 2>&1 | grep -iE "qemu|emulator|coredump|segfault|trap|killed|oom|signal" > "$RUNNER_TEMP/reports/emulator/host-journal.txt" || true
+          (coredumpctl list --no-pager || true) > "$RUNNER_TEMP/reports/emulator/host-coredumps.txt" 2>&1
+          # Each crash's faulting thread and every thread's stack, by library and offset.
+          (sudo coredumpctl info --no-pager || true) > "$RUNNER_TEMP/reports/emulator/host-coredump-info.txt" 2>&1
+          ls -laR "$RUNNER_TEMP/reports/emulator"
 
       - name: Upload instrumentation reports
         if: ${{ always() }}
@@ -214,6 +313,9 @@ jobs:
           name: android-instrumentation-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/reports/api-29/
+            ${{ runner.temp }}/reports/api-36-real-server/
+            ${{ runner.temp }}/reports/emulator/
+            ${{ runner.temp }}/real-server.log
             apps/android-shell/app/build/reports/androidTests/
             apps/android-shell/app/build/outputs/androidTest-results/
           if-no-files-found: ignore
@@ -346,6 +448,16 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
         run: npm run test:component
 
+      # Screenshot failures keep their expected, actual and diff images for owner review.
+      - name: Upload component test failure results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-test-results-${{ github.run_attempt }}
+          path: test-results/playwright-artifacts/components
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Upload component foundation version manifest
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -464,8 +576,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Four shards: three filled the 30-minute step (2/3 ran about 4,060 tests in 26-30 minutes).
-        shard: [1, 2, 3, 4]
+        # Five shards: four ran 27 minutes each, with about 4 minutes of setup (PR Gates 46973386404), near the
+        # 30-minute step; five leave each about 19 minutes of tests.
+        shard: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -961,7 +1074,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 9
       matrix:
         shard: ${{ fromJSON(needs.review_scope.outputs.functional_shards_json) }}
     steps:
@@ -1017,6 +1130,13 @@ jobs:
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
+
+      # A fresh runner's first CJK text or first gallery layout makes Chrome load system fonts from cold caches;
+      # that one-time load is paid here, not inside a timed case (scripts/ci/warm-system-fonts.cjs).
+      - name: Warm the system fonts before the timed cases
+        env:
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_functional_chrome.outputs.chrome-path }}
+        run: node scripts/ci/warm-system-fonts.cjs
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
@@ -1244,6 +1364,13 @@ jobs:
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
+
+      # A fresh runner's first CJK text or first gallery layout makes Chrome load system fonts from cold caches;
+      # that one-time load is paid here, not inside a timed case (scripts/ci/warm-system-fonts.cjs).
+      - name: Warm the system fonts before the timed cases
+        env:
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_performance_chrome.outputs.chrome-path }}
+        run: node scripts/ci/warm-system-fonts.cjs
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535

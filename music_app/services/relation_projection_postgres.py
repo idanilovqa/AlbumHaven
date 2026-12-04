@@ -478,8 +478,18 @@ def relation_source_fingerprint(
                 _text_value(row, "private_path"),
             )
         )
-    payload = json.dumps(sorted(facts), ensure_ascii=False, separators=(",", ":"))
-    return sha256(payload.encode("utf-8")).hexdigest()
+    # The digest of the compact JSON array of the sorted facts, fed one fact at a time: one dumps of
+    # the whole array held the interpreter lock for its whole length (about a second on a CI runner
+    # for 53k rows), so every request in that time waited. The bytes, and so the digest, are unchanged.
+    digest = sha256(b"[")
+    for fact_index, fact in enumerate(sorted(facts)):
+        if cooperate is not None and fact_index % _COOPERATIVE_YIELD_INTERVAL == 0:
+            cooperate()
+        if fact_index:
+            digest.update(b",")
+        digest.update(json.dumps(fact, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    digest.update(b"]")
+    return digest.hexdigest()
 
 
 def build_relation_views_from_postgres_rows(

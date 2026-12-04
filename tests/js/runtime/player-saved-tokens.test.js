@@ -70,7 +70,8 @@ test('a song the server refuses a token for is not asked for again, and the rest
 test('a restored player takes each path from the server; a song no longer there leaves the queue', async () => {
   const { context, requests } = load((url, body) => ({ protocol: 1, tracks: body.tracks.map(track => ({
     clientKey: track.clientKey, playbackRef: track.resumeToken === 'token-gone' ? null : 'ref',
-    path: track.resumeToken === 'token-gone' ? null : `C:/Music/${track.resumeToken.slice(6)}.flac` })) }));
+    path: track.resumeToken === 'token-gone' ? null : `C:/Music/${track.resumeToken.slice(6)}.flac`,
+    ...(track.resumeToken === 'token-two' ? { track_id: 'TrackReference00000002' } : {}) })) }));
   const saved = (name) => ({ title: name, artist: 'Artist', album: 'Album', resumeToken: `token-${name}` });
   const restored = await context.playerStateFromDevice({
     track: saved('two'), currentTime: 3, account: 'a1',
@@ -82,6 +83,9 @@ test('a restored player takes each path from the server; a song no longer there 
   assert.equal(restored.track.path, 'C:/Music/two.flac');
   assert.equal(restored.track.src, '/track?path=C%3A%2FMusic%2Ftwo.flac');
   assert.equal(restored.track.resumeToken, undefined);
+  // The server's reference for the song comes back with its path; a song without one gets none.
+  assert.equal(restored.track.trackId, 'TrackReference00000002');
+  assert.equal('trackId' in restored.playbackQueue.tracks[1], false);
   assert.deepEqual(JSON.parse(JSON.stringify(restored.playbackQueue.tracks.map(track => track.title))), ['two', 'three']);
   assert.equal(restored.playbackQueue.currentIndex, 0);
   assert.equal(restored.account, 'a1');

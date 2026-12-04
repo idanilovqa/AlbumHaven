@@ -378,3 +378,14 @@ test('bounded interaction: sidebar window render frame renders only the new wind
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });
+
+test('the artist tree lists no artist while every gallery source is switched off', () => {
+  const context = loadHelpers();
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);
+  const view = { artists_sidebar: artists(3) };
+  context.state.gallery = { mainState: context.createGalleryMainState({ sources: { main_library: false, hoard: false } }) };
+  assert.equal(context.resolveSidebarArtists(view).length, 3, 'the server already scoped a partial filter');
+  context.state.gallery.mainState = context.createGalleryMainState({ sources: { main_library: false, hoard: false, new_arrivals: false } });
+  assert.equal(context.resolveSidebarArtists(view).length, 0);
+  assert.equal(context.resolveSidebarArtists(view, artists(2)).length, 0);
+});

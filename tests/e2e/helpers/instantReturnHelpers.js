@@ -2,12 +2,33 @@
 // browser's own storage, never from an internal API.
 import { expect } from '../support/baseFixtures.js';
 
-export const LIBRARY_PATH = '/?surface=albums';
+// The library's address. Its old address, /?surface=albums, is redirected here by the server.
+export const LIBRARY_PATH = '/albums';
+export const LEGACY_LIBRARY_PATH = '/?surface=albums';
 
 export async function workerReady(page) {
   // parity-check: allow-read-only-measurement-evaluate: reads which worker controls the origin.
   const scriptURL = await page.evaluate(async () => (await navigator.serviceWorker.ready).active.scriptURL);
   expect(scriptURL).toMatch(/\/app-copy-worker\.js\?mode=web$/);
+}
+
+// Takes [context] offline and returns once each of its service workers also cannot reach the
+// server. Playwright applies offline to a worker through that worker's own session, and a worker
+// fetch once still reached the server 0.45 s after setOffline returned (FTC-IAR-W12).
+export async function goOffline(context, { timeoutMs = 5000, pollMs = 50 } = {}) {
+  await context.setOffline(true);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    // parity-check: allow-service-worker-outage-probe: only the worker's own GET proves its network is cut.
+    const answers = await Promise.all(context.serviceWorkers().map(worker => worker.evaluate(() => (
+      fetch('/app-copy/account', { cache: 'no-store' }).then(() => 'online', () => 'offline')
+    ))));
+    if (answers.every(answer => answer === 'offline')) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`After setOffline(true) a service worker still reached the server for ${timeoutMs} ms.`);
+    }
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+  }
 }
 
 // The scripts of the workers registered for [page]'s origin, and whether one controls [page].
@@ -29,7 +50,7 @@ export async function keptPages(page) {
       const cache = await caches.open(name);
       for (const request of await cache.keys()) {
         const url = new URL(request.url);
-        if (url.pathname === '/') pages.push({ key: `${url.pathname}${url.search}`, html: await (await cache.match(request)).text() });
+        if (['/', '/albums'].includes(url.pathname)) pages.push({ key: `${url.pathname}${url.search}`, html: await (await cache.match(request)).text() });
       }
     }
     return pages;

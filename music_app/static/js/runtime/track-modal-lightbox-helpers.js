@@ -822,6 +822,18 @@ function overlayPendingTagEditMembership(hydratedAlbum, visibleAlbum) {
   };
 }
 
+const ALBUM_OPEN_PHASES = ['shell', 'details-requested', 'details-loaded', 'rendered'];
+
+// Named marks for each phase of opening Album Details, so a slow open shows where its time went.
+// Each open replaces the previous one's marks.
+function markAlbumOpenPhase(phase) {
+  if (typeof performance === 'undefined' || typeof performance.mark !== 'function') return;
+  if (phase === ALBUM_OPEN_PHASES[0]) {
+    ALBUM_OPEN_PHASES.forEach((name) => performance.clearMarks?.(`album-haven:album-open:${name}`));
+  }
+  performance.mark(`album-haven:album-open:${phase}`);
+}
+
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -844,16 +856,19 @@ function openTrackModal(album, options = {}) {
     const albumKey = getAlbumRequestKey(albumWithPlaybackContext);
     const loadToken = invalidatePendingTrackModalLoad();
     state.ui.pendingTrackModalLoadAlbumKey = albumKey;
+    markAlbumOpenPhase('shell');
     openTrackModalShell(albumWithPlaybackContext, options.releaseSet);
     // Already offline: Offline at once instead of loading rows; an answer still replaces it.
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
     const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
+    markAlbumOpenPhase('details-requested');
     const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
       canonicalRefresh: albumWithPlaybackContext.refresh_identity === true,
     });
     detailsPromise.then((hydratedAlbum) => {
       if (loadToken !== state.ui.pendingTrackModalLoadToken) return;
+      markAlbumOpenPhase('details-loaded');
       const refreshedAlbum = getIndexedAlbum(albumKey);
       const resolvedAlbum = overlayPendingTagEditMembership(
         (!refreshedAlbum || albumRequiresHydration(refreshedAlbum)) ? hydratedAlbum : refreshedAlbum,
@@ -911,12 +926,35 @@ function openTrackModal(album, options = {}) {
   state.modalReleaseIndex = releaseSet.selectedIndex;
   hideVersionContextMenu();
   renderTrackModalRelease(state.modalReleases[state.modalReleaseIndex]);
+  markAlbumOpenPhase('rendered');
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
   revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
+  completeTrackModalTrackRows(albumWithPlaybackContext);
+}
+
+// INT-036: gallery copies leave out track rows (display titles and featured credits) to keep the
+// gallery payload small. An album opened from one still renders at once, and its keyed, shared
+// /album-details request adds the rows in place when it answers.
+function completeTrackModalTrackRows(album) {
+  if (Array.isArray(album?.track_rows)) return;
+  const albumKey = String(getAlbumRequestKey(album) || '').trim();
+  // A shared key alone can name several releases: only a copy that carries its own album id asks.
+  const albumId = Number(album?.album_id || album?.id || 0);
+  if (!albumKey || !Number.isInteger(albumId) || albumId <= 0) return;
+  loadTrackModalAlbumDetails(albumKey, { albumId }).then((details) => {
+    const els = getTrackModalElements();
+    const openAlbum = state.modalReleases?.[state.modalReleaseIndex];
+    if (!Array.isArray(details?.track_rows) || els.overlay?.hidden
+      || String(getAlbumRequestKey(openAlbum) || '').trim() !== albumKey) return;
+    state.modalReleases[state.modalReleaseIndex] = { ...openAlbum, track_rows: details.track_rows };
+    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(els.list, details.track_rows);
+  }).catch((error) => {
+    console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);
+  });
 }
 
 // A search that matched a CD name opens Album Details on that CD, once per album and query.
@@ -1058,6 +1096,7 @@ function resolveTrackModalDuplicateSourceAlbum(button) {
   return {
     ...album,
     tracks: Array.isArray(source?.tracks) ? source.tracks : [],
+    open_directory_ref: [],
     open_directory_paths: folderPath ? [folderPath] : [],
   };
 }

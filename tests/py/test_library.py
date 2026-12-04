@@ -1575,14 +1575,14 @@ def test_normalize_album_preview_payload_applies_shared_preview_defaults(monkeyp
             "total_duration_seconds": 180,
         },
         track_count=1,
-        open_directory_paths=["C:/Music/Artist One/Album One"],
+        open_directory_ref=["C:/Music/Artist One/Album One/01.flac::0"],
     )
 
     assert payload["album_ref"] == "album-1"
     assert payload["artists"] == []
     assert payload["is_compilation"] is False
     assert payload["track_count_preview"] == 1
-    assert payload["open_directory_paths"] == ["C:/Music/Artist One/Album One"]
+    assert payload["open_directory_ref"] == ["C:/Music/Artist One/Album One/01.flac::0"]
     assert payload["preview_only"] is True
     assert payload["has_duplicate_files"] is False
     assert payload["duplicate_sources"] == []
@@ -1612,7 +1612,7 @@ def test_normalize_album_preview_payload_deduplicates_card_artist_without_changi
             "year": 1937,
         },
         track_count=26,
-        open_directory_paths=[],
+        open_directory_ref=[],
     )
 
     assert payload["album_artist"] == "Frank Churchill / Leigh Harline / Larry Morey"
@@ -2360,3 +2360,23 @@ def test_explicit_separate_release_splits_conflicting_file_years():
         ("artist::album::year::2004", ["First"]),
         ("artist::album::year::2014", ["Second"]),
     ]
+
+
+# Owner, 2026-12-01: a split is two consecutive blocks of one artist each, each block at least 40% of the tracks.
+@pytest.mark.parametrize(("track_artists", "expected"), [
+    (["IR8"] * 5 + ["Sexoturica"] * 5, ("IR8", "Sexoturica")),  # a clean split
+    (["IR8"] * 4 + ["Sexoturica"] * 6, ("IR8", "Sexoturica")),  # a near-half split
+    (["Odric Vale", "Senna Hollis"] * 3 + ["Odric Vale"] * 4, None),  # interleaved artists
+    (["Odric Vale"] * 7 + ["Senna Hollis"] * 3, None),  # 70/30
+    (["Odric Vale", "Senna Hollis"] * 5, None),  # equal but interleaved
+    (["IR8"] * 5 + ["Sexoturica"] * 4 + ["Third Act"], None),  # a third artist
+    (["IR8"] * 5 + [None] + ["Sexoturica"] * 5, None),  # a track with no single artist
+    (["IR8"] * 10, None),  # one artist
+    (["Various Artists"] * 5 + ["Sexoturica"] * 5, None),
+    (["Jordsjø", "Breidablik"], None),  # one track each: no split release
+    (["IR8", "IR8", "Sexoturica", "Sexoturica"], ("IR8", "Sexoturica")),
+])
+def test_split_release_artists(track_artists, expected):
+    from music_app.services.library import split_release_artists
+
+    assert split_release_artists(track_artists) == expected

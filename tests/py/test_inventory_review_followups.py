@@ -302,6 +302,35 @@ def test_watcher_cleanup_removes_all_owned_albums_or_refuses_mixed_ownership(
             assert connection.execute("select metadata ->> 'inventory_mutation_revision' as revision from library.libraries where library_kind = 'local'").fetchone()["revision"] == revision
 
 
+def test_watcher_cleanup_removes_owned_loose_tracks_with_their_albums(watcher_repair_inventory):
+    """FTC-UTIL-PROBLEMS-020's files without album tags are loose tracks (no album row); cleanup removes them too."""
+    from tests.e2e.support import watcherFixture
+
+    fixture = watcher_repair_inventory
+    owned_root = Path(fixture.roots[0]["path"]) / "cases" / "problematic-files-owner-defects"
+    album_track = fixture.entry("cases/problematic-files-owner-defects/Owner/Album/song.flac", album="Album")
+    loose_track = fixture.entry("cases/problematic-files-owner-defects/PF Loose Untagged/stray.flac", album="")
+    outside = fixture.entry("Owner/Outside/song.flac", album="Outside")
+    fixture.seed(album_track, loose_track, outside)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select track.album_id from library.local_track_files file"
+            " join library.local_tracks track on track.id = file.track_id where file.private_path = %s",
+            (loose_track["path"],),
+        ).fetchone()["album_id"] is None
+    for item in (album_track, loose_track):
+        Path(item["path"]).unlink()
+
+    assert watcherFixture.remove_watched_inventory(owned_root) == {
+        "removed_albums": 1, "removed_loose_tracks": 1, "removed_files": 2,
+    }
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert [row["private_path"] for row in connection.execute(
+            "select private_path from library.local_track_files order by private_path").fetchall()] == [outside["path"]]
+        assert connection.execute(
+            "select count(*) as count from library.local_tracks where album_id is null").fetchone()["count"] == 0
+
+
 @pytest.mark.parametrize("owned_directory_name", [
     "watcher-reconciliation", "gallery-native-response-overlap",
     "watcher-grouped-feature-credit", "generated-preview-storage",

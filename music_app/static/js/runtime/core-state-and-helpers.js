@@ -209,6 +209,7 @@ const state = {
     rules: [],
     selectedRuleKey: 'version-exceptions',
     rulesLoaded: false,
+    rulesLoadFailed: false,
     rulesLoading: false,
     rulesLoadPromise: null,
       loops: [],
@@ -657,6 +658,10 @@ function renderSidebar() {
       const activeRect = activeLink.getBoundingClientRect();
       // Folded trees have zero-size rows; keep the reveal for their visible layout.
       if (el.hidden || !(activeRect.width > 0) || !(activeRect.height > 0)) return;
+      // A closed phone drawer still lays out its rows off-screen, and later renders can reset that
+      // scroll. Keep the reveal for openArtistsDrawer (MOBILE-EMPTY-SEARCH, FTC-MOBILE-HOME-006).
+      if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()
+        && !state.ui.artistsDrawerOpen) return;
       const pendingRevealArtist = String(state.ui.pendingSidebarRevealArtist || '');
       if (pendingRevealArtist && pendingRevealArtist === String(state.view.selected_artist || '')) {
         const containerRect = scrollContainer.getBoundingClientRect();

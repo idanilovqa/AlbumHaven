@@ -16,7 +16,7 @@ import pytest
 
 from music_app.services import library_roots as library_roots_module
 from music_app.services.library_roots import normalize_library_root_settings
-from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, run_asgi_request
+from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file, run_asgi_request
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
@@ -90,6 +90,7 @@ def test_track_route_contract_probes_only_the_requested_file_at_production_libra
         music_dir = tmp_path / f"library-{album_count}"
         _use_library(asgi_app, music_dir)
         track = _seed_library(music_dir, album_count)[0]
+        name_track_file(asgi_app, track)
         return _measure_request(monkeypatch, lambda: run_asgi_request(
             asgi_app, "GET", "/track", query={"path": str(track)},
         )[0])

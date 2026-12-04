@@ -60,7 +60,7 @@ test('mobile search collapses without clearing its query and exposes retained-qu
   assert.equal(input.value, 'Sixteen Horizons');
   assert.equal(input.inert, true);
   assert.equal(button.attrs.get('aria-expanded'), 'false');
-  assert.equal(button.attrs.get('data-has-query'), 'true');
+  assert.equal(button.attrs.get('data-indicator'), 'dot');
   assert.equal(button.attrs.get('aria-description'), 'Search query present');
   assert.notEqual(document.activeElement, input);
   context.setMobileSearchOpen(true);
@@ -118,12 +118,12 @@ test('shared input updates clear the query indicator, including whitespace-only 
   for (const value of ['', '  ']) {
     input.value = value;
     context.updateSearchClearAction(input);
-    assert.equal(button.attrs.get('data-has-query'), 'false');
+    assert.equal(button.attrs.has('data-indicator'), false);
     assert.equal(button.attrs.has('aria-description'), false);
   }
   input.value = 'A different album';
   context.updateSearchClearAction(input);
-  assert.equal(button.attrs.get('data-has-query'), 'true');
+  assert.equal(button.attrs.get('data-indicator'), 'dot');
 });
 
 test('desktop outside actions do not collapse the input or add a mobile query description', () => {

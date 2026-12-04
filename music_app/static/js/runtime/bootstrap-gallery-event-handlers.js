@@ -952,6 +952,117 @@ function toggleLightboxPointZoom(lightboxImage, clientX, clientY) {
   return true;
 }
 
+// Two fingers on the open picture: their spread zooms it between fit and the wheel's 5x around
+// the point between them, and moving them together pans it. Letting go below fit snaps to fit.
+const LIGHTBOX_MAX_ZOOM = 5;
+const lightboxTouchPointers = new Map();
+let lightboxPinch = null;
+
+function lightboxPinchGeometry() {
+  const [first, second] = [...lightboxTouchPointers.values()];
+  return {
+    distance: Math.hypot(second.x - first.x, second.y - first.y),
+    x: (first.x + second.x) / 2,
+    y: (first.y + second.y) / 2,
+  };
+}
+
+/** The picture's untransformed rectangle, measured while it is at fit and kept while zoomed. */
+function lightboxBasisRect(lightboxImage) {
+  if (state.lightbox.zoom <= 1 || !(state.lightbox.zoomBasisRect?.width > 0)) {
+    const rect = lightboxImage.getBoundingClientRect();
+    state.lightbox.zoomBasisRect = {
+      left: Number(rect.left || 0), top: Number(rect.top || 0),
+      width: Number(rect.width || 0), height: Number(rect.height || 0),
+    };
+  }
+  return state.lightbox.zoomBasisRect;
+}
+
+/**
+ * A touch anywhere on the open picture view, since fingers spread around a small fitted picture;
+ * a second one starts a pinch, which ends any tap or one-finger drag.
+ */
+function beginLightboxPinchPointer(event) {
+  const overlay = document.getElementById('image-lightbox');
+  const lightboxImage = document.getElementById('image-lightbox-image');
+  if (String(event?.pointerType || '').toLowerCase() !== 'touch' || !lightboxImage || !overlay || overlay.hidden
+      || !event.target?.closest?.('#image-lightbox')) {
+    return false;
+  }
+  lightboxTouchPointers.set(event.pointerId, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
+  if (lightboxTouchPointers.size !== 2) return lightboxTouchPointers.size > 2;
+  activeLightboxTouchTap = null;
+  previousLightboxTouchTap = null;
+  stopLightboxDrag();
+  startLightboxPinch(lightboxImage);
+  return true;
+}
+
+/** Anchors a pinch on the two fingers down now, from the picture's current zoom and pan. */
+function startLightboxPinch(lightboxImage) {
+  const geometry = lightboxPinchGeometry();
+  const basis = lightboxBasisRect(lightboxImage);
+  // The screen point the transform's origin sits at, which no zoom or pan moves.
+  const originX = basis.left + (basis.width * Number(state.lightbox.zoomOriginX ?? 50)) / 100;
+  const originY = basis.top + (basis.height * Number(state.lightbox.zoomOriginY ?? 50)) / 100;
+  const zoom = Math.max(1, Number(state.lightbox.zoom || 1));
+  lightboxPinch = {
+    distance: Math.max(1, geometry.distance),
+    zoom,
+    originX,
+    originY,
+    // The picture point between the fingers, relative to the origin at zoom 1.
+    anchorX: (geometry.x - originX - Number(state.lightbox.panX || 0)) / zoom,
+    anchorY: (geometry.y - originY - Number(state.lightbox.panY || 0)) / zoom,
+  };
+  state.lightbox.dragging = true;
+}
+
+/** Keeps the picture point that began between the fingers under them, at their new spread. */
+function updateLightboxPinch(event) {
+  if (!lightboxTouchPointers.has(event?.pointerId)) return false;
+  lightboxTouchPointers.set(event.pointerId, { x: Number(event.clientX || 0), y: Number(event.clientY || 0) });
+  if (!lightboxPinch) return false;
+  // A third finger neither pinches nor drags; the pinch resumes when it lifts.
+  if (lightboxTouchPointers.size !== 2) return true;
+  const geometry = lightboxPinchGeometry();
+  const zoom = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(1, lightboxPinch.zoom * (geometry.distance / lightboxPinch.distance)));
+  state.lightbox.zoom = Math.round(zoom * 1000) / 1000;
+  state.lightbox.panX = geometry.x - lightboxPinch.originX - state.lightbox.zoom * lightboxPinch.anchorX;
+  state.lightbox.panY = geometry.y - lightboxPinch.originY - state.lightbox.zoom * lightboxPinch.anchorY;
+  setLightboxTransform();
+  return true;
+}
+
+/** A finger lifts: the pinch ends at fit or where it zoomed, and a finger left on a zoomed picture drags it. */
+function finishLightboxPinchPointer(event) {
+  if (!lightboxTouchPointers.delete(event?.pointerId) || !lightboxPinch) return false;
+  if (lightboxTouchPointers.size >= 2) {
+    // A third finger lifted: the two still down go on pinching from here.
+    if (lightboxTouchPointers.size === 2) startLightboxPinch(document.getElementById('image-lightbox-image'));
+    return true;
+  }
+  lightboxPinch = null;
+  state.lightbox.dragging = false;
+  if (state.lightbox.zoom <= 1) {
+    setLightboxZoom(1);
+  } else {
+    setLightboxTransform();
+    const [remaining] = [...lightboxTouchPointers.values()];
+    if (remaining) startLightboxDrag({ clientX: remaining.x, clientY: remaining.y });
+  }
+  return true;
+}
+
+function cancelLightboxPinch() {
+  lightboxTouchPointers.clear();
+  if (!lightboxPinch) return;
+  lightboxPinch = null;
+  state.lightbox.dragging = false;
+  if (state.lightbox.zoom <= 1) setLightboxZoom(1); else setLightboxTransform();
+}
+
 function beginLightboxTouchTap(event, lightboxImage) {
   const overlay = document.getElementById('image-lightbox');
   if (
@@ -1193,6 +1304,10 @@ function handleGalleryBootstrapPointerDown(event) {
   beginArtistTreeLongPress(event);
   beginAlbumCardLongPress(event);
   const lightboxImage = event.target.closest('#image-lightbox-image');
+  if (beginLightboxPinchPointer(event)) {
+    event.preventDefault();
+    return true;
+  }
   beginLightboxTouchTap(event, lightboxImage);
   if (!lightboxImage || state.lightbox.zoom <= 1) return;
   event.preventDefault();
@@ -1204,7 +1319,7 @@ function handleGalleryBootstrapPointerMove(event) {
   updateArtistTreeLongPress(event);
   updateAlbumCardLongPress(event);
   updateLightboxTouchTap(event);
-  updateLightboxDrag(event);
+  if (!updateLightboxPinch(event)) updateLightboxDrag(event);
   if (String(event?.pointerType || '').toLowerCase() !== 'mouse') return;
   const albumCard = event.target?.closest?.('.album-card');
   if (!albumCard) return;
@@ -1220,6 +1335,7 @@ function handleGalleryBootstrapPointerMove(event) {
 function handleGalleryBootstrapPointerUp(event) {
   finishArtistTreeLongPress(event);
   finishAlbumCardLongPress(event);
+  if (finishLightboxPinchPointer(event)) return true;
   stopLightboxDrag();
   return finishLightboxTouchTap(event);
 }
@@ -1228,6 +1344,7 @@ function handleGalleryBootstrapPointerCancel() {
   clearArtistTreeLongPressGesture();
   clearAlbumCardLongPressGesture();
   activeLightboxTouchTap = null;
+  cancelLightboxPinch();
   stopLightboxDrag();
 }
 
@@ -1624,11 +1741,21 @@ function revealArtistTreeForSearch() {
   }
 }
 
-// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot.
+// Ending a search (an empty submit or Home) removes the mobile Artists button's search-results dot and the
+// Loose Tracks tab's search-match dot in the same frame (INT-016/INT-021).
 function clearMobileSearchResultsMarker() {
   const button = document?.getElementById?.('mobile-library-button');
   button?.removeAttribute('data-search-results');
   button?.removeAttribute('aria-description');
+  // The ended search's loose-track answers go with it, so no later control update shows its dot again.
+  for (const key of ['library_non_album_search_match', 'library_non_album_tracks_search_matched']) {
+    if (state.view?.[key]) state.view[key] = false;
+  }
+  const looseTracks = document?.querySelector?.('.mobile-artists-mode-button[data-navigation-mode="collections"]');
+  if (looseTracks) {
+    looseTracks.dataset.searchMatch = 'false';
+    looseTracks.setAttribute('aria-description', '');
+  }
 }
 
 function handleGalleryBootstrapSearchSubmit(event) {
@@ -2069,6 +2196,16 @@ function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
   return restoredSidebar;
 }
 
+function mountedGalleryShowsOnlyArtist(artist) {
+  const gallery = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById('artist-groups')
+    : null;
+  if (!gallery || typeof gallery.querySelectorAll !== 'function') return true;
+  return Array.from(gallery.querySelectorAll('.artist-section .artist-name'))
+    .map((heading) => String(heading?.textContent || '').trim())
+    .every((name) => !name || name === artist);
+}
+
 function buildOptimisticSidebarArtistSelectionGroups(artist) {
   const normalizedArtist = String(artist || '').trim();
   if (!normalizedArtist) return null;
@@ -2165,6 +2302,11 @@ function buildOptimisticSidebarArtistSelectionGroups(artist) {
     && String(state.view?.payload_tier || '').trim().toLowerCase() !== 'sidebar'
     && !Boolean(state.view?.primary_filter_active)
     && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
+    // The view state names this artist, but the gallery on screen must be that view too: while a transition is
+    // pending, or another artist's section is mounted (FTC-ALBUM-DETAILS-023: an all-artists copy stayed on
+    // screen), reusing it would keep the wrong gallery. The artist's gallery is then read again.
+    && !state.ui?.pendingViewTransition
+    && mountedGalleryShowsOnlyArtist(normalizedArtist)
   );
   const canReuseCurrentSelectedArtistFamilyContext = query
     ? Boolean(
@@ -2299,7 +2441,16 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
     && state.view?.search_context?.artist_name_match_artists?.includes(selectedArtist)
     && Array.isArray(selectedAlbums)
     && selectedAlbums.length === expectedAlbumCount
-  ) return true;
+  ) {
+    // The gallery already shows exactly this artist's matches, so it stays mounted; only the selection becomes
+    // the user's own, which offers the artist's own controls (Non-album tracks) a search's top match does not.
+    if (nextView.search_context?.selected_artist_source === 'requested_artist'
+      && state.view.search_context?.selected_artist_source === 'auto_top_match') {
+      state.view.search_context = { ...state.view.search_context, selected_artist_source: 'requested_artist' };
+      if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+    }
+    return true;
+  }
   const reusableSelectedArtistBrowseView = query
     && (!optimisticGroups || optimisticGroups.skipFetch)
     && typeof getReusableSelectedArtistBrowseView === 'function'

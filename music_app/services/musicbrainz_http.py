@@ -21,6 +21,7 @@ _MAX_ATTEMPTS = 3
 _SUCCESS_CACHE_TTL_SECONDS = 60 * 60 * 6
 _MISS_CACHE_TTL_SECONDS = 60 * 15
 _BLOCK_COOLDOWN_SECONDS = 60 * 15
+_MIRROR_DOWN_SECONDS = 60 * 5
 
 _REQUEST_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
@@ -28,6 +29,7 @@ _CACHE_LOCK = threading.Lock()
 _NEXT_ALLOWED_AT_MONOTONIC = 0.0
 _BLOCKED_UNTIL = 0.0
 _BLOCK_REASON = ""
+_MIRROR_DOWN_UNTIL = 0.0
 _CACHE_MISS = object()
 _URL_CACHE: dict[str, dict[str, object]] = {}
 
@@ -91,6 +93,20 @@ def _mark_request_complete() -> None:
 def _is_loopback_url(url: str) -> bool:
     host = (urlparse(str(url or "")).hostname or "").casefold()
     return host in {"localhost", "127.0.0.1", "::1"}
+
+
+def _mark_mirror_down() -> None:
+    global _MIRROR_DOWN_UNTIL
+    with _STATE_LOCK:
+        _MIRROR_DOWN_UNTIL = time.monotonic() + _MIRROR_DOWN_SECONDS
+
+
+def mirror_unavailable(url: str) -> bool:
+    """True while a loopback mirror that refused a connection is skipped."""
+    if not _is_loopback_url(url):
+        return False
+    with _STATE_LOCK:
+        return time.monotonic() < _MIRROR_DOWN_UNTIL
 
 
 def _wait_for_delay(delay: float, should_cancel: Callable[[], bool] | None = None) -> bool:
@@ -180,6 +196,8 @@ def get_json(
         return None, {"status": "cached_miss", "cache_hit": True}
     if isinstance(cached, dict):
         return cached, {"status": "cache", "http_status": 200, "cache_hit": True}
+    if mirror_unavailable(url):
+        return None, {"status": "mirror_unavailable", "cache_hit": False, "attempt": 0}
 
     # The public service is shared and rate limited; a loopback mirror is not,
     # so its requests skip the process-wide lock, spacing and public block.
@@ -264,6 +282,16 @@ def get_json(
                 mark_complete()
                 if callable(should_cancel) and should_cancel():
                     return None, {"status": "canceled", "cache_hit": False, "attempt": attempt}
+                if not throttled:
+                    reason = getattr(exc, "reason", exc)
+                    if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout)):
+                        # Out of time (often the album's own lookup time, not the
+                        # mirror): the mirror stays in use and nothing is remembered.
+                        return None, {"status": "timeout", "cache_hit": False, "attempt": attempt}
+                    # A local mirror that refuses or cannot be reached is down, not
+                    # busy: skip it for a while so callers go straight to the public service.
+                    _mark_mirror_down()
+                    return None, {"status": "mirror_unavailable", "cache_hit": False, "attempt": attempt}
                 block_reason = _block_reason_from_exception(getattr(exc, "reason", exc))
                 if block_reason:
                     _set_block(block_reason)

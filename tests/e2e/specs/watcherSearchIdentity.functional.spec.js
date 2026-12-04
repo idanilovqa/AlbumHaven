@@ -58,6 +58,15 @@ const FEATURED_RELEASES = Object.freeze([
   { album: 'Aardvark Guest Release', year: 2018, albumArtist: 'Quenby Holt', trackArtists: ['Quenby Holt', FEATURED_ARTIST] },
 ]);
 
+// Owner regression (2026-11-30): the Japanese artist 天門 (Tenmon) appeared in the artist tree as "??".
+// One album's track-artist frames hold only "??" (a Latin-1 tagger lost every character); the other
+// album's only artist tags are APEv2 values stored NUL-separated, "??" then the real name.
+const TENMON = Object.freeze({
+  artist: '天門',
+  lostFrames: Object.freeze({ album: 'Tenmon Lost Frames', year: 2007, trackTitles: ['Lost Frame Theme', 'Lost Frame Ending'] }),
+  nulValues: Object.freeze({ album: 'Tenmon NUL Values', year: 2008, trackTitles: ['NUL Value Theme', 'NUL Value Ending'] }),
+});
+
 test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits soundtrack guests accents and folder names apart', {
   tag: '@area:gallery-search',
 }, async ({
@@ -368,6 +377,88 @@ test('FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in 
       expect(settled.loaderVisible).toBe(false);
       expect(settled.cardTitles.length).toBeGreaterThan(0);
       expect(new URL(page.url()).searchParams.get('q')).toBeNull();
+    });
+  } catch (error) {
+    originalFailure = error;
+  } finally {
+    if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+    else if (originalFailure) throw originalFailure;
+  }
+});
+
+test('FTC-SEARCH-NAV-055 a Japanese artist whose tags lost characters or hold NUL-separated values keeps its name in the artist tree and is never question marks after a watcher reconcile and a full scan', {
+  tag: '@area:gallery-search',
+}, async ({
+  appBarActions, context, galleryActions, libraryFilesystemWatcherActions, managedAppLifecycle,
+  navigationPanelActions, searchToolbarActions, stepLogger, trackModalActions,
+}) => {
+  test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
+  test.setTimeout(300000);
+  const albums = [TENMON.lostFrames, TENMON.nulValues];
+  const unreadableNames = names => names.filter(name => name.includes('??'));
+  const expectTenmonEverywhere = async () => {
+    const tree = await navigationPanelActions.readHydratedSidebarArtistNames();
+    expect(tree.filter(name => name === TENMON.artist)).toHaveLength(1);
+    expect(unreadableNames(tree)).toEqual([]);
+    for (const { album, trackTitles } of albums) {
+      await searchToolbarActions.search(album, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(album);
+      await navigationPanelActions.waitForSidebarSelection(TENMON.artist);
+      expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(TENMON.artist);
+      expect(unreadableNames(await navigationPanelActions.readHydratedSidebarArtistNames())).toEqual([]);
+      await galleryActions.waitForAlbumVisible(album, { timeout: 60000 });
+      expect(await galleryActions.readAlbumCreditByName(album)).toBe(TENMON.artist);
+      await galleryActions.clickAlbumDetailsByAlbumName(album);
+      await trackModalActions.waitForLoadedSummary();
+      const tracks = [];
+      for (let index = 0; index < await trackModalActions.trackModal.trackRows.count(); index += 1) {
+        tracks.push(await trackModalActions.readTrackCreditAt(index));
+      }
+      // Every track is the album artist's own: no "??" guest credit.
+      expect(tracks.map(({ title, secondaryArtist }) => [title, secondaryArtist])).toEqual(trackTitles.map(title => [title, '']));
+      await trackModalActions.close();
+    }
+  };
+  let fixture;
+  let originalFailure;
+  try {
+    await stepLogger.step('Add both Tenmon albums to a watched folder', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      const status = await libraryFilesystemWatcherActions.readStatus();
+      expect(status.scan_in_progress).toBe(false);
+      fixture = await createWatchedAlbumFixture({
+        artist: TENMON.artist,
+        trackArtist: '??',
+        albumArtist: TENMON.artist,
+        ...TENMON.lostFrames,
+        context,
+        managedAppLifecycle,
+      });
+      await fixture.createSiblingAlbum({
+        ...TENMON.nulValues, trackArtist: '', albumArtist: '', apeArtistValues: ['??', TENMON.artist],
+      });
+      await libraryFilesystemWatcherActions.waitForRevisionAfter(status.inventory_mutation_revision);
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+      // The library tree takes new artists on its next full load, as a reload gives.
+      await expect.poll(async () => {
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        return (await navigationPanelActions.readHydratedSidebarArtistNames()).includes(TENMON.artist);
+      }, { timeout: 90000, intervals: [1000, 2000] }).toBe(true);
+    });
+
+    await stepLogger.step('After the watcher reconcile: 天門 owns both albums and the tree has no "??" artist', async () => {
+      await expectTenmonEverywhere();
+    });
+
+    await stepLogger.step('After a full scan: still 天門 for both albums and no "??" artist', async () => {
+      await searchToolbarActions.clearSearchWithEnter({ timeout: 60000 });
+      await appBarActions.triggerFullRescanAndWait();
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await expectTenmonEverywhere();
     });
   } catch (error) {
     originalFailure = error;

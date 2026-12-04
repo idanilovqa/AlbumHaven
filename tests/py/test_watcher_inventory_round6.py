@@ -239,3 +239,119 @@ def test_subtree_reconciliation_reserves_persisted_descendants_before_publicatio
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         active_paths = {row["private_path"] for row in connection.execute("select private_path from library.local_track_files where scan_cache_stale is false").fetchall()}
     assert active_paths == {collision["path"], other_root["path"]}
+
+
+def test_targeted_year_change_onto_held_identity_joins_the_holder(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    root_id = fixture.roots[0]["id"]
+    original = {**fixture.entry("Owner/Original/song.flac"), "year": 2001}
+    reissue = {**fixture.entry("Owner/Reissue/song.flac"), "year": 2002}
+    fixture.seed(original)
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=root_id, active_file_entries={reissue["path"]: reissue},
+    )
+    Path(reissue["path"]).unlink()
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=root_id, active_file_entries={}, deleted_paths=(reissue["path"],),
+    )
+    # The retired 2002 album keeps its identity.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        holder = connection.execute(
+            "select id from library.local_albums where album_key = 'owner::repair album::year::2002'"
+        ).fetchone()
+
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id=root_id, active_file_entries={original["path"]: {**original, "year": 2002}},
+    )
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        active = connection.execute(
+            """
+            select album.id, album.album_key, album.release_year
+            from library.local_track_files file
+            join library.local_tracks track on track.id = file.track_id
+            join library.local_albums album on album.id = track.album_id
+            where file.private_path = %s and file.scan_cache_stale is false
+            """,
+            (original["path"],),
+        ).fetchall()
+    assert [(row["id"], row["album_key"], row["release_year"]) for row in active] == [
+        (holder["id"], "owner::repair album::year::2002", 2002)
+    ]
+
+
+@pytest.mark.parametrize("writer", ["catch_up", "full_scan"])
+@pytest.mark.parametrize("revision_matches", [True, False])
+def test_user_cover_with_lost_path_takes_back_its_recorded_file(
+    watcher_repair_inventory, writer, revision_matches,
+):
+    """A two-disc album keeps its user-chosen parent-folder cover.
+
+    Production rows lost the path while keeping the user's origin, revision and
+    dimensions; a later write kept the empty path because the choice is the user's.
+    """
+    from PIL import Image
+
+    from music_app.services.cover_workflow import cover_revision_for_path
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    fixture = watcher_repair_inventory
+    fixture.config["IMAGE_EXTENSIONS"] = {".jpg"}
+    discs = [
+        {**fixture.entry(f"Owner/Repair Album/CD{disc}/01.flac"), "disc_number": disc, "title": f"disc {disc}"}
+        for disc in (1, 2)
+    ]
+    cover = Path(discs[0]["path"]).parents[1] / "cover.jpg"
+    Image.new("RGB", (1500, 1500), "navy").save(cover, "JPEG")
+    for disc in discs:
+        disc.update(cover_path=str(cover), cover_revision=cover_revision_for_path(cover))
+    fixture.seed(*discs)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        recorded_revision = connection.execute(
+            "select metadata ->> 'cover_revision' as revision from library.local_albums"
+        ).fetchone()["revision"]
+        assert recorded_revision
+        connection.execute(
+            """
+            update library.local_albums
+            set cover_path = null,
+                metadata = metadata || jsonb_build_object(
+                    'cover_selection_origin', 'user',
+                    'cover_revision', %s::text,
+                    'local_cover_width', 1500
+                )
+            """,
+            (recorded_revision if revision_matches else "another chosen file",),
+        )
+
+    if writer == "catch_up":
+        root = Path(fixture.roots[0]["path"])
+        for disc in discs:
+            Path(disc["path"]).write_bytes(b"retagged media fixture")
+            disc.update(mtime=Path(disc["path"]).stat().st_mtime, size=Path(disc["path"]).stat().st_size)
+        TargetedLibraryReconciler(
+            fixture.config,
+            repository=fixture.adapter,
+            root_definitions=fixture.roots,
+            metadata_reader=lambda path: {
+                key: value for key, value in next(
+                    disc for disc in discs if disc["path"] == str(path)
+                ).items() if key != "cover_path"
+            },
+            wait=lambda _seconds: None,
+        ).reconcile(
+            SimpleNamespace(
+                root_id="repair-main", paths=(root,), deleted_paths=(),
+                deleted_subtrees=(root,), moves=(),
+            )
+        )
+    else:
+        fixture.seed(*discs)
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute(
+            "select cover_path, metadata from library.local_albums"
+        ).fetchone()
+    assert album["cover_path"] == (str(cover) if revision_matches else None)
+    assert album["metadata"]["cover_selection_origin"] == "user"
+    assert album["metadata"]["local_cover_width"] == 1500

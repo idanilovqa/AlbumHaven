@@ -24,8 +24,8 @@ function compareAlbumTrackExactText(left, right) {
   return leftText < rightText ? -1 : 1;
 }
 function getAlbumTrackFilename(track) {
-  const path = String(track?.path || '');
-  return path.split(/[\\/]/).pop() || String(track?.title || track?.key || '');
+  // A track is named by an opaque reference; the server sends its file name alongside.
+  return String(track?.file_name || track?.title || '');
 }
 
 function getAlbumTrackDisplayNumber(track, index) {
@@ -43,20 +43,24 @@ function getAlbumTrackDisplayNumber(track, index) {
 // A disc marker in the file's folder name: "CD1", "cd2 (bonus)", "Disc 2", "Adam & Eve CD2".
 const ALBUM_TRACK_DISC_FOLDER_PATTERN = /(?:^|[^a-z])(?:cd|disc|disk)\s*[-_.]?\s*(\d{1,2})(?!\d)/i;
 
-// The album folder a track lives in; a "CD 2" style subfolder belongs to its parent.
+// The album folder a track lives in, as the server names it (`folder_id`: a "CD 2" style subfolder
+// belongs to its parent). A track path is an opaque reference and names no folder.
 function getAlbumTrackPhysicalFolder(track) {
-  const parts = String(track?.path || '').split(/[\\/]/).slice(0, -1);
-  if (parts.length && ALBUM_TRACK_DISC_FOLDER_PATTERN.test(parts[parts.length - 1])) parts.pop();
-  return parts.join('/').toLocaleLowerCase();
+  return String(track?.folder_id || '');
+}
+
+// The name of the folder holding a track, from its real location: only an actor who may read paths
+// gets `display_path`, so for anyone else it is ''.
+function getAlbumTrackFolderName(track) {
+  const parts = String(track?.display_path || '').split(/[\\/]/);
+  return parts.length > 1 ? parts[parts.length - 2] : '';
 }
 
 // The tagged disc number, or the disc marker in the file's folder when the tag is empty.
 function getAlbumTrackDiscNumber(track) {
   const tagged = getPositiveAlbumTrackSortNumber(track?.disc_number);
   if (tagged !== null) return tagged;
-  const parts = String(track?.path || '').split(/[\\/]/);
-  const folder = parts.length > 1 ? parts[parts.length - 2] : '';
-  return getPositiveAlbumTrackSortNumber(folder.match(ALBUM_TRACK_DISC_FOLDER_PATTERN)?.[1]);
+  return getPositiveAlbumTrackSortNumber(getAlbumTrackFolderName(track).match(ALBUM_TRACK_DISC_FOLDER_PATTERN)?.[1]);
 }
 
 function compareAlbumTracks(left, right) {
@@ -1810,6 +1814,14 @@ function handleTrackModalCoverImageLoad(imageElement) {
   if (visual instanceof HTMLElement) {
     visual.classList.remove('is-loading');
   }
+  // Shown at the display tier, the album's own local cover then sharpens on a dense screen.
+  const album = state.modalReleases?.[state.modalReleaseIndex] || null;
+  if (album && typeof sharpenAlbumDetailsCover === 'function'
+      && String(album.cover_ref || '').trim() === imageElement.getAttribute('data-cover-ref')) {
+    void sharpenAlbumDetailsCover(imageElement, album, () => imageElement.isConnected
+      && document.querySelector('#track-modal-cover .track-modal-cover-visual img') === imageElement
+      && state.modalReleases?.[state.modalReleaseIndex] === album);
+  }
 }
 
 const trackModalCoverRenderTokens = new WeakMap();
@@ -1829,9 +1841,10 @@ function isCoverDecodedOnPage(coverSrc) {
   ));
 }
 
-// A changed cover never blanks the one on screen. One already decoded on the page, such as the
-// cover just picked in Cover Look Up, takes its place at once; any other loads and decodes off
-// the page first. One that cannot decode goes through the ordinary visible load, which owns the
+// A changed cover never blanks the one on screen: it loads and decodes off the page first. One
+// already decoded on the page, such as the cover just picked in Cover Look Up, needs no second
+// load, but its new element still decodes before the swap, since its src completes only in a
+// later task. One that cannot decode goes through the ordinary visible load, which owns the
 // retry, remote fallback and placeholder.
 async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtml, ownsSwap, ownsModalCover) {
   const createVisual = () => {
@@ -1844,9 +1857,17 @@ async function replaceTrackModalCoverWhenDecoded(shownImage, coverSrc, visualHtm
     const next = createVisual();
     next.image.setAttribute('data-production-cover-src', coverSrc);
     next.image.setAttribute('src', coverSrc);
-    shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
-    if (next.image.complete && next.image.naturalWidth > 0) handleTrackModalCoverImageLoad(next.image);
-    return;
+    try {
+      if (typeof next.image.decode === 'function') await next.image.decode();
+    } catch (_error) {
+      // Not decodable after all: the off-page load below decides.
+    }
+    if (!ownsSwap()) return;
+    if (next.image.complete && next.image.naturalWidth > 0) {
+      handleTrackModalCoverImageLoad(next.image);
+      shownImage.closest('.track-modal-cover-visual').replaceWith(next.visual);
+      return;
+    }
   }
   const replacement = createVisual();
   let decoded = false;
@@ -2444,8 +2465,10 @@ function renderTrackModalRelease(album) {
       els.duplicateWarning.innerHTML = buildOnPageAlertHtml({
         severity: 'warning', title: 'Duplicate album files', message: 'Album seems to have duplicate files:',
         actionsPlacement: 'inline',
+        // Copies of one folder (FLAC and MP3 side by side) share its single folder button.
         actionsHtml: duplicateSources.map((source, index) => {
           const folder = String(source.folder_path || source.folder_name || `Folder ${index + 1}`);
+          if (duplicateSources.findIndex((other) => String(other.folder_path || other.folder_name || '') === folder) !== index) return '';
           return ButtonComponent.renderActionButton({
             icon: 'folder',
             badge: String(index + 1),
@@ -2471,7 +2494,7 @@ function renderTrackModalRelease(album) {
             type="button"
             data-track-duplicate-source-index="${index}"
             title="${sourceTitle}">
-            Files ${index + 1}
+            Files ${index + 1}${source.copy_format ? ` · ${escapeHtml(String(source.copy_format))}` : ''}
           </button>
         `;
       }).join('');
@@ -2697,6 +2720,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         : fallbackTrackSecondaryArtist(track, album);
       return {
         path: trackPath,
+        trackId: String(track.track_id || ''),
+        fileFormat: String(track.file_format || ''),
         src,
         title: displayTitle,
         playbackTitle: String(track.title || '').trim(),
@@ -2734,7 +2759,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   });
   if (typeof buildAlbumTrackTableHtml !== 'function') {
     return componentGroups.flatMap((group) => group.tracks).map((track) => (
-      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
+      `<div data-track-row-path="${escapeHtml(track.path)}"><button class="play-track-button" data-src="/track?path=${encodeURIComponent(track.path)}" data-track-path="${escapeHtml(track.path)}" data-track-id="${escapeHtml(track.trackId)}" data-track-format="${escapeHtml(track.fileFormat)}" data-track-title="${escapeHtml(track.playbackTitle || track.title)}" data-track-artist="${escapeHtml(track.artist)}" data-track-album-artist="${escapeHtml(track.albumArtist)}" data-track-album="${escapeHtml(track.album)}" data-track-cover="${escapeHtml(track.coverRef)}" data-track-duration-seconds="${track.durationSeconds}" type="button">${ButtonComponent.renderIconSvg(track.isPlaying ? 'pause' : 'play', { className: `album-track-table__play-icon ui-icon--${track.isPlaying ? 'pause' : 'play'}` })}</button><span class="track-title">${escapeHtml(track.title)}${track.secondaryArtist ? `<span class="track-artist-name">${escapeHtml(track.secondaryArtist)}</span>` : ''}</span></div>`
     )).join('');
   }
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
@@ -2764,6 +2789,8 @@ function buildPlayerTrackPayload(track, album = null) {
   return {
     src: `/track?path=${encodeURIComponent(track.path)}`,
     path: String(track.path || ''),
+    ...(track.track_id ? { trackId: String(track.track_id) } : {}),
+    ...(track.file_format ? { fileFormat: String(track.file_format) } : {}),
     title: track.title || 'Track',
     artist: track.artist || track.album_artist || '',
     albumArtist: track.album_artist || album?.album_artist || '',

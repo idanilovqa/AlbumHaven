@@ -137,6 +137,7 @@ def _library_scope(actor, action: str, explicit_library_id: int | None) -> int |
         or action == "catalogue.enrichment.request"
         or action in LIBRARY_SHELL_ACTIONS
         or action.startswith("integration.")
+        or action.startswith("playback.")
         or action.startswith("accounts.")
         or action.startswith("capability.")
     ):

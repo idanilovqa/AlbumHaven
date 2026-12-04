@@ -18,18 +18,20 @@ const MUSICBRAINZ_FIXTURE_CASE = 'FTC-MBID-003 an Unconfirmed match and its filt
 const { FUNCTIONAL_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
 
 const EXPECTED_SHARD_COUNTS = new Map([
-  ['gallery-search-visual-1', 44],
-  ['gallery-search-visual-2', 87],
+  ['gallery-search-visual-1', 53],
+  ['gallery-search-visual-2', 71],
+  ['gallery-search-visual-3', 18],
   ['cover-providers-1', 30],
-  ['cover-providers-2', 24],
-  ['metadata-mutations', 46],
-  ['playback-utilities-1', 35],
+  ['cover-providers-2', 26],
+  ['metadata-mutations', 47],
+  ['playback-utilities-1', 38],
   ['playback-utilities-2', 33],
-  ['playback-utilities-3', 30],
+  ['playback-utilities-3', 40],
 ]);
 const EXPECTED_SHARD_DISPLAY_NAMES = new Map([
   ['gallery-search-visual-1', 'Gallery, Search & Visual 1'],
   ['gallery-search-visual-2', 'Gallery, Search & Visual 2'],
+  ['gallery-search-visual-3', 'Gallery, Search & Visual 3'],
   ['cover-providers-1', 'Cover Providers 1'],
   ['cover-providers-2', 'Cover Providers 2'],
   ['metadata-mutations', 'Metadata Mutations'],
@@ -124,7 +126,7 @@ function functionalJobSource() {
   return { workflow, job: workflow.slice(start, end) };
 }
 
-test('functional shard contract pins the approved eight-way 329-case assignment', () => {
+test('functional shard contract pins the approved nine-way 356-case assignment', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -138,7 +140,7 @@ test('functional shard contract pins the approved eight-way 329-case assignment'
     assert.ok(shard.invocations.length > 0, `${shard.name} must not be empty`);
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
-  assert.equal(total, 329);
+  assert.equal(total, 356);
   for (const ownedCase of ownedCases(contract)) {
     assert.match(ownedCase.area, /^[a-z]+(?:-[a-z]+)*$/, ownedCase.case);
   }
@@ -499,8 +501,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-fixture-checkpoint.py'));
     const playwrightCalls = calls.filter((call) => call.args[0].endsWith('run-playwright.cjs'));
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 44;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 46);
+  const invocationCount = 45;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 47);
     assert.equal(checkpointCalls.length, invocationCount + 2);
     assert.deepEqual(
       checkpointCalls.map((call) => call.args.find((arg) => arg.startsWith('--mode='))),
@@ -694,7 +696,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 46);
+  assert.equal(waveByCase.size, 47);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -831,7 +833,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 60);
+  assert.equal(sharedReaderNames.length, 68);
   const artistTreeCase = 'FTC-ARTIST-TREE-002 preserves collapsed and expanded preferences after reload';
   assert.equal(sharedReaderNames.includes(artistTreeCase), false);
   const artistTreeInvocations = waves[1].invocations.filter(invocation => invocation.cases.some(ownedCase => ownedCase.case === artistTreeCase));
@@ -905,6 +907,13 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     waveInvocations(1).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(),
     [
       'FTC-ALBUM-DETAILS-022 touch artwork controls open full cover and Cover Lookup without hover',
+      'FTC-ALBUM-DETAILS-030 two fingers pinch the full cover in and out, and below fit it rests at fit',
+      'FTC-ALBUM-DETAILS-031 a pinch goes on from a double tap zoom, out and in',
+      'FTC-ALBUM-DETAILS-032 a double tap still zooms out and in after a pinch',
+      'FTC-ALBUM-DETAILS-033 one finger drags the zoomed cover, which stays zoomed where it is left',
+      'FTC-ALBUM-DETAILS-034 a swipe at fit moves to the next and the previous gallery cover',
+      'FTC-ALBUM-DETAILS-035 a cover dragged far while zoomed drifts back as the wheel zooms out and is centred at fit',
+      'FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page',
       'FTC-PLAYBACK-TAKEOVER-004 after a playing browser closes without a word, the first press in another browser plays the song and never stops it',
       'FTC-SETTINGS-H04 Period includes complete local dates across skipped midnight',
       'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import',
@@ -913,7 +922,6 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload',
       'FTC-UTIL-PROBLEMS-011 hides dead problem actions for a generated excluded album',
       'FTC-UTIL-PROBLEMS-011 opens the exact problematic track from album details',
-      'FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating',
       'FTC-UTIL-PROBLEMS-021 a search shows why each entry matched and the detail controls match Album Details',
       'FTC-UTIL-PROBLEMS-022 the phone Problematic Files list scrolls by touch past its first screen',
       'FTC-ANCHOR-JOIN-001 every desktop dropdown joins its trigger in one square outline at 1440 px and DPR 1',
@@ -926,6 +934,8 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-PAGE-HEADERS-002 phone Settings and admin headers keep the Gallery hamburger slot then Back then the title at 360 390 and 412 px',
       'FTC-PAGE-HEADERS-003 phone artist header centres hamburger name and info on one line with the count under the name',
       'FTC-SHARED-SPINNER-001 every spinner the library shell mounts is the shared spinner',
+      'FTC-APPEARANCE-ANCHOR-001 the phone Appearance section picker joins its menu with square corners and no grey or rounded bits',
+      'FTC-SETTINGS-NAV-002 the phone Admin page opens and its menu opens on the first tap within budget',
       'FTC-PLAYBACK-OFFLINE-001 a seek past the received audio offline stays playing silently, resumes by itself when the network returns, and one Play press continues a paused one',
       'FTC-PLAYER-029 The playing song keeps sounding through a press until the pressed song starts',
     ].sort(),
@@ -943,9 +953,11 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-UTIL-PROBLEMS-015 an exclusion the library cannot save after a held scan comes back and is reported in Rules, while the other applies',
       'FTC-SOURCE-MARKERS-001 Hoard and New Arrivals markers in Album Details are the Gallery badges on desktop and phone',
       'FTC-SPLIT-ALBUMS-001 a split release sits in both main discographies and the Split albums switch cycles Show Separate Hide',
+      'FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits',
       'FTC-PLAYBACK-OFFLINE-004 owner round 7 with Wi-Fi off and on: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYBACK-OFFLINE-005 owner round 7 with the server answering 530 for a minute after Wi-Fi returns: a click in the received audio plays at once, the head never jumps to the start, the song plays on by itself when the server is back, one Play continues it, and one press plays another song',
       'FTC-PLAYER-028 A press on the next track of the playing album starts it as soon as the server confirms the press',
+      "FTC-UTIL-PROBLEMS-023 A rule whose file left the library is shown as inactive: its row looks disabled (dimmed, with a 'no longer in the library' line), its file name is shown, no path, and Revert rule stays enabled and removes it (it stays gone after a reload)",
     ].sort(),
   );
   assert.deepEqual(waveInvocations(4).flatMap((invocation) => invocation.cases.map(({ case: name }) => name)).sort(), [
@@ -1011,19 +1023,20 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
   );
 });
 
-validatorTest('all eight shards use explicit effect-compatible wave budgets', () => {
+validatorTest('all nine shards use explicit effect-compatible wave budgets', () => {
   const validator = loadValidator();
   const contract = readJson(shardContractPath);
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const expected = new Map([
-    ['gallery-search-visual-1', { cases: 44, waves: [1, 2] }],
-    ['gallery-search-visual-2', { cases: 87, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-1', { cases: 53, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-2', { cases: 71, waves: [1, 2, 3, 4] }],
+    ['gallery-search-visual-3', { cases: 18, waves: [2, 3, 4] }],
     ['cover-providers-1', { cases: 30, waves: [1, 2, 4] }],
-    ['cover-providers-2', { cases: 24, waves: [1, 2, 3, 4] }],
-    ['metadata-mutations', { cases: 46, waves: [1, 2, 3] }],
-    ['playback-utilities-1', { cases: 35, waves: [1, 2, 3, 4, 5, 6] }],
+    ['cover-providers-2', { cases: 26, waves: [1, 2, 3, 4] }],
+    ['metadata-mutations', { cases: 47, waves: [1, 2, 3] }],
+    ['playback-utilities-1', { cases: 38, waves: [1, 2, 3, 4, 5, 6] }],
     ['playback-utilities-2', { cases: 33, waves: [1, 2, 3, 4, 5, 6] }],
-    ['playback-utilities-3', { cases: 30, waves: [1, 2, 3, 4, 5, 6] }],
+    ['playback-utilities-3', { cases: 40, waves: [1, 2, 3, 4, 5, 6] }],
   ]);
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
 
@@ -1178,13 +1191,13 @@ validatorTest('shard runner rejects missing or root-level output ownership', () 
   );
 });
 
-test('functional workflow uses the approved selectable eight-shard Windows matrix with isolated names and ports', () => {
+test('functional workflow uses the approved selectable nine-shard Windows matrix with isolated names and ports', () => {
   const { workflow, job } = functionalJobSource();
   assert.match(job, /name:\s*["']E2E:\s*\$\{\{\s*matrix\.shard\s*\}\}["']/);
   assert.match(workflow, /e2e_production_parity:\s*\r?\n\s+name:\s*["']E2E:\s*Production Parity["']/);
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /fail-fast:\s*false/);
-  assert.match(job, /max-parallel:\s*8\b/);
+  assert.match(job, /max-parallel:\s*9\b/);
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
@@ -1199,7 +1212,7 @@ test('functional workflow uses the approved selectable eight-shard Windows matri
   for (const field of ['portBase']) {
     const values = matrix.map((entry) => entry[field]);
     assert.ok(values.every(Boolean), `every functional matrix row must define ${field}`);
-    assert.equal(new Set(values).size, 8, `${field} must be unique per functional shard`);
+    assert.equal(new Set(values).size, 9, `${field} must be unique per functional shard`);
   }
   assert.ok(matrix.every((entry) => Number(entry.portBase) > 1024));
   assert.match(job, /\$arguments = @\("--run-shard=\$\{\{\s*matrix\.shard\s*\}\}"\)/);

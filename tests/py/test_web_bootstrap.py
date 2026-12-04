@@ -16,7 +16,7 @@ import pytest
 from music_app.services import startup_bootstrap
 from music_app.services.library_roots import library_root_cache_identity
 from music_app.services.loops import loop_previews_dir, loops_dir, save_loops
-from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app
+from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import collect_route_paths
 from tests.py.asgi_testing import decode_json
 from tests.py.asgi_testing import runtime_app_from_asgi_app
@@ -1058,7 +1058,7 @@ def test_build_initial_view_preview_preserves_library_source_summary(category, p
     assert album.get("library_root_category") == category
     assert album["tracks"] == []
     assert album["track_count_preview"] == 1
-    assert "open_directory_paths" not in album
+    assert "open_directory_ref" not in album
 
 
 def test_build_initial_view_preview_preserves_compact_album_track_count():
@@ -1309,6 +1309,44 @@ def test_build_startup_cover_url_uses_stable_process_token_without_filesystem_ac
 
     assert startup_bootstrap.build_startup_cover_url({"cover_path": cover_path}) == expected_url
     assert startup_bootstrap.build_startup_cover_url({"cover_path": cover_path}) == expected_url
+
+
+@pytest.mark.parametrize("album, version", [
+    ({"cover_revision": "saved", "cover_file_sha256": "hashed"}, "saved"),
+    ({"cover_file_sha256": "hashed"}, "hashed"),
+    ({}, None),
+])
+def test_build_startup_cover_url_versions_by_revision_then_published_file_hash(album, version):
+    """FTC-COVERS-011: cover_revision, else the inventory's hash of the cover file, else the process token."""
+    cover_path = r"\fixture.invalidlbum-haven-e2e\Artist\Album\cover.jpg"
+    expected = version or f"process-{startup_bootstrap.COVER_CACHE_PROCESS_TOKEN}"
+
+    url = startup_bootstrap.build_startup_cover_url({"cover_path": cover_path, **album})
+
+    assert url == f"/cover?path={quote(cover_path)}&size=480&v={expected}"
+
+
+def test_album_payloads_carry_the_published_cover_file_hash_only_when_a_cover_url_needs_it():
+    """Only an album without a cover_revision carries the hash, and only its current cover's: a hash recorded
+    for an earlier cover path names other bytes. Other albums carry no field, so gallery pages do not grow."""
+    from music_app.services.library_browse_postgres import (
+        _root_album_browse_album_payloads,
+        _selected_artist_album_payloads,
+    )
+
+    def row(recorded_path, revision=None):
+        metadata = {"cover_file_hash": {"path": recorded_path, "sha256": "f" * 64}}
+        if revision:
+            metadata["cover_revision"] = revision
+        return {"album_id": 1, "album_key": "artist::album", "album_title": "Album", "artist_name": "Artist",
+                "track_count": 1, "album_cover_path": "/music/Artist/Album/cover.jpg", "album_metadata": metadata}
+
+    for build in (_root_album_browse_album_payloads, _selected_artist_album_payloads):
+        current = build([row("/music/Artist/Album/cover.jpg")], "Artist")
+        assert [album.get("cover_file_sha256") for album in current] == ["f" * 64], build.__name__
+        assert [album["cover_revision"] for album in current] == [None], "cover_revision is not filled from it"
+        for other in (row("/music/Artist/Album/folder.jpg"), row("/music/Artist/Album/cover.jpg", "saved")):
+            assert ["cover_file_sha256" in album for album in build([other], "Artist")] == [False], build.__name__
 
 
 def test_build_startup_cover_url_keeps_explicit_preview_url_authoritative(tmp_path, monkeypatch):
@@ -1880,6 +1918,7 @@ def test_asgi_track_and_loop_media_routes_preserve_private_file_policy(app, asgi
     track_path = (Path(app.config["MUSIC_DIR"]) / "Artist" / "Album" / "song.mp3").resolve()
     track_path.parent.mkdir(parents=True, exist_ok=True)
     track_path.write_bytes(b"track-bytes")
+    name_track_file(asgi_app, track_path)
 
     loop_path = (loops_dir(app.config, account_id=1, library_id=1) / "loop-1.mp3").resolve()
     loop_path.write_bytes(b"loop-bytes")

@@ -299,6 +299,16 @@ test('the player opens an album the page no longer holds from the server by the 
   assert.deepEqual(context.toasts, []);
 });
 
+test('the player asks for its album by the track reference, never the file path, once it has one', async () => {
+  const album = { key: 'elsewhere::album', name: 'Album', tracks: [] };
+  const context = loadPlayerAlbumOpener({ status: 200, body: { ok: true, album } });
+  const track = { ...unloadedTrack, trackId: 'TrackReference00000001' };
+  context.state.player.current = track;
+
+  assert.equal(await context.openPlayerTrackAlbum(track), true);
+  assert.deepEqual(context.requests, ['/album-details?track=TrackReference00000001']);
+});
+
 test('a player album the server cannot find says why instead of doing nothing', async () => {
   const context = loadPlayerAlbumOpener({ status: 404, body: { ok: false, error: "The playing track's album isn't in the library." } });
   context.state.player.current = unloadedTrack;
@@ -682,11 +692,11 @@ function loadProblematicTrackNavigationHelpers() {
     escapeHtml(value) {
       return String(value);
     },
-    getFileTypeFromPath(value) {
-      return String(value).split('.').pop() || '';
+    getTrackFileType(item) {
+      return String(item?.file_format || '');
     },
-    getFilenameFromPath(value) {
-      return String(value).split('\\').pop() || '';
+    getTrackFileName(item) {
+      return String(item?.file_name || item?.filename || '');
     },
   };
   vm.createContext(context);
@@ -8519,7 +8529,8 @@ test('Problem exclusions use separate album and file compact tables without coll
   context.buildCompactDataTable = (config) => {
     tableConfigs.push(config);
     return `<div role="table" data-action-track="${config.actionTrackWidth}">${config.rows.map((row) => (
-      `${row.cells.target}${row.cells.reason}${row.cells.action}`
+      // A cell is its content, or an object holding it (CompactDataTable's cell shape).
+      ['target', 'reason', 'action'].map((column) => row.cells[column]?.content ?? row.cells[column]).join('')
     )).join('')}</div>`;
   };
   const html = context.buildUtilityRuleDetail({
@@ -8910,33 +8921,38 @@ test('watchSaveTask hydrates an open merged destination from canonical visible s
 
 test('Edit Tags orders untagged multi-disc files by the disc in their folder, then by file name (Kiama)', () => {
   const context = loadHelpers();
-  const track = (folder, file) => ({ path: ['N:', 'Music', 'Kiama', '2016 - Sign Of IV', folder, file].join('/') });
+  // Tracks are named by opaque references; an actor who may read paths gets each real location.
+  const track = (folder, file) => {
+    const location = ['N:', 'Music', 'Kiama', '2016 - Sign Of IV', folder, file].join('/');
+    return { path: `ref:${location}`, file_name: file, display_path: location };
+  };
   const ordered = context.orderAlbumTracks([
     track('cd2 (bonus)', '01. Come On Home.mp3'),
     track('CD1', '02. Tears.mp3'),
     track('cd2 (bonus)', '02. The Things You Do.mp3'),
     track('CD1', '01. Cold Black Heart.mp3'),
   ]);
-  assert.deepEqual(Array.from(ordered, (item) => item.path.split('/').slice(-2).join('/')), [
+  assert.deepEqual(Array.from(ordered, (item) => item.display_path.split('/').slice(-2).join('/')), [
     'CD1/01. Cold Black Heart.mp3',
     'CD1/02. Tears.mp3',
     'cd2 (bonus)/01. Come On Home.mp3',
     'cd2 (bonus)/02. The Things You Do.mp3',
   ]);
-  assert.equal(context.getAlbumTrackDiscNumber({ path: 'D:/Music/TFK/Adam & Eve CD2/01.flac' }), 2);
-  assert.equal(context.getAlbumTrackDiscNumber({ path: 'D:/Music/Band/Discography/01.flac' }), null);
-  assert.equal(context.getAlbumTrackDiscNumber({ path: 'D:/Music/CD3/01.flac', disc_number: '1' }), 1, 'a disc tag wins');
+  assert.equal(context.getAlbumTrackDiscNumber({ display_path: 'D:/Music/TFK/Adam & Eve CD2/01.flac' }), 2);
+  assert.equal(context.getAlbumTrackDiscNumber({ display_path: 'D:/Music/Band/Discography/01.flac' }), null);
+  assert.equal(context.getAlbumTrackDiscNumber({ display_path: 'D:/Music/CD3/01.flac', disc_number: '1' }), 1, 'a disc tag wins');
 });
 
 test('Problematic Files names tagged tracks with their number and untagged tracks by file name', () => {
   const context = loadHelpers();
-  context.getFilenameFromPath = (value) => String(value || '').split(/[\/]/).pop();
+  // Main's track references (owner, 2026-12-02): a row carries its file name, never a path to read it from.
+  context.getTrackFileName = (item) => String(item?.file_name || item?.filename || '');
   assert.equal(
     context.formatProblematicTrackLabel({ title: 'Bruit, silence - Bruit, repos', track_number: 1 }, { filename: '01 - Bruit.flac' }),
     '01. Bruit, silence - Bruit, repos',
   );
   assert.equal(
-    context.formatProblematicTrackLabel({ title: 'Trio', track_number: null }, { path: 'C:/Music/Art Zoyd/03 - Trio.flac' }),
+    context.formatProblematicTrackLabel({ title: 'Trio', track_number: null }, { path: 'TrackReference00000001', file_name: '03 - Trio.flac' }),
     '03 - Trio.flac',
   );
   assert.equal(context.formatProblematicTrackLabel({}, { filename: '07 - Untitled.mp3' }), '07 - Untitled.mp3');
@@ -9135,6 +9151,16 @@ test('a rule whose album or file is gone says it applies to nothing, beside its 
   assert.match(html, /03 Song\.flac is no longer in your library\. This rule applies to nothing\. Revert rule\?/);
   assert.equal((html.match(/data-small-alert=/g) || []).length, 1, 'only the gone rule says so');
   assert.equal((html.match(/data-revert-problem-ignore=/g) || []).length, 2, 'each rule keeps its Revert rule button');
+  // Owner (12-03): its target and reason show as inactive; its Revert rule stays enabled and looks as ever.
+  const row = (name) => html.slice(html.lastIndexOf('<div role="row"', html.indexOf(name)), html.indexOf('</button>', html.indexOf(name)));
+  const cell = (rowHtml, column) => rowHtml.match(new RegExp(`<div role="cell" data-cdt-column="${column}"[^>]*>`))[0];
+  const gone = row('03 Song.flac');
+  assert.match(cell(gone, 'target'), /aria-disabled="true"/);
+  assert.match(cell(gone, 'reason'), /aria-disabled="true"/);
+  assert.doesNotMatch(cell(gone, 'action'), /aria-disabled/);
+  assert.doesNotMatch(gone.slice(gone.indexOf('<button')), /disabled/);
+  const here = row('01 Here.flac');
+  assert.doesNotMatch(here, /aria-disabled/);
 });
 
 // Owner (2026-11-24): problem filters narrow the list only. An open entry shows every problem it has, as
@@ -9209,7 +9235,7 @@ test('the Problematic Files detail header names every folder once under one Path
   const { album_folders: _albumFolders, ...memberAlbum } = album;
   assert.deepEqual(folderRows(context.buildProblematicAlbumDetail(memberAlbum)), []);
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/utilities.css'), 'utf8');
-  assert.match(css, /\.utility-detail-meta-value\s*\{[^}]*display:\s*block[^}]*padding-inline-start:/u, 'values sit indented under the label');
+  assert.match(css, /\.utility-detail-meta-value\s*\{[^}]*display:\s*block[^}]*margin-inline-start:/u, 'values sit indented under the label');
 });
 
 // Owner (2026-11-25): the third column is "Current Value -> Suggested Value": a suggested edit shows
@@ -9488,4 +9514,179 @@ test('an album-only split whose new album takes its track artist still renders a
   });
 
   assert.notEqual(JSON.stringify(context.state.view), before);
+});
+
+// Owner (2026-12-01, "Switch all, keep arrow"): the tag display toggle switches every repaired value in the
+// track rows. Original mode shows each value as the file holds it; converted mode keeps "original → converted".
+test('the tag display toggle switches every repaired track value between the file value and original → converted', () => {
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.state.utility.selectedProblemFilters = [];
+  context.state.utility.searchQuery = '';
+  const repaired = 'C:\Music\Enc\01 - Track 1.mp3';
+  const numbered = 'C:\Music\Enc\02 - Track 2.mp3';
+  const album = {
+    key: 'enc', has_encoding_repairs: true, problem_reasons: ['Encoding problem'], album_problem_rows: [], allowed_actions: {},
+    tracks: [{ path: repaired, title: 'Broken Signal' }, { path: numbered, title: 'Fixed Title', track_number: 2 }],
+    repair_preview_rows: [
+      { path: repaired, field: 'artist', original: 'Ãrtist', repaired: 'Artist' },
+      { path: repaired, field: 'title', original: 'BrÃ¶ken', repaired: 'Broken Signal' },
+      { path: numbered, field: 'title', original: 'FÃ¯xed', repaired: 'Fixed Title' },
+    ],
+    suggested_edits: [
+      { id: 'a', path: repaired, field: 'artist', type: 'artist', original: 'Ãrtist', corrected: 'Artist' },
+      { id: 't', path: repaired, field: 'title', type: 'title', original: 'BrÃ¶ken', corrected: 'Broken Signal' },
+    ],
+    track_problem_rows: [
+      { path: repaired, filename: '01 - Track 1.mp3', reasons: ['Encoding problem'], ignorable_reasons: [] },
+      { path: numbered, filename: '02 - Track 2.mp3', reasons: ['Encoding problem'], ignorable_reasons: [],
+        current_values: [{ field: 'title', label: 'Title', value: 'FÃ¯xed' }] },
+    ],
+  };
+  const shown = () => {
+    const html = context.buildDetectedProblemsHtml(album);
+    return {
+      labels: [...html.matchAll(/class="utility-track-problem-file"[^>]*>([^<]*)</g)].map(match => match[1]),
+      html,
+      current: [...html.matchAll(/data-problem-current-values>([^<]*)</g)].map(match => match[1]),
+    };
+  };
+  context.state.utility.showRepairedDisplay = true;
+  const converted = shown();
+  assert.deepEqual(converted.labels, ['01 - Track 1.mp3', '02. Fixed Title']);
+  assert.deepEqual(converted.current, ['Title: FÃ¯xed → Fixed Title']);
+  assert.ok(converted.html.includes('Artist: Ãrtist → Artist') && converted.html.includes('Title: BrÃ¶ken → Broken Signal'));
+  context.state.utility.showRepairedDisplay = false;
+  const original = shown();
+  assert.deepEqual(original.labels, ['01 - Track 1.mp3', '02. FÃ¯xed']);
+  assert.deepEqual(original.current, ['Title: FÃ¯xed']);
+  assert.ok(original.html.includes('Artist: Ãrtist<') && original.html.includes('Title: BrÃ¶ken<'));
+  assert.ok(!original.html.includes('→'), 'original mode shows no converted value');
+});
+
+// FTC-UTIL-PROBLEMS-017 (owner, 2026-12-01: never a partial or wrong frame). A fixed album leaving a list
+// scrolled to its end shrinks the list, so the settle's render reads the offset the browser clamped to; the
+// settle then restores the owned offset. Without mounting that offset's window in the same task, the next
+// painted frame showed the clamped offset's rows (one row too many at the top) until a scroll event re-rendered.
+test('Problematic Files removal mounts the restored offset\'s window before the next paint', async () => {
+  const virtualListPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime',
+    'problematic-files-virtual-list.js');
+  const STRIDE = 68;
+  const children = [];
+  const document = { activeElement: null };
+  const heightOf = (node) => {
+    if (node.isRow) return STRIDE;
+    const match = String(node.style.cssText || '').match(/height:(\d+(?:\.\d+)?)px/)
+      || String(node.style.height || '').match(/(\d+(?:\.\d+)?)px/);
+    return match ? Number(match[1]) : 0;
+  };
+  const makeNode = (attributes = {}, isRow = false) => {
+    const node = {
+      isRow, attributes: { ...attributes }, style: { cssText: '' }, dataset: {}, ownerDocument: document,
+      parentNode: null,
+      setAttribute(name, value) { this.attributes[name] = String(value); },
+      getAttribute(name) { return this.attributes[name] ?? null; },
+      get nextElementSibling() { return this.parentNode ? children[children.indexOf(this) + 1] || null : null; },
+      get isConnected() { return this.parentNode !== null; },
+      contains(other) { return other === this; },
+      remove() {
+        if (!this.parentNode) return;
+        children.splice(children.indexOf(this), 1);
+        this.parentNode = null;
+      },
+    };
+    return node;
+  };
+  document.createElement = (tagName) => {
+    if (tagName !== 'template') return makeNode();
+    return {
+      content: {},
+      set innerHTML(html) {
+        const key = html.match(/data-problematic-album-key="([^"]+)"/)[1];
+        this.content.firstElementChild = makeNode({ 'data-problematic-album-key': key }, true);
+      },
+    };
+  };
+  let storedScrollTop = 0;
+  const list = {
+    clientHeight: 340,
+    clientWidth: 320,
+    dataset: {},
+    ownerDocument: document,
+    contains: (node) => children.includes(node),
+    get scrollHeight() { return Math.max(children.reduce((sum, node) => sum + heightOf(node), 0), this.clientHeight); },
+    get scrollTop() { return storedScrollTop; },
+    set scrollTop(value) { storedScrollTop = Math.min(Math.max(0, Number(value) || 0), this.scrollHeight - this.clientHeight); },
+    insertBefore(node, reference) {
+      node.remove();
+      const index = reference ? children.indexOf(reference) : children.length;
+      children.splice(index, 0, node);
+      node.parentNode = list;
+      return node;
+    },
+    appendChild(node) { return list.insertBefore(node, null); },
+    replaceChildren(...nodes) { [...children].forEach((node) => node.remove()); nodes.forEach((node) => list.appendChild(node)); },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const virtualContext = {
+    window: {
+      innerHeight: 800,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  };
+  vm.createContext(virtualContext);
+  vm.runInContext(fs.readFileSync(virtualListPath, 'utf8'), virtualContext, { filename: virtualListPath });
+  const api = virtualContext.window.ProblematicFilesVirtualList;
+  const virtualList = api.create({
+    list,
+    renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>`,
+  });
+  const mountedKeys = () => children.filter((node) => node.isRow).map((node) => node.getAttribute('data-problematic-album-key'));
+  const windowAt = (items, offset) => {
+    const range = api.calculateRange({ count: items.length, offset, viewport: list.clientHeight, stride: STRIDE });
+    return items.slice(range.start, range.end).map((item) => item.key);
+  };
+
+  const context = loadHelpers();
+  const scheduledFrames = [];
+  context.scheduleBrowserAnimationFrame = (callback) => scheduledFrames.push(callback);
+  const albums = Array.from({ length: 15 }, (_value, index) => ({
+    key: `album-${String(index).padStart(2, '0')}`,
+    name: `Album ${index}`,
+    detail_loaded: true,
+    tracks: [{ path: `C:/Music/Album ${index}/01 Track.flac` }],
+  }));
+  const removedAlbum = albums[12];
+  context.state.utility = {
+    activeTab: 'problematic-files', loaded: true, problematicFiles: albums, selectedProblematicKey: removedAlbum.key,
+  };
+  context.getUtilityModalElements = () => ({ list });
+  context.renderUtilityModalContent = () => virtualList.render(
+    context.state.utility.problematicFiles, context.state.utility.selectedProblematicKey,
+  );
+  context.syncProblematicFilesVirtualWindow = () => virtualList.sync();
+
+  context.renderUtilityModalContent();
+  list.scrollTop = 680; // the end of 15 rows in a 340 px list
+  virtualList.sync();
+  assert.deepEqual(mountedKeys(), windowAt(albums, 680));
+
+  context.claimProblematicSaveTaskMutation('remove-at-end', removedAlbum);
+  const survivors = albums.filter((album) => album !== removedAlbum);
+  context.state.utility.problematicFiles = survivors;
+  await context.settleProblematicSaveTaskMutation('remove-at-end', { reconcileSelection: true });
+
+  assert.equal(list.scrollTop, 680, 'the owned scroll position is kept');
+  assert.notDeepEqual(windowAt(survivors, 612), windowAt(survivors, 680),
+    'the clamped and the restored offsets mount different windows, so this case can show the race');
+  assert.deepEqual(mountedKeys(), windowAt(survivors, 680),
+    'before any frame paints, the mounted rows are the restored offset\'s window');
+  while (scheduledFrames.length) {
+    scheduledFrames.shift()();
+    assert.equal(list.scrollTop, 680);
+    assert.deepEqual(mountedKeys(), windowAt(survivors, 680), 'every later restore keeps its window mounted');
+  }
 });

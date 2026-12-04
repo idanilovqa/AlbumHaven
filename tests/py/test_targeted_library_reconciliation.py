@@ -1868,3 +1868,30 @@ def test_an_album_folder_that_is_a_junction_onto_another_drive_is_read_at_its_li
     library_track = Path(os.path.abspath(album / "01.flac"))
     assert parsed == [library_track]
     assert set(repository.calls[0]["active_file_entries"]) == {str(library_track)}
+
+
+def test_a_root_added_in_settings_publishes_without_waiting_for_stable_writes(tmp_path):
+    # Owner, 2026-12-01: no watcher event says a newly added root's files are being written; a watcher event
+    # still waits for stable sizes.
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    root = tmp_path / "Hoard"
+    track = root / "Album" / "01.flac"
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b"one")
+    roots = [{"id": "hoard", "path": str(root), "category": "hoarding_library_roots"}]
+    waits, sizes = [], iter(range(1, 100))
+    repository = RecordingRepository()
+    reconciler = TargetedLibraryReconciler(
+        {"SUPPORTED_EXTENSIONS": {".flac"}}, repository=repository, root_definitions=roots,
+        metadata_reader=lambda path: {"path": str(path), "album": "Album", "album_artist": "A", "artist": "A", "title": "1"},
+        stat_path=lambda _path: SimpleNamespace(st_size=next(sizes), st_mtime_ns=1), wait=waits.append,
+    )
+    request = _request(root_id="hoard", paths=(track.parent,), deleted_subtrees=(track.parent,))
+
+    assert reconciler.reconcile(request).health == "stable_write_unavailable"  # a watcher event: sizes keep moving
+    waited = len(waits)
+    result = reconciler.reconcile(request, require_stable_writes=False)
+
+    assert result.health != "stable_write_unavailable" and len(waits) == waited
+    assert set(repository.calls[-1]["active_file_entries"]) == {str(track)}

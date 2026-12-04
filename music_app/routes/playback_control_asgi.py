@@ -39,12 +39,15 @@ logger = logging.getLogger(__name__)
 _SESSION_COOKIE = "__Host-album_haven_session"
 _SCROBBLING_ACTIONS = ("integration.lastfm.now_playing", "integration.lastfm.scrobble")
 _SCROBBLE_ACTION = "integration.lastfm.scrobble"
+LISTEN_REPLAY_ACTION = "playback.session.complete.replay"
 # The Android 13+ media card fills its width with the artwork; larger only costs bytes.
 _NOTIFICATION_ARTWORK_EDGE = 768
 # A claim heartbeat every ten seconds is logged only when it is this slow.
 _QUIET_STEP_LOG_MS = 1000
 # How long Play here waits for the playing client to say anything before it is refused.
 HANDOVER_ANSWER_SECONDS = 1.5
+# How long a confirmed Play here listens for its own client's disconnect before it hands over.
+CLIENT_LEFT_READ_SECONDS = 0.02
 # How long a plain press waits for a paused holder's word that nothing of it sounds: its output's drain.
 YIELD_ANSWER_SECONDS = 1.5
 ARTWORK_PREFIX = "/playback/artwork/"
@@ -164,6 +167,15 @@ async def playback_state(request: Request, client_id: str = "", include_path: bo
     hub = request.app.state.playback_pcm_registry.handover
     result = await playback_call(PostgresPlaybackClaims(playback_config(request)).get,
         request.state.current_actor, client_id, include_path=include_path, reachable=hub.connected)
+    # The answer named a member of this library, so it also names who this device's stored listens
+    # belong to; without a reference key nothing can sign it, and no replay could be accepted either.
+    actor = request.state.current_actor
+    try:
+        result["listenOwner"] = await reference_call(
+            request, lambda service: service.listen_owner(actor.account_id, actor.current_library_id))
+    except HTTPException as unavailable:
+        if unavailable.status_code != 503:
+            raise
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -263,6 +275,16 @@ async def _claimed_track(request, payload):
     return {**named, "playbackRef": reference}, {"playbackRef": reference, "referenceExpiresAt": issued["expiresAt"]}
 
 
+async def _client_left(request) -> bool:
+    """Whether the client already closed this request. Starlette's is_disconnected reads only a message that
+    needs no await at all, which a receive passed through the middleware stack never is."""
+    try:
+        message = await asyncio.wait_for(request.receive(), CLIENT_LEFT_READ_SECONDS)
+    except asyncio.TimeoutError:
+        return False
+    return message.get("type") == "http.disconnect"
+
+
 async def _confirmed_takeover(request, payload):
     """playback.claim.takeover, confirmed: the holder stops and says what sounds and where. Without its word
     that it is silent the press is refused: nothing starts without an answer."""
@@ -300,6 +322,11 @@ async def _confirmed_takeover(request, payload):
                     headers={"Cache-Control": "no-store"})
             if answer is None and not gone and not observed.get("silent"):
                 raise HTTPException(409, "Playback is active on another client.")
+            # A taker that stopped waiting can never play the claim: the holder plays on instead. Hosted
+            # FTC-PLAYBACK-TAKEOVER-006 under full CPU load: Play here was read 10.7 s after it was sent, the
+            # browser had given up at 10 s, and the late grant silenced the holder for a taker that never sounded.
+            if await _client_left(request):
+                raise HTTPException(409, "Play here was withdrawn.")
             result = await playback_call(claims.hand_over, actor, client_id=client_id,
                 client_surface=payload.get("clientSurface"), observed=observed, answer=answer,
                 silences_itself=payload.get("silencesItself", False), gone=gone)
@@ -425,22 +452,55 @@ async def release_playback(request: Request):
     return JSONResponse({"protocol": 1}, headers={"Cache-Control": "no-store"})
 
 
+class ListenOwnerMismatch(Exception):
+    """An outbox replay names another account or library than the session's: the device keeps it."""
+
+
+async def require_listen_write_authority(request, payload):
+    """The payload to record once its sender may write this listen.
+
+    A live write needs the playback claim. An outbox replay (`replay: true`) needs, instead of any
+    claim, the listen owner its device stamped on it, naming this session's account and current
+    library; it never takes, renews or affects a claim.
+    """
+    if payload.get("replay") is not True:
+        await require_playback_claim(request, payload)
+        return payload
+    await require_action(LISTEN_REPLAY_ACTION)(request)
+    token = payload.get("listenOwner")
+    try:
+        await reference_call(request, lambda service: service.require_listen_owner(
+            request.state.current_actor, token))
+    except HTTPException as refused:
+        if refused.status_code == 403:
+            raise ListenOwnerMismatch() from None
+        raise
+    return {key: value for key, value in payload.items() if key not in ("replay", "listenOwner")}
+
+
 async def require_playback_claim(request, payload):
     await playback_call(PostgresPlaybackClaims(playback_config(request)).require_claim,
         request.state.current_actor, client_id=payload.get("clientId"), claim_token=payload.get("claimToken"))
 
 
-async def resolve_listen_track(request, payload):
-    """A listen write names its track by the browser's `path` or by a native `playbackRef`, never both.
+async def resolve_listen_track(request, payload, *, replay=False):
+    """A listen write names its track by the browser's `path` or by a native `playbackRef`, never both;
+    a replayed native listen may instead name it by its `resumeToken`, which outlives a reference.
 
-    A reference resolves exactly as a PCM open does and becomes the inventory path the browser
-    sends for the same track, so the stored listen is identical. `cover_path` is never stored.
+    A reference or token resolves exactly as a PCM open does and becomes the inventory path the
+    browser sends for the same track, so the stored listen is identical. `cover_path` is never stored.
     """
-    if "playbackRef" not in payload:
+    names = [key for key in ("playbackRef", "resumeToken") if key in payload]
+    if not names:
         return payload
-    if "path" in payload or "cover_path" in payload:
+    if len(names) > 1 or "path" in payload or "cover_path" in payload or (names == ["resumeToken"] and not replay):
         raise HTTPException(400, "Invalid playback request.")
     await require_action("library.media.read")(request)
-    path = await reference_call(request, lambda service: service.resolve_library_path(
-        request.state.current_actor, payload["playbackRef"]))
-    return {**{key: value for key, value in payload.items() if key != "playbackRef"}, "path": path}
+    actor = request.state.current_actor
+    if names == ["resumeToken"]:
+        path = await reference_call(request, lambda service: service.resolve_resume_library_path(
+            actor, payload["resumeToken"]))
+    else:
+        path = await reference_call(request, lambda service: service.resolve_library_path(
+            actor, payload["playbackRef"]))
+    return {**{key: value for key, value in payload.items() if key not in names}, "path": path}

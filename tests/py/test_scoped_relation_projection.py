@@ -454,6 +454,59 @@ def test_removed_canonical_recomputes_surviving_alias_without_guest_expansion():
     assert views['canonical_to_aliases'] == {'artist': ['artist']}
 
 
+def _typo_correction_component(before, corrected):
+    """A typo artist album corrected to the real artist with its files in place (#210, FTC-TAGS-026P),
+    published from its affected component beside 1000 unrelated albums."""
+    unrelated = [source(album_id, f'Unrelated {album_id}', f'Unrelated {album_id}') for album_id in range(10, 1010)]
+    keys = {row['album_id']: str(row['album_id']) for row in [*before, *unrelated]}
+    after = [corrected, *before[1:], *unrelated]
+    connection = IndexedFactsConnection(scoped._fact_records(after, keys),
+                                        build_postgres_relation_views([*before, *unrelated]))
+    _, names, _, views = scoped._load_affected_component(
+        connection, 1, scoped._fact_records(before[:1], keys), scoped._fact_records([corrected], keys), None)
+    full = build_postgres_relation_views(after)
+    for section in ('artists_sidebar', 'family_to_artists', 'folder_related', 'sidebar_families'):
+        assert views[section] == (full[section] if section != 'artists_sidebar' else [
+            entry for entry in full[section] if entry['artist'] in names]), section
+    return connection.loaded_ids, names, views
+
+
+def test_a_typo_in_a_folder_family_corrected_to_the_real_artist_is_republished_from_its_component_only():
+    loaded, names, views = _typo_correction_component(
+        [source(1, 'Ovderhead', 'Live/One'), source(2, 'Studio Band', 'Live/Two'),
+         source(3, 'Overhead', 'Overhead/One'), source(4, 'Overhead', 'Overhead/Two')],
+        source(1, 'Overhead', 'Live/One'))
+    assert loaded == {1, 2, 3, 4}
+    assert names == {'Ovderhead', 'Overhead', 'Studio Band'}
+    assert views['family_to_artists'] == {'["1","rock","live"]': {'Overhead', 'Studio Band'}}
+    assert views['artists_sidebar'] == [{'artist': 'Overhead', 'count': 3}, {'artist': 'Studio Band', 'count': 1}]
+    assert sorted(names - set(views['alias_to_canonical'])) == ['Ovderhead']
+
+
+def test_a_corrected_typo_still_credited_elsewhere_keeps_its_own_entry():
+    loaded, names, views = _typo_correction_component(
+        [source(1, 'Ovderhead', 'Live/One'), source(5, 'Ovderhead', 'Elsewhere'),
+         source(2, 'Studio Band', 'Live/Two'), source(3, 'Overhead', 'Overhead/One'),
+         source(4, 'Overhead', 'Overhead/Two')],
+        source(1, 'Overhead', 'Live/One'))
+    assert loaded == {1, 2, 3, 4, 5}
+    assert views['artists_sidebar'] == [
+        {'artist': 'Ovderhead', 'count': 1}, {'artist': 'Overhead', 'count': 3}, {'artist': 'Studio Band', 'count': 1},
+    ]
+    assert names - set(views['alias_to_canonical']) == set()
+
+
+def test_a_typo_alias_folded_into_its_canonical_artist_leaves_the_group_and_recounts_it():
+    loaded, names, views = _typo_correction_component(
+        [source(1, 'overhead', 'Typo'), source(2, 'Overhead', 'One'), source(3, 'Overhead', 'Two')],
+        source(1, 'Overhead', 'Typo'))
+    assert loaded == {1, 2, 3}
+    assert views['alias_to_canonical'] == {'Overhead': 'Overhead'}
+    assert views['canonical_to_aliases'] == {'Overhead': ['Overhead']}
+    assert views['artists_sidebar'] == [{'artist': 'Overhead', 'count': 3}]
+    assert sorted(names - set(views['alias_to_canonical'])) == ['overhead']
+
+
 def test_publication_clears_only_locked_journal_rows_not_support_albums():
     calls = []
 

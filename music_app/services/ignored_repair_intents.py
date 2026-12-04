@@ -1,4 +1,4 @@
-"""Applies the ignored-repair intents a held publication kept back (deadlock part 3).
+"""Applies the ignored-repair and exception-override intents a held publication kept back (deadlock part 3).
 
 An Ignore or Unignore that cannot take the inventory publication lock within its bound keeps a durable
 intent and answers at once (rule_state_postgres). This drain waits for the publication to end, then applies
@@ -30,7 +30,7 @@ def drain(config: Mapping[str, object]) -> int:
     """Wait for the inventory publication lock, then apply every kept intent. Returns how many it applied."""
     from music_app.services.postgres_connections import session_connection
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
-    from music_app.services.rule_state_postgres import apply_pending_ignored_repair_intents
+    from music_app.services.rule_state_postgres import apply_pending_intents
 
     from music_app.services.library_browse_postgres import invalidate_postgres_utility_projection_cache
 
@@ -41,10 +41,16 @@ def drain(config: Mapping[str, object]) -> int:
             _report_stuck(connection, config)
         with connection.transaction():
             connection.execute(inventory_publication_advisory_lock_sql())
-            applied = apply_pending_ignored_repair_intents(connection)
+            applied, applied_overrides = apply_pending_intents(connection)
     # The Rules showed these as pending; now they are stored, or failed (as after a direct write).
     invalidate_postgres_utility_projection_cache(database_url=database_url, kinds=("rules",))
-    return applied
+    if applied_overrides:
+        # As after a direct override write: the albums go to the relation owner, Loose Tracks reloads.
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+        queue_journaled_relation_drain(dict(config))
+        invalidate_postgres_utility_projection_cache(database_url=database_url, kinds=("loose-tracks",))
+    return applied + applied_overrides
 
 
 def _stall_seconds(config: Mapping[str, object]) -> float:

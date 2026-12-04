@@ -12,6 +12,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
+from music_app.services import foreground_requests
 from music_app.services.album_completeness import album_is_complete
 from music_app.services.album_local_membership import physical_album_folder
 
@@ -26,11 +27,14 @@ _DISC_MARKER = re.compile(
 )
 
 
-def strict_multi_album_folders(entries: Iterable[Mapping[str, object]]) -> set[str]:
+def strict_multi_album_folders(entries: Iterable[Mapping[str, object]], *, cooperative: bool = False) -> set[str]:
     """The physical folders (physical_album_folder keys) among the entries that hold several albums."""
     files_by_folder: dict[str, list[Mapping[str, object]]] = defaultdict(list)
     folders_by_album: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for entry in entries:
+    # Over a whole walk's entries (cooperative): both loops step aside for requests (2026-12-02).
+    for count, entry in enumerate(entries, start=1):
+        if cooperative:
+            foreground_requests.pause_every(count)
         path = str(entry.get("path") or "").strip()
         if not path or entry.get("local_album_membership_problem") == _PROVEN_COPY:
             continue
@@ -41,7 +45,9 @@ def strict_multi_album_folders(entries: Iterable[Mapping[str, object]]) -> set[s
             if entry.get("_album_files_elsewhere"):
                 folders_by_album[identity].add("")  # files of this album lie outside the given entries
     strict: set[str] = set()
-    for folder, files in files_by_folder.items():
+    for count, (folder, files) in enumerate(files_by_folder.items(), start=1):
+        if cooperative:
+            foreground_requests.pause_every(count)
         albums: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
         for entry in files:
             identity = _album_identity(entry)

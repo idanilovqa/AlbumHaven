@@ -332,11 +332,16 @@ export function expectPagedRootBrowseAuthority(payload, { accumulated = false, e
     else expect(count).toBe(page.page_size);
     expect(typeof page.next_cursor).toBe('string');
     const cursor = JSON.parse(Buffer.from(page.next_cursor, 'base64url').toString('utf8'));
-    expect(cursor).toHaveLength(3);
+    // The persisted membership's cursor: [1, revision, offset, [artist id, album key]], the key of the
+    // first entry after the page, which the next page reads by key on the order index.
+    expect(cursor).toHaveLength(4);
     expect(cursor[0]).toBe(1);
     expect(cursor[1]).toBe(page.revision);
     expect(Number.isInteger(cursor[2])).toBe(true);
     expect(cursor[2]).toBe(count);
+    expect(cursor[3]).toHaveLength(2);
+    expect(cursor[3].every((part) => typeof part === 'string' && part.length > 0)).toBe(true);
+    expect(albums.map((album) => album.key)).not.toContain(cursor[3][1]);
   } else {
     expect(page.next_cursor).toBeNull();
   }
@@ -483,6 +488,19 @@ export async function waitForPostgresBrowseWarmRoot(page, galleryActions, naviga
       console.log(`[real-app-warm-root] stage=${stage} timeout=${timeout}ms diagnostics_unavailable=${String(diagnosticError?.message || diagnosticError)}`);
     }
     throw error;
+  }
+}
+
+// The server's startup warmup (relation projection, gallery projection, cover cache import) runs a
+// few seconds after the app opens; a first-use measurement taken while it runs competes with it.
+export async function waitForStartupWarmupComplete(galleryPage, options = {}) {
+  const timeout = Number(options.timeout || 120000);
+  const pollMs = Number(options.pollMs ?? 100);
+  const deadline = Date.now() + timeout;
+  // readStatusPayload sends the page's session and throws on any non-200 answer.
+  while ((await galleryPage.readStatusPayload())?.startup_warmup_complete !== true) {
+    if (Date.now() >= deadline) throw new Error(`The server's startup warmup did not finish within ${timeout} ms.`);
+    await new Promise(resolve => setTimeout(resolve, pollMs));
   }
 }
 

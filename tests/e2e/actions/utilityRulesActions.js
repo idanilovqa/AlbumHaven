@@ -12,6 +12,9 @@ export class UtilityRulesActions {
       if (state.utility?.rulesLoading) return false;
       const ruleCount = document.querySelectorAll(selectors.listItemSelector).length;
       if (ruleCount === 0) {
+        // "Loading rules..." uses the same empty-state markup and paints before the read starts; only a
+        // settled read makes an empty list an answer (FTC-UTIL-RULES-002/002P took the loading frame as ready).
+        if (!state.utility.rulesLoaded && !state.utility.rulesLoadFailed) return false;
         return Boolean(document.querySelector(selectors.listEmptyStateSelector))
           && Boolean(document.querySelector(selectors.detailEmptyStateSelector));
       }
@@ -96,6 +99,28 @@ export class UtilityRulesActions {
       });
     }
     return read;
+  }
+
+  // How a rule's row looks: whether its target and reason are marked inactive, and how its Revert rule button is.
+  async readExclusionRowLook(text) {
+    const tab = this.utilityRulesTab;
+    const row = tab.exclusionRowContaining(text);
+    const cellLook = async (column) => {
+      const cell = tab.exclusionCell(row, column);
+      return {
+        ariaDisabled: await cell.getAttribute('aria-disabled'),
+        // parity-check: allow-read-only-measurement-evaluate -- the cell's rendered opacity
+        opacity: await cell.evaluate((element) => getComputedStyle(element).opacity),
+      };
+    };
+    const button = tab.revertButtonForRow(row);
+    return {
+      target: await cellLook('target'),
+      reason: await cellLook('reason'),
+      action: await cellLook('action'),
+      revertEnabled: await button.isEnabled(),
+      revertAriaDisabled: await button.getAttribute('aria-disabled'),
+    };
   }
 
   async readTargetGoneLines() {

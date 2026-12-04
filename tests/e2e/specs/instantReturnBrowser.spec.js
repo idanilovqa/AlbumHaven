@@ -7,7 +7,7 @@ import { GalleryActions } from '../actions/index.js';
 import { GalleryPage } from '../poms/index.js';
 import {
   albumNeverRequested, failedStaticRequests, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
-  slowConnection, visibleAlbumNames, workerReady, LIBRARY_PATH,
+  slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 
@@ -25,6 +25,15 @@ test('FTC-IAR-W01 a browser loads the library from the server and keeps a copy w
   const [kept] = (await keptPages(page)).filter(entry => entry.key === LIBRARY_PATH);
   expect(kept.html).toContain('content="cache"');
   expect(kept.html).not.toMatch(/(?<![A-Za-z])[A-Za-z]:[\\/]|\/cover\?path=|"music_dir":\s*"[^"]|"cover_path":\s*"[^"]/);
+
+  // The library's old address still lands on /albums, answered by the server as a copy, and
+  // following it keeps the copy on the device.
+  await galleryActions.goto(LEGACY_LIBRARY_PATH);
+  await galleryActions.waitForGalleryReady();
+  await expect(page).toHaveURL(new URL(LIBRARY_PATH, page.url()).href);
+  await expect(galleryActions.galleryPage.appCopyMarker).toHaveAttribute('content', 'network');
+  expect((await visibleAlbumNames(galleryActions.galleryPage)).length).toBeGreaterThan(0);
+  expect((await keptPages(page)).map(entry => entry.key)).toContain(LIBRARY_PATH);
 });
 
 test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and recovers without a reload', {
@@ -253,13 +262,20 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the O
     const navigation = tab.goto(`${relay.origin}${LIBRARY_PATH}`);
 
     // Before the wait ends the tab is still waiting for the server: no copy, no Offline line.
+    // A locator query here would itself wait for the pending navigation to commit, so the absence
+    // is proven from the settled page below.
     await expect.poll(() => Date.now() - started, { timeout: NO_ANSWER_WAIT_MS }).toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 1500);
     expect(tab.url(), 'nothing shown before the wait ends').toBe('about:blank');
-    await expect(galleryPage.appCopyOfflineNotice).toHaveCount(0);
+    // Read in the blank tab as it is: a locator would first wait for the held navigation to commit
+    // (owner-approved 2026-11-30).
+    expect(await galleryPage.readAppCopyOfflineNoticePresentNow(), 'no Offline line before the wait ends').toBe(false);
 
     await navigation;
     const shownAfter = Date.now() - started;
     expect(shownAfter, 'the saved library waits the full 10 s').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
+    // The Offline line is part of the saved library's page, which the tab began receiving only once
+    // the wait ended: it was never on screen sooner.
+    expect(await galleryPage.readDocumentReceivedAt() - started, 'no Offline line before the wait ends').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
     expectTimingBudget(expect, shownAfter - NO_ANSWER_WAIT_MS, UNREACHABLE_VIEW_BUDGET, 'saved library once 10 s passed with no answer');
     await library.waitForGalleryReady();
     await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');

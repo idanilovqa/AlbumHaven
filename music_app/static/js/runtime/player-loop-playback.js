@@ -303,9 +303,14 @@ function setCurrentPlayerTrack(track, options = {}) {
   const previousSession = state.player.listenSession;
   const previousPlaybackSnapshot = options.previousPlaybackSnapshot || null;
   if (previousTrack && previousTrackId && previousTrackId !== nextTrackId && previousSession) {
+    // The engine may already name the incoming track, so the open stretch ends no earlier than the
+    // outgoing track's last known position; zero is a real position.
+    closeListenSegment(Math.max(
+      Number(previousPlaybackSnapshot?.currentTime) || 0, Number(previousSession.positionSeconds) || 0,
+    ), previousSession);
     void finalizeListenSession('track-change', {
       session: previousSession,
-      currentTime: Number(previousPlaybackSnapshot?.currentTime) || undefined,
+      skipCloseSegment: true,
       duration: Number(previousPlaybackSnapshot?.duration) || undefined,
     });
   }
@@ -688,6 +693,9 @@ async function handleStreamingPlaybackPosition(event = {}) {
   if (!trackPath || String(event.trackPath || '') !== trackPath) return;
   const playback = getPlayerPlaybackSnapshot();
   if (state.player.listenSession) {
+    if (typeof noteListenPosition === 'function') {
+      noteListenPosition(state.player.listenSession, event.currentTime ?? playback.currentTime);
+    }
     state.player.listenSession.duration_seconds = Math.round(
       (Number(playback.duration) || 0) * 1000,
     ) / 1000;
@@ -1406,6 +1414,8 @@ function activateSharedTrackButton(btn, { restart = false, focusTimeline = false
   const playbackStart = playTrackFromPayload({
     src,
     path: trackPath,
+    trackId: btn.getAttribute('data-track-id') || '',
+    fileFormat: btn.getAttribute('data-track-format') || '',
     title: btn.getAttribute('data-track-title') || 'Track',
     artist: btn.getAttribute('data-track-artist') || '',
     albumArtist: btn.getAttribute('data-track-album-artist') || '',

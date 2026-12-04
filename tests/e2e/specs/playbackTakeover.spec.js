@@ -66,6 +66,9 @@ function sampleOutput(session, ms, { until = '', forMs = 0 } = {}) {
       const context = state.player?.streaming?.context;
       if (data?.type !== 'position' || !Number.isFinite(data.contextTime) || !context?.getOutputTimestamp) return;
       const stamp = context.getOutputTimestamp();
+      // A context resuming from a suspension still gives the stamp it had when suspended: it mapped a block
+      // played now to 80 s earlier (hosted run 46829136906). Only a stamp taken while this read runs maps.
+      if (!(stamp.performanceTime >= started)) return;
       const wallAt = (contextTime) => performance.timeOrigin + stamp.performanceTime
         + (contextTime - stamp.contextTime) * 1000;
       outputFrom = Math.min(outputFrom, wallAt(data.contextTime));
@@ -687,8 +690,10 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
 }, async ({ playbackOwnershipSessions, stepLogger }) => {
   test.setTimeout(10 * 60 * 1000);
   const [first, second] = playbackOwnershipSessions;
-  const SONG = 'Medium Cold Signal 01';
-  const NEXT = 'Eager Neighbour 03';
+  // The 300 s song and the 60 s one after it: under the load a step took a minute, and a 60 s song played on
+  // since the press before it ended under the checks after a hand-over (hosted run 46822799155).
+  const SONG = 'Long Cold Signal';
+  const NEXT = 'Eager Neighbour 01';
   const SWITCHED = 'Medium Cold Signal 02';
   const titles = [SONG, NEXT, SWITCHED];
   const SEEK_TO_SECONDS = 30;
@@ -715,7 +720,13 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
     });
 
     await stepLogger.step('After next: the song ends and the next one plays; Play here in the second continues the next one at its place', async () => {
-      await first.globalPlayerActions.seekToSeconds(56);
+      // A plain press near its end: the seek helper's check of the place within 1 s missed it when the press
+      // itself took 7.8 s and the song ended meanwhile (hosted runs 46822785683, 46822812691). The title
+      // turning to the next song is what this step waits for.
+      const timeline = first.globalPlayerActions.globalPlayer.timeline;
+      const songSeconds = (await first.globalPlayerActions.globalPlayer.readPlaybackTiming()).duration;
+      const bounds = await timeline.boundingBox();
+      await timeline.click({ position: { x: bounds.width * ((songSeconds - 4) / songSeconds), y: bounds.height / 2 } });
       const mark = await first.playbackEvidence.playbackMark();
       await expect(first.globalPlayerActions.globalPlayer.title).toContainText(NEXT, { timeout: 30_000 });
       await first.playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: paths[NEXT] });
@@ -771,6 +782,14 @@ test('FTC-PLAYBACK-TAKEOVER-006 Play here continues the exact song and place the
 
     await stepLogger.step('While paused: the first pauses; Play here in the second continues its song at the paused place', async () => {
       const player = first.globalPlayerActions.globalPlayer;
+      // Room to play on after the hand-over: a slow switch step left the 60 s song at 0:57, and it ended
+      // under the checks that follow (hosted run 46812405314).
+      // A plain press, as the seek helper's 1 s check of the place missed it under the load (hosted run 46831506167).
+      const timeline = player.timeline;
+      const songSeconds = (await player.readPlaybackTiming()).duration;
+      const bounds = await timeline.boundingBox();
+      await timeline.click({ position: { x: bounds.width * (10 / songSeconds), y: bounds.height / 2 } });
+      await first.globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 10 });
       await afterOwnershipRead(second);
       const handover = await handOver({
         holder: first,

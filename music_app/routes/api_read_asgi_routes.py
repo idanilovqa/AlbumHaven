@@ -52,7 +52,7 @@ from music_app.services.library_browse_postgres import (
     is_library_browse_postgres_available, problematic_detail_folders,
 )
 from music_app.services.library_watch_health import LibraryWatchHealthService
-from music_app.services import problematic_index
+from music_app.services import deferred_missing_marks, problematic_index
 from music_app.services.private_track_search import build_private_track_search_contract
 from music_app.services.library_warning_dismissals import PostgresLibraryWarningDismissals, warning_token
 from music_app.routes.bounded_json import read_bounded_json_object, JSONBodyTooLarge
@@ -75,6 +75,7 @@ from music_app.services.view_payloads import (
     project_missing_album_actions,
 )
 from music_app.services.client_surfaces import resolve_client_surface_class
+from music_app.services.track_references import track_path_for_actor
 from music_app.services.database_identity import load_database_identity_status
 from config import PERSISTENCE_BACKEND_POSTGRES
 
@@ -87,7 +88,9 @@ _ALBUM_DETAIL_QUERY_PARAMS = frozenset(
         "client_surface",
         "client_surface_class",
         "resolve_lineage",
-        # The player knows only the file it plays; the album is found by that file.
+        # The player knows only the file it plays; the album is found by that file
+        # (by its opaque reference, or by its path from pages loaded before references).
+        "track",
         "track_path",
     }
 )
@@ -136,7 +139,9 @@ def _project_missing_album_actions_for_request(
                 value["duplicate_source_count"] = len(value["duplicate_sources"])
                 if not allowed_actions.as_payload().get("library.paths.read"):
                     value["duplicate_sources"] = []
-            if not allowed_actions.as_payload().get("library.paths.read"):
+            if not can_read_paths:
+                # An album's folders serve only Open in File Explorer, which needs path reading too.
+                value.pop("open_directory_paths", None)
                 for key in ("non_album_tracks", "library_non_album_tracks"):
                     for track in value.get(key) or ():
                         if isinstance(track, dict):
@@ -541,6 +546,10 @@ def _state_percent(library_state: dict[str, object], *, processed_key: str, tota
     return int((processed / total) * 100)
 
 
+def _last_path_part(path: object) -> str:
+    return str(path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
 def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[str, object]:
     from music_app.services.cover_refresh_runtime import build_cover_progress_status
 
@@ -556,7 +565,9 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             processed_key="scan_processed",
             total_key="scan_total",
         ),
+        # The whole path reaches only actors who may read paths (cover_reference_boundary.GATED_FIELDS).
         "scan_current_path": library_state.get("scan_current_path") or "",
+        "scan_current_file": _last_path_part(library_state.get("scan_current_path")),
         "scan_elapsed_seconds": float(library_state.get("scan_elapsed_seconds") or 0.0),
         "scan_stage_elapsed_seconds": resolve_scan_stage_elapsed_seconds(library_state),
         "scan_estimated_remaining_seconds": float(library_state.get("scan_estimated_remaining_seconds") or 0.0),
@@ -567,6 +578,8 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "scan_mode": str(library_state.get("scan_mode") or "idle"),
         "scan_outcome": str(library_state.get("scan_outcome") or "idle"),
         "relations_in_progress": bool(library_state.get("relations_in_progress")),
+        # Save and index's reconciliation of the changed roots (owner, 2026-12-01: only changed folders).
+        "roots_reconciling": bool(library_state.get("roots_reconciling")),
         "relations_processed": int(library_state.get("relations_processed") or 0),
         "relations_total": int(library_state.get("relations_total") or 0),
         "relations_percent": _state_percent(
@@ -576,6 +589,7 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         ),
         "relations_phase": library_state.get("relations_phase", "Idle"),
         "relations_source": library_state.get("relations_source", "local"),
+        "startup_warmup_complete": bool(library_state.get("startup_warmup_complete")),
         "relation_projection": {
             "ready": bool(library_state.get("relation_projection_ready")),
             "builder_version": str(library_state.get("relation_projection_builder_version") or ""),
@@ -584,6 +598,8 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
             "duration_ms": float(library_state.get("relation_projection_duration_ms") or 0.0),
         },
         "pending_cover_refresh_after_scan": bool(library_state.get("pending_cover_refresh_after_scan")),
+        # A full scan's files not found are marked missing after it reports done (deferred_missing_marks).
+        "missing_marks_in_progress": deferred_missing_marks.in_progress(),
         "last_scan_display": format_timestamp(float(library_state.get("last_scan") or 0.0)),
         "last_error": library_state.get("last_error"),
         "covers_last_error": library_state.get("covers_last_error"),
@@ -1162,6 +1178,21 @@ async def album_details(request: Request) -> JSONResponse:
     if album_id is not None and album_id <= 0:
         return JSONResponse({"ok": False, "error": "Invalid album_id"}, status_code=400)
     track_path = str(request.query_params.get("track_path") or "").strip()
+    track_reference = str(request.query_params.get("track") or "").strip()
+    if track_reference and track_path:
+        return JSONResponse({"ok": False, "error": "Provide either track or track_path"}, status_code=400)
+    if not album_key and album_id is None and track_reference:
+        track_path = await run_in_threadpool(
+            track_path_for_actor,
+            getattr(request.app.state, "track_reference_store", None),
+            getattr(request.state, "current_actor", None),
+            track_reference,
+        ) or ""
+        if not track_path:
+            return JSONResponse(
+                {"ok": False, "error": "The playing track's album isn't in the library."},
+                status_code=404,
+            )
     if not album_key and album_id is None and track_path:
         try:
             album_id = await run_in_threadpool(
@@ -1359,8 +1390,8 @@ def _should_use_postgres_album_detail_path(
         return False
     album_key = str(request.query_params.get("album_key") or "").strip()
     album_id = str(request.query_params.get("album_id") or "").strip()
-    track_path = str(request.query_params.get("track_path") or "").strip()
-    if (not album_key and not album_id and not track_path) or album_key.startswith("non-album::"):
+    track = str(request.query_params.get("track_path") or request.query_params.get("track") or "").strip()
+    if (not album_key and not album_id and not track) or album_key.startswith("non-album::"):
         return False
     resolved_state = (
         browse_state

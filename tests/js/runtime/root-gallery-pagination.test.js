@@ -620,3 +620,15 @@ test('stale cursor recovery anchors at the nearest surviving neighbour of a dele
   assert.equal(await f.context.loadNextRootGalleryPage(), true);
   assert.deepEqual(anchors, ['Retained 150', 'Retained 151']);
 });
+test('the startup continuation waits for the first idle period after the initial render, then fills the viewport', async () => {
+  const f = fixture(); f.scroll.scrollHeight = 300;
+  const idle = [];
+  f.context.window.requestIdleCallback = (callback, options) => { idle.push({ callback, options }); return idle.length; };
+  f.context.holdRootGalleryContinuationUntilIdle();
+  assert.equal(await f.context.loadNextRootGalleryPage(), false, 'held while the first artwork renders');
+  assert.equal(f.pending.length, 0);
+  assert.deepEqual(idle.map(({ options }) => options.timeout), [500], 'the hold never outlasts half a second');
+  idle[0].callback();
+  assert.equal(f.pending.length, 1, 'the idle release requests the continuation at once');
+  assert.match(f.pending[0].url, /gallery_cursor=page-1/);
+});

@@ -273,6 +273,7 @@ def save_cache_to_disk_for_config(
     unreachable_scope: dict[str, object] | None = None,
     cover_inventory_checked_at: dict[str, float] | None = None,
     completes_root_change: bool = False,
+    after_missing_marks: Callable[[int, object], object] | None = None,
 ) -> dict[str, object] | None:
     snapshot_options: dict[str, object] = {
         "relation_views": relation_views,
@@ -308,6 +309,8 @@ def save_cache_to_disk_for_config(
         snapshot_options["cover_inventory_checked_at"] = cover_inventory_checked_at
     if completes_root_change:
         snapshot_options["completes_root_change"] = True
+    if after_missing_marks is not None:
+        snapshot_options["after_missing_marks"] = after_missing_marks
     adapter = _select_runtime_scan_cache_adapter(config)
     result = adapter.save_snapshot(
         file_cache,
@@ -582,6 +585,8 @@ def _cover_selection_options(
     commit_guard: Callable[[Callable[[], object]], object] | None = None,
     prepare_selection: Callable[[object], object] | None = None,
     automatic_file_write: bool = False,
+    accepted_order: int | str | None = None,
+    cover_file_written: bool = False,
     logger=None,
 ) -> dict[str, object]:
     del logger
@@ -631,6 +636,10 @@ def _cover_selection_options(
         persistence_options["prepare_selection"] = prepare_selection
     if automatic_file_write:
         persistence_options["automatic_file_write"] = True
+    if accepted_order is not None:
+        persistence_options["accepted_order"] = accepted_order
+    if cover_file_written:
+        persistence_options["cover_file_written"] = True
     return persistence_options
 
 

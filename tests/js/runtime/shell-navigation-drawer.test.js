@@ -480,3 +480,35 @@ for (const pendingArtist of ['', 'Latest Artist']) {
   assert.equal(opener.getAttribute('data-search-results'), null);
   assert.equal(opener.getAttribute('aria-description'), null);
 }
+
+// REC-007 / MOBILE-EMPTY-SEARCH: the band an empty phone search kept is revealed when the drawer opens.
+{
+  const { context } = loadHelper({ isMobile: true });
+  let renders = 0;
+  context.renderSidebar = () => { renders += 1; };
+  context.state.ui.pendingSidebarRevealArtist = 'Neal Morse';
+  assert.equal(context.openArtistsDrawer(), true);
+  assert.equal(renders, 1);
+  context.closeArtistsDrawer({ restoreFocus: false });
+  context.state.ui.pendingSidebarRevealArtist = '';
+  context.openArtistsDrawer();
+  assert.equal(renders, 1);
+}
+
+// An app-bar control (the logo's Home) closes the open phone drawer and still runs its own action.
+{
+  const { context, drawerRail } = loadHelper({ isMobile: true });
+  drawerRail.contains = () => false;
+  let prevented = false;
+  let stopped = false;
+  context.openArtistsDrawer();
+  const handled = context.handleArtistsDrawerClick({
+    target: { closest: selector => (selector === '.app-bar a, .app-bar button' ? {} : null) },
+    preventDefault() { prevented = true; },
+    stopImmediatePropagation() { stopped = true; },
+  });
+  assert.equal(handled, false);
+  assert.equal(prevented, false);
+  assert.equal(stopped, false);
+  assert.equal(context.state.ui.artistsDrawerOpen, false);
+}

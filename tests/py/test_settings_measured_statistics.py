@@ -9,9 +9,10 @@ from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepo
 
 def test_statistics_are_scoped_completed_measured_totals_without_duplicate_retries(ledger):
     own = ledger['own']
-    first = measured(own, finalized=True)
+    # A play is a listen the scrobble rule took; every measured second is listening time.
+    first = measured(own, finalized=True, scrobble_eligible=True)
     append(ledger, first); append(ledger, first)
-    append(ledger, measured(own, finalized=True, measured_listened_seconds=20))
+    append(ledger, measured(own, finalized=True, measured_listened_seconds=20, scrobble_eligible=False))
     append(ledger, measured(own, finalized=False, measured_listened_seconds=40))
     append(ledger, measured(ledger['other'], finalized=True, measured_listened_seconds=80), ledger['other'])
     with ledger['connect']() as connection:
@@ -19,7 +20,7 @@ def test_statistics_are_scoped_completed_measured_totals_without_duplicate_retri
             values(%s,%s,%s,'test-imported-history',%s,now(),%s::jsonb)""",
             (own['account_id'],own['library_id'],own['track_id'],str(own['library_id']),'{"total_listened_seconds":9000,"scrobbled":true}'))
     statistics = history.build_measured_playback_statistics(ledger['config'], account_id=own['account_id'], library_id=own['library_id'])
-    assert statistics == {'local_playcount':2,'total_listening_seconds':32.5}
+    assert statistics == {'full_plays':1,'partial_plays':1,'total_listening_seconds':32.5}
 
 
 @pytest.mark.parametrize('consumer', ['track_lookup', 'album_detail'])

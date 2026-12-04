@@ -751,6 +751,16 @@ def _publish_headers(fixture, view_states):
     return _rows(fixture, "select count(*) as n from library.gallery_membership_headers")[0]["n"]
 
 
+def _keep_only_headers(fixture, view_states):
+    """Startup publishes every header (6e6b25199), so a library with fewer published headers is made by
+    removing the others; their membership rows go with them (on delete cascade)."""
+    from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
+    _rows(fixture, "delete from library.gallery_membership_headers where scope_key <> all(%s::text[])",
+          ([gallery_projection_scope_key(view_state) for view_state in view_states],))
+    return _rows(fixture, "select count(*) as n from library.gallery_membership_headers")[0]["n"]
+
+
 def _rows_written(fixture):
     with isolatedPostgres._connect(fixture.setup_url) as reader:
         reader.execute("select pg_stat_clear_snapshot()")
@@ -768,7 +778,8 @@ def test_live_a_save_patches_every_gallery_header_in_the_same_statements_at_two_
     _hold_background_owners(monkeypatch)
     adapter, counted = _counting_adapter(fixture)
     view_states = _all_header_view_states()
-    few = _publish_headers(fixture, view_states[:1])
+    _publish_headers(fixture, view_states[:2])
+    few = _keep_only_headers(fixture, view_states[:2])
     written_before = _rows_written(fixture)
     small = _measure_save(fixture, "Two Headers", adapter, counted)
     small_written = _rows_written(fixture) - written_before

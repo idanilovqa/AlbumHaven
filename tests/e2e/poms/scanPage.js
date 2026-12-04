@@ -610,7 +610,6 @@ export class ScanPage extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- observe visible Scan Page phase titles without changing app state
     const observationHandle = await this.page.evaluateHandle((selectors) => {
       const titles = [];
-      const relationActionSamples = [];
       const appendTitle = (title) => {
         if (title && !titles.includes(title)) titles.push(title);
       };
@@ -638,19 +637,6 @@ export class ScanPage extends BasePage {
           .filter(visible)
           .map((phase) => String(phase.querySelector('strong')?.textContent || '').trim());
         currentPhaseTitles.forEach(appendTitle);
-        const loaderCopy = [
-          String(document.querySelector(selectors.titleSelector)?.textContent || '').trim(),
-          ...currentPhaseTitles,
-          ...Array.from(document.querySelectorAll(selectors.progressTitleSelector))
-            .map((title) => String(title.textContent || '').trim()),
-        ].join(' ');
-        if (/artist famil|artist relation|relationship/i.test(loaderCopy)) {
-          relationActionSamples.push({
-            browseVisible: visible(document.querySelector(selectors.browseButtonSelector)),
-            cancelVisible: visible(document.querySelector(selectors.cancelButtonSelector)),
-            loaderCopy,
-          });
-        }
       };
       inspect();
       const observer = new MutationObserver(inspect);
@@ -663,13 +649,11 @@ export class ScanPage extends BasePage {
         finish() {
           inspect();
           observer.disconnect();
-          return { relationActionSamples, titles };
+          return { titles };
         },
       };
     }, {
       loaderSelector: this.loaderSelector,
-      browseButtonSelector: this.browseButtonSelector,
-      cancelButtonSelector: this.cancelButtonSelector,
       currentPhaseSelector: this.currentPhaseSelector,
       progressTitleSelector: `${this.progressLineSelector} ${this.progressTitleSelector}`,
       titleSelector: this.titleSelector,

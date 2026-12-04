@@ -5,6 +5,9 @@ from collections import defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping, Iterable
 
+from music_app.services import foreground_requests
+from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
+
 # Older scans stored this label for any folder of two album names. The strict multi-album folder rule owns the
 # reason now (multi_album_folders; owner, fix A, 2026-11-25): a stored copy of it is read as no label, and the
 # stored scan entries are never rewritten.
@@ -17,14 +20,14 @@ def current_membership_label(label: object) -> str | None:
     return text if text and text != OBSOLETE_MIXED_FOLDER_LABEL else None
 
 
-_DISC_FOLDER = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?![A-Za-z0-9])", re.I)
+DISC_FOLDER = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}(?![A-Za-z0-9])", re.I)
 
 
 def physical_album_root(path: object) -> str:
     text = str(path or "").strip()
     kind = PureWindowsPath if "\\" in text or re.match(r"^[A-Za-z]:", text) else PurePosixPath
     parent = kind(text).parent
-    if _DISC_FOLDER.search(parent.name):
+    if DISC_FOLDER.search(parent.name):
         parent = parent.parent
     return str(parent).casefold() if kind is PureWindowsPath else str(parent)
 
@@ -36,7 +39,9 @@ def physical_album_folder(path: object) -> str:
     return str(parent).casefold() if kind is PureWindowsPath else str(parent)
 
 
-def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[str, str]:
+def rejected_local_album_paths(
+    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False,
+) -> dict[str, str]:
     """Exclude redundant subset copies while preserving distinct tagged releases."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
@@ -44,7 +49,9 @@ def rejected_local_album_paths(entries: Iterable[Mapping[str, object]]) -> dict[
     physical_sources: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
     untagged: dict[str, str] = {}
-    for entry in entries:
+    for count, entry in enumerate(entries, start=1):
+        if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
+            foreground_requests.pause_every(count)
         if (
             normalize_exception_value(entry.get("exception_type"))
             in NON_ALBUM_EXCEPTION_VALUES.values()
@@ -268,10 +275,14 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
           left join local_membership_track_overrides membership_track_override
             on membership_track_override.library_id = tracks.library_id and membership_track_override.track_id = tracks.id
            and membership_path_override.id is null
+          cross join lateral (select __PENDING_OVERRIDE__ as override_payload) membership_pending_override
           where files.scan_cache_stale is false
             and coalesce(files.scan_file_album, tracks.metadata ->> 'album', albums.title, '')
               !~* '^[![:space:]\[\(-]*non[[:space:]_-]*album([[:space:]]|$)'
             and lower(btrim(coalesce(case
+              -- An override a held publication kept back already counts (rule_state_postgres's intents).
+              when membership_pending_override.override_payload is not null
+                then membership_pending_override.override_payload ->> 'exception_type'
               when membership_path_override.override_payload ? 'exception_type' then membership_path_override.override_payload ->> 'exception_type'
               when jsonb_typeof(membership_path_override.override_payload) = 'string' then membership_path_override.override_payload #>> '{}'
               when membership_track_override.override_payload ? 'exception_type' then membership_track_override.override_payload ->> 'exception_type'
@@ -311,4 +322,6 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
         )
     """.replace("__PHYSICAL_ROOT__", physical_album_root_sql("files.private_path")).replace(
         "__PHYSICAL_FOLDER__", physical_album_folder_sql("files.private_path")
-    ).replace("__SCOPE_SEEDS__", seeds).replace("__SCOPE_JOIN__", scope_join)
+    ).replace("__SCOPE_SEEDS__", seeds).replace("__SCOPE_JOIN__", scope_join).replace(
+        "__PENDING_OVERRIDE__", pending_exception_override_payload_sql("tracks.library_id", "files.private_path")
+    )

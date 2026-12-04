@@ -149,19 +149,23 @@ function syncDockedCompactGeometry() {
   player.style.setProperty('--compact-docked-left', `${geometry.left}px`);
 }
 
-// Owner (11-29): a presentation change comes from a class change, often in the click that opens an overlay.
-// Reading the rail's geometry there forced a whole-page style and layout pass inside that click (257 ms on a
-// large library); it is read once in the next frame instead.
-let dockedCompactGeometryFrame = 0;
+let dockedCompactGeometryFrame = null;
+
+// Reading the rail's position forces a layout (owner, 11-29: 257 ms on a large library inside the click
+// that opened an overlay). Presentation also syncs from a class change on
+// <body>, such as Album Details opening, while the page is mid-update, when that layout is of the
+// whole gallery: so the read waits for the next frame, which lays the page out for painting anyway,
+// and is skipped unless the player is docked to the rail.
 function scheduleDockedCompactGeometry() {
-  if (dockedCompactGeometryFrame) return;
-  const requestFrame = typeof window.requestAnimationFrame === 'function'
-    ? (callback) => window.requestAnimationFrame(callback)
-    : (callback) => window.setTimeout(callback, 0);
-  dockedCompactGeometryFrame = requestFrame(() => {
-    dockedCompactGeometryFrame = 0;
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
     syncDockedCompactGeometry();
-  }) || 1;
+    return;
+  }
+  if (dockedCompactGeometryFrame !== null) return;
+  dockedCompactGeometryFrame = window.requestAnimationFrame(() => {
+    dockedCompactGeometryFrame = null;
+    syncDockedCompactGeometry();
+  });
 }
 
 function syncCompactPlayerOverlayDetachment(els = compactPlayerElements()) {
@@ -220,7 +224,7 @@ function syncDockedCompactPresentation(els = compactPlayerElements()) {
   }
   document.documentElement.style.setProperty('--compact-player-width',
     floating ? '96px' : rail ? '64px' : '240px');
-  scheduleDockedCompactGeometry();
+  if (compact && !floating) scheduleDockedCompactGeometry();
   if (floating) {
     if (!compactPlayerPosition) resetCompactPlayerPosition();
     else positionFloatingCompactPlayer();

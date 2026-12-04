@@ -50,8 +50,55 @@ def prepare_settings_playback_media(library_root: Path) -> dict[str, dict[str, o
     shutil.copy2(track, arrival)
     inventory[str(arrival)] = {**inventory[str(track)], "path": str(arrival),
         "album": "Boundary Arrival", "title": "Arrival Signal", "cover_path": None}
+    # INT-007 (owner, approved 11-10): "Mark as a version" is offered only beside a same-name album. An earlier
+    # pressing of Boundary Arrival with the same song gives the boundary card a genuine version to offer.
+    pressing = library_root / artist / "Boundary Arrival (2025)" / "01 - Arrival Signal.mp3"
+    pressing.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(track, pressing)
+    inventory[str(pressing)] = {**inventory[str(arrival)], "path": str(pressing), "year": 2025}
     return inventory
 
+
+ANDROID_HANDOVER_ARTIST = "Android Handover Fixture"
+ANDROID_HANDOVER_ALBUM = "Phone Signals"
+# A short song that ends into a long one: the phone advances in the background; the long one outlasts
+# a phone that takes several minutes to install and start, and a 45 s outage.
+ANDROID_HANDOVER_TRACKS = (("Short Phone Signal", 40, 523), ("Long Phone Signal", 900, 440))
+
+
+def prepare_android_handover_media(library_root: Path) -> dict[str, dict[str, object]]:
+    """The album the emulator's real-server cases play, from the phone and from the web."""
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+
+    inventory = {}
+    for number, (title, seconds, frequency) in enumerate(ANDROID_HANDOVER_TRACKS, start=1):
+        track = generate_playback_start_fixture_audio(
+            library_root,
+            library_root / ANDROID_HANDOVER_ARTIST / ANDROID_HANDOVER_ALBUM / f"{number:02d} - {title}.mp3",
+            duration_seconds=seconds,
+            frequency_hz=frequency,
+        ).resolve()
+        stat = track.stat()
+        inventory[str(track)] = {
+            "path": str(track),
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+            "artist": ANDROID_HANDOVER_ARTIST,
+            "album_artist": ANDROID_HANDOVER_ARTIST,
+            "album": ANDROID_HANDOVER_ALBUM,
+            "title": title,
+            "year": 2026,
+            "track_number": number,
+            "disc_number": 1,
+            "disc_number_raw": "1",
+            "duration_seconds": seconds,
+            "duration_display": f"{seconds // 60}:{seconds % 60:02d}",
+            "cover_path": None,
+            "library_root_id": "isolated-e2e-root",
+            "library_root_category": "main_library",
+            "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,
+        }
+    return inventory
 
 
 def persist_settings_playback_inventory(

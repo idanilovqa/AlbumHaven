@@ -6,6 +6,7 @@ request's statements and its wait for that lock are counted: the wait stays unde
 with the library. The drain that applies the kept intents afterwards reads and writes only those intents.
 """
 import contextlib
+import re
 import threading
 import time
 from pathlib import Path
@@ -97,7 +98,9 @@ def _counted(counts):
             cursor = original(self, query, params, *args, **kwargs)
             return cursor
         finally:
-            counts.count("sql_statements")
+            # The response boundary names the track paths a response carries (publish_track_references, its own
+            # interaction): its statement is counted apart from the route's, and bounded on its own below.
+            counts.count("track_reference_statements" if "library.track_references" in str(query) else "sql_statements")
             if PUBLICATION_LOCK in str(query):
                 counts.count("lock_wait_ms", (time.perf_counter() - started) * 1000)
             if cursor is not None and "select intents.id" in str(query):
@@ -231,11 +234,12 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
                    select id, 'upsert', array[%s], jsonb_build_object(%s::text, %s::text)
                    from library.libraries where name = 'Local Library'""",
                 (pending["row_key"], pending["row_key"], pending["album_key"]))
-        # A rule whose file is no longer in the library (owner, 11-24), stored as any rule is.
-        gone = "C:/No Longer Here/03 Song.flac::problem-file::missing-year"
+        # A rule whose file is no longer in the library (owner, 11-24), stored as any rule is. Its file was never
+        # named, so no track reference can carry it: the rule leaves under its own id, never as the path.
+        gone_path = "C:/No Longer Here/03 Song.flac"
         from music_app.services.rule_state_postgres import RuleStatePostgresAdapter
 
-        assert RuleStatePostgresAdapter(_config).upsert_ignored_repair_keys({gone}) == "applied"
+        assert RuleStatePostgresAdapter(_config).upsert_ignored_repair_keys({f"{gone_path}::problem-file::missing-year"}) == "applied"
         with _held_publication(setup_url):
             assert _unignore(app, stored) == "pending"
         counts = OperationCounts()
@@ -247,15 +251,24 @@ def test_live_rules_route_lays_pending_intents_over_its_page_without_growing(see
         shown = set(items)
         assert pending["row_key"] in shown and stored["row_key"] not in shown
         # The gone target is told in the same read; the present one is not.
-        assert items[gone]["target_missing"] is True and items[gone]["missing_name"] == "No Longer Here/03 Song.flac"
+        gone = next(key for key, item in items.items() if item["missing_name"] == "No Longer Here/03 Song.flac")
+        assert re.fullmatch(r"rule-[0-9]+", gone), gone
+        assert items[gone]["target_missing"] is True and items[gone]["filename"] == "03 Song.flac"
+        assert gone_path not in body.decode("utf-8"), "a path never leaves, and a file not in the library is never named"
         assert items[pending["row_key"]]["target_missing"] is False
         counts.count("returned_rows", len(shown))
+        # Revert rule works on the gone file's rule through the key the page was given.
+        assert _unignore(app, {"row_key": gone}) == "applied"
+        status, _headers, body = run_asgi_request(app, "GET", "/utilities/rules")
+        rule = next(rule for rule in decode_json(body)["rules"] if rule.get("key") == "problem-ignores")
+        assert gone not in {item["row_key"] for item in rule.get("items") or []}
         return counts
 
     measure_scale_pair(
         interaction_id="py:routes/api_wave_a_asgi_routes.py#utility_rules",
         small=SIZES[0], large=SIZES[1], run=run,
-        budgets={"sql_statements": 2, "pending_intent_rows": 2}, growth=("sql_statements", 0),
+        budgets={"sql_statements": 2, "pending_intent_rows": 2, "track_reference_statements": 1},
+        growth=("sql_statements", 0),
     )
 
 

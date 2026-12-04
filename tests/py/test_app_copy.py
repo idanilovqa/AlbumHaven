@@ -111,7 +111,7 @@ def test_only_a_page_that_fits_a_copy_is_marked(asgi_app, monkeypatch, view):
 
 def test_an_address_naming_a_path_is_never_a_copy(asgi_app):
     _status, headers, _body = run_asgi_request(
-        asgi_app, "GET", "/", headers=COPY_REQUEST, query={"surface": "albums", "note": "Q:\\Made Up\\x"},
+        asgi_app, "GET", "/albums", headers=COPY_REQUEST, query={"note": "Q:\\Made Up\\x"},
     )
 
     assert "x-album-haven-app-copy" not in headers
@@ -195,6 +195,21 @@ def test_index_template_loads_the_app_copy_client_before_the_app(asgi_app):
     client = text.index(f'<script src="/static/js/app-copy.js?v={version}" defer></script>')
     assert client < text.index("/static/app.js?v=")
     assert 'id="app-copy-offline-notice"' in text
+
+
+def test_index_template_writes_the_offline_line_way_back_into_the_page(asgi_app):
+    # A copy shown after no answer arrives with its Offline line shown; the script that takes it
+    # away again is in the page itself, so it never waits for a download held by the stopped server.
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[2] / "music_app" / "static" / "js" / "inline" / "app-copy-offline-line.js"
+    ).read_text(encoding="utf-8").removesuffix("\n")  # Jinja drops a template's last newline.
+    _status, _headers, body = run_asgi_request(asgi_app, "GET", "/")
+    text = body.decode("utf-8")
+
+    assert text.index('id="app-copy-offline-notice"') < text.index(f"<script>{source}</script>")
+    assert 'src="/static/js/inline/' not in text
 
 
 def test_every_stylesheet_and_script_of_the_app_page_can_be_kept_by_the_copy(asgi_app):

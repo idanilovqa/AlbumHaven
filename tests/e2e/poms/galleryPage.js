@@ -282,7 +282,8 @@ export class GalleryPage extends BasePage {
     this.galleryContextSummary = page.locator('[data-gallery-context-summary]');
     // The two-line artist header's second line: "N albums • genre" (the album count left the title line).
     this.galleryContextSummaryCount = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__summary-count:visible');
-    this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genre:visible').first();
+    // Owner (2026-12-01): the genres group draws the one fat dot before its first shown genre.
+    this.galleryContextSummaryDivider = this.galleryContext.locator('[data-gallery-context-summary] .gallery-bar__artist-genres:visible');
     this.artistInfoTrigger = this.galleryContext.locator('[data-artist-info-trigger]');
     this.artistInfoPanel = page.locator('[data-artist-info-overlay]');
     this.artistInfoHeading = this.artistInfoPanel.locator('h2');
@@ -309,6 +310,22 @@ export class GalleryPage extends BasePage {
     const album = this.albumCard.cardByAlbumName(albumName).first();
     if (await album.count() === 0) return false;
     return album.isVisible();
+  }
+
+  // Whether the Offline notice is in the document shown right now. Unlike the locator and
+  // page.evaluate, Chrome's own evaluation never waits for a navigation still being held to commit.
+  async readAppCopyOfflineNoticePresentNow() {
+    const session = await this.page.context().newCDPSession(this.page);
+    try {
+      // parity-check: allow-read-only-measurement-evaluate -- reads whether the notice is in the current document
+      const { result } = await session.send('Runtime.evaluate', {
+        expression: "document.getElementById('app-copy-offline-notice') !== null",
+        returnByValue: true,
+      });
+      return result.value;
+    } finally {
+      await session.detach();
+    }
   }
 
   async readScrollTop() {
@@ -443,6 +460,13 @@ export class GalleryPage extends BasePage {
         .map(box => Math.max(box.top, scroll.top));
       return { noticeBottom: notice.bottom, firstVisibleCardTop: Math.min(...visibleTops), partlyScrolled: visibleTops.some(top => top === scroll.top) };
     }, { noticeSelector: '#app-copy-offline-notice', cardSelector: this.albumCard.cardSelector });
+  }
+
+  // When the browser began receiving the page now on screen, in epoch ms: nothing that page shows,
+  // such as the kept-library line, can have been on screen before it.
+  async readDocumentReceivedAt() {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the navigation timing entry.
+    return this.page.evaluate(() => performance.timeOrigin + performance.getEntriesByType('navigation')[0].responseStart);
   }
 
   headingByArtistName(artistName) {

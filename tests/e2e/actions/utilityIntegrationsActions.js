@@ -185,12 +185,13 @@ export class UtilityIntegrationsActions {
     };
   }
 
-  async expectPlaybackStatistics(localPlaycount, totalListeningSeconds) {
+  async expectPlaybackStatistics({ fullPlays, partialPlays, totalListeningSeconds }) {
     const minutes = Math.floor(totalListeningSeconds / 60), hours = Math.floor(minutes / 60);
     const duration = `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}`;
     await this.utilityIntegrationsTab.scrobbling.click();
     await expect(this.utilityIntegrationsTab.playbackStatistics).toBeVisible();
-    await expect(this.utilityIntegrationsTab.localPlaycount).toHaveText(String(localPlaycount));
+    await expect(this.utilityIntegrationsTab.fullPlays).toHaveText(String(fullPlays));
+    await expect(this.utilityIntegrationsTab.partialPlays).toHaveText(String(partialPlays));
     await expect(this.utilityIntegrationsTab.totalListeningTime).toHaveText(duration);
   }
 

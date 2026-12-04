@@ -2,7 +2,7 @@
 import pytest
 from music_app.services import lastfm_sync_bridge as bridge
 from music_app.services import listen_history
-from tests.py.test_settings_measured_listen_ledger import ledger
+from tests.py.test_settings_measured_listen_ledger import ledger, listen_time, listen_unix
 from tests.py.test_settings_measured_completion_scope import authorized_playback
 
 
@@ -12,7 +12,7 @@ def measured_payload(**changes):
         "session_id": "45d9facc-f9f8-46e0-a590-6743394144f5", "sequence": 1, "finalized": True,
         "title": "Song", "artist": "Artist", "duration_seconds": 180,
         "total_listened_seconds": 100, "max_contiguous_seconds": 100,
-        "started_at": "2026-09-09T12:00:00+00:00", "started_at_unix": 1788955200,
+        "started_at": listen_time(), "started_at_unix": listen_unix(),
         "library_track_id": "11", "account_id": 99, "library_id": 88, **changes}
 
 

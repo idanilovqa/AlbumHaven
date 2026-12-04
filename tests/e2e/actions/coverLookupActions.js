@@ -1325,8 +1325,12 @@ export class CoverLookupActions {
     const opener = this.coverLookup.taskOpenButtonByTitle(taskTitle);
     // A keyboard user works in the focused window; another session's page may hold window focus.
     await opener.page().bringToFront();
-    await opener.focus();
-    await expect(opener).toBeFocused();
+    // The drawer may redraw its task cards just after it opens, replacing a card
+    // that was already focused; focus the current card until it keeps focus.
+    await expect(async () => {
+      await opener.focus();
+      await expect(opener).toBeFocused({ timeout: 1000 });
+    }).toPass({ timeout: 10000 });
     await opener.press(key);
   }
 

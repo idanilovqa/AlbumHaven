@@ -21,6 +21,8 @@ export class AlbumSourceMarkers extends BasePage {
     super(page, testInfo);
     this.albumDetails = page.locator('#track-modal');
     this.detailsArt = page.locator('#track-modal-cover');
+    // The artwork itself: the cover column also holds the service links below it.
+    this.detailsArtwork = page.locator('#track-modal-cover .track-modal-cover-shell');
     this.detailsTrackTable = this.albumDetails.locator('.album-track-table').first();
     this.detailsHeading = this.albumDetails.locator('.album-details-header__primary').first();
   }
@@ -33,8 +35,10 @@ export class AlbumSourceMarkers extends BasePage {
     return this.card(album).locator('.album-card__artbox-trigger');
   }
 
+  // A card carries its badges twice, on the artwork (desktop) and in the details row (phone);
+  // the layout displays one of them.
   cardBadge(album, category) {
-    return this.card(album).locator(`.gallery-source-action--${category}`);
+    return this.card(album).locator(`.gallery-source-action--${category}`).filter({ visible: true });
   }
 
   detailsMarker(category) {
